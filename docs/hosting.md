@@ -143,8 +143,8 @@ a new source, is a warning: cargo-deny judges those by the repository's own rule
 file can't be judged: over 512 KiB, a line that Cargo wouldn't write in version 3 or 4, added, removed, over
 10 seconds of work, or GitHub didn't give mek what it needs.
 
-It doesn't warn when a git dependency moves to another commit. The list shows that only as the same version
-twice, `~ b 1.0.0 -> 1.0.0`, and lock-rules doesn't report the commits yet.
+It is grey, "A git dependency changed, not judged", and names the package when a git dependency is new or
+moved to another commit: lock-rules doesn't compare commits yet. A grey check doesn't block a merge.
 
 A check sits on a commit, and one commit can be in several pull requests with different targets. So mek
 compares with the default branch only, and a pull request for another branch has no check until it is

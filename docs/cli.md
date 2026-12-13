@@ -8,8 +8,8 @@
 - It talks to mek, to GitHub or to a GitHub Enterprise backend.
 - It is an MCP server over stdio too, adapted from the rust-build template's.
 - Only the owner reads mek's results, for now.
-- An agent may rerun and cancel runs without a flag, within [limits](#what-an-agent-may-change). Any other
-  change by an agent needs the owner's word first.
+- An agent may rerun and cancel runs without a flag, within [limits](#what-an-agent-may-change) that hold
+  for all its sessions. Any other change by an agent needs the owner's word first.
 - The MCP server implements the whole of [MCP's version 2](#mcp-version-2).
 
 **Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), and release
@@ -35,8 +35,8 @@ whether it changes anything, and becomes a command and an MCP tool.
 | `mek pr checks NUMBER` | `pr_checks` | every check on the newest commit, and one verdict | 1 |
 | `mek mcp` | | all of these as tools | 1 |
 | `mek pr view [NUMBER]` | `pr_view` | may it merge, and what is in the way; the branch's own without a number | 2 |
-| `mek run rerun RUN [--failed]` | `run_rerun` | changes: runs all its jobs again, or the failed ones | 2 |
-| `mek run cancel RUN` | `run_cancel` | changes: stops it | 2 |
+| `mek run rerun RUN [--attempt] [--failed]` | `run_rerun` | changes: runs all its jobs again, or the failed ones | 2 |
+| `mek run cancel RUN [--attempt]` | `run_cancel` | changes: stops it | 2 |
 | `mek run try` | `run_try` | changes: [checks what isn't committed](#before-the-push) | later |
 
 **Left to `gh`:** making, reviewing and merging pull requests, issues, releases, repositories, secrets,
@@ -46,7 +46,7 @@ the first error, in one verdict, and in a wait that spends little of the request
 ```text
 $ mek run view 49097292329
 failed: Post a check about Cargo.lock on pull requests, as a GitHub App
-  CI, pull_request on work/lock-check at 7fa33d1, 12m old
+  CI, pull_request on work/lock-check at 7fa33d1, attempt 1, 12m old
   https://github.com/kaeawc/mek/actions/runs/49097292329
 
 STATE   JOB           TIME  NAME
@@ -77,7 +77,7 @@ and may change, JSON fields and these exit codes may not:
 | 6 | no more requests or changes allowed; the message says when they are, if the host says |
 | 7 | this backend can't do that |
 | 8 | not finished, no check yet, or skipped |
-| 9 | the run is in the wrong state, such as a cancel of one that has ended (slice 2) |
+| 9 | the run is in the wrong state, such as a cancel of one that has ended, or has another attempt than the one named (slice 2) |
 
 **Green means passed, and all of it.** What was skipped or is missing hasn't passed, as in
 [design.md](design.md): a run that was skipped exits 8. `pr checks` is green only if
@@ -89,7 +89,12 @@ and may change, JSON fields and these exit codes may not:
   pass.
 
 It names what is missing. If the token or the server can't tell, the answer says "green, as far as mek can
-see" and why.
+see" and why. What could be read still holds.
+
+With code 8, `waiting` in the JSON says whether asking again later can help: `helps` while something is
+queued or runs; `useless` if nothing does and what is left needs a person, such as an approval or a required
+check that was skipped; `unclear` otherwise, such as for a deployment's timer, or a check that another
+service may still post.
 
 ## Before the push
 
@@ -197,7 +202,8 @@ says so, at once. When the client closes the input, calls have two more seconds.
 ### What an agent may change
 
 Rerun and cancel count together. A change counts once it was sent, whatever the host answers; one that mek
-refuses doesn't.
+refuses doesn't. The limits hold over MCP and for every `mek run rerun` and `mek run cancel` whose stdin isn't
+a terminal, because agents have shells too. So they hold for scripts as well. A person at a terminal has none.
 
 | At most | In |
 | --- | --- |
@@ -207,13 +213,32 @@ refuses doesn't.
 | 5 attempts of one run, then no rerun by an agent | for good, as GitHub counts them |
 
 - **No argument or flag lifts a limit.** The answer says which one it is and when to try again.
-- They last as long as the server process. A client that starts it anew starts the first three anew, and not
-  the fourth.
-- A person at the terminal has none.
-- **The annotations are honest:** both tools are marked as changing and destructive, a cancel as safe to
-  repeat, a rerun not. Clients use them to decide whether to ask the person.
+- **All of this user's agents and scripts on this machine count together,** in one file: each session starts
+  a server of its own, and a new one must not start the count anew. It is `agent-changes` in
+  `~/.local/state/mek` (or in `$XDG_STATE_HOME/mek`), on a Mac in `~/Library/Application Support/mek`. It
+  has the time, the run's number and a number that stands for the repository, nothing else, and is locked
+  while it is read and written. Only this user can open it and its folder; mek closes an older one to others
+  and refuses one that belongs to another user.
+- **Without the count there are no changes.** If the file can't be read, written, locked or understood, an
+  agent can't rerun or cancel, and the answer says why. Reading goes on. mek never repairs the file: a person
+  looks at it and deletes it.
+- A clock that goes back lifts no limit: what was counted later than now counts as of now. One that goes
+  forward does.
+- **A change is about one attempt.** A run keeps its number when somebody starts it again. So the attempt that
+  was looked at goes with each change, and if the run has another one by now, mek leaves it alone. Only a
+  person at a terminal may leave it out. GitHub takes no attempt with the request: if somebody starts the run
+  again in the moment between mek's look and its request, the change still meets the new one.
+- **A run can be a deploy,** also on main. Both tools say so, and to look at the run first. The answer names the
+  repository, workflow, event and branch.
+- **The annotations are honest:** both tools are marked as changing and destructive. A cancel is marked as safe
+  to repeat, since it names its attempt; a rerun isn't. Clients use them to decide whether to ask the person.
 - A change is sent once, never again by itself. If no answer comes, mek says that it doesn't know.
 - A rerun runs the old commit. If its workflow deploys, it can deploy old code.
+
+**What the limits don't cover:** other machines, containers and users, which each have a file of their own;
+`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; and
+an agent that gives itself a terminal, deletes the file or starts mek with another home directory. They stop
+honest mistakes, such as an agent that goes round in a circle, not one that wants to get around them.
 
 ### MCP version 2
 
@@ -309,4 +334,4 @@ Found while fixing:
   the branch requires none, `pr checks` is green too early.
 - A required status is matched by its name, not by the app that has to post it: GitHub doesn't say who
   posted a status.
-- Workflows that a ruleset requires are noticed once their run exists, not before.
+- A ruleset's rules about workflows, deployments and code scanning aren't judged. The answer says so.

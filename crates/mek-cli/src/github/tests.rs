@@ -248,6 +248,58 @@ async fn a_log_that_isnt_there_says_why() {
 }
 
 #[tokio::test]
+async fn a_change_is_one_post_with_the_token() {
+    let server = FakeServer::start(|_, _| Reply::status(202).with("x-ratelimit-remaining", "41").with("x-ratelimit-reset", "99")).await;
+    let github = enterprise(&server);
+    github.rerun(&repo(), 7, false).await.expect("rerun");
+    github.rerun(&repo(), 7, true).await.expect("rerun");
+    github.cancel(&repo(), 7).await.expect("cancel");
+    let asked = server.requests();
+    for (request, end) in asked.iter().zip(["rerun", "rerun-failed-jobs", "cancel"]) {
+        assert_eq!((request.method.as_str(), &request.path), ("POST", &format!("/api/v3/repos/o/r/actions/runs/7/{end}")));
+        assert_eq!(request.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+        assert_eq!(request.header("content-length"), Some("0"));
+    }
+    assert_eq!((asked.len(), github.quota()), (3, Some(Quota { remaining: 41, resets: 99 })));
+}
+
+/// Nothing is sent twice: not after a failure that leaves open what happened, and not to where a
+/// redirect leads.
+#[tokio::test]
+async fn a_change_that_fails_says_whether_it_can_have_happened() {
+    let elsewhere = FakeServer::start(|_, _| Reply::status(201)).await;
+    let there = format!("http://{}/x", elsewhere.address);
+    for (reply, exit, text) in [
+        (
+            Reply::status(502),
+            3,
+            "cancelling the run: github.com didn't confirm it. It may have happened: look at the run before you ask again",
+        ),
+        (Reply::redirect(there), 2, "the repository has another name now: use that one"),
+        (Reply::redirect("/moved"), 2, "the repository has another name now: use that one"),
+        (Reply::status(409), 9, "only a run as mek saw it a moment ago can do that; this one: has changed since"),
+        (Reply::status(404), 5, "cancelling the run: not found on github.com, or this token may not see it"),
+        (Reply::status(401), 4, "github.com refuses the token: it is wrong, expired or revoked"),
+        (Reply::status(403).with("retry-after", "60"), 6, "github.com allows no more requests for now; ask again at 22:14 UTC, in 60s"),
+    ] {
+        let server = FakeServer::start(move |_, _| reply.clone()).await;
+        let error = dotcom(&server).cancel(&repo(), 7).await.expect_err(text);
+        assert_eq!((error.to_string().as_str(), error.exit(), server.requests().len()), (text, exit, 1));
+    }
+    assert_eq!(elsewhere.requests(), [] as [Request; 0]);
+
+    let gone = format!("http://{}", FakeServer::start(|_, _| Reply::status(200)).await.address);
+    let nobody =
+        GitHub::at("github.com", gone, Token(TOKEN.into()), mek_tls::Trust::WebPki, Arc::new(Fake::at_unix(NOW))).expect("a client");
+    assert!(matches!(nobody.cancel(&repo(), 7).await, Err(Error::Unsure { .. })));
+
+    let server = FakeServer::start(|_, _| Reply::status(403).with("x-accepted-github-permissions", "actions=write")).await;
+    let error = dotcom(&server).rerun(&repo(), 7, false).await.expect_err("forbidden").to_string();
+    let says = "it needs the permission actions=write, or a run of the last 30 days whose workflow isn't disabled";
+    assert_eq!(error, format!("github.com doesn't let this token do that: {says}"));
+}
+
+#[tokio::test]
 async fn jobs_name_the_step_that_failed() {
     let server = FakeServer::start(|_, _| {
         Reply::json(&json!({"total_count": 1, "jobs": [{

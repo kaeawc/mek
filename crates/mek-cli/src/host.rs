@@ -12,6 +12,8 @@ pub trait Surroundings: Send + Sync {
     fn remotes(&self) -> Vec<(String, String)>;
     /// The token `gh` has stored for exactly this host.
     fn gh_token(&self, host: &str) -> Option<String>;
+    /// Whether the program's input is a terminal, where a person types.
+    fn terminal(&self) -> bool;
 }
 
 /// [`Surroundings`] of the running program.
@@ -34,6 +36,10 @@ impl Surroundings for Machine {
             run("gh", &["config", "get", "user", "--host", host])?;
         }
         run("gh", &["auth", "token", "--hostname", host])
+    }
+
+    fn terminal(&self) -> bool {
+        std::io::IsTerminal::is_terminal(&std::io::stdin())
     }
 }
 

@@ -1180,6 +1180,7 @@ dependencies = [
  "http",
  "mek-client",
  "mek-core",
+ "mek-testkit",
  "mek-tls",
  "serde",
  "serde_json",
