@@ -1,0 +1,149 @@
+# Rules about this repository's own files, checked without compiling anything by
+# https://github.com/kaeawc/repo-rules (scripts/ci/repo-rules.sh, CI's `fmt` job).
+# "Today" names the check a rule runs beside until that check is deleted.
+# Patterns don't spell the crate prefix, which scripts/template/init.py renames.
+
+# Today: e2e test msrv_matches_the_pinned_toolchain.
+[[agree]]
+id = "msrv"
+why = "rust-version follows the pinned toolchain, and clippy lints for it"
+at = [
+    { file = "rust-toolchain.toml", pattern = '^channel = "(\d+\.\d+)' },
+    { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
+    { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
+    { file = "desktop/Cargo.toml", pattern = '^rust-version = "(.+)"' }, # strip:desktop
+]
+
+# Today: nothing.
+[[agree]]
+id = "docker-toolchain"
+why = "the image is built with the pinned toolchain"
+at = [
+    { file = "rust-toolchain.toml", pattern = '^channel = "(.+)"' },
+    { file = "ci/Dockerfile", pattern = '^FROM rust:([\d.]+)-' },
+]
+
+# strip:web begin
+# Today: part of e2e test tool_pins_agree_across_ci_and_the_setup_script.
+[[agree]]
+id = "bun"
+why = "the web workflows use the pinned bun"
+at = [
+    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
+    { file = ".github/workflows/web.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
+    { file = ".github/workflows/audit.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
+    { file = ".github/workflows/release.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
+    { file = "ci/Dockerfile", pattern = '^FROM oven/bun:([\d.]+)-' },
+]
+# strip:web end
+
+# Today: e2e test no_compile_time_manifest_dir_outside_build_scripts.
+[[forbid]]
+id = "baked-manifest-dir"
+why = "read CARGO_MANIFEST_DIR at run time: a reused worktree can leave the baked path stale"
+files = ["{apps,crates,desktop}/**/*.rs"]
+pattern = 'env!\("CARGO_MANIFEST_DIR"\)'
+
+# Today: scripts/check-unsafe.sh, which also checks the boundary crates' lints.
+[[forbid]]
+id = "unsafe"
+why = "move the unsafe into a boundary crate, listed in AGENTS.md and in this rule's allow (docs/unsafe-boundaries.md)"
+files = ["**/*.rs"]
+pattern = '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\('
+allow = [{ files = "crates/rb-boundary-example/**", why = "the listed boundary crate" }] # strip:boundary-example
+
+# Today: e2e test internal_dependencies_are_pinned_to_the_workspace_version.
+[[agree]]
+id = "internal-pins"
+why = "pin it to the workspace version (scripts/release/set-version.sh)"
+at = [
+    { file = "Cargo.toml", pattern = '^version = "(.+)"' },
+    { file = "Cargo.toml", pattern = '^\S+ = \{ path = "crates/.*version = "=?([^"]+)"' },
+    { file = "desktop/Cargo.toml", pattern = '^version = "(.+)"' }, # strip:desktop
+]
+
+# Today: the same e2e test, which also catches a pin with no version at all.
+[[forbid]]
+id = "internal-pins-exact"
+why = "pin it exactly, `version = \"=X.Y.Z\"`, so a published crate gets the crates it was released with"
+files = ["Cargo.toml"]
+pattern = '^\S+ = \{ path = "crates/.*version = "[^=]'
+
+# Today: nothing.
+[[forbid]]
+id = "pinned-actions"
+why = "pin actions to a full commit SHA"
+files = [".github/workflows/*.yml"]
+pattern = 'uses: [^@]+@(?:[^0-9a-f]|[0-9a-f]{1,39}(?:[^0-9a-f]|$))'
+
+# Today: the rest of e2e test tool_pins_agree_across_ci_and_the_setup_script.
+# strip:web begin
+[[agree]]
+id = "bun-sha256"
+why = "a new version needs its SHA-256 in ci/tools.sha256"
+at = [
+    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
+    { file = "ci/tools.sha256", pattern = '  bun-([\d.]+)-linux-x64\.' },
+    { file = "ci/tools.sha256", pattern = '  bun-([\d.]+)-linux-aarch64\.' },
+]
+# strip:web end
+
+[[agree]]
+id = "binstall-sha256"
+why = "a new version needs its SHA-256 in ci/tools.sha256"
+at = [
+    { file = "ci/tools.txt", pattern = '^cargo-binstall\s+(\S+)' },
+    { file = "ci/tools.sha256", pattern = '  cargo-binstall-([\d.]+)-x86_64-' },
+    { file = "ci/tools.sha256", pattern = '  cargo-binstall-([\d.]+)-aarch64-' },
+]
+
+[[agree]]
+id = "shellcheck-sha256"
+why = "a new version needs its SHA-256 in ci/tools.sha256"
+at = [
+    { file = "ci/tools.txt", pattern = '^shellcheck\s+(\S+)' },
+    { file = "ci/tools.sha256", pattern = '  shellcheck-v([\d.]+)\.linux\.x86_64\.' },
+    { file = "ci/tools.sha256", pattern = '  shellcheck-v([\d.]+)\.linux\.aarch64\.' },
+]
+
+# strip:bazel begin
+# Today: part of e2e test bazel_names_every_crate_and_the_pinned_toolchain.
+[[agree]]
+id = "bazel-toolchain"
+why = "Bazel builds with the pinned toolchain"
+at = [
+    { file = "rust-toolchain.toml", pattern = '^channel = "(.+)"' },
+    { file = "MODULE.bazel", pattern = 'versions = \["([^"]+)"\]' },
+]
+# strip:bazel end
+
+# Today: e2e test no_crate_embeds_files_from_outside_its_directory.
+[[forbid]]
+id = "include-outside-crate"
+why = "cargo package leaves the file out, so the crate can't be published"
+files = ["{apps,crates}/*/src/*.rs"]
+pattern = 'include_(str|bytes)!\((concat!\()?"(\.\./){2}'
+
+# The same, one directory deeper.
+[[forbid]]
+id = "include-outside-crate-deeper"
+why = "cargo package leaves the file out, so the crate can't be published"
+files = ["{apps,crates}/*/src/*/*.rs"]
+pattern = 'include_(str|bytes)!\((concat!\()?"(\.\./){3}'
+
+# Today: only prose, in AGENTS.md, CONTRIBUTING.md and the Makefile.
+[[ratchet]]
+id = "coverage-floor"
+why = "line coverage only goes up: raise the floor, never lower it"
+file = "Makefile"
+pattern = '^COVERAGE_FLOOR := (\d+)'
+may = "rise"
+
+# strip:desktop begin
+# Every step of the nightly's build job runs in desktop/. A wrong path shows up only at night.
+[[forbid]]
+id = "desktop-script-path"
+why = "the job runs in desktop/: call the script as ../scripts/..."
+files = [".github/workflows/desktop.yml"]
+pattern = '^\s*(- )?run: (bash )?scripts/'
+# strip:desktop end

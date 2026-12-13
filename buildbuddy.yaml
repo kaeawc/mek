@@ -1,0 +1,14 @@
+# BuildBuddy Workflows (docs/bazel.md): tests and clippy for every pull request and every commit on
+# main. Compiles and tests run on BuildBuddy's machines, and anything already built or tested from
+# the same inputs comes from its cache. BuildBuddy supplies the API key.
+actions:
+  - name: bazel
+    container_image: ubuntu-24.04
+    timeout: 20m
+    triggers:
+      pull_request:
+        branches: ["*"]
+      push:
+        branches: ["main", "gh-readonly-queue/*"]
+    steps:
+      - run: bazel test --config=rbe --config=clippy //...

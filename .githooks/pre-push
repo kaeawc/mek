@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs the change-aware gate before every push (installed by scripts/install-hooks.sh).
+# Skip it once with `git push --no-verify`.
+exec "$(git rev-parse --show-toplevel)/scripts/prepush.sh"

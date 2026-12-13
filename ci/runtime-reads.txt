@@ -1,0 +1,15 @@
+# Repository paths code reads at run time that `rb-classify audit` can't find in the source (a
+# path through a variable), one per line; a directory ends in `/` and covers files added to it.
+# `!path` accepts that a change to `path` skips its readers; say why. See crates/rb-classify.
+apps/                # e2e walks every Rust source for compile-time manifest dirs
+crates/              # e2e walks every Rust source for compile-time manifest dirs
+desktop/             # e2e walks every Rust source for compile-time manifest dirs # strip:desktop
+tools/               # rb-classify's audit scans every Rust source; e2e's license test reads every Cargo.toml
+.claude/skills/new-tool/files/Cargo.toml  # e2e's license test reads every Cargo.toml
+fuzz/Cargo.toml      # e2e's license test reads every Cargo.toml # strip:fuzz
+clippy.toml          # e2e checks its msrv
+ci/runtime-reads.txt # rb-classify reads these declarations
+!.claude/skills/new-tool/files/src/    # rules_agree_with_changes_sh greps every Rust source for loom and Kani; a skill's template is neither
+!.claude/skills/new-tool/files/tests/  # the same
+!fuzz/fuzz_targets/  # the same; a fuzz target is neither, and the fuzz workflow builds them # strip:fuzz
+!web/dist            # rb-web's build.rs: built by the web workflow, never committed # strip:web

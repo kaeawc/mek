@@ -1,0 +1,35 @@
+name: Rust toolchain
+description: >-
+  The toolchain rust-toolchain.toml pins: restored from the Actions cache (keyed on that file),
+  else installed with rustup. Only a job that passes `save: "true"` writes the entry, and only from
+  a push to main (docs/ci.md, "Caches"), so a PR or a dispatch never does.
+inputs:
+  save:
+    description: Save the toolchain on a cache miss. One job per workflow, so concurrent jobs don't race.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # The pinned toolchain's directory only: the runner's preinstalled stable stays out of the entry.
+    - id: dir
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        host=$(cd / && rustup show | sed -n 's/^Default host: //p')
+        [[ -n "$channel" && -n "$host" ]] || { echo "::error::toolchain: no channel in rust-toolchain.toml or no rustup host"; exit 1; }
+        echo "path=$HOME/.rustup/toolchains/$channel-$host" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.dir.outputs.path }}
+        key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+    # On a hit `show` finds the toolchain and nothing installs (the key hashes rust-toolchain.toml,
+    # which names the components); on a miss rustup installs it.
+    - shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+    - if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true' && github.event_name == 'push'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.dir.outputs.path }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}
