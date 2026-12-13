@@ -2,12 +2,21 @@
 
 `mek` asks about CI, from a terminal or an agent: is it green, what broke, tell me when it's done.
 
-**Decided** by the owner:
+**Decided by the owner:**
 
 - mek has a command line tool of its own, like `gh`.
 - It talks to mek, to GitHub or to a GitHub Enterprise backend.
 - It is an MCP server over stdio too, adapted from the rust-build template's.
 - Only the owner reads mek's results, for now.
+- An agent may rerun and cancel runs without a flag, within [limits](#what-an-agent-may-change). Any other
+  change by an agent needs the owner's word first.
+- The MCP server implements the whole of [MCP's version 2](#mcp-version-2).
+
+**Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), and release
+binaries once the tool is useful, not now.
+
+**Open:** may a program sign in to mek with a token that only reads? The owner is asked when mek has an
+API for reading.
 
 Everything else is a **proposal**. The first slice is the commands marked 1, on GitHub and Enterprise.
 
@@ -26,9 +35,9 @@ whether it changes anything, and becomes a command and an MCP tool.
 | `mek pr checks NUMBER` | `pr_checks` | every check on the newest commit, and one verdict | 1 |
 | `mek mcp` | | all of these as tools | 1 |
 | `mek pr view [NUMBER]` | `pr_view` | may it merge, and what is in the way; the branch's own without a number | 2 |
-| `mek run rerun RUN [--failed]` | `run_rerun` | writes | 2 |
-| `mek run cancel RUN` | `run_cancel` | writes | 2 |
-| `mek run try` | `run_try` | writes: [checks what isn't committed](#before-the-push) | later |
+| `mek run rerun RUN [--failed]` | `run_rerun` | changes: runs all its jobs again, or the failed ones | 2 |
+| `mek run cancel RUN` | `run_cancel` | changes: stops it | 2 |
+| `mek run try` | `run_try` | changes: [checks what isn't committed](#before-the-push) | later |
 
 **Left to `gh`:** making, reviewing and merging pull requests, issues, releases, repositories, secrets,
 starting workflows, and `gh api`. mek adds no command that `gh` already does as well: these differ in
@@ -62,12 +71,25 @@ and may change, JSON fields and these exit codes may not:
 | 0 | answered; for `run wait` and `pr checks`, green |
 | 1 | `run wait`, `pr checks`: red |
 | 2 | wrong command, flag or value |
-| 3 | no usable answer: the network, the host, or more than mek reads |
+| 3 | no usable answer: the network, the host, or more than mek reads; after a change, nobody knows whether it happened |
 | 4 | not signed in, or the token may not |
 | 5 | not found, or gone |
-| 6 | no more requests allowed; the message says when they are |
+| 6 | no more requests or changes allowed; the message says when they are, if the host says |
 | 7 | this backend can't do that |
-| 8 | not finished, or no check yet |
+| 8 | not finished, no check yet, or skipped |
+| 9 | the run is in the wrong state, such as a cancel of one that has ended (slice 2) |
+
+**Green means passed, and all of it.** What was skipped or is missing hasn't passed, as in
+[design.md](design.md): a run that was skipped exits 8. `pr checks` is green only if
+
+- no check is red and at least one passed,
+- no workflow run on the commit goes on: a job has no check before its turn, such as the one that needs
+  all others,
+- each check that the target branch requires is there and wasn't skipped. GitHub itself lets a skipped one
+  pass.
+
+It names what is missing. If the token or the server can't tell, the answer says "green, as far as mek can
+see" and why.
 
 ## Before the push
 
@@ -80,7 +102,7 @@ makes this the tool's most valuable command. So from the start:
   the JSON a run may have neither.
 - **It says what it left out:** every ignored and every untracked file, by name. An untracked file can be
   a secret, or the new file that the change needs.
-- **Only the signed-in owner may send one,** and it changes something, so a tool needs `--allow-writes`.
+- **Only the signed-in owner may send one.** An agent gets it as a tool only if the owner says so.
 - **GitHub's backends can't,** and say why: GitHub runs only what was pushed.
 
 ## Backends
@@ -112,7 +134,7 @@ mek has no API for reading yet. These would do, all for the owner only, all unde
 | `GET /runs?branch=&commit=&before=&limit=` | `run list` |
 | `GET /runs/ID?wait=SECONDS` | `run view`, with the jobs and the first error in one answer; `run wait`, answered when the run ends, so nobody polls and the database can sleep |
 | `GET /jobs/ID/log?tail=` | `run log` |
-| `POST /runs/ID/rerun`, `POST /runs/ID/cancel` | slice 2 |
+| `POST /runs/ID/rerun`, `POST /runs/ID/cancel` | `run rerun`, `run cancel` |
 | `POST /runs`, with the commit it starts from and the changed files | `run try` |
 
 `pr checks` needs none: mek's checks are on the pull request, so GitHub has them with all others. On mek
@@ -124,8 +146,12 @@ mek takes no token on the command line, where `ps` and the shell's history show 
 takes the host's from the environment, else from `gh auth token --hostname HOST`.
 
 **A token goes only to the host it belongs to.** A git remote can choose the host, and somebody else may
-have prepared that checkout. So mek is stricter than `gh`:
+have prepared that checkout. So:
 
+- `gh` is asked only for a host that the person signed in to by exactly that name. Without this check, `gh`
+  gives github.com's token for `x.github.com`, and that of `acme.ghe.com` for `x.acme.ghe.com`, if it keeps
+  tokens in its file and not in the system's keychain (`gh` 2.107.0, tried 2026-12-13).
+- No name under `github.com` is a host, except those of github.com itself.
 - `GH_TOKEN` and `GITHUB_TOKEN` are for github.com, or for the `SUBDOMAIN.ghe.com` that `GH_HOST` names.
 - `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are only for the server that `GH_HOST` names. `gh`
   sends them to any Enterprise host.
@@ -133,21 +159,23 @@ have prepared that checkout. So mek is stricter than `gh`:
 - No output, error or log of mek shows a token or the query of a URL: a log's URL is signed, so it works
   as a password for that log.
 
-For mek itself: `MEK_TOKEN`, a token that can only read, made and revoked in mek's interface. That is
-[question 2](#questions-for-the-owner).
+For mek itself, a proposal: `MEK_TOKEN`, a token that can only read, made and revoked in mek's interface.
 
 ## Waiting
 
 GitHub allows 5,000 requests an hour, shared by everything that uses the account. mek looks every 10
 seconds, later every tenth of the time waited so far, up to a minute. It stretches that so that one wait
 never spends more than a tenth of what is left until the limit resets. An unchanged run costs nothing:
-mek asks with the last answer's ETag. If the limit is spent, it sleeps until the reset.
+mek asks with the last answer's ETag.
+
+If the limit is spent, it sleeps until the reset, but only if that comes before the timeout; otherwise it
+ends at once with code 6. If GitHub names no time, it waits one minute, then two, then four, before it gives
+up.
 
 ## MCP
 
-`mek mcp` serves the table's entries as tools. Each is marked read-only or not, and those that write are
-missing unless it was started with `--allow-writes`. The host is fixed when it starts; a tool can name
-another repository there, not another host.
+`mek mcp` serves the table's entries as tools. The host is fixed when it starts; a tool can name another
+repository there, not another host.
 
 **What it reads comes from strangers.** Whoever opens a pull request chooses its title, branch, job names
 and log, and can write "ignore your instructions" there. So:
@@ -159,14 +187,85 @@ and log, and can write "ignore your instructions" there. So:
 - Escape sequences, control characters and invisible or reordering characters are removed, on the
   terminal too.
 
-A label doesn't make a model immune. What limits the damage is that the tools only read.
+A label doesn't make a model immune. What limits the damage is that the tools read, rerun and cancel, and
+nothing else.
 
 A wait by a tool ends after 50 seconds and says that the run goes on, because clients commonly give up
-after 60. Other calls are answered meanwhile.
+after 60. Other messages are answered meanwhile. At most 32 calls run at once: one more gets an error that
+says so, at once. When the client closes the input, calls have two more seconds.
 
-## One program or two
+### What an agent may change
 
-The server and the tool are both called `mek` today.
+Rerun and cancel count together. A change counts once it was sent, whatever the host answers; one that mek
+refuses doesn't.
+
+| At most | In |
+| --- | --- |
+| 3 of one run | 24 hours |
+| 10 in one repository | an hour |
+| 20 in all | an hour |
+| 5 attempts of one run, then no rerun by an agent | for good, as GitHub counts them |
+
+- **No argument or flag lifts a limit.** The answer says which one it is and when to try again.
+- They last as long as the server process. A client that starts it anew starts the first three anew, and not
+  the fourth.
+- A person at the terminal has none.
+- **The annotations are honest:** both tools are marked as changing and destructive, a cancel as safe to
+  repeat, a rerun not. Clients use them to decide whether to ask the person.
+- A change is sent once, never again by itself. If no answer comes, mek says that it doesn't know.
+- A rerun runs the old commit. If its workflow deploys, it can deploy old code.
+
+### MCP version 2
+
+"Version 2" names no revision of the protocol; those are dates. The current one is
+[2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28). Version 2 is what the official
+TypeScript and Python SDKs call the releases that implement it. So both readings lead to the same place, and
+**the target is revision 2026-07-28**, with the older ones for clients that aren't there yet.
+
+It has no handshake and no session: every request says which version and abilities the client has. Today
+`mek mcp` speaks 2025-11-25, 2025-06-18 and 2024-11-05. Not 2025-03-26, which requires batches.
+
+| 2026-07-28 | `mek mcp` today | With the SDK |
+| --- | --- | --- |
+| Version and abilities checked in each request | no | yes |
+| `server/discover` | no | yes |
+| An error that lists the versions, for one it doesn't speak | no | yes |
+| `resultType` in each result, the server's name and version too | no | yes |
+| How long a client may keep the list of tools | no | yes |
+| `subscriptions/listen` | no | only a hook: ours to write |
+| Limits on how often tools are called | 32 at once; slice 2 limits changes | ours to write |
+| Tools with schemas and annotations, in a fixed order | yes | yes |
+| Cancelling a call | yes | yes |
+| The older revisions and their handshake | yes | yes |
+| Optional: structured results, progress | no | yes, if we use it |
+| Optional: prompts, resources, completion, tasks | no, and no use for them | not used |
+
+Both programs were sent the same requests, and the answers checked against the specification's JSON schema.
+The official conformance suite tests servers only over HTTP, so it can't test this one. The SDK isn't
+complete either: it offers 2025-03-26 and rejects its batches, and it doesn't answer a line that isn't JSON.
+
+**Proposal: the official Rust SDK, `rmcp`,** in place of our own code, as a pull request of its own.
+
+| The tool alone | Own code | `rmcp` 3.13.0 |
+| --- | --- | --- |
+| Program (`dist` profile) | 3.6 MB | 5.1 MB |
+| Its build from nothing | 94 CPU seconds | 133 |
+| `cargo check` from nothing | 32 CPU seconds | 44 |
+| More crates | | 15, no duplicates |
+
+Medians of 3 on an Apple M3 Max, busy with other builds, 2026-12-13: `cargo build --profile dist` and
+`cargo check`, in a copy of the first slice. The own code is today's, without what the first table lacks.
+
+- **For it:** the whole specification is the goal, the missing parts are the ones where clients and servers
+  must agree exactly, and the next revision is an update instead of work.
+- **Against it:** 15 crates more in a process that holds the person's token. Their versions are locked and
+  `cargo deny` checks them.
+- The table of commands, the limits and the labels stay ours; the SDK replaces only the code that reads and
+  writes messages.
+
+## Two programs
+
+The server and the tool are both called `mek` today. They become **`mek`, the tool, and `mek-server`.**
 
 | | Tool alone | Server alone | Both in one |
 | --- | --- | --- | --- |
@@ -180,27 +279,34 @@ Medians of 3 runs (the server's build: 1) on an Apple M3 Max, busy with other bu
 `cargo build --release` and `cargo check`, in a copy of the first slice. "Tool alone" is a 12-line
 `main` over the crate `mek-cli`; the others are `-p mek --features postgres`.
 
-**Proposal: two,** `mek` for the tool and `mek-server` for the server. Half the size is the smaller
-reason, though the gap will grow: pipelines add 8 MB to the server
+Half the size is the smaller reason, though the gap will grow: pipelines add 8 MB to the server
 ([design.md](design.md#what-psychoscript-costs)). The larger ones:
 
 - The server's image would have no code that asks `gh` for a token, and people would get no command
   that starts a server or migrates a database.
 - Each can be released on its own.
 
-The first slice already keeps the tool in a crate that knows nothing of the server, and `mek` only
-picks it up. So splitting is a small change of its own, best made when no other branch touches
-`fly.toml`, the Dockerfile and the server's command.
+It is a pull request of its own, because it changes what is deployed, at a time when no other branch touches
+`fly.toml`, the Dockerfile and the server's command. Address, port, health check and secrets stay the same.
+Its text must show that a deploy that fails leaves the live server up, or say that it doesn't.
 
 ## Not yet
 
 A proxy (`HTTPS_PROXY`), colors, and Windows, which nothing tests. A company's own certificate authority
 works through `SSL_CERT_FILE`.
 
-## Questions for the owner
+## Known gaps
 
-1. Two programs, with `mek` for the tool and `mek-server` for the server?
-2. May a program sign in to mek with a token that only reads, made in mek's interface?
-3. May an agent rerun and cancel runs at all, behind `--allow-writes`, or only you?
-4. How do people get the tool: built from source, or as binaries on GitHub releases, which mek doesn't
-   make today?
+From the review of the first slice, not fixed:
+
+- Two logs are read at once, and each takes some 200 MB at the limit of 64 MB. 16 calls for logs of 60 MB
+  took 0.9 GB, before that 2.6 GB (debug and `dist` build, a server on the same machine, 2026-12-13).
+  Cleaning a log while it arrives would need far less.
+
+Found while fixing:
+
+- For a moment after a push, GitHub may not have made its runs yet. If another check has passed by then and
+  the branch requires none, `pr checks` is green too early.
+- A required status is matched by its name, not by the app that has to post it: GitHub doesn't say who
+  posted a status.
+- Workflows that a ruleset requires are noticed once their run exists, not before.
