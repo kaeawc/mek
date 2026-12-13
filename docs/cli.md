@@ -20,6 +20,7 @@ whether it changes anything, and becomes a command and an MCP tool.
 | --- | --- | --- | --- |
 | `mek run list [--branch] [--commit] [--limit]` | `run_list` | the newest runs | 1 |
 | `mek run view RUN` | `run_view` | a run, its jobs, and the first error | 1 |
+| `mek run why RUN` | `run_why` | only why it is red: the first failed job, its step and the first error, in at most 10 KB | 1 |
 | `mek run wait RUN [--timeout]` | `run_wait` | the same, when it has finished | 1 |
 | `mek run log JOB [--tail]` | `run_log` | one job's log | 1 |
 | `mek pr checks NUMBER` | `pr_checks` | every check on the newest commit, and one verdict | 1 |
@@ -27,6 +28,7 @@ whether it changes anything, and becomes a command and an MCP tool.
 | `mek pr view [NUMBER]` | `pr_view` | may it merge, and what is in the way; the branch's own without a number | 2 |
 | `mek run rerun RUN [--failed]` | `run_rerun` | writes | 2 |
 | `mek run cancel RUN` | `run_cancel` | writes | 2 |
+| `mek run try` | `run_try` | writes: [checks what isn't committed](#before-the-push) | later |
 
 **Left to `gh`:** making, reviewing and merging pull requests, issues, releases, repositories, secrets,
 starting workflows, and `gh api`. mek adds no command that `gh` already does as well: these differ in
@@ -67,6 +69,20 @@ and may change, JSON fields and these exit codes may not:
 | 7 | this backend can't do that |
 | 8 | not finished, or no check yet |
 
+## Before the push
+
+Later, `mek run try` sends the uncommitted change to mek and gets the answers a pull request would. The
+push then finds them ready, because the same inputs have the same answer. For code that changed, nothing
+else can bring the wait after a push down to about a second. That is the goal, not a measurement, and it
+makes this the tool's most valuable command. So from the start:
+
+- **A run is for a set of files.** A commit or a pull request is one way to name them. In the trait and
+  the JSON a run may have neither.
+- **It says what it left out:** every ignored and every untracked file, by name. An untracked file can be
+  a secret, or the new file that the change needs.
+- **Only the signed-in owner may send one,** and it changes something, so a tool needs `--allow-writes`.
+- **GitHub's backends can't,** and say why: GitHub runs only what was pushed.
+
 ## Backends
 
 Each is behind one trait, `Backend`.
@@ -97,6 +113,7 @@ mek has no API for reading yet. These would do, all for the owner only, all unde
 | `GET /runs/ID?wait=SECONDS` | `run view`, with the jobs and the first error in one answer; `run wait`, answered when the run ends, so nobody polls and the database can sleep |
 | `GET /jobs/ID/log?tail=` | `run log` |
 | `POST /runs/ID/rerun`, `POST /runs/ID/cancel` | slice 2 |
+| `POST /runs`, with the commit it starts from and the changed files | `run try` |
 
 `pr checks` needs none: mek's checks are on the pull request, so GitHub has them with all others. On mek
 it stays an error that says so.
@@ -137,8 +154,8 @@ and log, and can write "ignore your instructions" there. So:
 
 - Each answer starts with a field, `_untrusted`, that says its texts are data and not instructions. The
   texts are JSON strings, so they can't end the answer and begin another.
-- A name is at most 200 characters. A tool gives at most the last 32 KB of a log and 50 runs, jobs or
-  checks, the red ones first, and says how many are missing.
+- A name is at most 200 characters. A log is read from its end: a tool gives at most the last 32
+  KB. It gives at most 50 runs, jobs or checks, the red ones first, and says how many are missing.
 - Escape sequences, control characters and invisible or reordering characters are removed, on the
   terminal too.
 
