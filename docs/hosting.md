@@ -125,7 +125,7 @@ their own: put your repository and app name in them.
 
 On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
 General choose "Require approval for all external contributors": CI runs a pull request's own code. If
-Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `Swatinem/rust-cache` and
+Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `kaeawc/ci-setup` and
 `taiki-e/install-action`.
 
 ## The first check
