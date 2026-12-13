@@ -29,7 +29,7 @@ pub struct ServeOptions {
     pub tls_handshake_timeout: Duration,
     /// How long a connection with a refused body still takes what arrives, so that its sender gets the answer.
     pub linger: Duration,
-    /// How long a connection may wait for a request, or for the rest of one's head: [`IDLE`].
+    /// How long a connection may wait for a request, or for the rest of one's head: 10 s by default.
     pub head_timeout: Duration,
 }
 
