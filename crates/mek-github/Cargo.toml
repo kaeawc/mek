@@ -24,6 +24,7 @@ fake = []
 base64.workspace = true
 bytes.workspace = true
 http.workspace = true
+lock-rules.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
 mek-tls.workspace = true

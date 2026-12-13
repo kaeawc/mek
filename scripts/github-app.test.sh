@@ -14,7 +14,12 @@ cat >"$tmp/bin/gh" <<EOF
 #!/usr/bin/env bash
 [[ "\$1" == auth ]] && exit 0
 echo "\$*" >>"$tmp/gh.log"
-[[ ! -e "$tmp/gh-fails" ]] || { echo '{"message":"a=b"}'; exit 1; }
+[[ ! -e "$tmp/gh-fails" ]] || { echo '{"message":"a=b"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+if [[ -e "$tmp/no-network" ]]; then
+  rm "$tmp/no-network"
+  echo "Post \"https://api.github.com/\$4\": dial tcp: no such host" >&2
+  exit 1
+fi
 exec jq -r "\${@: -1}" "$tmp/answer.json"
 EOF
 # fly keeps what it is given, and fails as often as the file says.
@@ -25,12 +30,20 @@ if [[ "\$1" == status ]]; then [[ ! -e "$tmp/no-app" ]]; exit; fi
 cat >"$tmp/fly.in"
 if [[ -e "$tmp/fly-fails" ]]; then rm "$tmp/fly-fails"; exit 1; fi
 EOF
-printf '#!/usr/bin/env bash\n' | tee "$tmp/bin/open" >"$tmp/bin/xdg-open"
+printf '#!/usr/bin/env bash\n' | tee "$tmp/bin/open" "$tmp/bin/sleep" >"$tmp/bin/xdg-open"
+# mek, through curl: each answer once, then the last one again.
+cat >"$tmp/bin/curl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$tmp/curl.log"
+head -n 1 "$tmp/mek"
+[[ \$(wc -l <"$tmp/mek") -lt 2 ]] || sed -i.old 1d "$tmp/mek"
+EOF
+echo 401 >"$tmp/mek"
 chmod +x "$tmp/bin/"*
 
 # Runs the script with the lines as what the owner pastes; the output and exit code are in $out and $rc.
 run() {
-  rm -f "$tmp/gh.log" "$tmp/fly.log" "$tmp/fly.in"
+  rm -f "$tmp/curl.log" "$tmp/gh.log" "$tmp/fly.log" "$tmp/fly.in"
   rc=0
   out=$(printf '%s\n' "$@" | PATH="$tmp/bin:$PATH" scripts/github-app.sh 2>&1) || rc=$?
 }
@@ -61,6 +74,23 @@ done
 touch "$tmp/fly-fails"
 run "$good" ""
 [[ $rc -eq 0 && $(grep -c secrets "$tmp/fly.log") -eq 2 && $(wc -l <"$tmp/gh.log") -eq 1 ]] || fail "Fly failed once"
+
+# The network fails once: gh's error shows the code, which still works. It isn't shown, and isn't lost.
+touch "$tmp/no-network"
+run "$good" ""
+[[ $rc -eq 0 && "$out" == *"app-manifests/CODE/conversions"*"no such host"* && "$out" != *"$code"* ]] || fail "no network"
+
+# mek takes a moment to come back with the App.
+printf '000\n404\n401\n' >"$tmp/mek"
+run "$good"
+[[ $rc -eq 0 && "$out" == *"mek has the App"* && $(wc -l <"$tmp/curl.log") -eq 3 ]] || fail "mek was slow"
+[[ $(head -1 "$tmp/curl.log") == *"-X POST https://mek.fly.dev/github/webhook" ]] || fail "asked $(cat "$tmp/curl.log")"
+
+# mek doesn't take the settings: that isn't done.
+echo 404 >"$tmp/mek"
+run "$good"
+[[ $rc -ne 0 && "$out" != *"mek has the App"* && "$out" == *"answers 404, not 401"* ]] || fail "mek refused the settings"
+echo 401 >"$tmp/mek"
 
 # GitHub refuses: Fly gets nothing, not even the error.
 touch "$tmp/gh-fails"

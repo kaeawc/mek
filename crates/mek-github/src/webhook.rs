@@ -138,6 +138,19 @@ mod tests {
         assert_eq!(receiver.waiting(), 1);
     }
 
+    /// `serde_json` stops at 128 levels where mek reads, and skips the rest without recursion. This would end the
+    /// process if that changed, as a feature of it that another crate turns on could do.
+    #[test]
+    fn deep_json_with_a_good_signature_doesnt_end_the_process() {
+        let receiver = receiver();
+        for open in ["[", r#"{"a":"#] {
+            let deep = open.repeat((MAX_DELIVERY / open.len()).saturating_sub(100));
+            for body in [format!(r#"{{"x":{deep}"#), format!(r#"{{"installation":{deep}"#), format!(r#"{{"action":{deep}"#), deep] {
+                assert_eq!(send(&receiver, "pull_request", body.as_bytes()), Answer::Malformed);
+            }
+        }
+    }
+
     /// The signature is checked first: without the right one, a body that isn't even JSON gets the
     /// same answer as a good one.
     #[test]

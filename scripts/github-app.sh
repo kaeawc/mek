@@ -29,12 +29,28 @@ while [[ -z "$code" ]]; do
 done
 
 # In a variable, never in a file or an argument. The key has line breaks, so it goes in base64.
-settings=$(gh api -X POST "app-manifests/$code/conversions" --jq \
-  '"MEK_GITHUB_APP_ID=\(.id)", "MEK_GITHUB_WEBHOOK_SECRET=\(.webhook_secret)", "MEK_GITHUB_APP_KEY=\(.pem | @base64)"') || {
-  echo "GitHub didn't give the secrets. A code works once, within an hour: delete the App and run this again." >&2
-  exit 1
+# When the network fails, gh's error has the address it asked, with the code, which then still works.
+convert() {
+  { gh api -X POST "app-manifests/$code/conversions" --jq \
+    '"MEK_GITHUB_APP_ID=\(.id)", "MEK_GITHUB_WEBHOOK_SECRET=\(.webhook_secret)", "MEK_GITHUB_APP_KEY=\(.pem | @base64)"' \
+    2>&1 >&3 | sed "s/$code/CODE/g" >&2; } 3>&1
 }
+until settings=$(convert); do
+  echo "GitHub didn't give the secrets. A code works once, within an hour. If the network failed, press Enter to try" >&2
+  read -rp "again. If GitHub answered, press Ctrl-C, delete the App and run this again: " || exit 1
+done
 until printf '%s\n' "$settings" | fly secrets import --app "$app"; do
   read -rp "Fly didn't take them. Press Enter to try again, or Ctrl-C to give up: " || exit 1
 done
-echo "Done. Now install the App: https://github.com/settings/apps"
+
+# mek starts without the App when a setting is wrong, so ask it: with the App, a request without a signature is
+# a 401; without it, the address is a 404.
+url="https://$app.fly.dev/github/webhook"
+for _ in {1..20}; do
+  status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url") || true
+  [[ "$status" != 401 ]] || { echo "mek has the App. Now install it: https://github.com/settings/apps"; exit 0; }
+  sleep 3
+done
+echo "Fly has the secrets, but $url answers ${status:-nothing}, not 401. The reason is in the log, at" >&2
+echo "\"the GitHub App is off\": fly logs --app $app --no-tail" >&2
+exit 1

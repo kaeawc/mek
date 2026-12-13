@@ -44,8 +44,10 @@ async fn listen(github: Arc<FakeGithub>) -> String {
 async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
     let pem = mek_testkit::rsa_key();
     let github = Arc::new(FakeGithub::new(&pem, Arc::new(System)));
-    github.lock_at(&sha(1), "one");
-    github.lock_at(&sha(2), "two");
+    for (at, version) in [(1, "1.0.0"), (2, "1.0.1")] {
+        let text = format!("version = 4\n[[package]]\nname = \"a\"\nversion = \"{version}\"\nsource = \"registry+x\"\n");
+        github.lock_at(&sha(at), &text);
+    }
     github.pull(5, &sha(2), &sha(1), &sha(1));
     // The first token arrives in a form mek doesn't expect: an error message must not quote it.
     github.trouble(Trouble::TokenAsText);
@@ -93,7 +95,9 @@ async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
     wait("the check", "looked at a pull request").await.expect("a line in the log");
     let checks = github.checks();
     let conclusions: Vec<&Value> = checks.iter().map(|c| &c["conclusion"]).collect();
-    assert_eq!(conclusions, ["failure", "neutral"], "it said that it gave up, then judged: {checks:?}");
+    assert_eq!(conclusions, ["failure", "success"], "it said that it gave up, then judged: {checks:?}");
+    let summary = checks[1]["output"]["summary"].as_str().expect("a summary");
+    assert!(summary.contains("~ a 1.0.0 -> 1.0.1"), "lock-rules' own words: {summary}");
 
     let log = read_log();
     let key = FakeGithub::env(&pem, &api).into_iter().find(|(name, _)| *name == "MEK_GITHUB_APP_KEY").expect("the key").1;
