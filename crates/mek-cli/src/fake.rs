@@ -196,8 +196,11 @@ pub(crate) mod script {
         pub(crate) jobs: Vec<Job>,
         pub(crate) log: Option<Result<String, Error>>,
         pub(crate) checks: Vec<State>,
-        pub(crate) unfinished: Option<Result<Vec<Text>, Error>>,
-        pub(crate) missing: Option<Result<Vec<Text>, Error>>,
+        pub(crate) unfinished: Vec<Text>,
+        pub(crate) blocked: Vec<Text>,
+        pub(crate) missing: Vec<Text>,
+        pub(crate) skipped: Vec<Text>,
+        pub(crate) unknown: Vec<(&'static str, Error)>,
         pub(crate) quota: Option<Quota>,
         pub(crate) filters: Mutex<Vec<(String, Filter)>>,
     }
@@ -273,10 +276,16 @@ pub(crate) mod script {
                 url: None,
             };
             let checks = self.checks.iter().enumerate().map(check).collect();
-            let or_none = |names: &Option<Result<Vec<Text>, Error>>| names.clone().unwrap_or_else(|| Ok(Vec::new()));
-            let (commit, title) = (Text::line(&"b".repeat(40)), Text::line("A title"));
-            let (unfinished, missing) = (or_none(&self.unfinished), or_none(&self.missing));
-            Box::pin(std::future::ready(Ok(Checks { commit, title, checks, unfinished, missing })))
+            Box::pin(std::future::ready(Ok(Checks {
+                commit: Text::line(&"b".repeat(40)),
+                title: Text::line("A title"),
+                checks,
+                unfinished: self.unfinished.clone(),
+                blocked: self.blocked.clone(),
+                missing: self.missing.clone(),
+                skipped: self.skipped.clone(),
+                unknown: self.unknown.clone(),
+            })))
         }
 
         fn quota(&self) -> Option<Quota> {

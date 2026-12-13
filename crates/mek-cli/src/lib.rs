@@ -27,7 +27,7 @@ mod time;
 mod token;
 mod wait;
 
-pub use answer::{Answer, ChecksView, LogView, RunView, RunsView, WhyView};
+pub use answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 pub use backend::{Backend, BoxFut, Mek};
 pub use error::Error;
 pub use github::GitHub;

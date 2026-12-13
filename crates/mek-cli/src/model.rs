@@ -152,11 +152,16 @@ pub struct Checks {
     pub commit: Text,
     pub title: Text,
     pub checks: Vec<Check>,
-    /// The runs on the commit that go on: a job gets its check only when it is its turn. An error: the
-    /// host doesn't say.
-    pub unfinished: Result<Vec<Text>, Error>,
-    /// The required checks that nobody has posted, or that were skipped. An error: the host doesn't say.
-    pub missing: Result<Vec<Text>, Error>,
+    /// The runs on the commit that go on: a job gets its check only when it is its turn.
+    pub unfinished: Vec<Text>,
+    /// The runs that wait for a person to approve them.
+    pub blocked: Vec<Text>,
+    /// The required checks that nobody has posted.
+    pub missing: Vec<Text>,
+    /// The required checks that were skipped.
+    pub skipped: Vec<Text>,
+    /// What the host doesn't say, and why. The lists hold what it did say.
+    pub unknown: Vec<(&'static str, Error)>,
 }
 
 /// How much of the host's limit on requests is left. It is one limit for everything that uses the same

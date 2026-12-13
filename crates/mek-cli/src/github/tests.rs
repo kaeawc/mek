@@ -288,7 +288,7 @@ async fn checks_are_those_of_the_newest_commit_with_the_old_kind_too() {
     assert_eq!(seen, [("ci", State::Passed), ("slow", State::Blocked), ("old", State::Failed)]);
     assert_eq!(found.checks[2].title, Some(Text::line("broke")));
     assert_eq!(found.commit.as_str(), "c".repeat(40));
-    assert_eq!((found.unfinished, found.missing), (Ok(vec![]), Ok(vec![])));
+    assert_eq!((found.unfinished, found.missing, found.unknown), (vec![], vec![], vec![]));
     let paths = server.paths();
     let at = |part: &str| paths.iter().position(|p| p.contains(part)).expect(part);
     assert!(at(&format!("/actions/runs?head_sha={}&", "c".repeat(40))) < at("/check-runs"), "a run that ends in between has posted all");
@@ -328,7 +328,7 @@ async fn what_is_required_or_still_runs_is_known_before_it_has_a_check() {
         Reply::json(&json!({"workflow_runs": runs.collect::<Vec<_>>()}))
     };
     let done = || runs(&[("CI", "completed", json!("success"))]);
-    let names = |names: &[&str]| Ok(names.iter().map(|name| Text::line(name)).collect::<Vec<_>>());
+    let names = |names: &[&str]| names.iter().map(|name| Text::line(name)).collect::<Vec<_>>();
 
     let going = runs(&[
         ("CI", "in_progress", Value::Null),
@@ -336,21 +336,33 @@ async fn what_is_required_or_still_runs_is_known_before_it_has_a_check() {
         ("Fork", "completed", json!("action_required")),
     ]);
     let found = missing(json!([check("lint", "success", 2)]), rules(), branch(json!(["classic", "lint"])), going).await.expect("checks");
-    assert_eq!((found.unfinished, found.missing), (names(&["CI", "Fork"]), names(&["ci", "classic"])));
+    assert_eq!((found.unfinished, found.blocked), (names(&["CI"]), names(&["Fork"])));
+    assert_eq!((found.missing, found.skipped, found.unknown), (names(&["ci", "classic"]), names(&[]), vec![]));
 
     let all = json!([check("ci", "success", 15368), check("lint", "failure", 2)]);
     let found = missing(all, rules(), branch(json!([])), done()).await.expect("checks");
     assert_eq!((found.unfinished, found.missing), (names(&[]), names(&[])));
-    for other in [check("ci", "success", 666), check("ci", "skipped", 15368)] {
-        let found = missing(json!([other, check("lint", "success", 2)]), rules(), branch(json!([])), done()).await.expect("checks");
-        assert_eq!(found.missing, names(&["ci"]), "another app's check, or one that was skipped, isn't it");
-    }
+    let with = |ci: Value| missing(json!([ci, check("lint", "success", 2)]), rules(), branch(json!([])), done());
+    let found = with(check("ci", "success", 666)).await.expect("checks");
+    assert_eq!((found.missing, found.skipped), (names(&["ci"]), names(&[])), "another app's check isn't it");
+    let found = with(check("ci", "skipped", 15368)).await.expect("checks");
+    assert_eq!((found.missing, found.skipped), (names(&[]), names(&["ci"])));
 
-    // An older Enterprise Server has no rulesets, and a token can lack a permission.
-    let found = missing(json!([]), Reply::status(404), branch(json!([])), Reply::status(403)).await.expect("checks");
-    assert!(matches!((&found.unfinished, &found.missing), (Err(Error::Forbidden { .. }), Err(Error::NotFound { .. }))), "{found:?}");
-    let found = missing(json!([]), rules(), Reply::json(&json!({"protected": true})), done()).await.expect("checks");
-    assert!(found.missing.is_err(), "protected, but it doesn't say how");
+    // An older Enterprise Server has no rulesets, and a token can lack a permission. What the other half
+    // requires is required all the same.
+    let lint = || json!([check("lint", "success", 2)]);
+    for (rules, branch, left, what, code) in [
+        (rules(), Reply::status(403), "ci", "which checks the branch's protection requires", "forbidden"),
+        (rules(), Reply::json(&json!({"protected": true})), "ci", "which checks the branch's protection requires", "bad_answer"),
+        (Reply::status(404), branch(json!(["ci"])), "ci", "which checks the branch's rulesets require", "not_found"),
+    ] {
+        let found = missing(lint(), rules, branch, done()).await.expect("checks");
+        assert_eq!(found.missing, names(&[left]), "{what}");
+        assert_eq!(found.unknown.iter().map(|(what, e)| (*what, e.code())).collect::<Vec<_>>(), [(what, code)]);
+    }
+    let found = missing(lint(), Reply::status(404), Reply::status(403), Reply::status(403)).await.expect("checks");
+    let unknown: Vec<_> = found.unknown.iter().map(|(what, _)| *what).collect();
+    assert_eq!((unknown.len(), unknown[0]), (3, "whether a run has yet to post a check"));
     assert!(
         missing(json!([]), Reply::status(502), branch(json!([])), done()).await.is_err(),
         "a failure that goes away is one of the question"

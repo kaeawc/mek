@@ -68,6 +68,18 @@ pub struct LogView {
     pub cut: bool,
 }
 
+/// What waiting does for checks that aren't green yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Waiting {
+    /// Something runs.
+    Helps,
+    /// Somebody has to do something first.
+    Useless,
+    /// Nothing runs that mek can see, but another service may still post what is missing.
+    Unclear,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ChecksView {
     pub number: u64,
@@ -79,8 +91,14 @@ pub struct ChecksView {
     pub omitted: usize,
     /// Runs on the commit that go on, so they can still post checks.
     pub unfinished: Vec<Text>,
-    /// Required checks that nobody has posted yet, or that were skipped.
+    /// Runs and checks that wait for a person.
+    pub blocked: Vec<Text>,
+    /// Required checks that nobody has posted yet.
     pub missing: Vec<Text>,
+    /// Required checks that were skipped.
+    pub skipped: Vec<Text>,
+    /// Whether asking again later can have another answer. None if it is green or red.
+    pub waiting: Option<Waiting>,
     /// What mek couldn't find out, so that the verdict is only about the checks it saw.
     pub note: Option<String>,
 }
@@ -184,10 +202,20 @@ impl ChecksView {
         let far = if self.note.is_some() { ", as far as mek can see" } else { "" };
         let commit = short_commit(&self.commit);
         let mut out = format!("{}{far}: #{} {}, at {commit}\n", self.verdict.word(), self.number, self.title.as_str());
-        for (what, names) in [("Not finished", &self.unfinished), ("Required, and not passed", &self.missing)] {
+        for (what, names) in [
+            ("Not finished", &self.unfinished),
+            ("Waits for a person's approval", &self.blocked),
+            ("Required, and not there", &self.missing),
+            ("Required, but skipped", &self.skipped),
+        ] {
             if !names.is_empty() {
                 out.push_str(&format!("  {what}: {}\n", names.iter().map(Text::as_str).collect::<Vec<_>>().join(", ")));
             }
+        }
+        match self.waiting {
+            Some(Waiting::Useless) => out.push_str("  Waiting alone won't make it green: somebody has to act.\n"),
+            Some(Waiting::Unclear) => out.push_str("  Nothing is running, so waiting may not help.\n"),
+            Some(Waiting::Helps) | None => {}
         }
         if let Some(note) = &self.note {
             out.push_str(&format!("  {note}\n"));

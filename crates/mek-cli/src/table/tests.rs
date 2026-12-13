@@ -236,10 +236,14 @@ async fn a_tool_gets_less_and_what_it_gets_is_what_matters() {
 async fn checks_have_one_verdict() {
     for (checks, exit, start) in [
         (vec![State::Passed, State::Skipped], 0, "green: #3 A title, at bbbbbbb\n\nSTATE"),
-        (vec![State::Skipped], 8, "none: #3 A title, at bbbbbbb\n\nSTATE"),
+        (vec![State::Skipped], 8, "none: #3 A title, at bbbbbbb\n  Nothing is running, so waiting may not help.\n\nSTATE"),
         (vec![State::Passed, State::Failed, State::Running], 1, "red: "),
         (vec![State::Running], 8, "pending: "),
-        (vec![], 8, "none: #3 A title, at bbbbbbb\n\nNo check has been posted on this commit.\n"),
+        (
+            vec![],
+            8,
+            "none: #3 A title, at bbbbbbb\n  Nothing is running, so waiting may not help.\n\nNo check has been posted on this commit.\n",
+        ),
     ] {
         let answer = call("pr_checks", json!({"number": 3}), Script { checks, ..Default::default() }).await.expect("checks");
         assert_eq!(answer.exit(), exit, "{start}");
@@ -248,38 +252,66 @@ async fn checks_have_one_verdict() {
 }
 
 /// A job has no check before its turn comes, such as the one that needs all others. Until then it isn't
-/// green, and what mek can't find out stands in the answer.
+/// green, and the answer says whether waiting helps. What mek can't find out stands in it too.
 #[tokio::test]
-async fn checks_that_are_still_to_come_are_waited_for() {
-    let names = |names: &[&str]| Some(Ok(names.iter().map(|name| Text::line(name)).collect()));
-    let unseen = |what| Some(Err(Error::Forbidden { host: what, needs: None }));
+async fn checks_that_are_still_to_come_are_named_and_whether_waiting_helps() {
+    let names = |names: &[&str]| names.iter().map(|name| Text::line(name)).collect::<Vec<_>>();
+    let unseen = || vec![("which checks are required", Error::Forbidden { host: "git.example.com".into(), needs: None })];
     let green = || Script { checks: vec![State::Passed], ..Default::default() };
-    for (script, exit, start) in [
+    let (useless, unclear) =
+        ("  Waiting alone won't make it green: somebody has to act.\n", "  Nothing is running, so waiting may not help.\n");
+    let head = "pending: #3 A title, at bbbbbbb\n";
+    for (script, exit, waiting, start) in [
+        (Script { unfinished: names(&["CI", "Docs"]), ..green() }, 8, json!("helps"), format!("{head}  Not finished: CI, Docs\n\nSTATE")),
+        (Script { checks: vec![State::Passed, State::Running], ..Default::default() }, 8, json!("helps"), format!("{head}\nSTATE")),
         (
-            Script { unfinished: names(&["CI", "Deploy"]), ..green() },
+            Script { unfinished: names(&["CI"]), missing: names(&["ci"]), skipped: names(&["lint"]), ..green() },
             8,
-            "pending: #3 A title, at bbbbbbb\n  Not finished: CI, Deploy\n\nSTATE",
+            json!("helps"),
+            format!("{head}  Not finished: CI\n  Required, and not there: ci\n  Required, but skipped: lint\n\nSTATE"),
         ),
-        (Script { missing: names(&["ci"]), ..green() }, 8, "pending: #3 A title, at bbbbbbb\n  Required, and not passed: ci\n\nSTATE"),
         (
-            Script { missing: names(&["ci"]), ..Default::default() },
+            Script { blocked: names(&["Deploy"]), unfinished: names(&["CI"]), ..green() },
             8,
-            "pending: #3 A title, at bbbbbbb\n  Required, and not passed: ci\n\nNo check",
+            json!("useless"),
+            format!("{head}  Not finished: CI\n  Waits for a person's approval: Deploy\n{useless}\nSTATE"),
         ),
-        (Script { missing: names(&["ci"]), checks: vec![State::Failed], ..Default::default() }, 1, "red: "),
         (
-            Script { missing: unseen("git.example.com".into()), ..green() },
+            Script { checks: vec![State::Passed, State::Blocked], ..Default::default() },
+            8,
+            json!("useless"),
+            format!("{head}  Waits for a person's approval: check 1\n{useless}\nSTATE"),
+        ),
+        (Script { skipped: names(&["ci"]), ..green() }, 8, json!("useless"), format!("{head}  Required, but skipped: ci\n{useless}\nSTATE")),
+        (Script { missing: names(&["ci"]), ..green() }, 8, json!("unclear"), format!("{head}  Required, and not there: ci\n{unclear}\nSTATE")),
+        (Script::default(), 8, json!("unclear"), format!("none: #3 A title, at bbbbbbb\n{unclear}\nNo check")),
+        (Script { missing: names(&["ci"]), checks: vec![State::Failed], ..Default::default() }, 1, Value::Null, "red: ".into()),
+        (
+            Script { unknown: unseen(), ..green() },
             0,
-            "green, as far as mek can see: #3 A title, at bbbbbbb\n  mek can't tell which checks are required: git.example.com doesn't let this token do that\n",
+            Value::Null,
+            "green, as far as mek can see: #3 A title, at bbbbbbb\n  mek can't tell which checks are required: git.example.com doesn't let this token do that\n"
+                .into(),
         ),
-        (Script { unfinished: unseen("x".into()), missing: names(&["ci"]), ..green() }, 8, "pending, as far as mek can see: "),
+        (Script { unknown: unseen(), missing: names(&["ci"]), ..green() }, 8, json!("unclear"), "pending, as far as mek can see: ".into()),
     ] {
+        let unknown = !script.unknown.is_empty();
         let answer = call("pr_checks", json!({"number": 3}), script).await.expect("checks");
         assert_eq!(answer.exit(), exit, "{start}");
-        assert!(answer.text(0).starts_with(start), "{}", answer.text(0));
+        assert!(answer.text(0).starts_with(&start), "{}\nisn't\n{start}", answer.text(0));
         let json = serde_json::to_value(&answer).expect("json");
-        assert_eq!(json["note"].is_string(), start.contains("as far as"), "{json}");
+        assert_eq!((&json["waiting"], json["note"].is_string()), (&waiting, unknown), "{json}");
     }
+}
+
+/// A wait that ran out because nobody approved the run says so.
+#[tokio::test]
+async fn a_run_that_waits_for_a_person_says_so() {
+    let answer = call("run_wait", json!({"run": 7, "timeout": 20}), looks(vec![Ok(State::Blocked)])).await.expect("a run");
+    let json = serde_json::to_value(&answer).expect("json");
+    let note = "it waits for a person to approve it: waiting alone won't finish it";
+    assert_eq!((answer.exit(), &json["state"], &json["note"]), (8, &json!("blocked"), &json!(note)));
+    assert!(answer.text(0).contains(note), "{}", answer.text(0));
 }
 
 #[tokio::test]
