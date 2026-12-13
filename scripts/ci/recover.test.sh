@@ -190,15 +190,6 @@ step 'error: failed to write x: No space left on device (os error 28)' >/dev/nul
 [[ ! -e "$tmp/target/ci/incremental" ]] || no "no-space: incremental/ pruned"
 if STEP_AGAIN=1 step 'error: No space left on device' >/dev/null; then no "no-space, nothing to free: want failure"; fi
 [[ $(cat "$tmp/calls") == step ]] || no "no-space, nothing to free: no retry: $(cat "$tmp/calls")"
-# With target-cap.sh's stamp from the job's setup, a cross target the job didn't build is pruned too.
-mkdir -p "$tmp/target/wasm32-unknown-unknown/debug/.fingerprint"
-head -c 2097152 /dev/zero >"$tmp/target/wasm32-unknown-unknown/debug/blob"
-find "$tmp/target" -exec touch -t 202001010000 {} +
-touch -t 202101010000 "$tmp/target/.target-cap-stamp"
-step 'error: No space left on device' >/dev/null || no "no-space, stale triple: freed some, want a passing retry"
-[[ ! -e "$tmp/target/wasm32-unknown-unknown" && -d "$tmp/target/debug/deps" ]] ||
-  no "no-space, stale triple: the unbuilt triple removed, nothing else"
-rm "$tmp/target/.target-cap-stamp"
 
 # A symlinked target dir: never removes through it.
 mkdir -p "$tmp/real/debug/incremental"

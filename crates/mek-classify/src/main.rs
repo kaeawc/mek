@@ -149,7 +149,7 @@ mod tests {
         let skippable = log("skippable.txt", "docs/ci.md");
         assert_eq!(run(args(&["trace", &skippable])), Ok(ExitCode::FAILURE));
         assert_eq!(run(args(&["trace", &skippable, "--report"])), Ok(ExitCode::SUCCESS));
-        assert_eq!(run(args(&["trace", &log("declared.txt", "docs/benchmarks.md")])), Ok(ExitCode::SUCCESS));
+        assert_eq!(run(args(&["trace", &log("declared.txt", "docs/hosting.md")])), Ok(ExitCode::SUCCESS));
         let empty = scratch.path().join("empty.txt");
         std::fs::write(&empty, "1 openat(AT_FDCWD, \"/x\", O_RDONLY) = 3\n").expect("write the log");
         assert!(run(args(&["trace", &empty.display().to_string()])).is_err_and(|e| e.contains("no test ran")));

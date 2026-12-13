@@ -1,10 +1,10 @@
-//! Maps a change to the CI jobs it needs and lists each job's inputs (#107).
+//! Maps a change to the CI jobs it needs and lists each job's inputs.
 //!
 //! - [`rules`]: which jobs a path needs, the rules of `scripts/ci/changes.sh` (which CI still runs
 //!   as each job's first step; a test keeps the two in step).
 //! - [`event`]: what a CI event runs (`EVENT=… changes.sh`).
 //! - [`inputs`]: each job's input set: the tracked paths a change to which runs it, the set a result
-//!   cache key hashes (#105).
+//!   cache key hashes.
 //! - [`reads`]: files code reads from the checkout, and the audit that fails when a change to one
 //!   could skip the job that runs its reader.
 //! - [`trace`]: the files tests really read, from an strace log of a run, checked against those.
@@ -75,8 +75,8 @@ mod tests {
     fn no_read_in_this_repository_can_be_skipped() {
         let (all, findings) = audit_checkout(&repo_root()).unwrap_or_else(|e| panic!("{e}"));
         let has = |path: &str| all.iter().any(|r| r.input == reads::Input::Path(path.to_owned()));
-        assert!(has("docs/benchmarks.md") && has("ci/tools.txt"), "the scan found e2e's repo_file reads: {all:?}");
-        assert!(has(".github/workflows/web.yml"), "the scan expanded the BUN_VERSION loop: {all:?}"); // strip:web
+        assert!(has("docs/hosting.md") && has("ci/tools.txt"), "the scan found e2e's repo_file reads: {all:?}");
+        assert!(has("fly.toml") && has(".github/workflows/ci.yml"), "and the hosting and BUN_VERSION checks' reads: {all:?}");
         let shown: Vec<String> = findings.iter().map(|f| format!("{}:{} reads {}", f.read.source, f.read.line, f.path)).collect();
         assert!(shown.is_empty(), "a change to these skips the job that runs their reader:\n{}", shown.join("\n"));
     }
@@ -107,8 +107,8 @@ mod tests {
         paths.extend(
             ["docs/new.md", "NEW.md", ".github/new.md", "LICENSE-X", "crates/x/src/a.rs", ".github/workflows/new.yml"].map(str::to_owned),
         );
-        paths.push("web/new.ts".to_owned()); // strip:web
-        paths.push(".bazelnew".to_owned()); // strip:bazel
+        paths.push("web/new.ts".to_owned());
+        paths.push(".bazelnew".to_owned());
         let script = repo_root().join("scripts/ci/changes.sh");
         let text = std::fs::read_to_string(&script).expect("read changes.sh");
         let body = |name: &str| {

@@ -1,12 +1,13 @@
-# Version updates, grouped into one PR per ecosystem per week. Each entry states its cooldown: a
-# release must be this many days old before a PR proposes it, so a broken or yanked release is
-# usually caught by others first. Security updates ignore the cooldown.
+# Version updates, grouped into one PR per ecosystem per month: each PR is a paid CI run, and its
+# merge another plus a deploy. Each entry states its cooldown: a release must be this many days old
+# before a PR proposes it, so a broken or yanked release is usually caught by others first.
+# Security updates ignore the cooldown and the schedule.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 3
     ignore:
@@ -16,11 +17,10 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
-  # strip:web begin
   - package-ecosystem: bun
     directory: /web
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 3
     ignore:
@@ -30,18 +30,17 @@ updates:
     groups:
       web:
         patterns: ["*"]
-  # strip:web end
   # rust-toolchain.toml.
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 3
     groups:

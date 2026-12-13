@@ -50,7 +50,6 @@ if [[ "${1:-}" == --classify ]]; then
 fi
 (($# > 0)) || { echo "usage: recover.sh <command>... | --classify <stderr" >&2; exit 2; }
 
-here=$(cd "$(dirname "$0")" && pwd)
 root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 target=${CARGO_TARGET_DIR:-$root/target}
 [[ "$target" == /* ]] || target=$PWD/$target
@@ -165,8 +164,6 @@ case "$sig" in
   no-space)
     before=$(kb)
     mapfile -t ds < <(dirs_named incremental)
-    # Cross targets this job didn't build, when target-cap.sh stamped the job's start.
-    mapfile -t -O "${#ds[@]}" ds < <(CARGO_TARGET_DIR=$target "$here/target-cap.sh" stale-triples)
     ((${#ds[@]} > 0)) && remove "${ds[@]}"
     after=$(kb)
     df -h "$target" >&2 2>/dev/null || true

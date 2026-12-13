@@ -24,36 +24,27 @@ impl Pat {
 
 /// Paths the Rust jobs always need, though a rule below would skip them: tests read them.
 const ALWAYS_RUST: &[&str] = &[
-    "AGENTS.md",          // e2e checks its size
-    "CONTRIBUTING.md",    // e2e checks its license sentence
-    "README.md",          // e2e checks its command and route tables
-    "docs/benchmarks.md", // e2e checks every measured row
+    "AGENTS.md",       // e2e checks its size
+    "CONTRIBUTING.md", // e2e checks its license sentence
+    "README.md",       // e2e checks its command and route tables
+    "docs/hosting.md", // e2e checks its commands against fly.toml and deploy.yml
 ];
 
-/// Paths that can't affect the Rust jobs (lint, test, coverage, build). Workflows a Rust test
-/// reads (the `BUN_VERSION` pins) are not here: `mek-classify audit` finds such reads.
+/// Paths that can't affect the Rust steps (lint, test). Workflows a Rust test reads (ci.yml,
+/// deploy.yml) are not here: `mek-classify audit` finds such reads.
 const NOT_RUST: &[Pat] = &[
     Pat::Prefix("docs/"),
     Pat::Prefix(".claude/"),
     Pat::Prefix(".github/ISSUE_TEMPLATE/"),
-    Pat::Prefix("changelog.d/"),
-    Pat::Prefix("web/"), // strip:web
-    Pat::Exact(".github/workflows/strip.yml"),
-    Pat::Exact(".github/workflows/ci-tick.yml"),
-    Pat::Exact(".github/workflows/app-broker.yml"),
-    Pat::Exact(".github/workflows/interaction-limits.yml"),
+    Pat::Prefix("web/"),
     Pat::Exact(".github/dependabot.yml"),
     Pat::Exact(".github/CODEOWNERS"),
-    Pat::Exact(".github/workflows/changelog.yml"),
-    Pat::Exact(".github/workflows/hosts.yml"),
-    Pat::Prefix(".bazel"),         // strip:bazel
-    Pat::Exact("buildbuddy.yaml"), // strip:bazel
-    Pat::Prefix("bazel/"),         // strip:bazel
+    Pat::Prefix(".bazel"),
+    Pat::Exact("buildbuddy.yaml"),
+    Pat::Prefix("bazel/"),
     Pat::Prefix("scripts/template/"),
-    Pat::Exact(".github/workflows/template.yml"),
     Pat::Prefix("scripts/repo/"),
     Pat::Exact(".github/labels.tsv"),
-    Pat::Exact(".github/home-repository"),
     Pat::Exact("_typos.toml"),
     Pat::Exact(".shellcheckrc"),
     Pat::Exact(".editorconfig"),
@@ -233,20 +224,19 @@ mod tests {
     #[test]
     fn the_rows_of_changes_test_sh() {
         check("rust=false", &["docs/ci.md"]);
-        check("rust=false", &["CHANGELOG.md", "LICENSE-MIT"]);
+        check("rust=false", &["NOTES.md", "LICENSE-MIT"]);
         check("rust=true", &["CONTRIBUTING.md"]);
-        check("rust=false", &["web/src/main.tsx"]); // strip:web
-        check("rust=true", &[".github/workflows/web.yml"]); // strip:web
-        check("rust=true", &[".github/workflows/audit.yml"]);
+        check("rust=false", &["web/src/main.tsx"]);
+        check("rust=true", &["fly.toml"]);
+        check("rust=true", &[".github/workflows/deploy.yml"]);
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
-        check("rust=true", &[".claude/skills/new-tool/files/Cargo.toml"]);
-        check("rust=false", &[".github/workflows/hosts.yml", ".github/workflows/strip.yml", "changelog.d/x.fixed.md"]);
+        check("rust=true", &["docs/example/Cargo.toml"]);
         check("rust=false", &["_typos.toml", ".shellcheckrc"]);
-        check("rust=false", &[".bazelrc", "bazel/crate.bzl", "buildbuddy.yaml", "docs/bazel.md"]); // strip:bazel
-        check("rust=false", &["scripts/template/init.py", "scripts/template/check.sh", ".github/workflows/template.yml"]);
-        check("rust=false", &["scripts/repo/labels.sh", ".github/labels.tsv", ".github/home-repository"]);
+        check("rust=false", &[".bazelrc", "bazel/crate.bzl", "buildbuddy.yaml", "docs/bazel.md"]);
+        check("rust=false", &["scripts/template/init.py", "scripts/template/update.sh"]);
+        check("rust=false", &["scripts/repo/labels.sh", ".github/labels.tsv"]);
         check("rust=true", &["ci/tools.txt"]);
-        check("rust=true", &["docs/benchmarks.md"]);
+        check("rust=true", &["docs/hosting.md"]);
         check("rust=true", &["README.md"]);
         check("rust=true", &["AGENTS.md"]);
         check("rust=true", &["crates/mek-core/README.md"]);
@@ -303,7 +293,7 @@ mod tests {
                 ".md",
                 "LICENSE",
                 "a/",
-                "changelog.d/",
+                "bazel/",
                 "scripts/template/",
             ]);
             let path = gens::vec(part, 0..=4).map(|parts: Vec<&str>| parts.concat());

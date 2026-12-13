@@ -282,10 +282,10 @@ mod tests {
 
     #[test]
     fn finds_repo_file_and_repo_root_reads() {
-        let src = "let a = repo_file(\"docs/benchmarks.md\");\n\
+        let src = "let a = repo_file(\"docs/hosting.md\");\n\
                    let b = repo_root().join(\"scripts/release\").join(name);\n\
                    let c = repo_file(file);\n";
-        assert_eq!(paths(&scan("apps/mek/tests/e2e.rs", "apps/mek", src)), [(1, p("docs/benchmarks.md")), (2, p("scripts/release"))]);
+        assert_eq!(paths(&scan("apps/mek/tests/e2e.rs", "apps/mek", src)), [(1, p("docs/hosting.md")), (2, p("scripts/release"))]);
     }
 
     #[test]
@@ -356,7 +356,7 @@ mod tests {
     /// rerun the reader too.
     #[test]
     fn a_new_file_in_a_walked_directory_counts() {
-        let t = tracked(&["docs/a.md", "docs/benchmarks.md", "src/lib.rs"]);
+        let t = tracked(&["docs/a.md", "docs/hosting.md", "src/lib.rs"]);
         let reads = scan("tests/t.rs", "", "let x = repo_root().join(\"docs\");");
         let skipped: Vec<String> = audit(&reads, &t, &[]).into_iter().map(|f| f.path).collect();
         assert_eq!(skipped, ["docs/a.md".to_owned(), format!("docs/{NEW_FILE}")]);
@@ -376,10 +376,10 @@ mod tests {
 
     #[test]
     fn a_read_of_a_skippable_file_is_a_finding() {
-        let t = tracked(&[".github/workflows/hosts.yml", "README.md"]);
-        let reads = scan("e.rs", "", "repo_file(\".github/workflows/hosts.yml\"); repo_file(\"README.md\");");
+        let t = tracked(&[".github/dependabot.yml", "README.md"]);
+        let reads = scan("e.rs", "", "repo_file(\".github/dependabot.yml\"); repo_file(\"README.md\");");
         let found = audit(&reads, &t, &[]);
-        assert_eq!(found.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [".github/workflows/hosts.yml"]);
+        assert_eq!(found.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [".github/dependabot.yml"]);
         // A path not there yet: whoever adds it runs the reader only if it can't be skipped.
         assert_eq!(covered(&p("docs/new.md"), &t), ["docs/new.md"]);
     }

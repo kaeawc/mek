@@ -9,7 +9,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 git init -q
-mkdir -p docs changelog.d
+mkdir -p docs/sub
 cat >docs/guide.md <<'MD'
 # Guide
 
@@ -43,8 +43,7 @@ Good: [guide](docs/guide.md), [anchor](docs/guide.md#build-loop), [second](docs/
 [ref]: docs/guide.md#build-loop
 Bad: [file](docs/missing.md) and [anchor](docs/guide.md#nope).
 MD
-printf -- '- Docs: [guide](docs/guide.md).\n' >changelog.d/x.added.md
-printf -- '[up](../README.md)\n' >changelog.d/README.md
+printf -- '[up](../guide.md)\n' >docs/sub/page.md
 git add -A
 
 out=$(python3 -I "$here/links.py") && no "broken links pass"
@@ -54,8 +53,8 @@ README.md:13: docs/guide.md#nope: no heading #nope in docs/guide.md"
 $out
 want:
 $want"
-python3 -I "$here/links.py" docs/guide.md changelog.d/x.added.md changelog.d/README.md >/dev/null ||
-  no "a fragment resolves from the root; changelog.d/README.md from its directory"
+python3 -I "$here/links.py" docs/guide.md docs/sub/page.md >/dev/null ||
+  no "a link resolves from its file's directory"
 
 [[ $fail == 0 ]] && echo "links.py: ok"
 exit $fail

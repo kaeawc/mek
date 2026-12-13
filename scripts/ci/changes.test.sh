@@ -15,20 +15,19 @@ check() {
   fi
 }
 check rust=false docs/ci.md
-check rust=false CHANGELOG.md LICENSE-MIT
+check rust=false NOTES.md LICENSE-MIT
 check rust=true CONTRIBUTING.md
-check rust=false web/src/main.tsx # strip:web
-check rust=true .github/workflows/web.yml # strip:web
-check rust=true .github/workflows/audit.yml
+check rust=false web/src/main.tsx
+check rust=true fly.toml
+check rust=true .github/workflows/deploy.yml
 check rust=false .github/ISSUE_TEMPLATE/bug.yml .github/pull_request_template.md
-check rust=true .claude/skills/new-tool/files/Cargo.toml
-check rust=false .github/workflows/hosts.yml .github/workflows/strip.yml changelog.d/x.fixed.md
+check rust=true docs/example/Cargo.toml
 check rust=false _typos.toml .shellcheckrc
-check rust=false .bazelrc bazel/crate.bzl buildbuddy.yaml docs/bazel.md # strip:bazel
-check rust=false scripts/template/init.py scripts/template/check.sh .github/workflows/template.yml
-check rust=false scripts/repo/labels.sh .github/labels.tsv .github/home-repository
+check rust=false .bazelrc bazel/crate.bzl buildbuddy.yaml docs/bazel.md
+check rust=false scripts/template/init.py scripts/template/update.sh
+check rust=false scripts/repo/labels.sh .github/labels.tsv
 check rust=true ci/tools.txt
-check rust=true docs/benchmarks.md
+check rust=true docs/hosting.md
 check rust=true README.md
 check rust=true AGENTS.md
 check rust=true crates/mek-core/README.md

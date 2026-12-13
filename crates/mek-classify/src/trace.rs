@@ -3,13 +3,13 @@
 //!
 //! The source scan sees only the forms it knows; a read through a variable or a helper it doesn't
 //! know is invisible to it, and a pull request that changes only that path could skip its reader.
-//! A trace sees every `open`, `stat`, `access`, `readlink` and `execve` a test makes, so on main
-//! it finds what the scan missed (`.github/workflows/reads.yml`):
+//! A trace sees every `open`, `stat`, `access`, `readlink` and `execve` a test makes, so it finds
+//! what the scan missed. No workflow runs it; run it on Linux when tests read files in a new way:
 //!
 //! - **skippable**: a change to the path would skip the Rust jobs, so it skips the reader. The
 //!   bug the audit exists for.
 //! - **undeclared**: no scanned or declared read covers the path. A change to it reruns the tests
-//!   today (it is Rust under the rules), but a result cache key (#105) built from the declared
+//!   today (it is Rust under the rules), but a result cache key built from the declared
 //!   inputs would miss it.
 //!
 //! A read belongs to the test process (`<binary> --exact <name>`, as nextest runs each test) that
@@ -374,13 +374,13 @@ mod tests {
 
     #[test]
     fn the_audit_finds_skippable_and_undeclared_reads() {
-        let tracked = sorted(&["README.md", "apps/mek/src/main.rs", "docs/a.md", "docs/benchmarks.md", "scripts/x.sh"]);
-        let declared = [Read { source: "e.rs".to_owned(), line: 1, input: Input::Path("docs/benchmarks.md".to_owned()) }];
+        let tracked = sorted(&["README.md", "apps/mek/src/main.rs", "docs/a.md", "docs/hosting.md", "scripts/x.sh"]);
+        let declared = [Read { source: "e.rs".to_owned(), line: 1, input: Input::Path("docs/hosting.md".to_owned()) }];
         let trace = [
             traced("README.md", Access::Open),          // tracked, Rust, undeclared
             traced("docs", Access::Probe),              // a directory stat'ed on the way: nothing
             traced("docs/a.md", Access::Open),          // a change to it skips the reader
-            traced("docs/benchmarks.md", Access::Open), // declared
+            traced("docs/hosting.md", Access::Open),    // declared
             traced("docs/new.md", Access::Probe),       // not there yet, and skippable
             traced("scripts", Access::Open),            // walked whole: its files count
             traced("gen/out/index.html", Access::Open), // accepted
@@ -397,7 +397,7 @@ mod tests {
         );
     }
 
-    /// The owner's case on #107: a test walks a directory, and a file added to it later is an
+    /// A test walks a directory, and a file added to it later is an
     /// input that a trace of today's run never opened.
     #[test]
     fn a_walked_directory_counts_a_file_not_there_yet() {
@@ -406,7 +406,7 @@ mod tests {
         t.tests.insert("e2e::u".to_owned());
         let found = audit(&[t], &[], &tracked, &[]);
         assert_eq!(found.iter().map(render).collect::<Vec<_>>(), ["skippable docs (a change to docs/a.md): read by e2e::t and 1 more"]);
-        let tracked = sorted(&["docs/benchmarks.md"]);
+        let tracked = sorted(&["docs/hosting.md"]);
         let found = audit(&[traced("docs", Access::Open)], &[], &tracked, &[]);
         assert_eq!(found[0].problem, Problem::Skippable(format!("docs/{}", crate::reads::NEW_FILE)));
     }
@@ -418,8 +418,8 @@ mod tests {
         assert!(!declares(&dir, "cratesx/a"));
         let file = Input::Path("apps/mek/tests/e2e.rs".to_owned());
         assert!(declares(&file, "apps") && declares(&file, "apps/mek") && !declares(&file, "apps/rbx"));
-        let prefix = Input::Prefix("docs/bench".to_owned());
-        assert!(declares(&prefix, "docs/benchmarks.md") && declares(&prefix, "docs") && !declares(&prefix, "doc"));
+        let prefix = Input::Prefix("docs/host".to_owned());
+        assert!(declares(&prefix, "docs/hosting.md") && declares(&prefix, "docs") && !declares(&prefix, "doc"));
     }
 
     mod props {

@@ -11,33 +11,27 @@
 #   tla=true|false    TLC on the TLA+ safety configs (docs/verification.md)
 #   loom=true|false   the loom model tests
 #   kani=<crates>     the crates whose Kani harnesses to run (space-separated; empty: none)
-# Anything but a pull request (push to main, merge queue, dispatch, schedule) runs everything.
-# Kani is the exception, because installing it takes over a minute. A PR and the merge queue never run
-# it. A push to main runs it for the crates its last commit changed; the nightly Properties workflow
-# runs every harness, which covers the commits a coalesced run skipped. A dispatch runs every harness,
-# so a red one can be bisected, and checked on a branch before it merges.
+# Anything but a pull request (push to main, dispatch) runs everything. Kani is the exception: a PR
+# never names a crate, a push names those its last commit changed, and no workflow runs it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# A path that can't affect the Rust jobs (lint, test, coverage, build). Everything else can: when
-# unsure, a path is Rust. Tests read README.md, CONTRIBUTING.md, docs/benchmarks.md, every
-# Cargo.toml (e2e's license test) and the web workflows' BUN_VERSION (`mek-classify audit` lists
-# what tests read; crates/mek-classify/src/rules.rs has the same rules).
-# The web UI has its own workflow and web/dist isn't committed. # strip:web
+# A path that can't affect the Rust steps (lint, test). Everything else can: when unsure, a path is
+# Rust. Tests read README.md, CONTRIBUTING.md, docs/hosting.md, every Cargo.toml (e2e's license
+# test) and the workflows (`mek-classify audit` lists what tests read;
+# crates/mek-classify/src/rules.rs has the same rules).
+# The web UI has its own steps, and web/dist isn't committed.
 not_rust() {
   case "$1" in
-    docs/benchmarks.md | README.md | AGENTS.md | CONTRIBUTING.md) return 1 ;;
+    docs/hosting.md | README.md | AGENTS.md | CONTRIBUTING.md) return 1 ;;
     Cargo.toml | */Cargo.toml) return 1 ;;
-    docs/* | .claude/* | .github/ISSUE_TEMPLATE/* | changelog.d/*) return 0 ;;
-    web/*) return 0 ;; # strip:web
-    .github/workflows/strip.yml) return 0 ;;
-    .github/workflows/ci-tick.yml | .github/workflows/app-broker.yml) return 0 ;;
-    .github/workflows/interaction-limits.yml | .github/dependabot.yml | .github/CODEOWNERS) return 0 ;;
-    .github/workflows/changelog.yml | .github/workflows/hosts.yml) return 0 ;;
-    .bazel* | buildbuddy.yaml | bazel/*) return 0 ;; # strip:bazel
-    scripts/template/* | .github/workflows/template.yml) return 0 ;;
+    docs/* | .claude/* | .github/ISSUE_TEMPLATE/*) return 0 ;;
+    web/*) return 0 ;;
+    .github/dependabot.yml | .github/CODEOWNERS) return 0 ;;
+    .bazel* | buildbuddy.yaml | bazel/*) return 0 ;;
+    scripts/template/*) return 0 ;;
     scripts/repo/*) return 0 ;;
-    .github/labels.tsv | .github/home-repository) return 0 ;;
+    .github/labels.tsv) return 0 ;;
     _typos.toml | .shellcheckrc | .editorconfig) return 0 ;;
     .github/*.md | LICENSE* | *.md) [[ "$1" != */* || "$1" == .github/* ]] ;;
     *) return 1 ;;

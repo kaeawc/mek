@@ -3,8 +3,7 @@
 # job is fine: a dispatch that ran a subset, a PR-only job on main), or if a dispatch ran no job.
 # On a push to main it also reports which merges this run covers. Main CI never cancels a running run: a push while one runs
 # waits, and a newer push replaces the waiting one, so one run covers every merge since the last
-# finished run. The summary lists that range so a red main can be bisected with
-# scripts/ci/dispatch.sh.
+# finished run. The summary lists that range so a red main can be bisected.
 #
 # Env: NEEDS (toJSON(needs)), EVENT, WORKFLOW (file name, e.g. ci.yml), REPO, SHA, RUN_ID,
 # GH_TOKEN; GITHUB_STEP_SUMMARY when set.
@@ -50,11 +49,7 @@ if [[ "$EVENT" == push ]]; then
       echo "$commits"
       if [[ "$state" == red && "$prev_state" == green ]]; then
         echo
-        echo "Main turned red in this range. Bisect one job at one commit:"
-        echo
-        echo '```bash'
-        for job in $failed; do echo "scripts/ci/dispatch.sh ${WORKFLOW%.yml} $job <sha>"; done
-        echo '```'
+        echo "Main turned red in this range. Run the failed step locally at each commit, then fix forward."
       fi
     } >>"$summary"
     if [[ "$state" == red ]]; then

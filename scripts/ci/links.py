@@ -5,9 +5,6 @@ other sites aren't fetched: CI stays offline and a flaky site can't fail a PR.
 
     scripts/ci/links.py [file.md ...]     default: every tracked *.md
 
-A changelog fragment (changelog.d/*.md but its README) is read from the repository root, where
-release folds it into CHANGELOG.md.
-
 Prints one `path:line: link: reason` per broken link and exits 1 if there are any.
 """
 import os
@@ -25,7 +22,6 @@ SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
 PARAGRAPH = re.compile(r"^\s{0,3}[^\s#>|<*+\-=`~]")
 EXPLICIT = re.compile(r"""<a\s+[^>]*(?:id|name)\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-FRAGMENT = re.compile(r"^changelog\.d/(?!README\.md$)[^/]+\.md$")
 CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 
 
@@ -95,8 +91,7 @@ def check(md, root):
             if target.startswith("/"):
                 path = os.path.join(root, target.lstrip("/"))
             elif target:
-                base = "" if FRAGMENT.match(md) else os.path.dirname(md)
-                path = os.path.normpath(os.path.join(base, target))
+                path = os.path.normpath(os.path.join(os.path.dirname(md), target))
             else:
                 path = md
             if not os.path.exists(path):
