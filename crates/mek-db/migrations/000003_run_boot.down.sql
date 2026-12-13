@@ -1,1 +1,0 @@
-DROP SEQUENCE IF EXISTS mek_run_boot;
