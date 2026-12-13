@@ -29,8 +29,7 @@ macro_rules! migration {
 }
 
 /// Every migration, ascending by version. Add new files here as well as on disk.
-pub static MIGRATIONS: &[Migration] =
-    &[migration!(1, "jobs", "000001_jobs"), migration!(2, "runs", "000002_runs"), migration!(3, "run_boot", "000003_run_boot")];
+pub static MIGRATIONS: &[Migration] = &[migration!(1, "jobs", "000001_jobs"), migration!(2, "runs", "000002_runs")];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {

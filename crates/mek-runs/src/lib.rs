@@ -2,11 +2,13 @@
 //!
 //! - A **run** is the pipeline on one set of files. The files belong to main or to a pull request ([`Scope`]).
 //! - A **job** is one call of one of mek's functions. The same call in the same run is the same job, so
-//!   a program that runs again from its first line, after a restart, finds its jobs and their answers.
+//!   a program that runs again from its first line, after a restart, finds its jobs and their answers. If another
+//!   version of mek makes other calls of the same program, those are other jobs, and the old ones no longer count.
 //! - A job can get the **answer of an earlier one** with the same [`Inputs`]. If a machine made it, only main's
 //!   answers are for everyone; a pull request's are for that pull request.
 //! - [`Outcome::NoAnswer`] is the machine's fault, or GitHub's, not the code's. The job gets one more attempt,
 //!   and nothing of it is reused.
+//! - An answer that turns out to be wrong can be [taken back](Store::take_back), with every copy of it.
 //!
 //! One mek at a time has a run. [`Store::take_over`] gives the open ones of earlier starts ([`Boot`]) to the mek
 //! that started last, and from then on what the one before still writes is refused ([`Error::Lost`]). No lease has
@@ -41,19 +43,21 @@ pub const MAX_ATTEMPTS: i16 = 2;
 const MAX_JSON: usize = 64 << 10;
 const MAX_DEPTH: usize = 64;
 
+/// The longest name of a repository, in bytes.
+const MAX_NAME: usize = 200;
+
 /// The longest summary, in characters. GitHub takes 65,535 in a check.
 const MAX_SUMMARY: usize = 60_000;
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The run has ended, or another mek has it now. Whoever gets this stops, and cancels nothing.
-    #[error("the run has ended or another mek has it")]
+    /// A later start of mek has the run now. Whoever gets this stops, and cancels nothing.
+    #[error("another mek has the run")]
     Lost,
+    #[error("the run has ended")]
+    Ended,
     #[error("a pipeline starts at most {MAX_JOBS} jobs")]
     TooManyJobs,
-    /// Asked to end a run as passed that called for no job, or has one that didn't pass.
-    #[error("not every job of the run passed")]
-    NotPassed,
     /// The store never takes this, however often it is tried.
     #[error("{0}")]
     Refused(String),
@@ -90,6 +94,37 @@ impl Outcome {
     /// Whether a run can be green with such a job.
     pub fn is_fine(self) -> bool {
         matches!(self, Outcome::Passed | Outcome::Skipped)
+    }
+}
+
+/// What whoever ran the program knows at its end. The [`Outcome`] follows from that and from the jobs: see
+/// [`Store::end`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The program ended well.
+    Done,
+    /// The program is wrong, or one of its calls.
+    Broken,
+    /// mek, the machine or GitHub failed, so the program didn't get to its end.
+    GaveUp,
+    /// Nobody needs the answer any more.
+    Cancelled,
+}
+
+/// The verdict on a run, the same for both stores: from the jobs that its program called for, each with its outcome
+/// and whether that was taken back.
+fn verdict(ending: Ending, jobs: &[(Option<Outcome>, bool)]) -> Outcome {
+    let any = |outcome| jobs.iter().any(|(o, _)| *o == outcome);
+    let nobody_knows = any(Some(Outcome::NoAnswer)) || jobs.iter().any(|(_, taken_back)| *taken_back);
+    match ending {
+        Ending::Cancelled => Outcome::Cancelled,
+        Ending::Broken => Outcome::Failed,
+        _ if any(Some(Outcome::Failed)) => Outcome::Failed,
+        Ending::GaveUp => Outcome::NoAnswer,
+        // A program that calls for nothing, or didn't wait for something.
+        Ending::Done if jobs.is_empty() || any(None) || any(Some(Outcome::Cancelled)) => Outcome::Failed,
+        Ending::Done if nobody_knows => Outcome::NoAnswer,
+        Ending::Done => Outcome::Passed,
     }
 }
 
@@ -137,11 +172,25 @@ impl Commit {
     }
 }
 
+/// A repository on GitHub. Its number says which it is: a name can be given to another one later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    pub id: u64,
+    /// `owner/name` when the run was opened, only to show it.
+    pub name: String,
+}
+
+impl Repository {
+    /// As the database has it.
+    fn number(&self) -> Result<i64, Error> {
+        i64::try_from(self.id).map_err(|_| Error::Refused(format!("{} is not a repository's number", self.id)))
+    }
+}
+
 /// What a run is about. Two with the same `repository`, `scope`, `files` and `round` are the same run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewRun {
-    /// `owner/name`.
-    pub repository: String,
+    pub repository: Repository,
     pub scope: Scope,
     /// The commit that has the files. For a pull request that is GitHub's merge of it into main.
     pub files: Commit,
@@ -153,11 +202,12 @@ pub struct NewRun {
 
 impl NewRun {
     fn check(&self) -> Result<(), Error> {
-        let short = !self.repository.is_empty() && self.repository.len() <= 200;
-        if short && !self.repository.contains(char::is_control) && self.round >= 1 {
+        self.repository.number()?;
+        let name = &self.repository.name;
+        if !name.is_empty() && name.len() <= MAX_NAME && !name.contains(char::is_control) && self.round >= 1 {
             return Ok(());
         }
-        Err(Error::Refused(format!("{:.200?}, round {}, is not a run", self.repository, self.round)))
+        Err(Error::Refused(format!("{name:.200?}, round {}, is not a run", self.round)))
     }
 }
 
@@ -183,8 +233,66 @@ impl Held {
 pub enum Opened {
     /// The caller runs the program.
     New(Held),
-    /// There was such a run already, open or ended: a delivery that came twice.
+    /// There was such a run already, it is open, and this start of mek has it. Either a delivery came twice, or the
+    /// reply to the first call was lost: then the caller doesn't run the program yet, and has to.
+    Mine(Held),
+    /// There was such a run already. It has ended, or another start of mek has it.
     Known(RunId),
+}
+
+/// What [`Store::take_over`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    /// The caller's, in the order they were opened.
+    pub runs: Vec<(Held, Run)>,
+    /// Runs that this version of mek can't read, each with the reason: a newer one wrote them before a rollback.
+    /// They wait for a mek that can.
+    pub unknown: Vec<(RunId, String)>,
+}
+
+/// What kind of thing Git has at a path. A job can tell them apart, so an answer depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    File,
+    Executable,
+    /// A symbolic link. Its content is only the path that it points to: what is there is another file.
+    Link,
+    /// A submodule. Its id is the commit, which fixes all that is in it.
+    Submodule,
+}
+
+impl Kind {
+    /// From Git's mode, as in GitHub's trees. `None` for a directory, which has no content of its own, and for what
+    /// Git doesn't write.
+    pub fn from_mode(mode: &str) -> Option<Kind> {
+        match mode {
+            // Git checks out the second, from before 2005, like the first.
+            "100644" | "100664" => Some(Kind::File),
+            "100755" => Some(Kind::Executable),
+            "120000" => Some(Kind::Link),
+            "160000" => Some(Kind::Submodule),
+            _ => None,
+        }
+    }
+
+    fn mode(self) -> &'static str {
+        match self {
+            Kind::File => "100644",
+            Kind::Executable => "100755",
+            Kind::Link => "120000",
+            Kind::Submodule => "160000",
+        }
+    }
+}
+
+/// A file that a job can see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct File<'a> {
+    /// From the top of the repository: a file that moved is another one.
+    pub path: &'a str,
+    pub kind: Kind,
+    /// Git's id for its content.
+    pub id: &'a str,
 }
 
 /// A digest of everything a job's answer depends on: equal inputs, equal answer.
@@ -192,14 +300,28 @@ pub enum Opened {
 pub struct Inputs([u8; 32]);
 
 impl Inputs {
-    /// `version` is mek's, which fixes that of its tools, and Rust's if the job uses it. `files` are those
-    /// that the job can read, each with its path and Git's id for its content, in any order.
-    pub fn new<'a>(function: &str, arguments: &Value, version: &str, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Inputs {
-        let mut files: Vec<(&str, &str)> = files.into_iter().collect();
+    /// `files` are all that the job can see, in any order: also what a link points to, and nothing that isn't
+    /// there. `facts` is everything else that the answer depends on, by name and in any order:
+    ///
+    /// - mek's version, which fixes that of its tools, and Rust's if the job uses it
+    /// - the kind of machine, if one does the work
+    /// - the commit, for a job that can read the history, and main's newest for one that compares with it
+    /// - what is outside the repository and changes by itself, such as the day's list of advisories or the newest
+    ///   release of a crate. A job that can't name it has no inputs at all, and its answer isn't reused.
+    pub fn new<'a>(
+        function: &str,
+        arguments: &Value,
+        facts: impl IntoIterator<Item = (&'a str, &'a str)>,
+        files: impl IntoIterator<Item = File<'a>>,
+    ) -> Inputs {
+        let mut facts: Vec<(&str, &str)> = facts.into_iter().collect();
+        facts.sort_unstable();
+        let mut files: Vec<[&str; 3]> = files.into_iter().map(|f| [f.path, f.kind.mode(), f.id]).collect();
         files.sort_unstable();
-        let arguments = arguments.to_string();
-        let parts = [function, &arguments, version].into_iter().chain(files.into_iter().flat_map(|(path, id)| [path, id]));
-        Inputs(digest(parts))
+        let (arguments, count) = (arguments.to_string(), facts.len().to_string());
+        let facts = facts.into_iter().flat_map(|(name, value)| [name, value]);
+        // With their number, so that a fact can't pass for a file.
+        Inputs(digest([function, &arguments, &count].into_iter().chain(facts).chain(files.into_iter().flatten())))
     }
 }
 
@@ -299,6 +421,8 @@ pub struct Job {
     pub answer: Option<Answer>,
     /// The job that the answer was made for, if it was an earlier one.
     pub answer_from: Option<JobId>,
+    /// The answer is wrong: see [`Store::take_back`].
+    pub taken_back: bool,
 }
 
 /// A run as the store has it.
@@ -314,8 +438,8 @@ pub struct Run {
 /// A run and its jobs.
 pub type Seen = (Run, Vec<Job>);
 
-/// Where runs and jobs are. Each method happens whole or not at all, and can be called again when its reply
-/// was lost.
+/// Where runs and jobs are. Each method happens whole or not at all. When a reply was lost, the same call again
+/// changes nothing more and gives the same answer.
 pub trait Store: Send + Sync {
     /// Another start of mek, later than all before it.
     fn boot(&self) -> BoxFut<'_, Result<Boot, Error>>;
@@ -323,9 +447,9 @@ pub trait Store: Send + Sync {
     /// Starts a run, unless there is one about the same.
     fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>>;
 
-    /// Gives the caller every open run of an earlier start, and none of its own. The mek before can still open runs
-    /// until it has stopped, so once isn't enough.
-    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>>;
+    /// Gives the caller every open run of an earlier start, and those it has already: it runs the ones that it
+    /// doesn't run yet. The mek before can still open runs until it has stopped, so once isn't enough.
+    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Found, Error>>;
 
     /// The job of this call: the one the run already has, or a new one. If it has no answer yet and an earlier
     /// job has one that it may use, it gets that. The work of a job without an answer is the caller's to do.
@@ -341,21 +465,30 @@ pub trait Store: Send + Sync {
     /// - An answer that comes twice, late, or for an earlier attempt changes nothing.
     fn finish<'a>(&'a self, held: Held, job: JobId, attempt: i16, answer: &'a Answer) -> BoxFut<'a, Result<Job, Error>>;
 
-    /// Ends the run and cancels its open jobs. [`Outcome::Passed`] is refused ([`Error::NotPassed`], and
-    /// the run stays open) unless it has a job and each one passed or was skipped.
-    fn end<'a>(&'a self, held: Held, outcome: Outcome, summary: &'a str) -> BoxFut<'a, Result<(), Error>>;
+    /// Ends the run, cancels its open jobs, and returns it with its outcome. A run that had ended stays as it was.
+    ///
+    /// Only the jobs count that the program called for since the last start of mek. The run has
+    /// [`Passed`](Outcome::Passed) if the program ended well, called for a job, and each one passed or was skipped.
+    /// It has [`NoAnswer`](Outcome::NoAnswer) if nothing is wrong with the code, as far as anybody knows, but a job
+    /// has no answer or one that was taken back.
+    fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>>;
+
+    /// Takes an answer back that was found to be wrong, given the job that has it, the first or a copy: no job gets
+    /// it any more, and no open run passes with it. Returns the runs that have it, oldest first, also those that
+    /// ended: their outcome stays, and whether to run them again is the caller's decision. Refuses a job that hasn't
+    /// passed, because only those answers are reused.
+    fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>>;
 
     /// The run and its jobs, in the order of their calls.
     fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>>;
 }
 
-/// The outcomes a run can't have.
-fn run_outcome(outcome: Outcome) -> Result<(), Error> {
-    if outcome == Outcome::Skipped { Err(Error::Refused("only a job can be skipped".to_owned())) } else { Ok(()) }
-}
-
 fn no_such_job(job: JobId) -> Error {
     Error::Refused(format!("the run has no job {job}"))
+}
+
+fn nothing_to_take_back(job: JobId) -> Error {
+    Error::Refused(format!("there is no job {job} that passed"))
 }
 
 #[cfg(test)]
@@ -380,20 +513,45 @@ mod tests {
     /// Each part of the inputs counts, and none can pass for another.
     #[test]
     fn other_inputs_are_another_digest() {
+        let file = |path, kind, id| File { path, kind, id };
+        let (a, b) = (file("a", Kind::File, "1"), file("b", Kind::File, "2"));
+        let (none, mek) = (json!({}), [("mek", "1")]);
         let digests = [
-            Inputs::new("test", &json!({}), "1", [("a", "1"), ("b", "2")]),
-            Inputs::new("lint", &json!({}), "1", [("a", "1"), ("b", "2")]),
-            Inputs::new("test", &json!([]), "1", [("a", "1"), ("b", "2")]),
-            Inputs::new("test", &json!({}), "2", [("a", "1"), ("b", "2")]),
-            Inputs::new("test", &json!({}), "1", [("a", "1"), ("b", "3")]),
-            Inputs::new("test", &json!({}), "1", [("a", "1b2")]),
-            Inputs::new("test", &json!({}), "1", [("a1", "b2")]),
-            Inputs::new("test", &json!({}), "1", []),
+            Inputs::new("test", &none, mek, [a, b]),
+            Inputs::new("lint", &none, mek, [a, b]),
+            Inputs::new("test", &json!([]), mek, [a, b]),
+            Inputs::new("test", &none, [("mek", "2")], [a, b]),
+            Inputs::new("test", &none, [("rust", "1")], [a, b]),
+            Inputs::new("test", &none, [("mek", "1"), ("rust", "1")], [a, b]),
+            Inputs::new("test", &none, mek, [a, file("b", Kind::File, "3")]),
+            // The same content under another path, and as another kind of thing.
+            Inputs::new("test", &none, mek, [a, file("c", Kind::File, "2")]),
+            Inputs::new("test", &none, mek, [a, file("b", Kind::Executable, "2")]),
+            Inputs::new("test", &none, mek, [a, file("b", Kind::Link, "2")]),
+            Inputs::new("test", &none, mek, [a, file("b", Kind::Submodule, "2")]),
+            Inputs::new("test", &none, mek, [a]),
+            Inputs::new("test", &none, mek, []),
+            Inputs::new("test", &none, [], []),
+            // What is a fact here is a part of a file there.
+            Inputs::new("test", &none, [("a", "100644"), ("1", "x")], []),
+            Inputs::new("test", &none, [("a", "100644")], [file("1", Kind::File, "x")]),
         ];
         for (i, a) in digests.iter().enumerate() {
             assert!(digests[..i].iter().all(|b| a != b), "{i}");
         }
-        assert_eq!(digests[0], Inputs::new("test", &json!({}), "1", [("b", "2"), ("a", "1")]), "the order of files says nothing");
+        assert_eq!(digests[0], Inputs::new("test", &none, mek, [b, a]), "the order of files says nothing");
+        assert_eq!(digests[5], Inputs::new("test", &none, [("rust", "1"), ("mek", "1")], [a, b]), "nor that of facts");
+    }
+
+    #[test]
+    fn a_mode_is_gits() {
+        for kind in [Kind::File, Kind::Executable, Kind::Link, Kind::Submodule] {
+            assert_eq!(Kind::from_mode(kind.mode()), Some(kind));
+        }
+        assert_eq!(Kind::from_mode("100664"), Some(Kind::File));
+        for other in ["040000", "", "644", "100600"] {
+            assert_eq!(Kind::from_mode(other), None, "{other}");
+        }
     }
 
     #[test]

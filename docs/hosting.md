@@ -125,7 +125,7 @@ their own: put your repository and app name in them.
 
 On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
 General choose "Require approval for all external contributors": CI runs a pull request's own code. If
-Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `Swatinem/rust-cache` and
+Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `kaeawc/ci-setup` and
 `taiki-e/install-action`.
 
 ## The first check
@@ -144,7 +144,7 @@ file can't be judged: over 512 KiB, a line that Cargo wouldn't write in version 
 10 seconds of work, or GitHub didn't give mek what it needs.
 
 It is grey, "A git dependency changed, not judged", and names the package when a git dependency is new or
-moved to another commit: lock-rules doesn't compare commits yet. A grey check doesn't block a merge.
+moved to another commit, also to one that was locked before: lock-rules doesn't compare commits yet. A grey check doesn't block a merge.
 
 A check sits on a commit, and one commit can be in several pull requests with different targets. So mek
 compares with the default branch only, and a pull request for another branch has no check until it is

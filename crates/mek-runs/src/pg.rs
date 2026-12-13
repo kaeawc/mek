@@ -2,8 +2,8 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Boot, Call, Commit, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen,
-    Store, no_such_job, run_outcome, shown,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
+    Repository, Run, RunId, Scope, Seen, Store, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -14,8 +14,8 @@ pub struct PgStore {
     pool: Pool,
 }
 
-const RUN: &str = "r.id, r.epoch, r.repository, r.scope, r.files, r.head, r.round, r.outcome, r.summary";
-const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from";
+const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary";
+const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.taken_back_at IS NOT NULL AS taken_back";
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error::Store(e.to_string())
@@ -36,7 +36,7 @@ fn run(row: &Row) -> Result<Run, Error> {
     let commit = |id: &str| Commit::new(id).ok_or_else(|| unknown("commit", id));
     let scope: &str = row.get("scope");
     let about = NewRun {
-        repository: row.get("repository"),
+        repository: Repository { id: u64::try_from(row.get::<_, i64>("repository")).map_err(err)?, name: row.get("name") },
         scope: Scope::parse(scope).ok_or_else(|| unknown("scope", scope))?,
         files: commit(row.get("files"))?,
         head: row.get::<_, Option<&str>>("head").map(commit).transpose()?,
@@ -61,26 +61,29 @@ fn job(row: &Row) -> Result<Job, Error> {
         attempt: row.get("attempt"),
         answer,
         answer_from: row.get("answer_from"),
+        taken_back: row.get("taken_back"),
     })
 }
 
 /// Locks the run until the transaction ends, if `held` still has it and it is open.
 async fn lock(tx: &Transaction<'_>, held: Held) -> Result<(), Error> {
-    let open = "SELECT FROM mek_run WHERE id = $1 AND epoch = $2 AND ended_at IS NULL FOR UPDATE";
-    tx.query_opt(open, &[&held.run, &held.epoch]).await.map_err(err)?.map(|_| ()).ok_or(Error::Lost)
+    let mine = "SELECT ended_at IS NOT NULL FROM mek_run WHERE id = $1 AND epoch = $2 FOR UPDATE";
+    let row = tx.query_opt(mine, &[&held.run, &held.epoch]).await.map_err(err)?.ok_or(Error::Lost)?;
+    if row.get(0) { Err(Error::Ended) } else { Ok(()) }
 }
 
 /// The newest answer that a job of the run may use: one that needed no machine, or is main's or its own scope's.
+/// It stays locked until the copy is stored, so that nobody can take it back in between and miss the copy.
 async fn earlier(tx: &Transaction<'_>, run: RunId, inputs: &[u8]) -> Result<Option<JobId>, Error> {
     let row = tx
         .query_opt(
             "SELECT j.id FROM mek_run_job j
              JOIN mek_run r ON r.id = j.run_id
              JOIN mek_run mine ON mine.id = $1
-             WHERE j.inputs = $2 AND j.outcome = 'passed' AND j.answer_from IS NULL
+             WHERE j.inputs = $2 AND j.outcome = 'passed' AND j.answer_from IS NULL AND j.taken_back_at IS NULL
                AND r.repository = mine.repository
                AND (NOT j.machine OR r.scope = 'main' OR r.scope = mine.scope)
-             ORDER BY j.id DESC LIMIT 1",
+             ORDER BY j.id DESC LIMIT 1 FOR SHARE OF j",
             &[&run, &inputs],
         )
         .await
@@ -101,43 +104,50 @@ impl PgStore {
         new.check()?;
         let c = self.client().await?;
         let (scope, files, head) = (new.scope.to_string(), new.files.as_str(), new.head.as_ref().map(Commit::as_str));
-        let same: [&(dyn ToSql + Sync); 4] = [&new.repository, &scope, &files, &new.round];
+        let repository = new.repository.number()?;
+        let same: [&(dyn ToSql + Sync); 4] = [&repository, &scope, &files, &new.round];
         let row = c
             .query_opt(
-                "INSERT INTO mek_run (repository, scope, files, round, head, epoch) VALUES ($1, $2, $3, $4, $5, $6)
+                "INSERT INTO mek_run (repository, scope, files, round, name, head, epoch) VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (repository, scope, files, round) DO NOTHING RETURNING id",
-                &[same[0], same[1], same[2], same[3], &head, &boot.0],
+                &[same[0], same[1], same[2], same[3], &new.repository.name, &head, &boot.0],
             )
             .await
             .map_err(err)?;
         if let Some(row) = row {
             return Ok(Opened::New(Held { run: row.get(0), epoch: boot.0 }));
         }
-        let known = "SELECT id FROM mek_run WHERE repository = $1 AND scope = $2 AND files = $3 AND round = $4";
-        Ok(Opened::Known(c.query_one(known, &same).await.map_err(err)?.get(0)))
+        let known = "SELECT id, ended_at IS NULL AND epoch = $5 FROM mek_run
+                     WHERE repository = $1 AND scope = $2 AND files = $3 AND round = $4";
+        let row = c.query_one(known, &[same[0], same[1], same[2], same[3], &boot.0]).await.map_err(err)?;
+        let run = row.get(0);
+        Ok(if row.get(1) { Opened::Mine(Held { run, epoch: boot.0 }) } else { Opened::Known(run) })
     }
 
     async fn call_job(&self, held: Held, call: &Call) -> Result<Job, Error> {
         let mut c = self.client().await?;
         let tx = c.transaction().await.map_err(err)?;
         lock(&tx, held).await?;
-        let known = format!("SELECT {JOB} FROM mek_run_job j WHERE j.run_id = $1 AND j.call = $2");
         let key = call.key.as_slice();
         let inputs = call.inputs.as_ref().map(|i| i.0.as_slice());
-        let id: JobId = if let Some(row) = tx.query_opt(&known, &[&held.run, &key]).await.map_err(err)? {
+        let others = "SELECT count(*) FROM mek_run_job WHERE run_id = $1 AND called = $2 AND call <> $3";
+        let others = tx.query_one(others, &[&held.run, &held.epoch, &key]).await.map_err(err)?;
+        if usize::try_from(others.get::<_, i64>(0)).map_err(err)? >= MAX_JOBS {
+            return Err(Error::TooManyJobs);
+        }
+        let known = format!("UPDATE mek_run_job j SET called = $3 WHERE j.run_id = $1 AND j.call = $2 RETURNING {JOB}");
+        let id: JobId = if let Some(row) = tx.query_opt(&known, &[&held.run, &key, &held.epoch]).await.map_err(err)? {
             let job = job(&row)?;
             if job.answer.is_some() || job.machine {
+                tx.commit().await.map_err(err)?;
                 return Ok(job);
             }
             job.id
         } else {
-            let count = tx.query_one("SELECT count(*) FROM mek_run_job WHERE run_id = $1", &[&held.run]).await.map_err(err)?;
-            if usize::try_from(count.get::<_, i64>(0)).map_err(err)? >= MAX_JOBS {
-                return Err(Error::TooManyJobs);
-            }
-            let insert = "INSERT INTO mek_run_job (run_id, function, arguments, call, machine) VALUES ($1, $2, $3, $4, $5) RETURNING id";
-            let row = tx.query_one(insert, &[&held.run, &call.function, &call.arguments, &key, &call.machine]).await;
-            row.map_err(err)?.get(0)
+            let insert = "INSERT INTO mek_run_job (run_id, function, arguments, call, machine, called)
+                          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id";
+            let new: [&(dyn ToSql + Sync); 6] = [&held.run, &call.function, &call.arguments, &key, &call.machine, &held.epoch];
+            tx.query_one(insert, &new).await.map_err(err)?.get(0)
         };
         let from = match inputs {
             Some(inputs) => earlier(&tx, held.run, inputs).await?,
@@ -182,18 +192,20 @@ impl PgStore {
         Ok(job)
     }
 
-    async fn end_run(&self, held: Held, outcome: Outcome, summary: &str) -> Result<(), Error> {
-        run_outcome(outcome)?;
+    async fn end_run(&self, held: Held, ending: Ending, summary: &str) -> Result<Run, Error> {
         let mut c = self.client().await?;
         let tx = c.transaction().await.map_err(err)?;
-        lock(&tx, held).await?;
-        if outcome == Outcome::Passed {
-            // NULL without a job, and for one without an answer.
-            let fine = "SELECT bool_and(coalesce(outcome IN ('passed', 'skipped'), false)) FROM mek_run_job WHERE run_id = $1";
-            if tx.query_one(fine, &[&held.run]).await.map_err(err)?.get::<_, Option<bool>>(0) != Some(true) {
-                return Err(Error::NotPassed);
+        match lock(&tx, held).await {
+            Ok(()) => {}
+            Err(Error::Ended) => {
+                let ended = format!("SELECT {RUN} FROM mek_run r WHERE r.id = $1");
+                return run(&tx.query_one(&ended, &[&held.run]).await.map_err(err)?);
             }
+            Err(e) => return Err(e),
         }
+        let called = "SELECT outcome, taken_back_at IS NOT NULL FROM mek_run_job WHERE run_id = $1 AND called = $2";
+        let called = tx.query(called, &[&held.run, &held.epoch]).await.map_err(err)?;
+        let jobs = called.iter().map(|row| Ok((outcome(row)?, row.get(1)))).collect::<Result<Vec<_>, Error>>()?;
         let rest = Answer::cancelled();
         tx.execute(
             "UPDATE mek_run_job SET outcome = $2, value = $3, summary = $4, ended_at = now() WHERE run_id = $1 AND outcome IS NULL",
@@ -201,9 +213,27 @@ impl PgStore {
         )
         .await
         .map_err(err)?;
-        let end = "UPDATE mek_run SET outcome = $2, summary = $3, ended_at = now() WHERE id = $1";
-        tx.execute(end, &[&held.run, &outcome.as_str(), &shown(summary)]).await.map_err(err)?;
-        tx.commit().await.map_err(err)
+        let end = format!("UPDATE mek_run r SET outcome = $2, summary = $3, ended_at = now() WHERE r.id = $1 RETURNING {RUN}");
+        let row = tx.query_one(&end, &[&held.run, &verdict(ending, &jobs).as_str(), &shown(summary)]).await.map_err(err)?;
+        let run = run(&row)?;
+        tx.commit().await.map_err(err)?;
+        Ok(run)
+    }
+
+    async fn take_back_answer(&self, job: JobId) -> Result<Vec<RunId>, Error> {
+        let mut c = self.client().await?;
+        let tx = c.transaction().await.map_err(err)?;
+        let first = "SELECT coalesce(answer_from, id) FROM mek_run_job WHERE id = $1 AND outcome = 'passed'";
+        let first: JobId = tx.query_opt(first, &[&job]).await.map_err(err)?.ok_or_else(|| nothing_to_take_back(job))?.get(0);
+        // The first answer alone, and before the copies: this waits for a copy that is being made, so that the next
+        // statement sees it.
+        let set = "UPDATE mek_run_job SET taken_back_at = coalesce(taken_back_at, now())";
+        tx.execute(&format!("{set} WHERE id = $1"), &[&first]).await.map_err(err)?;
+        tx.execute(&format!("{set} WHERE answer_from = $1"), &[&first]).await.map_err(err)?;
+        let runs = "SELECT DISTINCT run_id FROM mek_run_job WHERE id = $1 OR answer_from = $1 ORDER BY run_id";
+        let runs = tx.query(runs, &[&first]).await.map_err(err)?;
+        tx.commit().await.map_err(err)?;
+        Ok(runs.iter().map(|row| row.get(0)).collect())
     }
 }
 
@@ -219,17 +249,21 @@ impl Store for PgStore {
         })
     }
 
-    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>> {
+    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Found, Error>> {
         Box::pin(async move {
             let c = self.client().await?;
-            let earlier = format!("UPDATE mek_run r SET epoch = $1 WHERE r.ended_at IS NULL AND r.epoch < $1 RETURNING {RUN}");
-            let rows = c.query(&earlier, &[&boot.0]).await.map_err(err)?;
-            let mut open = rows
-                .iter()
-                .map(|row| Ok((Held { run: row.get("id"), epoch: row.get("epoch") }, run(row)?)))
-                .collect::<Result<Vec<_>, Error>>()?;
-            open.sort_by_key(|(held, _)| held.run);
-            Ok(open)
+            let open = format!("UPDATE mek_run r SET epoch = $1 WHERE r.ended_at IS NULL AND r.epoch <= $1 RETURNING {RUN}");
+            let mut found = Found::default();
+            for row in c.query(&open, &[&boot.0]).await.map_err(err)? {
+                let id = row.get("id");
+                match run(&row) {
+                    Ok(run) => found.runs.push((Held { run: id, epoch: boot.0 }, run)),
+                    Err(why) => found.unknown.push((id, why.to_string())),
+                }
+            }
+            found.runs.sort_by_key(|(held, _)| held.run);
+            found.unknown.sort();
+            Ok(found)
         })
     }
 
@@ -241,8 +275,12 @@ impl Store for PgStore {
         Box::pin(self.finish_job(held, job, attempt, answer))
     }
 
-    fn end<'a>(&'a self, held: Held, outcome: Outcome, summary: &'a str) -> BoxFut<'a, Result<(), Error>> {
-        Box::pin(self.end_run(held, outcome, summary))
+    fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
+        Box::pin(self.end_run(held, ending, summary))
+    }
+
+    fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {
+        Box::pin(self.take_back_answer(job))
     }
 
     fn look(&self, id: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>> {
