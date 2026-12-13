@@ -94,6 +94,20 @@ cargo nextest run -p mek --features postgres,valkey --test e2e -E 'test(/postgre
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/prepush.sh`.
 
+To check only the crates a change touches ([one-unit](https://github.com/kaeawc/one-unit) 0.2.0,
+`cargo binstall one-unit@0.2.0`):
+
+```bash
+one-unit affected origin/main --ignore docs --ignore README.md --ignore AGENTS.md
+one-unit test <crate>::<target> <test name> --range <last green sha>..<red sha>  # which commit broke it
+```
+
+- Exit 125 means "can't tell", never "passed": a change to `Cargo.lock` or to a file outside every crate.
+- It tests the changed crates and lints the crates that use them. CI still runs everything.
+- It runs `cargo test`, not nextest.
+- Don't ignore `scripts/` or `.github/`: tests of `mek` and `mek-classify` read them.
+- It doesn't lint with `--all-features`; `scripts/prepush.sh` does.
+
 ## Unsafe boundaries
 
 The only paths allowed to use `unsafe`; a new one follows docs/unsafe-boundaries.md.
