@@ -1,0 +1,322 @@
+//! The few calls mek makes to GitHub's API. An answer has a size limit, is read field by field, and is
+//! never quoted in an error: it can hold a token or what a stranger wrote.
+
+use crate::PERMISSIONS;
+use crate::credentials::{AppKey, Secret};
+use crate::lock::{MAX_LOCK, Verdict};
+use crate::settings::Repository;
+use bytes::Bytes;
+use http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use mek_client::{ClientOptions, HttpClient, Response};
+use mek_core::clock::SharedClock;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The longest answer mek reads. A pull request with a long description is some 300 KB.
+pub(crate) const MAX_ANSWER: usize = 2 << 20;
+
+/// The longest mek waits for a rate limit to end. Other pull requests wait too, but they would meet the
+/// same limit.
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// The name of the check on a commit.
+pub(crate) const CHECK: &str = "mek / Cargo.lock";
+
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Sends a request: [`HttpClient`], or the tests' fake GitHub.
+pub trait Http: Send + Sync + 'static {
+    fn send<'a>(
+        &'a self,
+        method: Method,
+        url: &'a str,
+        headers: &'a [(HeaderName, HeaderValue)],
+        body: Option<Bytes>,
+    ) -> BoxFut<'a, Result<Response, mek_client::Error>>;
+}
+
+impl Http for HttpClient {
+    fn send<'a>(
+        &'a self,
+        method: Method,
+        url: &'a str,
+        headers: &'a [(HeaderName, HeaderValue)],
+        body: Option<Bytes>,
+    ) -> BoxFut<'a, Result<Response, mek_client::Error>> {
+        Box::pin(HttpClient::send(self, method, url, headers, body))
+    }
+}
+
+/// The client for GitHub's API, with its limits.
+pub fn http_client() -> Result<HttpClient, mek_client::Error> {
+    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_ANSWER), ..ClientOptions::default() })
+}
+
+/// Why a call failed. `what` says which.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{what}: {source}")]
+    Transport { what: &'static str, source: mek_client::Error },
+    #[error("{what}: GitHub answered {status}")]
+    Status { what: &'static str, status: StatusCode },
+    #[error("{what}: GitHub's rate limit is reached for {wait:?}")]
+    RateLimited { what: &'static str, wait: Duration },
+    #[error("{what}: GitHub's answer isn't what it documents")]
+    Answer { what: &'static str },
+    #[error("the App's key can't sign")]
+    Key,
+    #[error("an earlier Cargo.lock is still being judged")]
+    Busy,
+}
+
+impl Error {
+    /// Whether the same call may work a moment later.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Error::Transport { source, .. } => !matches!(source, mek_client::Error::TooLarge(_)),
+            Error::Status { status, .. } => status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS,
+            Error::RateLimited { wait, .. } => *wait <= MAX_WAIT,
+            Error::Busy => true,
+            Error::Answer { .. } | Error::Key => false,
+        }
+    }
+}
+
+/// A commit's id: 40 hex digits, or 64 in a SHA-256 repository. So it is safe in a URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sha(String);
+
+impl Sha {
+    fn parse(text: String, what: &'static str) -> Result<Sha, Error> {
+        let ok = matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit());
+        if ok { Ok(Sha(text)) } else { Err(Error::Answer { what }) }
+    }
+}
+
+impl fmt::Display for Sha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A pull request as it is now.
+pub(crate) struct Pull {
+    pub(crate) open: bool,
+    /// Whether it would be merged into the repository's default branch.
+    pub(crate) into_default: bool,
+    pub(crate) head: Sha,
+    pub(crate) base: Sha,
+}
+
+/// A file at a commit.
+pub(crate) enum File {
+    Missing,
+    /// Longer than [`MAX_LOCK`].
+    TooLarge,
+    Bytes(Bytes),
+}
+
+/// GitHub, for the App itself.
+pub(crate) struct Github {
+    pub(crate) http: Arc<dyn Http>,
+    pub(crate) api: String,
+    pub(crate) app_id: u64,
+    pub(crate) key: AppKey,
+    pub(crate) clock: SharedClock,
+}
+
+impl Github {
+    async fn call(
+        &self,
+        what: &'static str,
+        method: Method,
+        path: &str,
+        token: &Secret,
+        raw: bool,
+        body: Option<serde_json::Value>,
+    ) -> Result<Response, Error> {
+        let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.0)).map_err(|_| Error::Answer { what })?;
+        // Keeps it out of every `Debug`, so out of hyper's and h2's trace logs too.
+        authorization.set_sensitive(true);
+        let accept = if raw { "application/vnd.github.raw+json" } else { "application/vnd.github+json" };
+        let headers = [
+            (header::AUTHORIZATION, authorization),
+            (header::ACCEPT, HeaderValue::from_static(accept)),
+            (header::USER_AGENT, HeaderValue::from_static("mek")),
+            (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
+        ];
+        let body = body.map(|b| Bytes::from(b.to_string()));
+        let answer = self.http.send(method, &format!("{}{path}", self.api), &headers, body).await;
+        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        match rate_limit(&answer, self.clock.unix()) {
+            Some(wait) => Err(Error::RateLimited { what, wait }),
+            None => Ok(answer),
+        }
+    }
+
+    /// Asks for a token for `repository` alone, with [`PERMISSIONS`] alone, also when the App may do
+    /// more. It lasts an hour; mek uses it for one look at one pull request.
+    pub(crate) async fn installation<'a>(&'a self, id: u64, repository: &'a Repository) -> Result<InstallationApi<'a>, Error> {
+        #[derive(Deserialize)]
+        struct Token {
+            token: String,
+        }
+        let what = "asking for a token";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        let permissions: serde_json::Map<_, _> = PERMISSIONS.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
+        let body = json!({"repositories": [repository.name()], "permissions": permissions});
+        let answer = self.call(what, Method::POST, &format!("/app/installations/{id}/access_tokens"), &app, false, Some(body)).await?;
+        let token: Token = read(what, &answer)?;
+        Ok(InstallationApi { github: self, repository, token: Secret(token.token) })
+    }
+}
+
+/// GitHub, for one repository.
+pub(crate) struct InstallationApi<'a> {
+    github: &'a Github,
+    repository: &'a Repository,
+    token: Secret,
+}
+
+impl InstallationApi<'_> {
+    async fn get<T: DeserializeOwned>(&self, what: &'static str, path: &str) -> Result<T, Error> {
+        let path = format!("/repos/{}{path}", self.repository);
+        read(what, &self.github.call(what, Method::GET, &path, &self.token, false, None).await?)
+    }
+
+    pub(crate) async fn pull(&self, number: u64) -> Result<Pull, Error> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Repo {
+            default_branch: String,
+        }
+        #[derive(Deserialize)]
+        struct Target {
+            #[serde(rename = "ref")]
+            branch: String,
+            sha: String,
+            repo: Repo,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            state: String,
+            head: Commit,
+            base: Target,
+        }
+        let what = "reading the pull request";
+        let answer: Answer = self.get(what, &format!("/pulls/{number}")).await?;
+        Ok(Pull {
+            open: answer.state == "open",
+            into_default: answer.base.branch == answer.base.repo.default_branch,
+            head: Sha::parse(answer.head.sha, what)?,
+            base: Sha::parse(answer.base.sha, what)?,
+        })
+    }
+
+    /// The commit where `head` left `base`: comparing with it shows what the pull request changes, and
+    /// not what has changed on the target branch since.
+    pub(crate) async fn merge_base(&self, base: &Sha, head: &Sha) -> Result<Sha, Error> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            merge_base_commit: Commit,
+        }
+        let what = "comparing the pull request with its target";
+        // Only the first page lists the changed files with their diffs, which mek doesn't need.
+        let answer: Answer = self.get(what, &format!("/compare/{base}...{head}?per_page=1&page=2")).await?;
+        Sha::parse(answer.merge_base_commit.sha, what)
+    }
+
+    /// `Cargo.lock` at the commit. A fork's commit is read through this repository too, which has it
+    /// as the pull request's.
+    pub(crate) async fn lockfile(&self, at: &Sha) -> Result<File, Error> {
+        let what = "reading Cargo.lock";
+        let path = format!("/repos/{}/contents/Cargo.lock?ref={at}", self.repository);
+        match self.github.call(what, Method::GET, &path, &self.token, true, None).await {
+            Ok(answer) if answer.status == StatusCode::NOT_FOUND => Ok(File::Missing),
+            Ok(answer) if answer.body.len() > MAX_LOCK => Ok(File::TooLarge),
+            Ok(answer) => success(what, &answer).map(|()| File::Bytes(answer.body)),
+            Err(Error::Transport { source: mek_client::Error::TooLarge(_), .. }) => Ok(File::TooLarge),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The id of the newest check this App posted on the commit.
+    pub(crate) async fn newest_check(&self, at: &Sha) -> Result<Option<String>, Error> {
+        Ok(self.check_ids(at, "latest").await?.into_iter().next())
+    }
+
+    /// The ids of every check this App posted on the commit, also of those that a newer one covers.
+    pub(crate) async fn all_checks(&self, at: &Sha) -> Result<Vec<String>, Error> {
+        self.check_ids(at, "all").await
+    }
+
+    async fn check_ids(&self, at: &Sha, filter: &str) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Run {
+            name: String,
+            external_id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            check_runs: Vec<Run>,
+        }
+        let path = format!("/commits/{at}/check-runs?app_id={}&filter={filter}&per_page=100", self.github.app_id);
+        let answer: Answer = self.get("listing the commit's checks", &path).await?;
+        Ok(answer.check_runs.into_iter().filter(|run| run.name == CHECK).map(|run| run.external_id.unwrap_or_default()).collect())
+    }
+
+    pub(crate) async fn post_check(&self, at: &Sha, id: &str, verdict: &Verdict) -> Result<(), Error> {
+        let what = "posting the check";
+        let body = json!({
+            "name": CHECK,
+            "head_sha": at.to_string(),
+            "external_id": id,
+            "status": "completed",
+            "conclusion": verdict.conclusion.as_str(),
+            "output": {"title": verdict.title, "summary": verdict.summary},
+        });
+        let path = format!("/repos/{}/check-runs", self.repository);
+        success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
+    }
+}
+
+/// How long GitHub wants to be left alone, if that is why it refused. It says so with a 429, or with the
+/// 403 that also means "not allowed", and then only its headers tell the two apart.
+fn rate_limit(answer: &Response, now: Duration) -> Option<Duration> {
+    if !matches!(answer.status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+        return None;
+    }
+    let number = |name: &str| answer.headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Some(Duration::from_secs(seconds));
+    }
+    if number("x-ratelimit-remaining") == Some(0) {
+        // Without a time, GitHub asks for at least a minute.
+        let reset = number("x-ratelimit-reset").map(Duration::from_secs);
+        return Some(reset.map_or(Duration::from_secs(60), |at| at.saturating_sub(now)));
+    }
+    None
+}
+
+fn success(what: &'static str, answer: &Response) -> Result<(), Error> {
+    if answer.status.is_success() { Ok(()) } else { Err(Error::Status { what, status: answer.status }) }
+}
+
+/// Reads an answer. serde's own message is dropped: it can quote the value it didn't expect.
+fn read<T: DeserializeOwned>(what: &'static str, answer: &Response) -> Result<T, Error> {
+    success(what, answer)?;
+    serde_json::from_slice(&answer.body).map_err(|_| Error::Answer { what })
+}

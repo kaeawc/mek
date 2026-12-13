@@ -1,0 +1,220 @@
+//! What GitHub sends, and who may send it. The endpoint is public, so a stranger's request gets no
+//! further than [`Receiver::receive`]'s first line.
+
+use crate::queue::{Job, Queue};
+use crate::settings::Repository;
+use ring::hmac;
+use serde::Deserialize;
+use std::sync::Arc;
+
+/// The longest body mek reads. GitHub sends up to 25 MB, but a pull request's event is some 30 KB and
+/// its description at most 64 Ki characters.
+pub const MAX_DELIVERY: usize = 1 << 20;
+
+/// Actions after which the pull request's commit or its target can be another one.
+const ACTIONS: &[&str] = &["edited", "opened", "reopened", "synchronize"];
+
+/// The signature a request claims to have. It proves nothing until [`Receiver::receive`] checks it.
+#[derive(Clone, Copy, Debug)]
+pub struct Signature([u8; 32]);
+
+impl Signature {
+    /// Reads GitHub's `X-Hub-Signature-256` header: `sha256=` and 64 hex digits. Without one, a
+    /// request can be refused before its body is read.
+    pub fn parse(header: &[u8]) -> Option<Signature> {
+        let hex = header.strip_prefix(b"sha256=")?;
+        let digit = |c: u8| char::from(c).to_digit(16).and_then(|d| u8::try_from(d).ok());
+        let pairs: &[[u8; 2]; 32] = hex.as_chunks().0.try_into().ok().filter(|_| hex.len() == 64)?;
+        let mut bytes = [0; 32];
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = digit(*high)? << 4 | digit(*low)?;
+        }
+        Some(Signature(bytes))
+    }
+}
+
+/// What became of a delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// mek will look at the pull request.
+    Queued,
+    /// Signed, but nothing mek acts on.
+    Ignored,
+    /// Not signed with the webhook secret.
+    Unsigned,
+    /// Signed, but not what GitHub documents.
+    Malformed,
+    /// Too many pull requests wait, or mek is stopping.
+    Busy,
+}
+
+/// The part of the event mek uses: which pull request, and as which installation to ask about it.
+#[derive(Deserialize)]
+struct Event {
+    action: String,
+    number: u64,
+    repository: EventRepository,
+    installation: Installation,
+}
+
+#[derive(Deserialize)]
+struct EventRepository {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    id: u64,
+}
+
+/// Takes deliveries. Made by [`start`](crate::start).
+pub struct Receiver {
+    pub(crate) secret: hmac::Key,
+    pub(crate) repositories: Vec<Repository>,
+    pub(crate) queue: Arc<Queue>,
+}
+
+impl Receiver {
+    /// Checks the signature over the exact bytes, then reads them. `event` is the `X-GitHub-Event`
+    /// header, which the signature doesn't cover: it can only make mek ignore a delivery.
+    pub fn receive(&self, signature: &Signature, event: Option<&[u8]>, body: &[u8]) -> Answer {
+        if hmac::verify(&self.secret, body, &signature.0).is_err() {
+            return Answer::Unsigned;
+        }
+        if event != Some(b"pull_request") {
+            return Answer::Ignored;
+        }
+        let Ok(event) = serde_json::from_slice::<Event>(body) else { return Answer::Malformed };
+        if !ACTIONS.contains(&event.action.as_str()) {
+            return Answer::Ignored;
+        }
+        // From here on the name is the one in mek's settings, not the one that was sent.
+        let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
+        let job = Job { repository: repository.clone(), number: event.number, installation: event.installation.id };
+        if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
+    }
+
+    /// How many pull requests wait for the worker.
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{self, REPOSITORY, SECRET, delivery, sign};
+    use serde_json::json;
+
+    fn receiver() -> Receiver {
+        Receiver {
+            secret: hmac::Key::new(hmac::HMAC_SHA256, SECRET.as_bytes()),
+            repositories: vec![fake::repository()],
+            queue: Arc::default(),
+        }
+    }
+
+    fn send(receiver: &Receiver, event: &str, body: &[u8]) -> Answer {
+        receiver.receive(&Signature::parse(sign(body).as_bytes()).expect("a signature"), Some(event.as_bytes()), body)
+    }
+
+    /// The example in GitHub's documentation ("Validating webhook deliveries").
+    #[test]
+    fn githubs_own_example_verifies() {
+        let mut receiver = receiver();
+        receiver.secret = hmac::Key::new(hmac::HMAC_SHA256, b"It's a Secret to Everybody");
+        let signature = Signature::parse(b"sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17").expect("hex");
+        assert_eq!(receiver.receive(&signature, Some(b"ping"), b"Hello, World!"), Answer::Ignored);
+        assert_eq!(receiver.receive(&signature, Some(b"ping"), b"Hello, World?"), Answer::Unsigned);
+    }
+
+    #[test]
+    fn a_delivery_for_an_allowed_pull_request_is_queued_once() {
+        let receiver = receiver();
+        let body = delivery("opened", 5);
+        assert_eq!(send(&receiver, "pull_request", &body), Answer::Queued);
+        assert_eq!(send(&receiver, "pull_request", &body), Answer::Queued, "a duplicate is fine");
+        assert_eq!(send(&receiver, "pull_request", &delivery("synchronize", 5)), Answer::Queued);
+        assert_eq!(receiver.waiting(), 1);
+    }
+
+    /// `serde_json` stops at 128 levels where mek reads, and skips the rest without recursion. This would end the
+    /// process if that changed, as a feature of it that another crate turns on could do.
+    #[test]
+    fn deep_json_with_a_good_signature_doesnt_end_the_process() {
+        let receiver = receiver();
+        for open in ["[", r#"{"a":"#] {
+            let deep = open.repeat((MAX_DELIVERY / open.len()).saturating_sub(100));
+            for body in [format!(r#"{{"x":{deep}"#), format!(r#"{{"installation":{deep}"#), format!(r#"{{"action":{deep}"#), deep] {
+                assert_eq!(send(&receiver, "pull_request", body.as_bytes()), Answer::Malformed);
+            }
+        }
+    }
+
+    /// The signature is checked first: without the right one, a body that isn't even JSON gets the
+    /// same answer as a good one.
+    #[test]
+    fn a_wrong_signature_is_refused_before_the_body_is_read() {
+        let receiver = receiver();
+        let good = delivery("opened", 5);
+        let other = Signature::parse(sign(b"something else").as_bytes()).expect("a signature");
+        for body in [good.as_slice(), b"{", b"", &[0xff; 64]] {
+            assert_eq!(receiver.receive(&other, Some(b"pull_request"), body), Answer::Unsigned);
+        }
+        for header in ["", "sha256=", "sha1=0123", &sign(&good)[1..], &sign(&good)[..70], &format!("{}0", sign(&good))] {
+            assert!(Signature::parse(header.as_bytes()).is_none(), "{header}");
+        }
+        assert!(Signature::parse(format!("sha256={}", "g".repeat(64)).as_bytes()).is_none());
+        assert_eq!(receiver.waiting(), 0);
+    }
+
+    #[test]
+    fn everything_else_is_ignored() {
+        let receiver = receiver();
+        for event in ["ping", "push", "check_run", "pull_request_review"] {
+            assert_eq!(send(&receiver, event, &delivery("opened", 5)), Answer::Ignored, "{event}");
+        }
+        for action in ["closed", "labeled", "assigned", ""] {
+            assert_eq!(send(&receiver, "pull_request", &delivery(action, 5)), Answer::Ignored, "{action}");
+        }
+        let in_repository = |name: &str| {
+            json!({"action": "opened", "number": 5, "repository": {"full_name": name}, "installation": {"id": 1}}).to_string().into_bytes()
+        };
+        for other in ["octo/other", "octo/repo2", "evil/repo", "../../x", ""] {
+            assert_eq!(send(&receiver, "pull_request", &in_repository(other)), Answer::Ignored, "{other}");
+        }
+        assert_eq!(receiver.waiting(), 0);
+        assert_eq!(send(&receiver, "pull_request", &in_repository(&REPOSITORY.to_uppercase())), Answer::Queued, "names ignore case");
+    }
+
+    #[test]
+    fn a_signed_body_that_is_no_pull_request_event_is_malformed() {
+        let receiver = receiver();
+        let deep = "[".repeat(100_000);
+        let bodies =
+            ["", "null", "{}", r#"{"action":"opened","number":-1}"#, r#"{"action":"opened","number":99999999999999999999}"#, &deep];
+        for body in bodies {
+            assert_eq!(send(&receiver, "pull_request", body.as_bytes()), Answer::Malformed, "{}", &body[..body.len().min(60)]);
+        }
+    }
+
+    /// Property (tear-pbt): no bytes panic, and nothing but the right signature gets past the check.
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        #[test]
+        fn any_bytes_are_answered() {
+            let receiver = receiver();
+            let bytes = || gens::vec(gens::u8_range(0..=u8::MAX), 0..=200);
+            property((bytes(), bytes()), move |_cx, (header, body): (Vec<u8>, Vec<u8>)| {
+                if let Some(signature) = Signature::parse(&header) {
+                    prop_assert_eq!(receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Unsigned);
+                }
+                prop_assert_eq!(send(&receiver, "pull_request", &body), Answer::Malformed);
+            })
+            .check();
+        }
+    }
+}

@@ -1,8 +1,8 @@
 # mek
 
 A self-hosted CI service: a GitHub App backend that decides which checks a change needs, reuses
-earlier results and runs the rest on machines it starts. Only the deployable skeleton exists, from
-the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
+earlier results and runs the rest on machines it starts. Only step 1 below and the deployable skeleton
+exist, from the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
 
 ## Next
 
@@ -10,14 +10,14 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 
 1. One check, no machine: a webhook whose signature is checked before its body is parsed, the two
    versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
-   by the GitHub App. No pipeline and no database.
+   by the GitHub App. No pipeline and no database. Built: `crates/mek-github`.
 2. Pipelines in psychoscript, with the functions that need no machine. Runs and jobs are in Postgres;
    first the job queue must stop polling it when idle (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.
-4. The runner interface, with Fly Machines first, small enough to add another provider. Runners
-   have a limit of $25 a month, which mek itself enforces: at the limit it starts no more machines
-   and leaves the jobs to GitHub's runners.
+4. The runner interface, with Fly Machines first, small enough to add another provider. A fork never
+   gets a machine. mek enforces its limit of $25 a month, its own server included: at the limit it
+   starts the repository's `ci.yml` on GitHub's runners instead.
 5. The functions that need a machine, beside rust-build's `ci.yml` until both always agree.
 6. The Rune interface, desktop and browser.
 
@@ -30,8 +30,8 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 - A public route (`router` in `mek-server/src/api.rs`) shows nothing internal and does nothing for a
   stranger: one that needs a secret checks it first and refuses when it isn't set. Metrics and
   probes go on `internal_router`.
-- A secret has no default in the source. `mek serve` refuses to start without one it needs, and says
-  which variable to set.
+- A secret has no default in the source. Without one, or with a malformed one, `mek serve` leaves off
+  what needs it and logs the variable's name. It doesn't refuse to start: a failed deploy takes mek down.
 - Nothing asks the database on a timer while mek is idle: that keeps Neon awake (docs/hosting.md).
 - CI runs strangers' pull requests: no secret, no environment, no `pull_request_target`.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
@@ -107,6 +107,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
+- `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a fake GitHub for tests.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.

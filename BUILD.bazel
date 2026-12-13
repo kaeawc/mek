@@ -44,6 +44,7 @@ filegroup(
         "//crates/mek-client:repo_files",
         "//crates/mek-core:repo_files",
         "//crates/mek-db:repo_files",
+        "//crates/mek-github:repo_files",
         "//crates/mek-jobs:repo_files",
         "//crates/mek-server:repo_files",
         "//crates/mek-telemetry:repo_files",

@@ -2,6 +2,7 @@
 //! whole suite (each `tests/*.rs` file links its own binary, so they're kept together).
 #![expect(clippy::disallowed_methods, reason = "end-to-end tests drive the built binary and the scripts as child processes")]
 
+mod github;
 mod pipelines;
 mod questions;
 
@@ -85,7 +86,18 @@ async fn a_stranger_reaches_the_page_and_the_health_check_only() {
 
     // The template's sample API, its token endpoint and its WebSocket are gone, and what shows
     // internals is on the other listener.
-    for path in ["/nope", "/api/users", "/api/info", "/api/methods", "/api/token", "/api/admin/traffic", "/ws", "/metrics", "/readyz"] {
+    for path in [
+        "/nope",
+        "/api/users",
+        "/api/info",
+        "/api/methods",
+        "/api/token",
+        "/api/admin/traffic",
+        "/ws",
+        "/metrics",
+        "/readyz",
+        "/github/webhook",
+    ] {
         for method in [http::Method::GET, http::Method::POST] {
             let r = h1.send(method.clone(), &srv.url("http", path), &[], None).await.expect("an answer");
             assert_eq!(r.status, 404, "{method} {path}");
@@ -188,17 +200,25 @@ async fn get_prints_the_answer_and_fails_without_a_server() {
     assert!(!get().await.status.success(), "no server: get fails");
 }
 
+/// `mek serve` with no settings, whatever the host has in its environment.
+fn serve_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mek"));
+    cmd.args(["serve", "--addr", "127.0.0.1:0"]);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("MEK_") || name.to_string_lossy().starts_with("DATABASE_URL") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    cmd
+}
+
 /// `mek serve` with only the given settings: the process and its log up to the line that says where
 /// it listens, or the whole log if it never does.
 fn serve_with(settings: &[(&str, &str)]) -> (mek_testkit::GroupChild, String) {
     use std::io::{BufRead as _, BufReader};
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mek"));
-    cmd.args(["serve", "--addr", "127.0.0.1:0"]);
-    for name in ["DATABASE_URL", "DATABASE_URL_DIRECT", "MEK_MIGRATE_ON_BOOT", "MEK_INTERNAL_ADDR", "MEK_JOBS"] {
-        cmd.env_remove(name);
-    }
-    cmd.envs(settings.iter().copied());
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut cmd = serve_command();
+    cmd.envs(settings.iter().copied()).stderr(std::process::Stdio::piped());
     let mut child = mek_testkit::spawn_group(&mut cmd).expect("spawn mek serve");
     let stderr = child.child().stderr.take().expect("stderr");
     let mut log = String::new();
@@ -240,8 +260,8 @@ async fn serve_without_a_database_is_healthy_though_told_to_migrate() {
     assert!(log.contains("listening on ") && !log.contains("metrics and readiness at"), "{log}");
 }
 
-/// A database URL that doesn't work stops the process, so the deploy fails and the old version
-/// stays: the health check never asks the database, so nothing later would notice.
+/// A database URL that doesn't work stops the process, so the deploy fails: the health
+/// check never asks the database, so nothing later would notice.
 #[cfg(feature = "postgres")]
 #[test]
 fn serve_refuses_to_start_when_its_database_is_unreachable() {
@@ -800,7 +820,7 @@ fn readme_route_table_matches_the_routers() {
     let mut table: Vec<String> = readme
         .lines()
         .filter_map(|l| {
-            let mut cells = l.strip_prefix("| `GET ")?.split('|').map(str::trim);
+            let mut cells = l.strip_prefix("| `GET ").or_else(|| l.strip_prefix("| `POST "))?.split('|').map(str::trim);
             let path = cells.next()?.trim_end_matches('`').to_owned();
             Some(format!("{} {path}", cells.next()?))
         })

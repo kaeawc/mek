@@ -7,11 +7,13 @@ backend of a GitHub App that:
 2. decides which checks the change needs;
 3. answers from an earlier result when the inputs are the same;
 4. otherwise runs the job on a machine it starts, Fly Machines first, behind a small interface so
-   that another provider can be added. It stops starting machines at a monthly limit, $25, and
-   leaves the jobs to GitHub's runners;
+   that another provider can be added. At a monthly limit, $25, it starts no more machines and
+   leaves the jobs to GitHub's runners, as it always does for a fork;
 5. posts the result as a check.
 
-**None of that exists yet.** What is here is a skeleton, made from the
+**Little of that exists yet.** For a pull request, mek can post one check about `Cargo.lock`, once its
+GitHub App is [set up](docs/hosting.md#the-first-check);
+[lock-rules](https://github.com/kaeawc/lock-rules) judges the file. The rest is a skeleton, made from the
 [rust-build template](docs/template.md), that builds, is tested and can be deployed: an HTTP server
 with a health check and one static page, a database with migrations, and a background job queue.
 How it will work, what a pipeline looks like, and what comes first: [docs/design.md](docs/design.md).
@@ -66,6 +68,7 @@ must not be reachable from the internet. Any other path is a 404.
 | --- | --- | --- |
 | `GET /` | public | a static page that says what this is |
 | `GET /healthz` | public | the process answers; it never asks the database |
+| `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `GET /readyz` | internal | asks the database; 503 once shutdown starts |
 | `GET /metrics` | internal | Prometheus text: request counts and latency per route (and job counters with `--jobs`) |
 
