@@ -111,4 +111,5 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
 - `crates/mek-tls` — rustls (ring) configs, self-signed certs, key file permissions.
+- `docs/cli.md` — the command line tool and its MCP server: what is decided, what is proposed.
 - `fly.toml`, `.github/workflows/deploy.yml` — hosting (docs/hosting.md).
