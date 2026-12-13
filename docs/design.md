@@ -177,7 +177,17 @@ first, and the order is fixed, for each repository:
 
 From then on `mek` is red or missing until mek has an answer, and both block the merge. It takes the
 answer of `ci` only from a run for that commit, for a fork or one that mek started, in which `ci` ran and
-passed: skipped, cancelled or missing isn't passed. To go back, do the steps in the opposite order.
+passed: skipped, cancelled or missing isn't passed.
+
+**Going back** isn't just the opposite order. Commits pushed in the meantime have a skipped `ci`, which
+GitHub counts as passed: without `mek` as the required check, a pull request that `mek` refused could
+merge. So `mek` stops being required last:
+
+1. Take the condition out of `ci.yml`, and require `ci` beside `mek`.
+2. Run `ci` again on every open pull request: close and reopen it, or push. "Re-run" isn't enough, because
+   it [uses the old commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+   and so the old `ci.yml`. A pull request with a conflict gets no run: it stays closed until that is solved.
+3. When the newest `ci` of each open one has run and wasn't skipped, stop requiring `mek`.
 
 When mek is down, `mek` is missing and nothing merges by accident. The owner can start `ci.yml` by hand,
 read its result and merge past the rule.
