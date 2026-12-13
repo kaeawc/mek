@@ -3,11 +3,12 @@
 //! machine's real token.
 #![cfg(unix)]
 
+mod mcp;
+
 use mek_cli::fake::{FakeServer, Reply, Request};
 use mek_testkit::Scratch;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::io::{BufRead as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -185,18 +186,14 @@ async fn all_servers_and_shells_of_a_user_share_the_limits() {
         assert_eq!(shell(id).await.status.code(), Some(0));
     }
     let session = |runs: std::ops::Range<u64>| {
-        let mut command = mek(&dir, &["mcp"], &state);
+        let mut client = mcp::Client::start(&dir);
         tokio::task::spawn_blocking(move || {
-            let mut child = mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))
-                .expect("spawn mek mcp");
-            let mut input = child.child().stdin.take().expect("stdin");
-            let output = std::io::BufReader::new(child.child().stdout.take().expect("stdout"));
+            // All at once, as an agent in a hurry asks.
             for id in runs.clone() {
                 let call = json!({"name": "run_rerun", "arguments": {"run": id, "attempt": 1}});
-                writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": call})).expect("write");
+                client.send(&mcp::request(id, "tools/call", call).to_string());
             }
-            let answers = output.lines().take(runs.count());
-            answers.map(|line| line.expect("a line")).filter(|line| line.contains("too_often: ")).count()
+            runs.filter(|_| client.next().to_string().contains("too_often: ")).count()
         })
     };
     let (one, two) = tokio::join!(session(11..17), session(21..27));
@@ -207,40 +204,4 @@ async fn all_servers_and_shells_of_a_user_share_the_limits() {
     assert!(text(&refused.stderr).contains("the runs of one repository at most 10 times in 60m"), "{}", text(&refused.stderr));
     let sent = server.requests().iter().filter(|request| request.method == "POST").count();
     assert_eq!(sent, 10);
-}
-
-/// `mek mcp`, as a client starts it: one line in, one line out.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_asks_over_stdio() {
-    let server = FakeServer::start(github).await;
-    let dir = checkout(&server.address);
-    let mut command = mek(&dir, &["mcp"], &[]);
-    let replies = tokio::task::spawn_blocking(move || {
-        let mut child =
-            mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).expect("spawn mek mcp");
-        let mut input = child.child().stdin.take().expect("stdin");
-        let mut output = std::io::BufReader::new(child.child().stdout.take().expect("stdout"));
-        let mut ask = |message: Value| -> Value {
-            writeln!(input, "{message}").expect("write");
-            let mut line = String::new();
-            output.read_line(&mut line).expect("read");
-            serde_json::from_str(&line).expect("a line of JSON")
-        };
-        let replies = [
-            ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})),
-            ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})),
-            ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "run_view", "arguments": {"run": 7}}})),
-        ];
-        drop(input);
-        assert!(child.child().wait().expect("wait").success(), "it ends with its input");
-        replies
-    })
-    .await
-    .expect("join");
-    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mek");
-    let names: Vec<_> = replies[1]["result"]["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
-    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "run_rerun", "run_cancel", "pr_checks"]);
-    let answer: Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON");
-    assert_eq!((&answer["title"], &answer["firstError"]["step"]), (&json!("Fix it"), &json!("Tests")));
-    assert!(answer["_untrusted"].is_string());
 }

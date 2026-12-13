@@ -71,7 +71,8 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    rt.block_on(async move {
+    let asks = matches!(cli.command, Command::Ci(_));
+    let done = rt.block_on(async move {
         // Inside the runtime: the OTLP exporter sends spans on it. The guard flushes on exit.
         let _guard = mek_telemetry::init(&telemetry)?;
         match cli.command {
@@ -87,5 +88,10 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             }
         }
         Ok(std::process::ExitCode::SUCCESS)
-    })
+    });
+    if asks {
+        // Not waiting for a write that nobody reads, or for input that doesn't come: both block a thread.
+        rt.shutdown_background();
+    }
+    done
 }

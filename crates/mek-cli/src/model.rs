@@ -176,6 +176,8 @@ pub struct Checks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quota {
     pub remaining: u64,
+    /// Of how many, if it says so.
+    pub limit: Option<u64>,
     /// When it starts again, in seconds since the Unix epoch.
     pub resets: u64,
 }

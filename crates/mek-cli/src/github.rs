@@ -4,6 +4,7 @@
 //! redirect to a storage host; mek follows it without the token.
 
 use crate::backend::{Backend, BoxFut};
+use crate::budget::Budget;
 use crate::error::Error;
 use crate::host::{Host, Repository};
 use crate::model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
@@ -15,7 +16,7 @@ use mek_client::{ClientOptions, HttpClient, Response};
 use mek_core::clock::{SharedClock, lock};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The longest answer of the API, and the longest log.
@@ -50,6 +51,7 @@ pub struct GitHub {
     /// The last run read, with its URL and `ETag`: asking again costs nothing if it hasn't changed.
     last_run: Mutex<Option<(String, HeaderValue, Run)>>,
     logs: tokio::sync::Semaphore,
+    budget: Option<Arc<Budget>>,
 }
 
 impl GitHub {
@@ -77,7 +79,20 @@ impl GitHub {
             quota: Mutex::default(),
             last_run: Mutex::default(),
             logs: tokio::sync::Semaphore::new(LOGS_AT_ONCE),
+            budget: None,
         })
+    }
+
+    /// Counts each request in `budget`.
+    #[must_use]
+    pub fn counted_in(self, budget: Option<Arc<Budget>>) -> GitHub {
+        GitHub { budget, ..self }
+    }
+
+    fn spend(&self) {
+        if let Some(budget) = &self.budget {
+            budget.spend();
+        }
     }
 
     /// Reads `path`, following redirects, and gives the answer if it is a good one.
@@ -86,6 +101,9 @@ impl GitHub {
         for _ in 0..=MAX_REDIRECTS {
             let ours = origin(&url).is_some_and(|o| o == self.origin);
             let client = if ours { &self.http } else { &self.elsewhere };
+            if ours {
+                self.spend();
+            }
             let answer = client.send(Method::GET, &url, &self.headers(ours, etag), None).await.map_err(|e| self.unreachable(what, &e))?;
             if ours && let Some(quota) = quota(&answer.headers) {
                 *lock(&self.quota) = Some(quota);
@@ -105,6 +123,7 @@ impl GitHub {
         let mut headers = self.headers(true, None);
         // hyper leaves it out, and a server may refuse a POST that doesn't say it is empty.
         headers.push((header::CONTENT_LENGTH, HeaderValue::from_static("0")));
+        self.spend();
         let sent = self.http.send(Method::POST, &format!("{}{path}", self.api), &headers, None).await;
         let answer = sent.map_err(|_| unsure())?;
         if let Some(quota) = quota(&answer.headers) {
@@ -424,7 +443,7 @@ pub(crate) fn is_commit(text: &str) -> bool {
 
 fn quota(headers: &HeaderMap) -> Option<Quota> {
     let number = |name: &str| headers.get(name)?.to_str().ok()?.parse().ok();
-    Some(Quota { remaining: number("x-ratelimit-remaining")?, resets: number("x-ratelimit-reset")? })
+    Some(Quota { remaining: number("x-ratelimit-remaining")?, limit: number("x-ratelimit-limit"), resets: number("x-ratelimit-reset")? })
 }
 
 fn has_next(headers: &HeaderMap) -> bool {
