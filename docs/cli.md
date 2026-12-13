@@ -206,6 +206,10 @@ Rerun and cancel count together. A change counts once it was sent, whatever the 
 refuses doesn't. The limits hold over MCP and for every `mek run rerun` and `mek run cancel` whose stdin isn't
 a terminal, because agents have shells too. So they hold for scripts as well. A person at a terminal has none.
 
+**Some agents' shells have a terminal.** mek counts those as agents that set one of these variables for their
+commands: `AI_AGENT`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_CI`, `CURSOR_AGENT` or `GEMINI_CLI`. An agent whose
+shell has a terminal and none of them has no limit: to mek it is a person.
+
 | At most | In |
 | --- | --- |
 | 3 of one run | 24 hours |
@@ -237,9 +241,10 @@ a terminal, because agents have shells too. So they hold for scripts as well. A 
 - A rerun runs the old commit. If its workflow deploys, it can deploy old code.
 
 **What the limits don't cover:** other machines, containers and users, which each have a file of their own;
-`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; and
-an agent that gives itself a terminal, deletes the file or starts mek with another home directory. They stop
-honest mistakes, such as an agent that goes round in a circle, not one that wants to get around them.
+`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; an
+agent whose shell has a terminal, if mek doesn't recognize it; and one that deletes the file or starts mek
+with another home directory. They stop honest mistakes, such as an agent that goes round in a circle, not one
+that wants to get around them.
 
 ### MCP version 2
 

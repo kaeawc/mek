@@ -202,9 +202,16 @@ pub async fn run(command: Command) -> u8 {
     })
 }
 
-/// Agents have shells too, so who asks without a terminal has their limits and is counted with them.
+/// Variables that agents set for the commands they run, whose shell can have a terminal: one that several
+/// share, and those that some document or have in their source. An agent that isn't here counts as a person
+/// if its shell has a terminal.
+const AGENTS: &[&str] = &["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "CURSOR_AGENT", "GEMINI_CLI"];
+
+/// Agents have shells too, so who asks from one, or without a terminal, has their limits and is counted with
+/// them.
 fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
-    (!around.terminal()).then(|| Arc::new(Writes::of_user(around)))
+    let person = around.terminal() && AGENTS.iter().all(|name| around.var(name).is_none());
+    (!person).then(|| Arc::new(Writes::of_user(around)))
 }
 
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {

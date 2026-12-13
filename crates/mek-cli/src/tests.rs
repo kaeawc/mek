@@ -76,5 +76,9 @@ fn a_connection_needs_a_token_only_where_there_is_something_to_ask() {
 fn only_a_person_at_a_terminal_has_no_limit() {
     let around = Around::default().var("HOME", "/home/me").var("LOCALAPPDATA", "/home/me");
     assert!(writes(&around).is_some());
-    assert!(writes(&around.at_a_terminal()).is_none());
+    let around = around.at_a_terminal();
+    assert!(writes(&around).is_none());
+    for agent in ["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "CURSOR_AGENT", "GEMINI_CLI"] {
+        assert!(writes(&around.clone().var(agent, "1")).is_some(), "{agent}");
+    }
 }
