@@ -300,7 +300,7 @@ async fn migrate_fake_runs_without_a_database() {
 // ---------------------------------------------------------------------------------------------
 // Data layer. Tests named `*_on_test_backend` run on the in-memory fakes by default and, when
 // `MEK_TEST_DATABASE_URL` is set (feature `postgres`), on a throwaway database of their own
-// (`mek_db::testdb`); CI's `check` job runs them on Postgres 17. A test
+// (`mek_db::testdb`); CI's `rust` job runs them on Postgres 17. A test
 // that passes on the fake but fails on Postgres is a bug in the test, the code or the fake.
 // The remaining Postgres/Valkey tests skip unless their `MEK_TEST_*` variable is set.
 // ---------------------------------------------------------------------------------------------
