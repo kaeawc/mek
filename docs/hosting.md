@@ -234,9 +234,18 @@ previous version working.
 Neon suspends a database that nobody queries, and bills the hours it is awake.
 
 - **As deployed, idle: never**, after the one ping at boot.
+- `/readyz` asks once per request. Nothing calls it on a schedule.
 - **With the job queue on** (`MEK_JOBS`, which `fly.toml` leaves off), an idle server asks four
   times a second, about 350,000 times a day, and Neon never suspends: each second it looks for a
-  job, rescues stuck ones, deletes old ones and counts them for the metrics. `LISTEN` already wakes
-  it for new jobs, so these polls can be minutes apart. That has to change before the queue is
-  turned on.
-- `/readyz` asks once per request. Nothing calls it on a schedule.
+  job, rescues stuck ones, deletes old ones and counts them for the metrics.
+
+That has to change before the queue is turned on, and asking less often isn't enough. Neon suspends after
+[5 minutes](https://neon.com/docs/introduction/scale-to-zero) without a query, so a poll every 5 minutes
+keeps it awake all month, and one every 15 minutes still
+[about 40% of it](https://neon.com/guides/why-cron-job-keeps-neon-awake). `LISTEN` doesn't help: when Neon
+suspends it closes the connection and [forgets it](https://neon.com/docs/reference/compatibility). But mek is
+one process, so it needs neither:
+
+- A new job is announced in memory, after it is written.
+- The table is read once at start, for what an earlier mek left.
+- A timer asks only while a run is open.
