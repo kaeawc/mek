@@ -134,6 +134,7 @@ jobs:
       - run: scripts/lint.sh --require
       - run: scripts/check-unsafe.sh
       - run: scripts/ci/repo-rules.sh
+      - run: scripts/ci/lock-rules.sh
       # One version per crate, licenses, sources and RustSec advisories. These two only read the
       # manifests, so GitHub's preinstalled Rust does.
       - run: cargo deny --locked check
