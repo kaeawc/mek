@@ -18,7 +18,8 @@ things up.
   on GitHub's runners instead, so its GitHub App may write to Actions.
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account.
 
-Decided without asking the owner: the $25 is everything mek spends on Fly, its own server included.
+Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
+Fly, its own server included.
 
 Everything else is a **proposal**.
 
@@ -99,9 +100,9 @@ The file is `mek/pull-request.js`.
   write; it doesn't believe the webhook about that.
 
 A fork's code never runs on mek's machines. mek only reads files of it, such as `Cargo.lock`, with
-limits. The jobs that need a machine take the answer of `ci.yml`, which GitHub starts for a fork by
-itself and which therefore keeps its `pull_request` trigger. The fork can change `ci.yml` too, as it
-can today: the review has to look at that.
+limits. The jobs that need a machine take the answer of [`ci.yml`](#what-ciyml-still-does), which GitHub
+starts for a fork by itself. The fork can change `ci.yml` too, as it can today: the review has to look at
+that.
 
 A machine still runs code nobody here wrote, in the dependencies. So:
 
@@ -147,12 +148,39 @@ month. When the machine stops, the booking becomes what it did cost. A machine e
 limit, also when mek is down.
 
 If the sum would pass $25, no machine starts. mek starts `ci.yml` on the branch, and the jobs that
-need a machine take its answer. So that file needs a `workflow_dispatch` trigger, and GitHub's API
-takes a branch, not a commit: mek counts the run only if it is for the commit it asked about.
+need a machine take its answer. GitHub's API takes a branch, not a commit: mek counts the run only if it
+is for the commit it asked about.
 
 Fly lists mek's server (`shared-cpu-1x`, 1 GB, `iad`) at $6.70 for 30 days and a machine with 2 CPUs
 and 4 GB (`performance-2x`) at $66, read on 2026-12-13. The server leaves $18.30. That buys about 200
 hours of such a machine, at 9 cents an hour. If 8 CPUs cost four times as much, it buys about 50.
+
+## What `ci.yml` still does
+
+It keeps `pull_request` for forks, but that also starts it for every pull request from a branch. There
+its work would be a duplicate: of mek's, or at the limit of the run that mek starts. So it runs for a
+fork's pull request, for a push to main and when it is started (`workflow_dispatch`), by mek or by hand.
+For a branch's pull request each of its jobs is skipped:
+
+```yaml
+if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+```
+
+**A skipped job passes a required check.** GitHub reports it as a success, so with `ci` required this
+condition alone would let every branch merge unchecked. That is why `mek` becomes the required check
+first, and the order is fixed, for each repository:
+
+1. `ci.yml` runs everything, `ci` is required, and `mek` is posted beside it until both always agree.
+2. The ruleset requires `mek` too, with mek's App as the only source, so that no workflow can post one.
+3. `ci` stops being required. It still runs everything.
+4. Only then does `ci.yml` get the condition.
+
+From then on `mek` is red or missing until mek has an answer, and both block the merge. It takes the
+answer of `ci` only from a run for that commit, for a fork or one that mek started, in which `ci` ran and
+passed: skipped, cancelled or missing isn't passed. To go back, do the steps in the opposite order.
+
+When mek is down, `mek` is missing and nothing merges by accident. The owner can start `ci.yml` by hand,
+read its result and merge past the rule.
 
 ## The interface
 
@@ -175,7 +203,7 @@ posts on GitHub: each job's check and its reason.
 3. **Reusing results.**
 4. **Machines,** with the $25 limit from the first one, and with `repoRules` and `format`.
 5. **The other functions,** posted beside rust-build's `ci.yml` until both always agree. Only then is
-   `mek` the required check.
+   `mek` the required check, and only after that does `ci.yml` [skip branches](#what-ciyml-still-does).
 6. **The interface.**
 
 # Reference
