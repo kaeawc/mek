@@ -29,9 +29,10 @@ Everything else is a **proposal**.
    once and answers.
 2. mek takes the files as they would be on main after the merge ([below](#which-files-are-tested)),
    reads the pipeline file in them and runs it. Each call of one of mek's functions is a job.
-3. A job with the same inputs as one that passed before gets that answer. Its inputs are the files it
-   can read, its arguments, mek's version, which fixes the version of every tool, and for a job that
-   uses Rust the version of that ([a new one](#a-new-rust-version)).
+3. A job with the same inputs as one that passed before gets that answer. If it needs a machine, only an
+   answer from [the same pull request or from main](#who-may-write-the-cache) counts. Its inputs are the
+   files it can read, its arguments, mek's version, which fixes the version of every tool, and for a job
+   that uses Rust the version of that ([a new one](#a-new-rust-version)).
 4. Some jobs need only paths and a few files from GitHub's API, and mek answers them itself. For the
    others it starts one machine for the whole run.
 5. Each job gets a check on the commit. The required one, `mek`, is mek's own verdict.
@@ -190,7 +191,8 @@ The bullets are proposals, with what to measure to know whether each was worth i
 3. **Reusing results.**
    - *Say what changed.* A job that runs names the input that made its earlier answer useless. Measure:
      the five files that cause the most runs.
-   - *Join.* A job that another run has already started is waited for, not started again. Measure: how many.
+   - *Join.* A job that a run of the same pull request or of main has already started is waited for, not
+     started again. Another pull request's is [never joined](#who-may-write-the-cache). Measure: how many.
    - *Check the reuse.* Once a day main runs everything, from an empty cache. Measure: answers that were wrong; pull requests
      that were green and broke main; jobs of a pull request that had main's answer.
 4. **Machines,** with the $25 limit from the first one, and with `repoRules` and `format`.
@@ -274,9 +276,9 @@ first, and the order is fixed, for each repository:
 4. Only then does `ci.yml` get the condition.
 
 From then on `mek` is red or missing until mek has an answer, and both block the merge. It takes the
-answer of `ci` only from a fork's own run for that commit, or from the run that mek started, and only if
-`ci` ran and passed: skipped, cancelled or missing isn't passed. When main moves, a fork's answer stays
-until its next push: mek doesn't start a run with a fork's code.
+answer of `ci` only from a fork's own run for that commit, or from the run that mek started for this pull
+request, and only if `ci` ran and passed: skipped, cancelled or missing isn't passed. When main moves, a
+fork's answer stays until its next push: mek doesn't start a run with a fork's code.
 
 **Going back** isn't just the opposite order. Commits pushed in the meantime have a skipped `ci`, which
 GitHub counts as passed: without `mek` as the required check, a pull request that `mek` refused could
@@ -316,10 +318,11 @@ changed one works only after a restart, which resets the disk, and they choose p
 
 A machine runs dependencies that nobody here wrote, and they could leave a bad file in a cache.
 
-- **Compiled files:** only a run of main writes main's level. A pull request reads that, and writes a level
-  of its own that nobody else reads and that goes when it closes. The key has the level from the start.
+- **Files,** compiled or downloaded: only a run of main writes main's level. A pull request reads that,
+  and writes a level of its own that nobody else reads and that goes when it closes. The key has the level
+  from the start.
 - **Answers from a machine:** only main's are shared. One from a pull request's machine is for that pull
-  request only.
+  request only, whether the job has ended or another run waits for it.
 
 That is because a job's inputs don't tell everything that its answer came from. All jobs of a run use one
 machine, so a bad dependency of one can leave a file that the next one uses, and that one's inputs don't name
@@ -392,12 +395,12 @@ Dependabot, or anyone, changes `rust-toolchain.toml` in a pull request. mek need
 - **Reused results:** none for the jobs that use Rust, because the version is one of their inputs.
   `lockRules`, `textLint` and the others without Rust keep theirs.
 - **Cache:** what was compiled belongs to one Rust version, so the first run compiles everything, and
-  its entry is for the new version. The old entry stays, and other pull requests keep using it. The
+  its entry is for the new version, in that pull request's level. Main's stays, and the others use it. The
   downloaded crates are the same for every version.
 - **Machine image:** unchanged. It has mek's tools and no Rust. A version that a machine meets for
   the first time is downloaded from static.rust-lang.org (134 MB for x86_64 Linux: 1.99.1 with the
   standard library, clippy and rustfmt, 2026-12-13), checked against its SHA-256 and cached under
-  that version.
+  that version, in the level of the run that met it.
 
 The version must be exact, as `1.99.1` or `nightly-2026-12-01`: `stable` changes without a commit, so
 mek refuses it. And one of mek's tools can be too old for a new Rust: cargo-semver-checks reads a
