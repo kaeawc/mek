@@ -2,7 +2,7 @@
 //! on `PgStore` too. [`replay`] is its model test: meks that crash, restart and overlap at any point.
 
 use crate::{
-    Answer, Call, Commit, Error, Held, Inputs, Job, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
+    Answer, Boot, Call, Commit, Error, Held, Inputs, Job, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
 };
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
@@ -26,8 +26,12 @@ fn answer(outcome: Outcome) -> Answer {
     Answer::new(outcome, json!({"ok": outcome.is_fine()}), outcome.as_str()).expect("an answer")
 }
 
+async fn boot(s: &dyn Store) -> Boot {
+    s.boot().await.expect("boot")
+}
+
 async fn opened(s: &dyn Store, run: &NewRun) -> Held {
-    match s.open(run).await.expect("open") {
+    match s.open(boot(s).await, run).await.expect("open") {
         Opened::New(held) => held,
         Opened::Known(id) => panic!("run {id} is there already: {run:?}"),
     }
@@ -47,6 +51,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
     answers_go_to_whom_they_may(&*s).await;
     a_run_has_a_limit_of_jobs(&*s).await;
     the_mek_before_cant_write(&*s).await;
+    only_a_later_mek_takes_over(&*s).await;
     work_that_begins_again_has_new_inputs(&*s).await;
     many_at_once_agree(&s).await;
 }
@@ -54,11 +59,11 @@ pub async fn run_all(s: Arc<dyn Store>) {
 pub async fn the_same_files_are_one_run(s: &dyn Store) {
     let run = about("conformance/open", Scope::Pull(5), 1);
     let first = opened(s, &run).await;
-    assert_eq!(s.open(&run).await, Ok(Opened::Known(first.run())), "a delivery that came twice");
+    assert_eq!(s.open(boot(s).await, &run).await, Ok(Opened::Known(first.run())), "a delivery that came twice");
     let (found, jobs) = seen(s, first.run()).await;
     assert_eq!((found.about, found.outcome, jobs), (run.clone(), None, vec![]));
     s.end(first, Outcome::Failed, "a\0b").await.expect("end");
-    assert_eq!(s.open(&run).await, Ok(Opened::Known(first.run())), "also after it has ended");
+    assert_eq!(s.open(boot(s).await, &run).await, Ok(Opened::Known(first.run())), "also after it has ended");
     let found = seen(s, first.run()).await.0;
     assert_eq!((found.outcome, found.summary.as_deref()), (Some(Outcome::Failed), Some("a\u{fffd}b")));
     for other in [
@@ -72,7 +77,7 @@ pub async fn the_same_files_are_one_run(s: &dyn Store) {
         s.end(held, Outcome::Cancelled, "").await.expect("end");
     }
     for bad in [String::new(), "a\0".to_owned(), "a".repeat(201)] {
-        assert!(matches!(s.open(&NewRun { repository: bad, ..run.clone() }).await, Err(Error::Refused(_))));
+        assert!(matches!(s.open(boot(s).await, &NewRun { repository: bad, ..run.clone() }).await, Err(Error::Refused(_))));
     }
     assert_eq!(s.look(RunId::MAX).await, Ok(None));
 }
@@ -228,7 +233,8 @@ pub async fn the_mek_before_cant_write(s: &dyn Store) {
     let old = opened(s, &run).await;
     let test = call("test", false, None);
     let job = s.call(old, &test).await.expect("call");
-    let open = s.take_over().await.expect("take over");
+    let later = boot(s).await;
+    let open = s.take_over(later).await.expect("take over");
     let (new, found) = open.into_iter().find(|(held, _)| held.run() == old.run()).expect("the open run");
     assert_eq!((found.about, found.outcome), (run, None));
     let before = seen(s, old.run()).await;
@@ -239,8 +245,37 @@ pub async fn the_mek_before_cant_write(s: &dyn Store) {
     assert_eq!(s.call(new, &test).await, Ok(job.clone()), "the program finds its job");
     s.finish(new, job.id, 1, &answer(Outcome::Passed)).await.expect("finish");
     s.end(new, Outcome::Passed, "").await.expect("end");
-    assert!(s.take_over().await.expect("take over").iter().all(|(held, _)| held.run() != new.run()), "it has ended");
+    let open = s.take_over(boot(s).await).await.expect("take over");
+    assert!(open.iter().all(|(held, _)| held.run() != new.run()), "it has ended");
     assert_eq!(s.end(new, Outcome::Failed, "").await, Err(Error::Lost));
+}
+
+/// A deploy, in which both meks run for a while: what the old one opens goes to the new one at its next look, and
+/// nothing goes back.
+pub async fn only_a_later_mek_takes_over(s: &dyn Store) {
+    let (old, new) = (boot(s).await, boot(s).await);
+    assert!(new > old);
+    let run = |files| about("conformance/deploy", Scope::Main, files);
+    let open = async |boot, files| match s.open(boot, &run(files)).await.expect("open") {
+        Opened::New(held) => held,
+        Opened::Known(id) => panic!("run {id} is there already"),
+    };
+    let taken = async |boot| {
+        let open = s.take_over(boot).await.expect("take over");
+        open.into_iter().filter(|(_, run)| run.about.repository == "conformance/deploy").map(|(held, _)| held).collect::<Vec<_>>()
+    };
+    let (first, mine) = (open(old, 1).await, open(new, 2).await);
+    let found = taken(new).await;
+    assert_eq!(found.iter().map(|h| h.run()).collect::<Vec<_>>(), [first.run()], "not its own");
+    assert_eq!(taken(new).await, [], "each once");
+    let late = open(old, 3).await;
+    assert_eq!(taken(old).await, [], "neither its own nor a later mek's");
+    assert_eq!(s.end(first, Outcome::Cancelled, "").await, Err(Error::Lost));
+    let late_found = taken(new).await;
+    assert_eq!(late_found.iter().map(|h| h.run()).collect::<Vec<_>>(), [late.run()]);
+    for held in [mine, found[0], late_found[0]] {
+        s.end(held, Outcome::Cancelled, "").await.expect("still its own");
+    }
 }
 
 /// A deploy between the two calls: the second mek does the work, so the answer is for its inputs.
@@ -271,7 +306,7 @@ pub async fn many_at_once_agree(s: &Arc<dyn Store>) {
     let opened = all(
         move |s| {
             let run = run.clone();
-            async move { s.open(&run).await.expect("open") }
+            async move { s.open(s.boot().await.expect("boot"), &run).await.expect("open") }
         },
         s,
     )
@@ -281,9 +316,10 @@ pub async fn many_at_once_agree(s: &Arc<dyn Store>) {
     let held = new[0];
     let jobs = all(move |s| async move { s.call(held, &call("test", true, Some("many"))).await.expect("call").id }, s).await;
     assert!(jobs.iter().all(|id| *id == jobs[0]), "{jobs:?}");
-    let taken = all(|s| async move { s.take_over().await.expect("take over") }, s).await;
+    let take = |s: Arc<dyn Store>| async move { s.take_over(s.boot().await.expect("boot")).await.expect("take over") };
+    let taken = all(take, s).await;
     let rights: Vec<Held> = taken.into_iter().flatten().map(|(h, _)| h).filter(|h| h.run() == held.run()).collect();
-    assert_eq!(rights.len(), 8);
+    assert_ne!(rights, [], "somebody has it");
     let mut last = 0;
     for right in rights {
         match s.call(right, &call("lint", false, None)).await {
@@ -292,7 +328,7 @@ pub async fn many_at_once_agree(s: &Arc<dyn Store>) {
         }
     }
     assert_eq!(last, 1, "one of them has the run");
-    for (held, _) in s.take_over().await.expect("take over") {
+    for (held, _) in s.take_over(boot(&**s).await).await.expect("take over") {
         s.end(held, Outcome::Cancelled, "").await.expect("end");
     }
 }
@@ -322,8 +358,12 @@ fn pick(step: u32, bit: u32, of: usize) -> usize {
 
 type All = BTreeMap<RunId, Seen>;
 
-/// Two meks on one store, each step one thing that one of them does: open a run, call, finish a job, end a run, or
-/// crash and start again. A reply can be lost, as when mek stops between the write and the answer. After
+/// How a job ends in a [`replay`]: mostly well, or no run would ever be green.
+const JOBS_END: &[Outcome] =
+    &[Outcome::Passed, Outcome::Passed, Outcome::Passed, Outcome::Passed, Outcome::NoAnswer, Outcome::NoAnswer, Outcome::Failed];
+
+/// Two meks on one store, each step one thing that one of them does: open a run, call, finish a job, end a run, look
+/// for runs to take over, or crash and start again. A reply can be lost, as when mek stops between the write and the answer. After
 /// each step it looks at every run and says what is wrong, if anything is.
 ///
 /// `repository` has to be new to the store, and no one else may take runs over meanwhile.
@@ -331,6 +371,7 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
     let scopes = [Scope::Main, Scope::Pull(5), Scope::Pull(6)];
     let mut meks: [BTreeMap<RunId, Held>; 2] = Default::default();
     let mut holders: BTreeMap<RunId, Held> = BTreeMap::new();
+    let mut boots = [boot(s).await, boot(s).await];
     let (mut before, mut reached) = (All::new(), Reached::default());
     for (n, &step) in steps.iter().enumerate() {
         let fail = |what: String| Err(format!("step {n}, {step:#010x}: {what}"));
@@ -341,13 +382,14 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
         let act = pick(step, 8, 16);
         let what = match (act, held) {
             (0, _) => {
-                meks[mek].clear();
-                let mut found = s.take_over().await.map_err(|e| e.to_string())?;
-                found.retain(|(_, run)| run.about.repository == repository);
-                let open: Vec<RunId> = before.values().filter(|(run, _)| run.outcome.is_none()).map(|(run, _)| run.id).collect();
-                if found.iter().map(|(held, _)| held.run()).collect::<Vec<_>>() != open {
-                    return fail(format!("open runs {open:?}, found {found:?}"));
+                if pick(step, 12, 2) == 0 {
+                    meks[mek].clear();
+                    boots[mek] = s.boot().await.map_err(|e| e.to_string())?;
                 }
+                let found = match look(s, boots[mek], repository, &before, &holders).await {
+                    Ok(found) => found,
+                    Err(e) => return fail(e),
+                };
                 reached.found += found.len();
                 holders.extend(found.iter().map(|(held, _)| (held.run(), *held)));
                 if !lost_reply {
@@ -359,7 +401,7 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 let which = pick(step, 12, 12);
                 let run = about(repository, scopes[which % 3], u8::try_from(which).expect("below 12"));
                 let known = before.values().find(|(r, _)| r.about == run).map(|(r, _)| r.id);
-                match (s.open(&run).await.map_err(|e| e.to_string())?, known) {
+                match (s.open(boots[mek], &run).await.map_err(|e| e.to_string())?, known) {
                     (Opened::New(held), None) => {
                         holders.insert(held.run(), held);
                         before.insert(held.run(), (Run { id: held.run(), about: run, outcome: None, summary: None }, Vec::new()));
@@ -383,15 +425,7 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 let Some(job) = jobs.get(pick(step, 12, jobs.len().max(1))) else { continue };
                 // Sometimes the machine of the attempt before.
                 let attempt = if pick(step, 16, 4) == 0 { 1 } else { job.attempt };
-                let outcome = [
-                    Outcome::Passed,
-                    Outcome::Passed,
-                    Outcome::Passed,
-                    Outcome::Passed,
-                    Outcome::NoAnswer,
-                    Outcome::NoAnswer,
-                    Outcome::Failed,
-                ][pick(step, 18, 7)];
+                let outcome = JOBS_END[pick(step, 18, JOBS_END.len())];
                 s.finish(held, job.id, attempt, &answer(outcome)).await.map(|after| {
                     reached.second_attempts += usize::from(after.attempt > job.attempt);
                 })
@@ -416,7 +450,9 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 }
             }
             Err(e) => return fail(format!("{e}, and it had the run: {current}")),
-            Ok(()) if act > 2 && held.is_some() && !current => return fail("a mek that lost the run could write to it".to_owned()),
+            Ok(()) if act > 2 && held.is_some() && !current => {
+                return fail("a mek that lost the run could write to it".to_owned());
+            }
             Ok(()) => {}
         }
         if let Some(what) = now.values().find_map(|(run, jobs)| wrong(run, jobs, &before[&run.id], &now)) {
@@ -426,6 +462,24 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
     }
     finish_all(s, repository).await?;
     Ok(reached)
+}
+
+/// Takes over what `boot` may, and checks that it is every open run of an earlier one.
+async fn look(
+    s: &dyn Store,
+    boot: Boot,
+    repository: &str,
+    runs: &All,
+    holders: &BTreeMap<RunId, Held>,
+) -> Result<Vec<(Held, Run)>, String> {
+    let mut found = s.take_over(boot).await.map_err(|e| e.to_string())?;
+    found.retain(|(_, run)| run.about.repository == repository);
+    let open = runs.values().filter(|(run, _)| run.outcome.is_none()).map(|(run, _)| run.id);
+    let earlier: Vec<RunId> = open.filter(|id| holders[id].epoch < boot.0).collect();
+    if found.iter().map(|(held, _)| held.run()).collect::<Vec<_>>() != earlier {
+        return Err(format!("the open runs of earlier meks are {earlier:?}, found {found:?}"));
+    }
+    Ok(found)
 }
 
 /// What no run may ever show, given how it was one step before and all others.
@@ -469,7 +523,7 @@ fn wrong(run: &Run, jobs: &[Job], (run_before, jobs_before): &Seen, all: &All) -
 
 /// Whatever happened, a mek that starts can bring every open run to a green end.
 async fn finish_all(s: &dyn Store, repository: &str) -> Result<(), String> {
-    for (held, run) in s.take_over().await.map_err(|e| e.to_string())? {
+    for (held, run) in s.take_over(boot(s).await).await.map_err(|e| e.to_string())? {
         if run.about.repository != repository {
             continue;
         }

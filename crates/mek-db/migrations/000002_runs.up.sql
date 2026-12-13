@@ -14,7 +14,7 @@ CREATE TABLE mek_run (
     round       int         NOT NULL DEFAULT 1,
     -- The commit that gets the checks. None for files that aren't in a pull request or on main.
     head        text,
-    -- Counts the meks that ran this. Only the last may write: the one before may still be stopping.
+    -- Which start of mek has the run (000003). Only that one may write: the one before may still be stopping.
     epoch       int         NOT NULL DEFAULT 1,
     outcome     text        CONSTRAINT mek_run_outcome_known
                             CHECK (outcome IN ('passed', 'failed', 'no_answer', 'cancelled')),

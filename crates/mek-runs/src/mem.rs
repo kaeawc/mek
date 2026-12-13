@@ -1,8 +1,8 @@
 //! In-memory [`Store`], for tests: the same rules as Postgres, and nothing left after a restart.
 
 use crate::{
-    Answer, Call, Error, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store, no_such_job,
-    run_outcome, shown,
+    Answer, Boot, Call, Error, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
+    no_such_job, run_outcome, shown,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
@@ -18,6 +18,7 @@ pub struct MemStore {
 struct Inner {
     runs: BTreeMap<RunId, Row>,
     jobs: i64,
+    boots: i32,
 }
 
 struct Row {
@@ -44,7 +45,7 @@ impl Inner {
         .max_by_key(|(id, _)| *id)
     }
 
-    fn open(&mut self, run: &NewRun) -> Opened {
+    fn open(&mut self, boot: Boot, run: &NewRun) -> Opened {
         let same = |row: &&Row| {
             let about = &row.run.about;
             (&about.repository, about.scope, &about.files, about.round) == (&run.repository, run.scope, &run.files, run.round)
@@ -53,9 +54,9 @@ impl Inner {
             return Opened::Known(row.run.id);
         }
         let id = self.runs.last_key_value().map_or(1, |(id, _)| id + 1);
-        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None }, epoch: 1, jobs: Vec::new() };
+        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None }, epoch: boot.0, jobs: Vec::new() };
         self.runs.insert(id, row);
-        Opened::New(Held { run: id, epoch: 1 })
+        Opened::New(Held { run: id, epoch: boot.0 })
     }
 
     fn call(&mut self, held: Held, call: &Call) -> Result<Job, Error> {
@@ -121,10 +122,10 @@ impl Inner {
         Ok(())
     }
 
-    fn take_over(&mut self) -> Vec<(Held, Run)> {
-        let open = self.runs.values_mut().filter(|row| row.run.outcome.is_none());
+    fn take_over(&mut self, boot: Boot) -> Vec<(Held, Run)> {
+        let open = self.runs.values_mut().filter(|row| row.run.outcome.is_none() && row.epoch < boot.0);
         open.map(|row| {
-            row.epoch += 1;
+            row.epoch = boot.0;
             (Held { run: row.run.id, epoch: row.epoch }, row.run.clone())
         })
         .collect()
@@ -136,12 +137,18 @@ fn ready<'a, T: Send + 'a>(value: T) -> BoxFut<'a, T> {
 }
 
 impl Store for MemStore {
-    fn open<'a>(&'a self, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>> {
-        ready(run.check().map(|()| lock(&self.inner).open(run)))
+    fn boot(&self) -> BoxFut<'_, Result<Boot, Error>> {
+        let mut inner = lock(&self.inner);
+        inner.boots += 1;
+        ready(Ok(Boot(inner.boots)))
     }
 
-    fn take_over(&self) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>> {
-        ready(Ok(lock(&self.inner).take_over()))
+    fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>> {
+        ready(run.check().map(|()| lock(&self.inner).open(boot, run)))
+    }
+
+    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>> {
+        ready(Ok(lock(&self.inner).take_over(boot)))
     }
 
     fn call<'a>(&'a self, held: Held, call: &'a Call) -> BoxFut<'a, Result<Job, Error>> {

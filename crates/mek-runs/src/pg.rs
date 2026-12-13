@@ -2,8 +2,8 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Call, Commit, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
-    no_such_job, run_outcome, shown,
+    Answer, Boot, Call, Commit, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen,
+    Store, no_such_job, run_outcome, shown,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -97,21 +97,21 @@ impl PgStore {
         self.pool.get().await.map_err(err)
     }
 
-    async fn open_run(&self, new: &NewRun) -> Result<Opened, Error> {
+    async fn open_run(&self, boot: Boot, new: &NewRun) -> Result<Opened, Error> {
         new.check()?;
         let c = self.client().await?;
         let (scope, files, head) = (new.scope.to_string(), new.files.as_str(), new.head.as_ref().map(Commit::as_str));
         let same: [&(dyn ToSql + Sync); 4] = [&new.repository, &scope, &files, &new.round];
         let row = c
             .query_opt(
-                "INSERT INTO mek_run (repository, scope, files, round, head) VALUES ($1, $2, $3, $4, $5)
-                 ON CONFLICT (repository, scope, files, round) DO NOTHING RETURNING id, epoch",
-                &[same[0], same[1], same[2], same[3], &head],
+                "INSERT INTO mek_run (repository, scope, files, round, head, epoch) VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (repository, scope, files, round) DO NOTHING RETURNING id",
+                &[same[0], same[1], same[2], same[3], &head, &boot.0],
             )
             .await
             .map_err(err)?;
         if let Some(row) = row {
-            return Ok(Opened::New(Held { run: row.get(0), epoch: row.get(1) }));
+            return Ok(Opened::New(Held { run: row.get(0), epoch: boot.0 }));
         }
         let known = "SELECT id FROM mek_run WHERE repository = $1 AND scope = $2 AND files = $3 AND round = $4";
         Ok(Opened::Known(c.query_one(known, &same).await.map_err(err)?.get(0)))
@@ -208,15 +208,22 @@ impl PgStore {
 }
 
 impl Store for PgStore {
-    fn open<'a>(&'a self, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>> {
-        Box::pin(self.open_run(run))
+    fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>> {
+        Box::pin(self.open_run(boot, run))
     }
 
-    fn take_over(&self) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>> {
+    fn boot(&self) -> BoxFut<'_, Result<Boot, Error>> {
         Box::pin(async {
+            let next = self.client().await?.query_one("SELECT nextval('mek_run_boot')::int", &[]).await;
+            Ok(Boot(next.map_err(err)?.get(0)))
+        })
+    }
+
+    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>> {
+        Box::pin(async move {
             let c = self.client().await?;
-            let all = format!("UPDATE mek_run r SET epoch = r.epoch + 1 WHERE r.ended_at IS NULL RETURNING {RUN}");
-            let rows = c.query(&all, &[]).await.map_err(err)?;
+            let earlier = format!("UPDATE mek_run r SET epoch = $1 WHERE r.ended_at IS NULL AND r.epoch < $1 RETURNING {RUN}");
+            let rows = c.query(&earlier, &[&boot.0]).await.map_err(err)?;
             let mut open = rows
                 .iter()
                 .map(|row| Ok((Held { run: row.get("id"), epoch: row.get("epoch") }, run(row)?)))

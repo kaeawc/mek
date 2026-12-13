@@ -8,9 +8,9 @@
 //! - [`Outcome::NoAnswer`] is the machine's fault, or GitHub's, not the code's. The job gets one more attempt,
 //!   and nothing of it is reused.
 //!
-//! One mek at a time has a run. [`Store::take_over`] gives all open ones to the mek that starts, and from then
-//! on what the one before still writes is refused ([`Error::Lost`]). No lease has to be renewed for that, so an
-//! idle mek never asks the database.
+//! One mek at a time has a run. [`Store::take_over`] gives the open ones of earlier starts ([`Boot`]) to the mek
+//! that started last, and from then on what the one before still writes is refused ([`Error::Lost`]). No lease has
+//! to be renewed for that, so an idle mek never asks the database.
 //!
 //! [`MemStore`] is the store for tests, and `PgStore` (feature `postgres`) the real one.
 
@@ -160,6 +160,10 @@ impl NewRun {
         Err(Error::Refused(format!("{:.200?}, round {}, is not a run", self.repository, self.round)))
     }
 }
+
+/// One start of mek. A later one is greater, and can take over the runs of an earlier one, never the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Boot(i32);
 
 /// The right to write to a run, until another mek takes it over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,12 +317,15 @@ pub type Seen = (Run, Vec<Job>);
 /// Where runs and jobs are. Each method happens whole or not at all, and can be called again when its reply
 /// was lost.
 pub trait Store: Send + Sync {
-    /// Starts a run, unless there is one about the same.
-    fn open<'a>(&'a self, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>>;
+    /// Another start of mek, later than all before it.
+    fn boot(&self) -> BoxFut<'_, Result<Boot, Error>>;
 
-    /// Gives every open run to the caller: a mek that starts calls this once, before anything else. The mek
-    /// before it can still open a run until it has stopped; that one waits for the next call.
-    fn take_over(&self) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>>;
+    /// Starts a run, unless there is one about the same.
+    fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>>;
+
+    /// Gives the caller every open run of an earlier start, and none of its own. The mek before can still open runs
+    /// until it has stopped, so once isn't enough.
+    fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Vec<(Held, Run)>, Error>>;
 
     /// The job of this call: the one the run already has, or a new one. If it has no answer yet and an earlier
     /// job has one that it may use, it gets that. The work of a job without an answer is the caller's to do.
