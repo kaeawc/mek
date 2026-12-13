@@ -4,6 +4,7 @@
 
 use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 use crate::backend::{Backend, BoxFut};
+use crate::change::{Wish, Writes, change};
 use crate::error::Error;
 use crate::github::is_commit;
 use crate::host::Repository;
@@ -13,12 +14,20 @@ use crate::text::Text;
 use crate::wait::{Sleep, finished};
 use mek_core::clock::SharedClock;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Whether an operation changes anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Safety {
     ReadOnly,
+    /// Changes something, and the owner lets agents do it too, within [`Writes`]. Ask the owner before
+    /// another operation becomes one of these (docs/cli.md).
+    Limited {
+        /// Whether asking twice does no more than asking once.
+        idempotent: bool,
+    },
+    /// Changes something and is no tool.
     Write,
 }
 
@@ -34,6 +43,8 @@ pub enum Kind {
     Seconds,
     /// `owner/name`.
     Repository,
+    /// Yes or no: as a flag, without a value.
+    Switch,
 }
 
 impl Kind {
@@ -43,6 +54,7 @@ impl Kind {
             Kind::Number => text.parse::<u64>().map(Value::from).map_err(|_| self.expects().to_owned())?,
             Kind::Seconds => mek_core::stats::parse_duration(text).map(|d| d.as_secs().into()).ok_or("not a time: try 90s, 30m or 2h")?,
             Kind::Text | Kind::Commit | Kind::Repository => Value::from(text),
+            Kind::Switch => Value::from(text == "true"),
         };
         self.check(&value).map(|()| value)
     }
@@ -54,6 +66,7 @@ impl Kind {
             Kind::Text => value.as_str().is_some_and(|s| !s.is_empty()),
             Kind::Commit => value.as_str().is_some_and(is_commit),
             Kind::Repository => value.as_str().is_some_and(|s| Repository::parse(s).is_some()),
+            Kind::Switch => value.is_boolean(),
         };
         if ok { Ok(()) } else { Err(self.expects().to_owned()) }
     }
@@ -65,6 +78,7 @@ impl Kind {
             Kind::Text => "not a text",
             Kind::Commit => "not a full commit id, of 40 hex digits",
             Kind::Repository => "not a repository, as OWNER/NAME",
+            Kind::Switch => "not true or false",
         }
     }
 
@@ -74,16 +88,27 @@ impl Kind {
             Kind::Seconds => json!({"type": "integer", "minimum": 0}),
             Kind::Commit => json!({"type": "string", "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"}),
             Kind::Text | Kind::Repository => json!({"type": "string"}),
+            Kind::Switch => json!({"type": "boolean"}),
         }
     }
 }
 
-/// A parameter. A required one is an argument on the command line, another one a flag.
+/// Who has to give a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// Everybody. On the command line it is an argument, not a flag.
+    Always,
+    /// Who is limited by [`Writes`]: an agent, and a program without a terminal.
+    Agent,
+    Never,
+}
+
+/// A parameter.
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub name: &'static str,
     pub kind: Kind,
-    pub required: bool,
+    pub need: Need,
     pub help: &'static str,
 }
 
@@ -91,7 +116,7 @@ pub struct Param {
 const REPO: Param = Param {
     name: "repo",
     kind: Kind::Repository,
-    required: false,
+    need: Need::Never,
     help: "The repository, as OWNER/NAME. Default: the one the server was started for.",
 };
 
@@ -128,7 +153,17 @@ const RUN_FIELDS: &[&str] = &[
     "workflow",
 ];
 
-const RUN: Param = Param { name: "run", kind: Kind::Number, required: true, help: "The run's id, from `run list`." };
+const RUN: Param = Param { name: "run", kind: Kind::Number, need: Need::Always, help: "The run's id, from `run list`." };
+
+/// A run's number stays when somebody starts it again, so it alone doesn't say which one is meant.
+const ATTEMPT: Param = Param {
+    name: "attempt",
+    kind: Kind::Number,
+    need: Need::Agent,
+    help: "The attempt you looked at, from `run view`. If the run has another one by now, mek leaves it alone. Only a person at a terminal may leave this out.",
+};
+
+const CHANGE_FIELDS: &[&str] = &["attempt", "branch", "event", "note", "repository", "run", "state", "url", "workflow"];
 
 pub static OPERATIONS: &[Operation] = &[
     Operation {
@@ -136,9 +171,9 @@ pub static OPERATIONS: &[Operation] = &[
         help: "List the newest runs, of one branch or commit if asked.",
         safety: Safety::ReadOnly,
         params: &[
-            Param { name: "branch", kind: Kind::Text, required: false, help: "Only runs for this branch." },
-            Param { name: "commit", kind: Kind::Commit, required: false, help: "Only runs for this commit, by its full id." },
-            Param { name: "limit", kind: Kind::Number, required: false, help: "How many, at most 200 (a tool: 50). Default: 20." },
+            Param { name: "branch", kind: Kind::Text, need: Need::Never, help: "Only runs for this branch." },
+            Param { name: "commit", kind: Kind::Commit, need: Need::Never, help: "Only runs for this commit, by its full id." },
+            Param { name: "limit", kind: Kind::Number, need: Need::Never, help: "How many, at most 200 (a tool: 50). Default: 20." },
         ],
         fields: &["attempt", "branch", "commit", "createdAt", "detail", "event", "id", "state", "title", "updatedAt", "url", "workflow"],
         handler: run_list,
@@ -168,7 +203,7 @@ pub static OPERATIONS: &[Operation] = &[
             Param {
                 name: "timeout",
                 kind: Kind::Seconds,
-                required: false,
+                need: Need::Never,
                 help: "Give up after this time and show the run as it is. Default: 30m (a tool: 50 seconds, at most 600; then ask again).",
             },
         ],
@@ -180,11 +215,11 @@ pub static OPERATIONS: &[Operation] = &[
         help: "Print the log of one finished job, without its timestamps.",
         safety: Safety::ReadOnly,
         params: &[
-            Param { name: "job", kind: Kind::Number, required: true, help: "The job's id, from `run view`." },
+            Param { name: "job", kind: Kind::Number, need: Need::Always, help: "The job's id, from `run view`." },
             Param {
                 name: "tail",
                 kind: Kind::Number,
-                required: false,
+                need: Need::Never,
                 help: "Only the last lines, this many. Default: all (a tool: at most the last 32 KB).",
             },
         ],
@@ -192,10 +227,31 @@ pub static OPERATIONS: &[Operation] = &[
         handler: run_log,
     },
     Operation {
+        command: ("run", "rerun"),
+        help: "Start a finished run again, on the same commit: all of it, or only its failed jobs. A run can be a deploy, also on main: look at its workflow, event and branch first (run view).",
+        safety: Safety::Limited { idempotent: false },
+        params: &[
+            RUN,
+            ATTEMPT,
+            Param { name: "failed", kind: Kind::Switch, need: Need::Never, help: "Only the jobs that failed, and those that need them." },
+        ],
+        fields: CHANGE_FIELDS,
+        handler: run_rerun,
+    },
+    Operation {
+        command: ("run", "cancel"),
+        help: "Cancel a run that isn't finished. A run can be a deploy, also on main, and would stop halfway: look at its workflow, event and branch first (run view).",
+        // The second time the run has ended, or has another attempt, and mek leaves it alone.
+        safety: Safety::Limited { idempotent: true },
+        params: &[RUN, ATTEMPT],
+        fields: CHANGE_FIELDS,
+        handler: run_cancel,
+    },
+    Operation {
         command: ("pr", "checks"),
         help: "List the checks on a pull request's newest commit, and whether all that have to come are there and green.",
         safety: Safety::ReadOnly,
-        params: &[Param { name: "number", kind: Kind::Number, required: true, help: "The pull request's number." }],
+        params: &[Param { name: "number", kind: Kind::Number, need: Need::Always, help: "The pull request's number." }],
         fields: &[
             "blocked",
             "checks",
@@ -231,7 +287,7 @@ impl Operation {
                 (p.name.to_owned(), schema)
             })
             .collect();
-        let required: Vec<&str> = self.params.iter().filter(|p| p.required).map(|p| p.name).collect();
+        let required: Vec<&str> = self.params.iter().filter(|p| p.need != Need::Never).map(|p| p.name).collect();
         json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
     }
 
@@ -246,8 +302,17 @@ impl Operation {
             let problem = known.map_or(Err("unknown".to_owned()), |p| p.kind.check(value));
             problem.map_err(|why| Error::Usage(format!("parameter `{}`: {why}", crate::Text::line(name).as_str())))?;
         }
-        if let Some(missing) = self.params.iter().find(|p| p.required && !params.contains_key(p.name)) {
-            return Err(Error::Usage(format!("parameter `{}`: missing", missing.name)));
+        for missing in self.params.iter().filter(|p| !params.contains_key(p.name)) {
+            match missing.need {
+                Need::Always => return Err(Error::Usage(format!("parameter `{}`: missing", missing.name))),
+                Need::Agent if ctx.writes.is_some() => {
+                    return Err(Error::Usage(format!(
+                        "parameter `{}`: missing. Look at the run first: it says which one it has",
+                        missing.name
+                    )));
+                }
+                Need::Agent | Need::Never => {}
+            }
         }
         (self.handler)(ctx, Params(params)).await
     }
@@ -282,6 +347,8 @@ pub struct Context {
     pub limits: Limits,
     /// Told what a wait is doing.
     pub progress: Box<dyn Fn(&str) + Send + Sync>,
+    /// What agents changed so far, which limits what they may change. `None`: a person at a terminal asks.
+    pub writes: Option<Arc<Writes>>,
 }
 
 /// Parameters that [`Operation::call`] has checked.
@@ -404,6 +471,21 @@ fn run_log(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
         let (log, cut) = log.tail(p.size("tail"), ctx.limits.log_bytes);
         Ok(Answer::Log(LogView { job, log, cut }))
     })
+}
+
+fn run_rerun(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let only_failed = p.0.get("failed").and_then(Value::as_bool).unwrap_or_default();
+        change_run(ctx, &p, Wish::Rerun { only_failed }).await
+    })
+}
+
+fn run_cancel(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move { change_run(ctx, &p, Wish::Cancel).await })
+}
+
+async fn change_run(ctx: &Context, p: &Params, wish: Wish) -> Result<Answer, Error> {
+    change(ctx, &p.repo(ctx)?, p.number("run").unwrap_or_default(), p.number("attempt"), wish).await.map(Answer::Changed)
 }
 
 fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {

@@ -13,6 +13,7 @@
 
 mod answer;
 mod backend;
+mod change;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -21,20 +22,22 @@ mod host;
 mod log;
 pub mod mcp;
 mod model;
+mod private;
 mod table;
 mod text;
 mod time;
 mod token;
 mod wait;
 
-pub use answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
+pub use answer::{Answer, ChangeView, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 pub use backend::{Backend, BoxFut, Mek};
+pub use change::Writes;
 pub use error::Error;
 pub use github::GitHub;
 pub use host::{Asked, Host, Machine, Repository, Surroundings, Target};
 pub use log::FirstError;
 pub use model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
-pub use table::{Context, Kind, Limits, OPERATIONS, Operation, Param, Safety};
+pub use table::{Context, Kind, Limits, Need, OPERATIONS, Operation, Param, Safety};
 pub use text::Text;
 pub use token::Token;
 pub use wait::Sleep;
@@ -64,13 +67,15 @@ const MCP: &str = "mcp";
 fn arg(param: &Param) -> Arg {
     let kind = param.kind;
     let arg = Arg::new(param.name).help(param.help).value_parser(move |text: &str| kind.read(text)).value_name(match kind {
-        Kind::Number if param.required => "ID",
+        Kind::Number if param.need == Need::Always => "ID",
         Kind::Number => "N",
         Kind::Text | Kind::Repository => "NAME",
         Kind::Commit => "SHA",
         Kind::Seconds => "TIME",
+        Kind::Switch => "",
     });
-    if param.required { arg.required(true) } else { arg.long(param.name) }
+    let arg = if kind == Kind::Switch { arg.action(ArgAction::SetTrue) } else { arg };
+    if param.need == Need::Always { arg.required(true) } else { arg.long(param.name) }
 }
 
 fn where_to_ask(command: clap::Command) -> clap::Command {
@@ -111,7 +116,7 @@ impl clap::Subcommand for Command {
                 .arg_required_else_help(true)
                 .subcommands(operations.map(subcommand))
         });
-        let mcp = clap::Command::new(MCP).about("Serve the same questions to an agent, over stdin and stdout (MCP). Read-only");
+        let mcp = clap::Command::new(MCP).about("Serve the same to an agent, over stdin and stdout (MCP)");
         command.subcommands(groups).subcommand(where_to_ask(mcp))
     }
 
@@ -167,7 +172,7 @@ pub fn connect(
         _ => Box::new(GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?),
     };
     let sleeper = Box::new(mek_client::TokioSleeper);
-    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Box::new(progress) })
+    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Box::new(progress), writes: None })
 }
 
 /// The public certificate authorities, and those in the file `SSL_CERT_FILE` names: an Enterprise Server
@@ -186,7 +191,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Ask(question) => ask(question, &Machine).await,
         Command::Mcp(asked) => {
             let connect = move || connect(&asked, &Machine, Limits::TOOL, |_| ());
-            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper));
+            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper), Writes::of_user(&Machine));
             let served = server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
             Ok(served.map_or_else(|e| print_failed(&e), |()| 0))
         }
@@ -197,8 +202,14 @@ pub async fn run(command: Command) -> u8 {
     })
 }
 
+/// Agents have shells too, so who asks without a terminal has their limits and is counted with them.
+fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
+    (!around.terminal()).then(|| Arc::new(Writes::of_user(around)))
+}
+
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {
-    let ctx = connect(&question.asked, around, Limits::TERMINAL, |doing| eprintln!("{doing}"))?;
+    let mut ctx = connect(&question.asked, around, Limits::TERMINAL, |doing| eprintln!("{doing}"))?;
+    ctx.writes = writes(around);
     let answer = question.operation.call(&ctx, question.params).await?;
     let text = match &question.fields {
         Some(fields) => format!("{:#}\n", answer.pick(fields)),

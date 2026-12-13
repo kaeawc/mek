@@ -6,9 +6,11 @@
 use mek_cli::fake::{FakeServer, Reply, Request};
 use mek_testkit::Scratch;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{BufRead as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 
 const STORED: &str = "stored-by-gh";
 
@@ -23,6 +25,7 @@ fn github(request: &Request, own: &str) -> Reply {
     match request.path.split('?').next().unwrap_or_default() {
         "/api/v3/repos/o/r/actions/runs" => Reply::json(&json!({"workflow_runs": [run(7, "failure"), run(8, "success")]})),
         "/api/v3/repos/o/r/actions/runs/7" => Reply::json(&run(7, "failure")),
+        "/api/v3/repos/o/r/actions/runs/7/rerun-failed-jobs" if request.method == "POST" => Reply::status(403),
         "/api/v3/repos/o/r/actions/runs/8" => Reply::json(&run(8, "success")),
         "/api/v3/repos/o/r/actions/runs/7/jobs" => Reply::json(&json!({"jobs": [{
             "id": 9, "name": "check", "status": "completed", "conclusion": "failure", "steps": [{"name": "Tests", "conclusion": "failure"}],
@@ -141,7 +144,10 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
         (&["run", "view", "1", "--host", "other.example"], 4, "mek: not signed in to other.example"),
         (&["run", "view", "1", "--host", "foo.github.com"], 2, "mek: --host isn't a host name"),
         (&["run", "view", "404"], 5, "mek: reading the run: not found on 127.0.0.1"),
-        (&["run", "list", "--host", "mek"], 7, "mek: mek can't list runs: it has no API for reading yet"),
+        (&["run", "rerun", "7", "--attempt", "1", "--failed"], 4, "doesn't let this token do that: it needs a run of the last 30 days"),
+        (&["run", "cancel", "7"], 2, "mek: parameter `attempt`: missing. Look at the run first"),
+        (&["run", "cancel", "7", "--attempt", "1"], 9, "mek: only a run that isn't finished can be cancelled; this one: failed"),
+        (&["run", "list", "--host", "mek"], 7, "mek: mek can't list runs: it has no API for this yet"),
     ] {
         // As much log as there is: it must not show a token either.
         let out = run(&dir, args, &[("RUST_LOG", "trace"), ("GH_TOKEN", "for-github.com")]).await;
@@ -150,6 +156,57 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
         assert!(stdout.is_empty() && stderr.contains(says), "{args:?}: {stderr}");
         assert!(!stderr.contains(STORED) && !stderr.contains("for-github.com"), "{args:?}: {stderr}");
     }
+}
+
+/// Each session of an agent starts a server of its own, and some use the shell. They count together, also
+/// with one that starts when the others have ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_servers_and_shells_of_a_user_share_the_limits() {
+    // Every run has failed and can start again.
+    let again = Mutex::new(BTreeSet::new());
+    let server = FakeServer::start(move |request, own| {
+        let Some(path) = request.path.strip_prefix("/api/v3/repos/o/r/actions/runs/") else { return Reply::status(404) };
+        let mut again = again.lock().expect("lock");
+        if let Some(id) = path.strip_suffix("/rerun") {
+            again.insert(id.to_owned());
+            return Reply::status(201);
+        }
+        Reply::json(&json!({
+            "id": path.parse::<u64>().expect("a run"), "name": "CI", "display_title": "Fix it", "event": "push", "status": "completed",
+            "conclusion": "failure", "head_branch": "main", "head_sha": "a".repeat(40), "run_attempt": 1 + u64::from(again.contains(path)),
+            "html_url": format!("https://{own}/o/r/actions/runs/{path}"),
+        }))
+    })
+    .await;
+    let dir = checkout(&server.address);
+    let state = [("LOCALAPPDATA", dir.to_str().expect("UTF-8"))];
+    let shell = async |id: &str| run(&dir, &["run", "rerun", id, "--attempt", "1"], &state).await;
+    for id in ["1", "2"] {
+        assert_eq!(shell(id).await.status.code(), Some(0));
+    }
+    let session = |runs: std::ops::Range<u64>| {
+        let mut command = mek(&dir, &["mcp"], &state);
+        tokio::task::spawn_blocking(move || {
+            let mut child = mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))
+                .expect("spawn mek mcp");
+            let mut input = child.child().stdin.take().expect("stdin");
+            let output = std::io::BufReader::new(child.child().stdout.take().expect("stdout"));
+            for id in runs.clone() {
+                let call = json!({"name": "run_rerun", "arguments": {"run": id, "attempt": 1}});
+                writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": call})).expect("write");
+            }
+            let answers = output.lines().take(runs.count());
+            answers.map(|line| line.expect("a line")).filter(|line| line.contains("too_often: ")).count()
+        })
+    };
+    let (one, two) = tokio::join!(session(11..17), session(21..27));
+    assert_eq!(one.expect("join") + two.expect("join"), 4, "2 and 12 reruns asked for in one repository, 10 allowed");
+    assert_eq!(session(31..34).await.expect("join"), 3, "a new server");
+    let refused = shell("41").await;
+    assert_eq!(refused.status.code(), Some(6));
+    assert!(text(&refused.stderr).contains("the runs of one repository at most 10 times in 60m"), "{}", text(&refused.stderr));
+    let sent = server.requests().iter().filter(|request| request.method == "POST").count();
+    assert_eq!(sent, 10);
 }
 
 /// `mek mcp`, as a client starts it: one line in, one line out.
@@ -182,7 +239,7 @@ async fn an_agent_asks_over_stdio() {
     .expect("join");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mek");
     let names: Vec<_> = replies[1]["result"]["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
-    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "pr_checks"]);
+    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "run_rerun", "run_cancel", "pr_checks"]);
     let answer: Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON");
     assert_eq!((&answer["title"], &answer["firstError"]["step"]), (&json!("Fix it"), &json!("Tests")));
     assert!(answer["_untrusted"].is_string());

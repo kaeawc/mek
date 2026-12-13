@@ -21,6 +21,7 @@ pub enum Answer {
     Why(WhyView),
     Log(LogView),
     Checks(ChecksView),
+    Changed(ChangeView),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -105,6 +106,23 @@ pub struct ChecksView {
     pub note: Option<String>,
 }
 
+/// A run after mek asked for a change of it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ChangeView {
+    #[serde(skip)]
+    pub(crate) asked: &'static str,
+    pub repository: String,
+    pub workflow: Text,
+    pub event: Text,
+    pub branch: Option<Text>,
+    pub run: u64,
+    pub attempt: u64,
+    pub state: State,
+    pub url: Text,
+    /// What the host doesn't show yet.
+    pub note: Option<String>,
+}
+
 impl Answer {
     /// The program's exit code (docs/cli.md): not zero only when the question was whether something is
     /// green.
@@ -112,7 +130,7 @@ impl Answer {
         let verdict = match self {
             Answer::Run { view, judged: true } => view.run.state.verdict(),
             Answer::Checks(checks) => checks.verdict,
-            Answer::Run { .. } | Answer::Runs(_) | Answer::Why(_) | Answer::Log(_) => Verdict::Green,
+            Answer::Run { .. } | Answer::Runs(_) | Answer::Why(_) | Answer::Log(_) | Answer::Changed(_) => Verdict::Green,
         };
         match verdict {
             Verdict::Green => 0,
@@ -143,6 +161,7 @@ impl Answer {
             Answer::Log(view) if view.log.as_str().is_empty() => String::new(),
             Answer::Log(view) => format!("{}\n", view.log.as_str()),
             Answer::Checks(view) => view.text(),
+            Answer::Changed(view) => view.text(),
         }
     }
 }
@@ -176,10 +195,7 @@ impl RunView {
         }
         let branch = run.branch.as_ref().map_or(String::new(), |b| format!(" on {}", b.as_str()));
         let commit = run.commit.as_ref().map_or("files not committed", short_commit);
-        out.push_str(&format!("  {}, {}{branch} at {commit}, ", run.workflow.as_str(), run.event.as_str()));
-        if run.attempt > 1 {
-            out.push_str(&format!("attempt {}, ", run.attempt));
-        }
+        out.push_str(&format!("  {}, {}{branch} at {commit}, attempt {}, ", run.workflow.as_str(), run.event.as_str(), run.attempt));
         out.push_str(&format!("{} old\n  {}\n", age(run.created_at.as_ref(), now), run.url.as_str()));
         if !self.jobs.is_empty() {
             let mut rows = vec![["STATE", "JOB", "TIME", "NAME"].map(str::to_owned).to_vec()];
@@ -236,6 +252,23 @@ impl ChecksView {
             out.push_str(&format!("and {} more\n", self.omitted));
         }
         out
+    }
+}
+
+impl ChangeView {
+    fn text(&self) -> String {
+        let note = self.note.as_ref().map_or(String::new(), |note| format!("{note}\n"));
+        let branch = self.branch.as_ref().map_or(String::new(), |b| format!(" on {}", b.as_str()));
+        format!(
+            "Asked for a {}. Attempt {}: {}\n  {}, {}{branch} in {}\n  {}\n{note}",
+            self.asked,
+            self.attempt,
+            self.state.word(),
+            self.workflow.as_str(),
+            self.event.as_str(),
+            self.repository,
+            self.url.as_str()
+        )
     }
 }
 
