@@ -4,6 +4,7 @@
 
 mod github;
 mod pipelines;
+mod questions;
 
 use mek_client::{ClientOptions, HttpClient};
 use mek_server::{AppState, Config, ServeOptions};

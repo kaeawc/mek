@@ -1147,6 +1147,7 @@ dependencies = [
  "bytes",
  "clap",
  "http",
+ "mek-cli",
  "mek-client",
  "mek-core",
  "mek-db",
@@ -1168,6 +1169,22 @@ version = "0.1.0"
 dependencies = [
  "mek-testkit",
  "tear-pbt",
+]
+
+[[package]]
+name = "mek-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "http",
+ "mek-client",
+ "mek-core",
+ "mek-tls",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

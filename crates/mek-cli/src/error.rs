@@ -1,0 +1,84 @@
+//! Why a question has no answer. Nothing here quotes what a host answered, a token or a URL.
+
+use crate::time;
+
+/// What went wrong, in a form a person, a script ([`Error::exit`]) and an agent ([`Error::code`]) can
+/// each act on.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Usage(String),
+    #[error("not signed in to {host}: {hint}")]
+    SignIn { host: String, hint: String },
+    #[error("{host} refuses the token: it is wrong, expired or revoked")]
+    BadToken { host: String },
+    #[error("{host} doesn't let this token do that{}", needs.as_ref().map_or(String::new(), |n| format!(": it needs {n}")))]
+    Forbidden { host: String, needs: Option<String> },
+    #[error("{what}: not found on {host}, or this token may not see it")]
+    NotFound { what: &'static str, host: String },
+    #[error("{what}: gone from {host}")]
+    Gone { what: &'static str, host: String },
+    #[error("the job isn't finished: {host} has its log when it is")]
+    Unfinished { host: String },
+    #[error("{host} allows no more requests for now; {}", resets.map_or("it doesn't say for how long".to_owned(), |(at, now)| {
+        format!("ask again at {}, in {}", time::utc(at), time::span(at.saturating_sub(now)))
+    }))]
+    RateLimited {
+        host: String,
+        /// When the limit ends and what time it is now, in seconds since the Unix epoch.
+        resets: Option<(u64, u64)>,
+    },
+    #[error("{host} can't {operation}: {why}")]
+    Unsupported { host: String, operation: &'static str, why: &'static str },
+    #[error("{what}: more than {limit}, which mek doesn't read; open it in a browser")]
+    TooMuch { what: &'static str, limit: String },
+    #[error("{what}: {host} didn't answer: {why}")]
+    Unreachable { what: &'static str, host: String, why: String },
+    #[error("{what}: {host} answered {status}")]
+    Status { what: &'static str, host: String, status: u16 },
+    #[error("{what}: {host}'s answer isn't what GitHub documents")]
+    Answer { what: &'static str, host: String },
+}
+
+impl Error {
+    /// A stable name.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Usage(_) => "usage",
+            Error::SignIn { .. } => "not_signed_in",
+            Error::BadToken { .. } => "bad_token",
+            Error::Forbidden { .. } => "forbidden",
+            Error::NotFound { .. } => "not_found",
+            Error::Gone { .. } => "gone",
+            Error::Unfinished { .. } => "unfinished",
+            Error::RateLimited { .. } => "rate_limited",
+            Error::Unsupported { .. } => "unsupported",
+            Error::TooMuch { .. } => "too_much",
+            Error::Unreachable { .. } => "unreachable",
+            Error::Status { .. } => "status",
+            Error::Answer { .. } => "bad_answer",
+        }
+    }
+
+    /// The program's exit code (docs/cli.md).
+    pub fn exit(&self) -> u8 {
+        match self {
+            Error::Usage(_) => 2,
+            Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } => 3,
+            Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } => 4,
+            Error::NotFound { .. } | Error::Gone { .. } => 5,
+            Error::RateLimited { .. } => 6,
+            Error::Unsupported { .. } => 7,
+            Error::Unfinished { .. } => 8,
+        }
+    }
+
+    /// Whether the same question may have an answer a moment later.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Error::Unreachable { .. } => true,
+            Error::Status { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
+}

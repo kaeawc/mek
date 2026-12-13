@@ -1,0 +1,68 @@
+use super::*;
+use crate::fake::Around;
+use clap::{FromArgMatches as _, Subcommand as _};
+
+fn parse(line: &str) -> Result<Command, clap::Error> {
+    let command = Command::augment_subcommands(clap::Command::new("mek"));
+    Command::from_arg_matches(&command.try_get_matches_from(line.split(' '))?)
+}
+
+fn question(line: &str) -> Question {
+    match parse(line) {
+        Ok(Command::Ask(question)) => question,
+        Ok(Command::Mcp(_)) => panic!("{line}: mcp"),
+        Err(e) => panic!("{line}: {e}"),
+    }
+}
+
+#[test]
+fn every_operation_is_a_command() {
+    Command::augment_subcommands(clap::Command::new("mek")).debug_assert();
+    for operation in OPERATIONS {
+        let (group, verb) = operation.command;
+        assert!(Command::has_subcommand(group));
+        let required: String = operation.params.iter().filter(|p| p.required).map(|_| " 7").collect();
+        assert_eq!(question(&format!("mek {group} {verb}{required}")).operation.command, operation.command);
+    }
+    assert!(Command::has_subcommand("mcp") && !Command::has_subcommand("serve"));
+}
+
+#[test]
+fn arguments_and_flags_become_parameters() {
+    let wait = question("mek run wait 7 --timeout 2m -R git.example.com/o/r");
+    assert_eq!(Value::from(wait.params), serde_json::json!({"run": 7, "timeout": 120}));
+    assert_eq!((wait.asked.repo.as_deref(), wait.asked.host), (Some("git.example.com/o/r"), None));
+    let list = question("mek run list --branch main --json id,state --host mek");
+    assert_eq!(list.fields, Some(vec!["id".to_owned(), "state".to_owned()]));
+    assert_eq!(list.asked.host.as_deref(), Some("mek"));
+    let Ok(Command::Mcp(asked)) = parse("mek mcp --repo o/r") else { panic!("not mcp") };
+    assert_eq!(asked.repo.as_deref(), Some("o/r"));
+
+    for (wrong, says) in [
+        ("mek run view", "<ID>"),
+        ("mek run view x", "not a number from 1"),
+        ("mek run list --commit abc1234", "not a full commit id"),
+        ("mek run list --json nope", "possible values: attempt, branch"),
+        ("mek run list --token x", "unexpected argument '--token'"),
+        ("mek run", "Usage"),
+    ] {
+        let error = parse(wrong).err().expect(wrong);
+        assert_eq!(error.exit_code(), 2, "{wrong}");
+        assert!(error.to_string().contains(says), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn a_connection_needs_a_token_only_where_there_is_something_to_ask() {
+    let to = |host: &str, around: &Around| {
+        connect(&Asked { host: Some(host.to_owned()), repo: None }, around, Limits::TERMINAL, |_| ())
+            .map(|ctx| ctx.backend.host().to_owned())
+    };
+    let signed_in = Around::default().gh("github.com", "stored");
+    assert_eq!(to("github.com", &signed_in), Ok("github.com".to_owned()));
+    assert_eq!(to("mek", &Around::default()), Ok("mek".to_owned()));
+    assert_eq!(to("git.example.com", &signed_in).expect_err("another host").exit(), 4);
+
+    let missing = to("github.com", &signed_in.clone().var("SSL_CERT_FILE", "/no/such/file")).expect_err("no file");
+    assert!(missing.to_string().starts_with("SSL_CERT_FILE: "), "{missing}");
+}

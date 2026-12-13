@@ -10,14 +10,14 @@ use clap::{Parser, Subcommand};
 #[command(name = "mek", version, about = "mek: server, client, load generator")]
 struct Cli {
     /// Log filter, e.g. `info`, `mek_server=debug` (also `RUST_LOG`).
-    #[arg(long, global = true, env = "RUST_LOG", default_value = "info")]
+    #[arg(long, global = true, help_heading = "Logging", env = "RUST_LOG", default_value = "info")]
     log: String,
     /// Log format: `text` (human) or `json` (one object per line).
-    #[arg(long, global = true, env = "MEK_LOG_FORMAT", default_value = "text")]
+    #[arg(long, global = true, help_heading = "Logging", env = "MEK_LOG_FORMAT", default_value = "text")]
     log_format: mek_telemetry::LogFormat,
     /// Export traces over OTLP/HTTP to this collector (e.g. <http://localhost:4318>). Needs a build
     /// with `--features otel`.
-    #[arg(long, global = true, env = "OTEL_EXPORTER_OTLP_ENDPOINT")]
+    #[arg(long, global = true, help_heading = "Logging", env = "OTEL_EXPORTER_OTLP_ENDPOINT")]
     otlp_endpoint: Option<String>,
     #[command(subcommand)]
     command: Command,
@@ -25,6 +25,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Ask about CI: runs, jobs, logs, a pull request's checks.
+    #[command(flatten)]
+    Ci(mek_cli::Command),
     /// Run the server (HTTP/1.1 + HTTP/2, optional TLS).
     Serve(cmd::serve::Args),
     /// Make an HTTP request and print the response.
@@ -46,7 +49,7 @@ enum Command {
     Inspect(cmd::inspect::Args),
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<std::process::ExitCode> {
     let cli = Cli::parse();
     let telemetry = mek_telemetry::Config {
         filter: cli.log.clone(),
@@ -58,12 +61,13 @@ fn main() -> anyhow::Result<()> {
     // Synchronous commands skip building a runtime entirely (and never export traces).
     if matches!(cli.command, Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_)) {
         let _guard = mek_telemetry::init(&mek_telemetry::Config { otlp_endpoint: None, ..telemetry })?;
-        return match cli.command {
-            Command::Cert(a) => cmd::cert::run(a),
-            Command::Devup(a) => cmd::devup::run(a),
-            Command::Scaffold(a) => cmd::scaffold::run(a),
+        match cli.command {
+            Command::Cert(a) => cmd::cert::run(a)?,
+            Command::Devup(a) => cmd::devup::run(a)?,
+            Command::Scaffold(a) => cmd::scaffold::run(a)?,
             _ => unreachable!("matched above"),
-        };
+        }
+        return Ok(std::process::ExitCode::SUCCESS);
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -71,15 +75,17 @@ fn main() -> anyhow::Result<()> {
         // Inside the runtime: the OTLP exporter sends spans on it. The guard flushes on exit.
         let _guard = mek_telemetry::init(&telemetry)?;
         match cli.command {
-            Command::Serve(a) => cmd::serve::run(a).await,
-            Command::Get(a) => cmd::get::run(a).await,
-            Command::Loadgen(a) => cmd::loadgen::run(a).await,
-            Command::Migrate(a) => cmd::migrate::run(a).await,
-            Command::Jobs(c) => cmd::jobs::run(c).await,
-            Command::Inspect(a) => cmd::inspect::run(a).await,
+            Command::Ci(c) => return Ok(mek_cli::run(c).await.into()),
+            Command::Serve(a) => cmd::serve::run(a).await?,
+            Command::Get(a) => cmd::get::run(a).await?,
+            Command::Loadgen(a) => cmd::loadgen::run(a).await?,
+            Command::Migrate(a) => cmd::migrate::run(a).await?,
+            Command::Jobs(c) => cmd::jobs::run(c).await?,
+            Command::Inspect(a) => cmd::inspect::run(a).await?,
             Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {
                 unreachable!("handled above")
             }
         }
+        Ok(std::process::ExitCode::SUCCESS)
     })
 }
