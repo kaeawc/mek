@@ -1,7 +1,7 @@
 //! `mek-classify`: which CI jobs a change needs, each job's inputs, and the run-time read audit.
 //!
 //!   mek-classify [--root DIR] classify < paths   # rust=…, tla=…, loom=…, kani=… for a path list
-//!   mek-classify [--root DIR] event EVENT        # what a CI event runs (as `EVENT=… changes.sh`)
+//!   mek-classify [--root DIR] event EVENT        # what a CI event runs (as `scripts/ci/verdict.sh`)
 //!   mek-classify [--root DIR] inputs [JOB]       # `job<TAB>path` per input, or JOB's paths
 //!   mek-classify [--root DIR] audit [--report]   # reads a change could skip; exit 1 on any
 //!   mek-classify [--root DIR] trace LOG [--report]  # an strace log's reads the audit missed

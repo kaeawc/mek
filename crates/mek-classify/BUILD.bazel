@@ -13,6 +13,8 @@ rust_library(
         exclude = ["src/main.rs"],
     ),
     aliases = aliases(),
+    # rules.rs has it with include_str!.
+    compile_data = ["//:ci-verdict.toml"],
     crate_name = "mek_classify",
     lint_config = ":lints",
     visibility = ["//visibility:public"],
@@ -29,5 +31,5 @@ rust_binary(
     deps = all_crate_deps(normal = True) + [":mek-classify"],
 )
 
-# The unit tests read the whole checkout (git ls-files, scripts/ci/changes.sh), which a Bazel
-# sandbox doesn't have: `cargo test -p mek-classify` runs them.
+# The unit tests read the whole checkout (git ls-files), which a Bazel sandbox doesn't have:
+# `cargo test -p mek-classify` runs them.

@@ -1,0 +1,95 @@
+# Which steps of ci.yml a change needs (ci-verdict, https://github.com/kaeawc/ci-verdict). A pull request
+# runs the checks its files need; a push to main and a dispatch run them all (`--all`). The job `ci`
+# compares the plan with what the jobs did (`ci-verdict result`): that is the check to require.
+#
+# A pattern adds a check and never takes one away. In a glob, `*` stops at `/` and `**` doesn't.
+# Strict: a changed file that no pattern covers fails the plan and is named. Give it a rule here.
+# A change to this file runs everything. `mek-classify` reads the same file (crates/mek-classify).
+strict = true
+
+# Prose no test reads. A path both here and in a check's `paths` runs that check.
+nothing = [
+    "*.md",
+    ".bazel*",
+    ".bazel*/**",
+    ".claude/**",
+    ".editorconfig",
+    ".github/**/*.md",
+    ".github/CODEOWNERS",
+    ".github/ISSUE_TEMPLATE/**",
+    ".github/dependabot.yml",
+    ".github/labels.tsv",
+    ".shellcheckrc",
+    "LICENSE*",
+    "_typos.toml",
+    "bazel/**",
+    "buildbuddy.yaml",
+    "docs/**",
+    "scripts/repo/**",
+    "scripts/template/**",
+]
+
+# The job `policy`: what compiles nothing. Its TLA+ step is the check `tla`.
+[check.policy]
+always = true
+
+# The job `rust`: fmt, clippy, docs and every test. Tests read files outside the crates too:
+# `mek-classify audit` finds such reads, and fails when a change to one would skip its reader.
+[check.rust]
+paths = [
+    "**/Cargo.toml",
+    ".cargo/**",
+    ".config/**",
+    ".devcontainer/**",
+    ".dockerignore",
+    ".gitattributes",
+    ".githooks/**",
+    ".github/workflows/*.yml",
+    ".gitignore",
+    ".template.toml",
+    "AGENTS.md",
+    "BUILD.bazel",
+    "CONTRIBUTING.md",
+    "Cargo.lock",
+    "MODULE.bazel",
+    "Makefile",
+    "README.md",
+    "apps/**",
+    "bacon.toml",
+    "ci/**",
+    "clippy.toml",
+    "crates/**",
+    "deny.toml",
+    "docker-compose.yml",
+    "docs/design.md",
+    "docs/hosting.md",
+    "fly.toml",
+    "repo-rules.toml",
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+    "scripts/*",
+    "scripts/ci/**",
+]
+
+# TLC on the TLA+ safety configs, a step of `policy` (docs/verification.md).
+[check.tla]
+paths = [
+    ".github/workflows/ci.yml",
+    "ci/tools.sha256",
+    "ci/tools.txt",
+    "docs/verification/**",
+    "scripts/verify.sh",
+]
+
+# The loom model tests, a step of `rust`. A path names each file with `cfg(loom)` tests and its
+# crate's manifest: a new one needs its own line here (docs/verification.md).
+[check.loom]
+paths = [
+    ".github/workflows/ci.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "ci/tools.txt",
+    "crates/mek-core/Cargo.toml",
+    "crates/mek-core/src/quota.rs",
+    "scripts/verify.sh",
+]
