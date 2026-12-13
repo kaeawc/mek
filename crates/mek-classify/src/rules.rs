@@ -1,68 +1,38 @@
-//! Which CI jobs a change to a path needs: the rules of `scripts/ci/changes.sh`, in Rust.
+//! Which CI jobs a change to a path needs: the rules of `ci-verdict.toml`, which CI's jobs plan
+//! from (`scripts/ci/verdict.sh`), read here with ci-verdict as a library. One file holds them, so
+//! CI and this crate can't disagree.
 //!
-//! `changes.sh` still runs as each CI job's first step (it needs no toolchain); a test runs both
-//! over every tracked file and fails when they disagree, so a rule changes in both places or in
-//! neither.
+//! Kani is the exception: no CI job runs it (docs/verification.md), so the config has no check for
+//! it, and a crate's Kani harnesses are found from its sources here.
 
+use ci_verdict::Config;
 use std::path::Path;
+use std::sync::LazyLock;
 
-/// One path pattern: the path itself, or every path that starts with it (a shell `prefix*`).
-#[derive(Clone, Copy, Debug)]
-enum Pat {
-    Exact(&'static str),
-    Prefix(&'static str),
+/// The repository's `ci-verdict.toml`, as CI reads it.
+pub const CONFIG: &str = include_str!("../../../ci-verdict.toml");
+
+static RULES: LazyLock<Result<Config, String>> = LazyLock::new(|| Config::parse(CONFIG).map_err(|e| e.to_string()));
+
+/// What CI plans for a change of `paths`, Kani aside. In doubt, as in ci-verdict, everything runs:
+/// for a path no rule covers, for an empty change, and if the config can't be read.
+pub fn plan(paths: &[String]) -> Outcome {
+    let Ok(config) = &*RULES else { return Outcome::everything(Vec::new()) };
+    let plan = config.plan(paths);
+    let runs = |name: &str| plan.checks.get(name).is_none_or(|c| c.run);
+    Outcome { rust: runs("rust"), tla: runs("tla"), loom: runs("loom"), kani: Vec::new() }
 }
 
-impl Pat {
-    fn matches(self, path: &str) -> bool {
-        match self {
-            Pat::Exact(p) => path == p,
-            Pat::Prefix(p) => path.starts_with(p),
-        }
-    }
+/// Whether a pattern of `ci-verdict.toml` covers `path`. The config is strict: CI fails a change
+/// to a file without a rule, and names it.
+pub fn has_rule(path: &str) -> bool {
+    RULES.as_ref().is_ok_and(|config| config.covers(path))
 }
-
-/// Paths the Rust jobs always need, though a rule below would skip them: tests read them.
-const ALWAYS_RUST: &[&str] = &[
-    "AGENTS.md",       // e2e checks its size
-    "CONTRIBUTING.md", // e2e checks its license sentence
-    "README.md",       // e2e checks its command and route tables
-    "docs/design.md",  // e2e runs the pipeline it shows
-    "docs/hosting.md", // e2e checks its commands against fly.toml and deploy.yml
-];
-
-/// Paths that can't affect the Rust steps (lint, test). Workflows a Rust test reads (ci.yml,
-/// deploy.yml) are not here: `mek-classify audit` finds such reads.
-const NOT_RUST: &[Pat] = &[
-    Pat::Prefix("docs/"),
-    Pat::Prefix(".claude/"),
-    Pat::Prefix(".github/ISSUE_TEMPLATE/"),
-    Pat::Exact(".github/dependabot.yml"),
-    Pat::Exact(".github/CODEOWNERS"),
-    Pat::Prefix(".bazel"),
-    Pat::Exact("buildbuddy.yaml"),
-    Pat::Prefix("bazel/"),
-    Pat::Prefix("scripts/template/"),
-    Pat::Prefix("scripts/repo/"),
-    Pat::Exact(".github/labels.tsv"),
-    Pat::Exact("_typos.toml"),
-    Pat::Exact(".shellcheckrc"),
-    Pat::Exact(".editorconfig"),
-];
 
 /// Whether a change to `path` can skip the Rust jobs. When unsure, a path is Rust. Every
 /// Cargo.toml is: e2e's license test reads them all, a separate workspace's too.
-#[expect(clippy::case_sensitive_file_extension_comparisons, reason = "changes.sh matches `*.md` case-sensitively; the port must agree")]
 pub fn not_rust(path: &str) -> bool {
-    if ALWAYS_RUST.contains(&path) || path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
-        return false;
-    }
-    if NOT_RUST.iter().any(|p| p.matches(path)) {
-        return true;
-    }
-    // Top-level documents and the .github ones; a crate's README is Rust (it may be its docs).
-    let doc = (path.starts_with(".github/") && path.ends_with(".md")) || path.starts_with("LICENSE") || path.ends_with(".md");
-    doc && (!path.contains('/') || path.starts_with(".github/"))
+    !plan(&[path.to_owned()]).rust
 }
 
 /// A formal check a path change reruns (docs/verification.md).
@@ -116,28 +86,15 @@ pub fn kani_crates(root: &Path) -> Vec<String> {
     out
 }
 
-/// The formal checks a change to `path` reruns. The checkout at `root` is read: a file with loom
-/// tests reruns loom, any source of a crate with Kani harnesses its Kani.
-#[expect(clippy::case_sensitive_file_extension_comparisons, reason = "changes.sh matches `*.rs` case-sensitively; the port must agree")]
+/// The formal checks a change to `path` reruns: TLC and loom as `ci-verdict.toml` says, and the
+/// Kani harnesses of its crate, read from the checkout at `root`.
 pub fn formal(root: &Path, path: &str) -> Vec<Formal> {
+    let planned = plan(&[path.to_owned()]);
     let mut out = Vec::new();
-    match path {
-        "scripts/verify.sh" | ".github/workflows/ci.yml" | "ci/tools.txt" => {
-            out.extend([Formal::Tla, Formal::Loom]);
-            out.extend(kani_crates(root).into_iter().map(Formal::Kani));
-        }
-        "ci/tools.sha256" => out.push(Formal::Tla),
-        p if p.starts_with("docs/verification/") => out.push(Formal::Tla),
-        "Cargo.toml" | "Cargo.lock" => out.push(Formal::Loom),
-        _ => {}
+    if planned.tla {
+        out.push(Formal::Tla);
     }
-    if path.ends_with(".rs") && file_has(&root.join(path), "loom") {
-        out.push(Formal::Loom);
-    }
-    // The loom dev-dependency, not the workspace-wide `check-cfg` line a crate may repeat.
-    if path.ends_with("/Cargo.toml")
-        && std::fs::read(root.join(path)).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| l.starts_with(LOOM_DEV_DEPENDENCIES)))
-    {
+    if planned.loom {
         out.push(Formal::Loom);
     }
     if let Some(name) = source_crate(path)
@@ -149,10 +106,6 @@ pub fn formal(root: &Path, path: &str) -> Vec<Formal> {
     out
 }
 
-/// Split, here and in the tests: a line with the whole `cfg` and `loom` or `kani` would make this
-/// file a loom test or a Kani source to the rules it holds.
-const LOOM_DEV_DEPENDENCIES: &str = concat!("[target.'cf", "g(loom)'.dev-dependencies]");
-
 /// The crate name of a path under `crates/<name>/src/` or `apps/<name>/src/`.
 fn source_crate(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("crates/").or_else(|| path.strip_prefix("apps/"))?;
@@ -160,7 +113,7 @@ fn source_crate(path: &str) -> Option<&str> {
     (!name.is_empty() && after.starts_with("src/")).then_some(name)
 }
 
-/// What a set of changed paths needs, in the order and format `changes.sh` prints.
+/// What a set of changed paths needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub rust: bool,
@@ -176,13 +129,14 @@ impl Outcome {
         Outcome { rust: true, tla: true, loom: true, kani }
     }
 
-    /// `rust=…`, `tla=…`, `loom=…`, `kani=…` lines, as `changes.sh` prints them.
+    /// `rust=…`, `tla=…`, `loom=…`, `kani=…` lines.
     pub fn render(&self) -> String {
         format!("rust={}\ntla={}\nloom={}\nkani={}\n", self.rust, self.tla, self.loom, self.kani.join(" "))
     }
 }
 
-/// Classifies changed `paths` against the checkout at `root`. Empty paths are ignored.
+/// Classifies changed `paths` against the checkout at `root`: what each path needs, together. Empty
+/// paths are ignored, and no path needs nothing (CI runs everything for an empty change: [`plan`]).
 pub fn classify<'a>(root: &Path, paths: impl IntoIterator<Item = &'a str>) -> Outcome {
     let mut out = Outcome::default();
     for path in paths.into_iter().filter(|p| !p.is_empty()) {
@@ -212,8 +166,8 @@ mod tests {
         Path::new(&dir).join("../..")
     }
 
-    /// One `changes.sh` row: the expected `key=value` line, then the changed paths. The formal
-    /// rows read the checkout: mek-core's quota.rs has loom tests.
+    /// One row: the expected `key=value` line, then the changed paths. The rows were changes.sh's,
+    /// whose rules ci-verdict.toml took over unchanged.
     fn check(want: &str, paths: &[&str]) {
         let got = classify(&root(), paths.iter().copied()).render();
         let key = want.split_once('=').expect("key=value").0;
@@ -222,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_of_changes_test_sh() {
+    fn the_rows_of_ci_verdict_toml() {
         check("rust=false", &["docs/ci.md"]);
         check("rust=false", &["NOTES.md", "LICENSE-MIT"]);
         check("rust=true", &["CONTRIBUTING.md"]);
@@ -244,7 +198,7 @@ mod tests {
         check("rust=true", &["rust-toolchain.toml"]);
         check("rust=true", &[".cargo/config.toml"]);
         check("rust=true", &[".github/workflows/ci.yml"]);
-        check("rust=true", &["scripts/ci/changes.sh"]);
+        check("rust=true", &["scripts/ci/verdict.sh"]);
         check("rust=true", &["docs/ci.md", "crates/mek-core/src/lib.rs"]);
         check("rust=false", &[]);
         check("tla=true", &["docs/verification/JobLease.cfg"]);
@@ -255,6 +209,17 @@ mod tests {
         check("loom=false", &["crates/mek-core/src/retry.rs", "docs/verification/JobLease.tla"]);
         check("loom=true", &["crates/mek-core/Cargo.toml"]);
         check("kani=", &[]);
+    }
+
+    /// In doubt everything runs: for a path no rule covers, a change to the rules, or no change.
+    #[test]
+    fn in_doubt_everything_runs() {
+        assert!(RULES.is_ok(), "ci-verdict.toml: {RULES:?}");
+        for paths in [&["new/thing.bin"][..], &["ci-verdict.toml"], &["docs/ci.md", "new/thing.bin"], &[]] {
+            let paths: Vec<String> = paths.iter().map(|&p| p.to_owned()).collect();
+            assert_eq!(plan(&paths), Outcome::everything(Vec::new()), "{paths:?}");
+        }
+        assert!(!not_rust("new/thing.bin"), "a path without a rule is Rust");
     }
 
     #[test]
@@ -304,6 +269,12 @@ mod tests {
                 prop_assert_eq!(all.rust, any);
                 let reversed = classify(root, paths.iter().rev().map(String::as_str));
                 prop_assert_eq!(reversed.rust, all.rust);
+                // What each path needs, together, is what CI plans for the whole change.
+                let named: Vec<String> = paths.iter().filter(|p| !p.is_empty()).cloned().collect();
+                if !named.is_empty() {
+                    let whole = plan(&named);
+                    prop_assert_eq!((all.rust, all.tla, all.loom), (whole.rust, whole.tla, whole.loom));
+                }
             })
             .check();
         }

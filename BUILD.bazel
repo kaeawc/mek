@@ -3,6 +3,7 @@ load("//bazel:crate.bzl", "SECRETS")
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "ci-verdict.toml",
     "clippy.toml",
 ])
 
@@ -24,6 +25,7 @@ filegroup(
             "MODULE.bazel",
             "Makefile",
             "README.md",
+            "ci-verdict.toml",
             "ci/**",
             "clippy.toml",
             "deny.toml",

@@ -1,8 +1,7 @@
 //! Maps a change to the CI jobs it needs and lists each job's inputs.
 //!
-//! - [`rules`]: which jobs a path needs, the rules of `scripts/ci/changes.sh` (which CI still runs
-//!   as each job's first step; a test keeps the two in step).
-//! - [`event`]: what a CI event runs (`EVENT=… changes.sh`).
+//! - [`rules`]: which jobs a path needs, the rules of `ci-verdict.toml`, which CI's jobs plan from.
+//! - [`event`]: what a CI event runs (`EVENT=… scripts/ci/verdict.sh plan`).
 //! - [`inputs`]: each job's input set: the tracked paths a change to which runs it, the set a result
 //!   cache key hashes.
 //! - [`reads`]: files code reads from the checkout, and the audit that fails when a change to one
@@ -70,7 +69,7 @@ mod tests {
 
     /// Every file a test in this repository reads from the checkout reruns the Rust jobs when it
     /// changes. A failure names the reader and the path: make the path run the Rust jobs (in
-    /// `rules.rs` and `scripts/ci/changes.sh`), or read something else.
+    /// `ci-verdict.toml`), or read something else.
     #[test]
     fn no_read_in_this_repository_can_be_skipped() {
         let (all, findings) = audit_checkout(&repo_root()).unwrap_or_else(|e| panic!("{e}"));
@@ -97,64 +96,12 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// The Rust rules decide every tracked path (and a few that aren't there) as `changes.sh`
-    /// does: one bash process runs its `not_rust` and `formal` functions over the list.
-    #[cfg(unix)]
+    /// Every tracked file has a rule in ci-verdict.toml: it is strict, so CI would fail a change to
+    /// one without, and a change to the config checks them all.
     #[test]
-    fn rules_agree_with_changes_sh_on_every_tracked_path() {
-        let root = repo_root();
-        let mut paths = git::tracked(&root).unwrap_or_else(|e| panic!("{e}"));
-        paths.extend(
-            ["docs/new.md", "NEW.md", ".github/new.md", "LICENSE-X", "crates/x/src/a.rs", ".github/workflows/new.yml"].map(str::to_owned),
-        );
-        paths.push(".bazelnew".to_owned());
-        let script = repo_root().join("scripts/ci/changes.sh");
-        let text = std::fs::read_to_string(&script).expect("read changes.sh");
-        let body = |name: &str| {
-            let start = text.find(&format!("\n{name}() {{\n")).unwrap_or_else(|| panic!("changes.sh has {name}()"));
-            let end = start + text[start..].find("\n}\n").expect("the function ends");
-            text[start..end + 3].to_owned()
-        };
-        let program = format!(
-            "{}{}{}\nwhile IFS= read -r p; do\n  if not_rust \"$p\"; then r=skip; else r=rust; fi\n  printf '%s\\t%s\\t%s\\n' \"$p\" \"$r\" \"$(formal \"$p\" | paste -sd' ' -)\"\ndone\n",
-            body("not_rust"),
-            body("kani_crates"),
-            body("formal"),
-        );
-        let stdin = paths.join("\n") + "\n";
-        #[expect(clippy::disallowed_methods, reason = "runs changes.sh itself, once, to compare with the port")]
-        let mut child = std::process::Command::new("bash")
-            .args(["-c", &program])
-            .current_dir(&root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("run bash");
-        {
-            use std::io::Write as _;
-            child.stdin.take().expect("stdin").write_all(stdin.as_bytes()).expect("write paths");
-        }
-        let out = child.wait_with_output().expect("bash finishes");
-        assert!(out.status.success(), "bash failed: {}", String::from_utf8_lossy(&out.stderr));
-        let mut diffs = Vec::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut f = line.split('\t');
-            let (p, sh_rust, sh_formal) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
-            let rs_rust = if not_rust(p) { "skip" } else { "rust" };
-            let rs_formal = formal(&root, p)
-                .into_iter()
-                .map(|f| match f {
-                    Formal::Tla => "tla".to_owned(),
-                    Formal::Loom => "loom".to_owned(),
-                    Formal::Kani(c) => format!("kani:{c}"),
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            if (sh_rust, sh_formal) != (rs_rust, rs_formal.as_str()) {
-                diffs.push(format!("{p}: changes.sh {sh_rust} [{sh_formal}], mek-classify {rs_rust} [{rs_formal}]"));
-            }
-        }
-        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), paths.len(), "one line per path");
-        assert!(diffs.is_empty(), "the rules disagree:\n{}", diffs.join("\n"));
+    fn every_tracked_path_has_a_rule() {
+        let tracked = git::tracked(&repo_root()).unwrap_or_else(|e| panic!("{e}"));
+        let missing: Vec<&String> = tracked.iter().filter(|p| *p != "ci-verdict.toml" && !rules::has_rule(p)).collect();
+        assert!(missing.is_empty(), "no rule in ci-verdict.toml for: {missing:?}");
     }
 }

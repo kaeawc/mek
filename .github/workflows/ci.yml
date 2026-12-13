@@ -1,6 +1,6 @@
 name: CI
 
-# Three jobs: `check` (format, lint, test), `policy` (what needs no compiling) and `ci`, the one to
+# Three jobs: `rust` (format, lint, test), `policy` (what needs no compiling) and `ci`, the one to
 # require. What was cut from the template, and what to run by hand instead: docs/ci.md.
 #
 # This runs a stranger's code on every pull request from a fork, so it uses no secret, no
@@ -30,7 +30,8 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  check:
+  # Job ids are the names of checks in ci-verdict.toml: `ci` compares what they did with the plan.
+  rust:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,46 +41,48 @@ jobs:
         id: setup
         with:
           fetch-depth: 2
-      # A pull request runs only the steps its files can affect; main runs them all.
-      - id: changes
-        run: scripts/ci/changes.sh
+      # A pull request runs only the steps its files need (ci-verdict.toml); main runs them all. The
+      # binary goes outside target/, which main saves as the dependencies' cache.
+      - id: plan
+        run: scripts/ci/verdict.sh plan --check rust --check loom
         env:
           EVENT: ${{ github.event_name }}
+          PINNED_DIR: ${{ runner.temp }}/tools
       # In the background: pulled and ready by the time the tests are built.
-      - if: steps.changes.outputs.rust == 'true'
+      - if: steps.plan.outputs.rust == 'true'
         run: scripts/ci/services.sh start 17
-      - if: steps.changes.outputs.rust == 'true'
+      - if: steps.plan.outputs.rust == 'true'
         run: cargo fmt --all --check
       - id: tools
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
-      - if: steps.changes.outputs.rust == 'true'
+      - if: steps.plan.outputs.rust == 'true'
         uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: ${{ steps.tools.outputs.list }}
       # recover.sh: a broken cache gets its narrow fix and one retry (docs/ci.md).
       - name: Clippy, default features
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: scripts/ci/recover.sh cargo clippy --locked --all-targets --profile ci -- -D warnings
       - name: Clippy, all features
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: scripts/ci/recover.sh cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings
       # Doctests are off, so this is what finds a broken link in the docs.
       - name: Docs
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: scripts/ci/recover.sh cargo doc --locked --workspace --no-deps --all-features --profile ci
         env:
           RUSTDOCFLAGS: -D warnings
       # On the in-memory fakes. Property tests use a fixed seed, so a result is reproducible.
       # leak-check.sh fails a run that leaves a test directory or process behind.
       - name: Tests
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: scripts/leak-check.sh scripts/ci/recover.sh cargo nextest run --locked --workspace --features mek/full --cargo-profile ci --profile ci
         env:
           PBT_SEED: "20261212"
           PBT_FAILURE_DIR: none
       - name: Data layer on real Postgres and Valkey
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.plan.outputs.rust == 'true'
         run: |
           scripts/ci/services.sh wait
           cargo nextest run --locked --workspace --features mek/full --cargo-profile ci --profile ci \
@@ -90,7 +93,7 @@ jobs:
           # The crash model of the runs: one seed on a pull request, all of them on main and by hand.
           MEK_TEST_LONG: ${{ github.event_name != 'pull_request' && '1' || '' }}
       - name: loom
-        if: steps.changes.outputs.rust == 'true' && steps.changes.outputs.loom == 'true'
+        if: steps.plan.outputs.rust == 'true' && steps.plan.outputs.loom == 'true'
         run: scripts/verify.sh --require loom
       # Only main saves, so a stranger's pull request never fills a cache that main reads.
       - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
@@ -120,8 +123,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - id: changes
-        run: scripts/ci/changes.sh
+      - id: plan
+        run: scripts/ci/verdict.sh plan --check tla
         env:
           EVENT: ${{ github.event_name }}
       - id: tools
@@ -144,13 +147,14 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
       - name: TLA+ safety
-        if: steps.changes.outputs.tla == 'true'
+        if: steps.plan.outputs.tla == 'true'
         run: scripts/verify.sh --require tla
 
-  # The one check to require. On main it also lists the merges this run covers.
+  # The one check to require: red unless each check the plan needs passed. A red push to main also
+  # lists the merges since the last green one, and how to find the one that broke it.
   ci:
     if: always()
-    needs: [check, policy]
+    needs: [rust, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -160,13 +164,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci
-      - run: scripts/ci/result.sh
+          fetch-depth: 2
+      - run: scripts/ci/verdict.sh result
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          WORKFLOW: ci.yml
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          RUN_ID: ${{ github.run_id }}
-          GH_TOKEN: ${{ github.token }}
+      - if: failure() && github.event_name == 'push'
+        uses: kaeawc/ci-verdict/red-main@9e45cdf991b7a98eebb6d7a75fba0a3e11b13da9 # v0.4.0

@@ -75,7 +75,7 @@ Parallel PRs conflict on shared append points and long lines, not on code:
 
 ## CI and deploys
 
-Three jobs: `check`, `policy` and the required `ci`. Add a step, not a job: each Rust job compiles
+Three jobs: `rust`, `policy` and the required `ci`. Add a step, not a job: each Rust job compiles
 the workspace again. What was cut is in docs/ci.md. When CI passes on main, `deploy.yml` deploys that
 commit to Fly.
 
@@ -88,7 +88,7 @@ cargo lint                   # clippy --all-targets -D warnings
 cargo fmt --all
 cargo deny check             # dependency policy (make tools installs it)
 scripts/prepush.sh           # CI's commands for what changed (hook: make hooks)
-# On real servers: MEK_TEST_DATABASE_URL and MEK_TEST_VALKEY_URL set, as CI's `check` does
+# On real servers: MEK_TEST_DATABASE_URL and MEK_TEST_VALKEY_URL set, as CI's `rust` does
 cargo nextest run -p mek --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'
 ```
 
@@ -117,7 +117,7 @@ None yet: no crate may use `unsafe`.
 ## Map
 
 - `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
-- `crates/mek-classify` — which CI jobs a change needs (`changes.sh`'s rules), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
+- `crates/mek-classify` — which CI jobs a change needs (`ci-verdict.toml`), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
 - `crates/mek-cli` — `mek run`, `pr` and `mcp`: one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.

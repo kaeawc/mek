@@ -1,19 +1,20 @@
-//! What a CI event runs, as `EVENT=<event> scripts/ci/changes.sh` decides it.
+//! What a CI event runs, as `EVENT=<event> scripts/ci/verdict.sh plan` decides it.
 //!
-//! A pull request (and only a pull request) runs what its changes need, and never Kani: installing
-//! it takes over a minute. Anything else runs everything. A push to main runs Kani for the crates
-//! its last commit changed; a dispatch runs every harness, so a red one can be bisected.
+//! A pull request (and only a pull request) runs what its changes need (`ci-verdict.toml`), and
+//! never Kani: installing it takes over a minute. Anything else runs everything. No CI job runs Kani
+//! yet; the crates it would check are named: after a push, those its last commit changed; after a
+//! dispatch, every crate with harnesses, so a red one can be bisected.
 
 use crate::git;
-use crate::rules::{Outcome, classify, kani_crates};
+use crate::rules::{Outcome, classify, kani_crates, plan};
 use std::path::Path;
 
 /// The outcome for `event` (`GITHUB_EVENT_NAME`; empty when unset) on the checkout at `root`.
 pub fn decide(root: &Path, event: &str) -> Result<Outcome, String> {
     if event == "pull_request" {
         // A PR checkout is the merge commit; its first parent is the base branch tip.
-        let paths = git::changed(root)?;
-        return Ok(Outcome { kani: Vec::new(), ..classify(root, paths.iter().map(String::as_str)) });
+        // ci-verdict plans the whole change at once: an empty one runs everything.
+        return Ok(plan(&git::changed(root)?));
     }
     let kani = match event {
         "push" => {
@@ -58,8 +59,7 @@ mod tests {
         assert_eq!(format!("rust={} kani={}", o.rust, o.kani.join(" ")), want, "{event}: {why}");
     }
 
-    /// The event table of changes.test.sh, in a throwaway repository whose only Kani crate is
-    /// `proved`.
+    /// What each event runs, in a throwaway repository whose only Kani crate is `proved`.
     #[test]
     fn what_each_event_runs() {
         let dir = Scratch::new("classify-events");

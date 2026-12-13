@@ -33,14 +33,16 @@ results, not this repository's (their timings are in those issues):
 ## Placement
 
 No check gets a job of its own. Each is a step inside a job that already runs, gated on the paths
-it checks (`scripts/ci/changes.sh` prints `tla` and `loom` beside `rust`). Nothing is scheduled, so
-run the slow configurations by hand when you change what they check:
+it checks (the checks `tla` and `loom` of `ci-verdict.toml`). Nothing is scheduled, so
+run the slow configurations by hand when you change what they check. ci-verdict decides from paths,
+not from what a file holds: a new file with `cfg(loom)` tests, or a crate that gains them, needs its
+own line in the `loom` check of `ci-verdict.toml`.
 
 | Check | Job in `ci.yml` | Runs on a PR when | Pushes to main | By hand |
 | --- | --- | --- | --- | --- |
 | TLC, `<Spec>.cfg` | `policy` | `docs/verification/`, `scripts/verify.sh`, `ci.yml` or the tool pins change | yes | every `*.cfg` |
-| loom | `check` | a file with `cfg(loom)` tests, its crate's manifest, the lockfile, `scripts/verify.sh` or `ci.yml` changes | yes | |
-| Kani | none: no crate has harnesses yet | | | every harness |
+| loom | `rust` | a file with `cfg(loom)` tests, its crate's manifest, the lockfile, `scripts/verify.sh` or `ci.yml` changes | yes | |
+| Kani | none: no crate has harnesses yet, and `ci-verdict.toml` has no check for it | | | every harness |
 
 The same commands run locally. A missing tool prints what was skipped (CI passes `--require`):
 
@@ -49,7 +51,7 @@ scripts/verify.sh tla                # TLC on each <Spec>.cfg (needs java; fetch
 scripts/verify.sh tla-all            # every config, liveness included
 scripts/verify.sh loom               # each crate's loom_tests, under --cfg loom
 scripts/verify.sh kani [crate...]    # Kani harnesses (default: every crate with one)
-git diff --name-only --no-renames origin/main... | scripts/ci/changes.sh --stdin   # which of them it touches
+"$(scripts/ci/pinned-binary.sh kaeawc/ci-verdict)" plan --base origin/main   # which of them it touches
 ```
 
 ## TLA+: designs before code

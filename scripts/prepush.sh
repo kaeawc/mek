@@ -76,13 +76,29 @@ changed_files() {
   } | sort -u
 }
 
+# Whether CI's `rust` check runs for the paths on stdin: `rust=true` or `rust=false`, or nothing when
+# ci-verdict can't tell (a file without a rule, an odd name, no binary for this machine).
+# PREPUSH_CI_VERDICT replaces the pinned binary, for tests.
+ci_verdict_rust() {
+  local bin="${PREPUSH_CI_VERDICT:-}"
+  if [[ -z "$bin" ]]; then
+    bin="$("$PREPUSH_DIR/ci/pinned-binary.sh" kaeawc/ci-verdict)" || return 0
+  fi
+  local out err
+  err="$(mktemp)"
+  # The reason goes to stderr: shown only when there is no answer, such as a file without a rule.
+  out="$("$bin" plan --paths - --check rust 2>"$err")" || sed 's/^/prepush: /' "$err" >&2
+  rm -f "$err"
+  echo "$out"
+}
+
 # The steps to run, one per line, for MODE (normal|quick|all) and the changed paths on stdin.
 plan_steps() {
   local mode="$1" path paths rust=0 unsafe=0 deny=0 self=0 test=0 all=0 steps step
   paths="$(cat)"
   # Tests read files outside the crates too (README.md, AGENTS.md, scripts/): run them for
-  # every change CI runs them for.
-  [[ "$(printf '%s\n' "$paths" | "$PREPUSH_DIR/ci/changes.sh" --stdin)" == *rust=true* ]] && test=1
+  # every change CI runs them for (ci-verdict.toml). In doubt they run.
+  if [[ -n "${paths//$'\n'/}" && "$(printf '%s\n' "$paths" | ci_verdict_rust)" != rust=false ]]; then test=1; fi
   while IFS= read -r path; do
     case "$path" in
       "") ;;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Postgres and Valkey for CI's `check` job, started by a step rather than as job services.
+# Postgres and Valkey for CI's `rust` job, started by a step rather than as job services.
 # A service container starts before the job's first step, so its image pull and health checks
 # delay everything after it, even on a PR that changes no Rust. Started in the background, they
 # overlap the toolchain, cache restore and compile instead.

@@ -5,19 +5,21 @@ compiles the workspace once; more of them would each compile it again.
 
 | Job | What |
 | --- | --- |
-| `check` | rustfmt, clippy (default and all features), docs, every test, the data-layer tests on Postgres 17 and Valkey 8 |
+| `rust` | rustfmt, clippy (default and all features), docs, every test, the data-layer tests on Postgres 17 and Valkey 8 |
 | `policy` | what compiles nothing: workflows, shell scripts, spelling, links, `unsafe`, `repo-rules.toml`, `cargo deny` (with RustSec advisories), `cargo shear`, TLC |
-| `ci` | red if either failed. The one check to require |
+| `ci` | red unless each check the plan needs passed (`ci-verdict result`). The one check to require |
 
 `deploy.yml` adds one job after CI passes on main ([hosting.md](hosting.md)).
 
 The repository is public, so CI runs strangers' code. It has a read-only token and no secret, and
 only a push to main writes a cache.
 
-A pull request runs only the steps its files can affect: `scripts/ci/changes.sh` decides as the
-first step, so a docs-only change still reports green. `mek-classify` holds the same
-rules in Rust, and its tests fail when the two disagree or when a test reads a file whose change
-would skip that test. Main runs everything, and the crash model of the runs (`mek-runs`) on Postgres for
+A pull request runs only the steps its files can affect: [ci-verdict](https://github.com/kaeawc/ci-verdict)
+decides from `ci-verdict.toml` as each job's first step (`scripts/ci/verdict.sh plan`), so a docs-only
+change still reports green. The job ids are the names of its checks; `tla` and `loom` are steps of
+`policy` and `rust`. The config is strict: a change to a file that no rule covers fails, and names the
+file. `mek-classify` reads the same file, and its tests fail when a tracked file has no rule or when a
+test reads a file whose change would skip that test. Main runs everything, and the crash model of the runs (`mek-runs`) on Postgres for
 twelve seeds instead of one, which takes about 12 seconds more (`MEK_TEST_LONG`). Pushes to main coalesce: while a run goes, the newest
 push waits and replaces an older waiting one.
 
@@ -32,7 +34,7 @@ The template runs these; mek doesn't. The right column is how to do it by hand.
 | `Template`, `Strip` | they test the template itself | |
 | `Hosts` (macOS, Windows), `i686`, cross-target clippy | mek runs on x86_64 Linux only | `scripts/cross-clippy.sh <target>` |
 | `Web` and the browser tests | there is no web app | |
-| `integration` on Postgres 15, 16 and 18 | Neon runs one major; `check` has 17 | `MEK_TEST_DATABASE_URL=... cargo t` |
+| `integration` on Postgres 15, 16 and 18 | Neon runs one major; `rust` has 17 | `MEK_TEST_DATABASE_URL=... cargo t` |
 | `features` (each feature alone) | two feature sets are built: the default and all | |
 | `coverage` | a second full build | `make coverage` |
 | `build` | the deploy builds the image | `make docker-dev` |
@@ -47,12 +49,14 @@ The template runs these; mek doesn't. The right column is how to do it by hand.
 
 ## Main is red
 
-The `ci` job's summary lists the merges the run covers. Run the failed step locally at each one,
-then fix forward on a branch. A red main deploys nothing.
+When a push to main is red, the `ci` job's summary lists the merges since the last green push and the
+commands that find the one that broke it (ci-verdict's `red-main`). Its rerun commands assume `job`,
+`ref` and `test` inputs, which `ci.yml` doesn't have yet: run the failed step locally at each merge
+instead, then fix forward on a branch. A red main deploys nothing.
 
 ## Caches
 
-`check` starts with [ci-setup](https://github.com/kaeawc/ci-setup), which fetches the code, the toolchain and
+`rust` starts with [ci-setup](https://github.com/kaeawc/ci-setup), which fetches the code, the toolchain and
 the dependencies at the same time. If a cache fails, it warns and the job goes on without it.
 
 Only a push to main saves, after everything passed, and only what ci-setup didn't find:

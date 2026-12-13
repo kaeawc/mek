@@ -27,12 +27,25 @@ expect_plan() {
   [[ "$got" == "$want" ]] || fail "plan $*: want [$want], got [$got]"
 }
 
-# Prose plans nothing, or the tests when a test reads the file.
+# CI's `rust` check decides the tests (ci-verdict.toml, tested by mek-classify). This fake says
+# docs/ needs no test and anything else does, and has no rule for `norule`.
+fake_verdict="$(mktemp)"
+trap 'rm -f "$fake_verdict"' EXIT
+cat >"$fake_verdict" <<'EOF'
+#!/usr/bin/env bash
+paths="$(cat)"
+if grep -qx norule <<<"$paths"; then echo "no rule for norule" >&2; exit 2; fi
+if grep -qv '^docs/' <<<"$paths"; then echo rust=true; else echo rust=false; fi
+EOF
+chmod +x "$fake_verdict"
+export PREPUSH_CI_VERDICT="$fake_verdict"
+
+# Prose plans nothing, or the tests when a test reads the file. In doubt, the tests run.
 expect_plan "" normal ""
 expect_plan "" normal docs/logo.svg
 expect_plan "" normal docs/guide.md docs/bazel.md
 expect_plan "test" normal README.md
-expect_plan "test" normal docs/hosting.md
+expect_plan "test" normal norule 2>/dev/null
 expect_plan "test" normal fly.toml
 expect_plan "test" normal CONTRIBUTING.md
 expect_plan "test" normal .github/workflows/deploy.yml

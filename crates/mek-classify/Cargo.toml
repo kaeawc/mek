@@ -17,6 +17,9 @@ doctest = false
 name = "mek-classify"
 path = "src/main.rs"
 
+[dependencies]
+ci-verdict.workspace = true
+
 [dev-dependencies]
 mek-testkit.workspace = true
 tear-pbt.workspace = true
