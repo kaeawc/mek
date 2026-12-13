@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const STORED: &str = "stored-by-gh";
 
@@ -159,17 +160,25 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
 /// when the others have ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn all_servers_of_a_user_share_the_limits() {
-    let server = FakeServer::start(|request, own| match request.method.as_str() {
-        "POST" => Reply::status(201),
-        _ => github(request, own),
+    let attempts = AtomicU64::new(1);
+    let server = FakeServer::start(move |request, own| match (request.method.as_str(), &*request.path) {
+        ("POST", "/api/v3/repos/o/r/actions/runs/7/rerun") => {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            Reply::status(201)
+        }
+        ("GET", "/api/v3/repos/o/r/actions/runs/7") => Reply::json(&json!({
+            "id": 7, "name": "CI", "display_title": "Fix it", "event": "push", "status": "completed", "conclusion": "failure",
+            "head_branch": "main", "head_sha": "a".repeat(40), "run_attempt": attempts.load(Ordering::Relaxed), "html_url": format!("https://{own}/o/r/actions/runs/7"),
+        })),
+        _ => Reply::status(404),
     })
     .await;
     let dir = checkout(&server.address);
     let session = |calls: u64| {
         let mut command = mek(&dir, &["mcp"], &[("LOCALAPPDATA", dir.to_str().expect("UTF-8"))]);
         tokio::task::spawn_blocking(move || {
-            let mut child =
-                mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).expect("spawn mek mcp");
+            let mut child = mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))
+                .expect("spawn mek mcp");
             let mut input = child.child().stdin.take().expect("stdin");
             let output = std::io::BufReader::new(child.child().stdout.take().expect("stdout"));
             for id in 0..calls {

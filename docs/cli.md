@@ -8,8 +8,8 @@
 - It talks to mek, to GitHub or to a GitHub Enterprise backend.
 - It is an MCP server over stdio too, adapted from the rust-build template's.
 - Only the owner reads mek's results, for now.
-- An agent may rerun and cancel runs without a flag, within [limits](#what-an-agent-may-change). Any other
-  change by an agent needs the owner's word first.
+- An agent may rerun and cancel runs without a flag, within [limits](#what-an-agent-may-change) that hold
+  for all its sessions. Any other change by an agent needs the owner's word first.
 - The MCP server implements the whole of [MCP's version 2](#mcp-version-2).
 
 **Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), and release
@@ -89,7 +89,11 @@ and may change, JSON fields and these exit codes may not:
   pass.
 
 It names what is missing. If the token or the server can't tell, the answer says "green, as far as mek can
-see" and why.
+see" and why. What could be read still holds.
+
+With code 8, `waiting` in the JSON says whether asking again later can help: `helps` while something runs,
+`useless` if a run waits for a person's approval or a required check was skipped, and `unclear` if nothing
+runs that mek can see, though another service may still post a check.
 
 ## Before the push
 
@@ -207,13 +211,25 @@ refuses doesn't.
 | 5 attempts of one run, then no rerun by an agent | for good, as GitHub counts them |
 
 - **No argument or flag lifts a limit.** The answer says which one it is and when to try again.
-- They last as long as the server process. A client that starts it anew starts the first three anew, and not
-  the fourth.
+- **All of this user's agents on this machine count together,** in one file: each session starts a server of
+  its own, and a new one must not start the count anew. It is `agent-changes` in `~/.local/state/mek` (or in
+  `$XDG_STATE_HOME/mek`), on a Mac in `~/Library/Application Support/mek`. It has the time, the run's number
+  and a number that stands for the repository, nothing else, and is locked while it is read and written.
+- **Without the count there are no changes.** If the file can't be read, written, locked or understood, an
+  agent can't rerun or cancel, and the answer says why. Reading goes on. mek never repairs the file: a person
+  looks at it and deletes it.
+- A clock that goes back lifts no limit: what was counted later than now counts as of now. One that goes
+  forward does.
 - A person at the terminal has none.
 - **The annotations are honest:** both tools are marked as changing and destructive, a cancel as safe to
   repeat, a rerun not. Clients use them to decide whether to ask the person.
 - A change is sent once, never again by itself. If no answer comes, mek says that it doesn't know.
 - A rerun runs the old commit. If its workflow deploys, it can deploy old code.
+
+**What the limits don't cover:** other machines, containers and users, which each have a file of their own;
+`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; and
+an agent that deletes the file or starts mek with another home directory. They stop an agent that goes round
+in a circle, not one that wants to get around them.
 
 ### MCP version 2
 

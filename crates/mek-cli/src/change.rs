@@ -249,7 +249,7 @@ impl Wish {
 pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, wish: Wish) -> Result<ChangeView, Error> {
     let allowed = async |count| match &ctx.writes {
         Some(writes) => {
-            let new = Change::new(ctx.clock.unix().as_secs(), &ctx.backend.host().to_string(), repo, id);
+            let new = Change::new(ctx.clock.unix().as_secs(), ctx.backend.host(), repo, id);
             writes.one_more(new, count, &*ctx.sleeper).await
         }
         None => Ok(()),
