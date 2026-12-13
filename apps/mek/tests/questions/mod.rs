@@ -23,6 +23,7 @@ fn github(request: &Request, own: &str) -> Reply {
     match request.path.split('?').next().unwrap_or_default() {
         "/api/v3/repos/o/r/actions/runs" => Reply::json(&json!({"workflow_runs": [run(7, "failure"), run(8, "success")]})),
         "/api/v3/repos/o/r/actions/runs/7" => Reply::json(&run(7, "failure")),
+        "/api/v3/repos/o/r/actions/runs/7/rerun-failed-jobs" if request.method == "POST" => Reply::status(403),
         "/api/v3/repos/o/r/actions/runs/8" => Reply::json(&run(8, "success")),
         "/api/v3/repos/o/r/actions/runs/7/jobs" => Reply::json(&json!({"jobs": [{
             "id": 9, "name": "check", "status": "completed", "conclusion": "failure", "steps": [{"name": "Tests", "conclusion": "failure"}],
@@ -141,7 +142,9 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
         (&["run", "view", "1", "--host", "other.example"], 4, "mek: not signed in to other.example"),
         (&["run", "view", "1", "--host", "foo.github.com"], 2, "mek: --host isn't a host name"),
         (&["run", "view", "404"], 5, "mek: reading the run: not found on 127.0.0.1"),
-        (&["run", "list", "--host", "mek"], 7, "mek: mek can't list runs: it has no API for reading yet"),
+        (&["run", "rerun", "7", "--failed"], 4, "doesn't let this token do that: it needs a run of the last 30 days"),
+        (&["run", "cancel", "7"], 9, "mek: only a run that isn't finished can be cancelled; this one: failed"),
+        (&["run", "list", "--host", "mek"], 7, "mek: mek can't list runs: it has no API for this yet"),
     ] {
         // As much log as there is: it must not show a token either.
         let out = run(&dir, args, &[("RUST_LOG", "trace"), ("GH_TOKEN", "for-github.com")]).await;
@@ -182,7 +185,7 @@ async fn an_agent_asks_over_stdio() {
     .expect("join");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mek");
     let names: Vec<_> = replies[1]["result"]["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
-    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "pr_checks"]);
+    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "run_rerun", "run_cancel", "pr_checks"]);
     let answer: Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON");
     assert_eq!((&answer["title"], &answer["firstError"]["step"]), (&json!("Fix it"), &json!("Tests")));
     assert!(answer["_untrusted"].is_string());

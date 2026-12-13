@@ -44,6 +44,17 @@ pub trait Backend: Send + Sync {
         unsupported(self.host(), self.lacks(), "list a pull request's checks")
     }
 
+    /// Starts a finished run again: all of it, or only its failed jobs and what depends on them. Asks
+    /// once: a second request could start it twice.
+    fn rerun<'a>(&'a self, _repo: &'a Repository, _run: u64, _only_failed: bool) -> BoxFut<'a, Result<(), Error>> {
+        unsupported(self.host(), self.lacks(), "start a run again")
+    }
+
+    /// Stops a run. That the host took the request doesn't mean that the run has ended.
+    fn cancel<'a>(&'a self, _repo: &'a Repository, _run: u64) -> BoxFut<'a, Result<(), Error>> {
+        unsupported(self.host(), self.lacks(), "cancel a run")
+    }
+
     /// The limit on requests, as of the last answer.
     fn quota(&self) -> Option<Quota> {
         None
@@ -65,6 +76,6 @@ impl Backend for Mek {
     }
 
     fn lacks(&self) -> &'static str {
-        "it has no API for reading yet. Its checks on a pull request are on GitHub: --host github.com"
+        "it has no API for this yet. Its checks on a pull request are on GitHub: --host github.com"
     }
 }

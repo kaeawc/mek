@@ -41,13 +41,14 @@ is no pooler. `sslmode` is `disable`, `prefer` (the default) or `require`.
 
 `mek --help` lists them; `mek <command> --help` gives the flags. Only `serve` and `migrate` matter
 to the hosted service. The first three ask about CI, on github.com or a GitHub Enterprise Server, with
-the token `gh` has; they only read ([crates/mek-cli](crates/mek-cli/README.md)).
+the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](crates/mek-cli/README.md)).
 
 | Command | |
 | --- | --- |
 | `mek run list\|view\|why\|wait\|log` | runs on GitHub, one run, why it is red, waiting for it, a job's log |
+| `mek run rerun\|cancel` | start a run again, or only its failed jobs; stop one |
 | `mek pr checks` | a pull request's checks, and whether they are green |
-| `mek mcp` | the same questions as tools for an agent, over stdin and stdout |
+| `mek mcp` | the same as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`) |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
 | `mek jobs ping\|counts\|work` | enqueue, count and run background jobs |

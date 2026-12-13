@@ -103,7 +103,7 @@ None yet: no crate may use `unsafe`.
 
 - `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
 - `crates/mek-classify` — which CI jobs a change needs (`changes.sh`'s rules), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
-- `crates/mek-cli` — `mek run`, `pr` and `mcp`: one table of questions, the GitHub backend, tokens, text from strangers.
+- `crates/mek-cli` — `mek run`, `pr` and `mcp`: one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).

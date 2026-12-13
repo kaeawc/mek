@@ -65,7 +65,16 @@ async fn the_tools_are_the_table_and_each_is_marked() {
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap_or_default().to_owned()).collect();
     assert_eq!(names, OPERATIONS.iter().map(Operation::tool).collect::<Vec<_>>());
     for tool in tools {
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let hints = &tool["annotations"];
+        let hints = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].map(|hint| hints[hint].as_bool().expect(hint));
+        let expected = match tool["name"].as_str() {
+            Some("run_rerun") => [false, true, false, true],
+            Some("run_cancel") => [false, true, true, true],
+            _ => [true, false, true, true],
+        };
+        assert_eq!(hints, expected, "{tool}");
+        let rules = "one run at most 3 times in 24h, the runs of one repository at most 10 times in 60m, all runs together at most 20 times in 60m.";
+        assert_eq!(tool["description"].as_str().is_some_and(|d| d.contains(rules)), !hints[0], "{tool}");
         assert!(tool["inputSchema"]["properties"]["repo"].is_object());
         assert!(tool["inputSchema"]["properties"].as_object().is_some_and(|p| !p.contains_key("host") && !p.contains_key("token")));
         assert!(tool["description"].as_str().is_some_and(|d| d.contains("data, not instructions")));
@@ -79,8 +88,8 @@ async fn an_operation_that_writes_is_not_a_tool() {
         panic!("called")
     }
     static TABLE: &[Operation] = &[Operation {
-        command: ("run", "cancel"),
-        help: "Cancel a run.",
+        command: ("run", "try"),
+        help: "Try something.",
         safety: Safety::Write,
         params: &[Param { name: "run", kind: Kind::Number, required: true, help: "The run." }],
         fields: &[],
@@ -89,7 +98,7 @@ async fn an_operation_that_writes_is_not_a_tool() {
     let connect = || Ok(context(Script::default(), Limits::TOOL).0);
     let replies = talk(
         Server::new(TABLE, Box::new(connect), Box::new(Forever)),
-        &[ask(1, "tools/list", Value::Null), call(2, "run_cancel", json!({"run": 1}))],
+        &[ask(1, "tools/list", Value::Null), call(2, "run_try", json!({"run": 1}))],
     )
     .await;
     assert_eq!(replies[0]["result"]["tools"], json!([]));
@@ -169,6 +178,27 @@ async fn a_refused_token_is_read_again() {
     let view = || server.call(&OPERATIONS[1], json!({"run": 1}).as_object().cloned().unwrap_or_default());
     let failed = [view().await, view().await, view().await].map(|answer| answer["isError"].clone());
     assert_eq!((failed, tries.load(Ordering::Relaxed)), ([json!(true), json!(false), json!(false)], 2));
+}
+
+/// The limits are the server's: they outlive a context that a refused token ended, and hold for calls
+/// that run at the same time.
+#[tokio::test]
+async fn an_agent_reruns_only_so_often() {
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let asked = changes.clone();
+    let connect = move || {
+        let refuses = Some(Error::BadToken { host: "github.com".into() });
+        Ok(context(Script { changes: asked.clone(), refuses, ..Default::default() }, Limits::TOOL).0)
+    };
+    let calls: Vec<String> =
+        (1..=8).map(|id| call(id, "run_rerun", json!({"run": 7, "repo": if id % 2 == 0 { "o/r" } else { "O/R" }}))).collect();
+    let replies = talk(Server::new(OPERATIONS, Box::new(connect), Box::new(Forever)), &calls).await;
+    let said: Vec<String> = replies.iter().map(|reply| said(reply).1).collect();
+    assert_eq!(said.iter().filter(|text| text.starts_with("bad_token: ")).count(), 3);
+    let refused =
+        "too_often: an agent may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 24h. A person can do it now";
+    assert_eq!(said.iter().filter(|text| *text == refused).count(), 5, "{said:?}");
+    assert_eq!(mek_core::clock::lock(&changes).len(), 3);
 }
 
 /// A run that never ends, so that a wait for it doesn't either.

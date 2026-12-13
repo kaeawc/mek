@@ -30,8 +30,10 @@ fn every_entry_is_well_formed() {
         assert!(o.help.ends_with('.') && o.params.iter().all(|p| !p.help.is_empty()));
         assert!(o.fields.is_sorted(), "{}", o.tool());
         assert!(o.params.iter().all(|p| p.name != REPO.name));
-        assert_eq!(o.safety, Safety::ReadOnly, "this slice writes nothing");
+        assert!(!o.help.contains("  "));
     }
+    let writes = OPERATIONS.iter().filter(|o| o.safety != Safety::ReadOnly).map(Operation::tool).collect::<Vec<_>>();
+    assert_eq!(writes, ["run_rerun", "run_cancel"], "ask the owner before an agent may do more (docs/cli.md)");
 }
 
 /// `--json` offers exactly the fields that the answer has.
@@ -43,9 +45,12 @@ async fn the_fields_are_those_of_the_answer() {
         ("run_why", json!({"run": 1})),
         ("run_wait", json!({"run": 1})),
         ("run_log", json!({"job": 1})),
+        ("run_rerun", json!({"run": 1})),
+        ("run_cancel", json!({"run": 1})),
         ("pr_checks", json!({"number": 1})),
     ] {
-        let answer = call(tool, arguments, Script::default()).await.expect(tool);
+        let script = if tool == "run_cancel" { looks(vec![Ok(State::Running)]) } else { Script::default() };
+        let answer = call(tool, arguments, script).await.expect(tool);
         let all = serde_json::to_value(&answer).expect("json");
         let one = if tool == "run_list" { &all["runs"][0] } else { &all };
         let names: Vec<&str> = one.as_object().expect("an object").keys().map(String::as_str).collect();
@@ -54,7 +59,7 @@ async fn the_fields_are_those_of_the_answer() {
         let picked = if tool == "run_list" { &picked[0] } else { &picked };
         assert_eq!(picked.as_object().map(Map::len), Some(1), "{tool}");
     }
-    assert_eq!(OPERATIONS.len(), 6, "add the new one above");
+    assert_eq!(OPERATIONS.len(), 8, "add the new one above");
 }
 
 #[tokio::test]
@@ -68,6 +73,9 @@ async fn wrong_parameters_are_refused_before_any_request() {
         ("run_list", json!({"commit": "abc1234"}), "parameter `commit`: not a full commit id, of 40 hex digits"),
         ("run_list", json!({"branch": ""}), "parameter `branch`: not a text"),
         ("run_list", json!({"repo": "evil.example/o/r"}), "parameter `repo`: not a repository, as OWNER/NAME"),
+        ("run_rerun", json!({"run": 1, "failed": "yes"}), "parameter `failed`: not true or false"),
+        ("run_rerun", json!({"run": 1, "force": true}), "parameter `force`: unknown"),
+        ("run_cancel", json!({"run": 1, "limit": 99}), "parameter `limit`: unknown"),
         ("run_wait", json!({"run": 1, "timeout": "1m"}), "parameter `timeout`: not a number of seconds"),
     ] {
         let error = call(tool, arguments, Script::default()).await.expect_err(why);
@@ -292,11 +300,13 @@ async fn mek_itself_says_that_it_cant_answer_yet() {
         ("run_why", json!({"run": 1}), "show a run"),
         ("run_wait", json!({"run": 1}), "show a run"),
         ("run_log", json!({"job": 1}), "show a job's log"),
+        ("run_rerun", json!({"run": 1}), "show a run"),
+        ("run_cancel", json!({"run": 1}), "show a run"),
         ("pr_checks", json!({"number": 1}), "list a pull request's checks"),
     ] {
         let error = find(tool).call(&ctx, params(arguments)).await.expect_err(tool);
         assert_eq!((error.exit(), error.code()), (7, "unsupported"));
-        assert!(error.to_string().starts_with(&format!("mek can't {what}: it has no API for reading yet")), "{error}");
+        assert!(error.to_string().starts_with(&format!("mek can't {what}: it has no API for this yet")), "{error}");
     }
 }
 

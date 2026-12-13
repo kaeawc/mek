@@ -4,6 +4,7 @@
 
 use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, WhyView};
 use crate::backend::{Backend, BoxFut};
+use crate::change::{Wish, Writes, change};
 use crate::error::Error;
 use crate::github::is_commit;
 use crate::host::Repository;
@@ -13,12 +14,20 @@ use crate::text::Text;
 use crate::wait::{Sleep, finished};
 use mek_core::clock::SharedClock;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Whether an operation changes anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Safety {
     ReadOnly,
+    /// Changes something, and the owner lets agents do it too, within [`Writes`]. Ask the owner before
+    /// another operation becomes one of these (docs/cli.md).
+    Limited {
+        /// Whether asking twice does no more than asking once.
+        idempotent: bool,
+    },
+    /// Changes something and is no tool.
     Write,
 }
 
@@ -34,6 +43,8 @@ pub enum Kind {
     Seconds,
     /// `owner/name`.
     Repository,
+    /// Yes or no: as a flag, without a value.
+    Switch,
 }
 
 impl Kind {
@@ -43,6 +54,7 @@ impl Kind {
             Kind::Number => text.parse::<u64>().map(Value::from).map_err(|_| self.expects().to_owned())?,
             Kind::Seconds => mek_core::stats::parse_duration(text).map(|d| d.as_secs().into()).ok_or("not a time: try 90s, 30m or 2h")?,
             Kind::Text | Kind::Commit | Kind::Repository => Value::from(text),
+            Kind::Switch => Value::from(text == "true"),
         };
         self.check(&value).map(|()| value)
     }
@@ -54,6 +66,7 @@ impl Kind {
             Kind::Text => value.as_str().is_some_and(|s| !s.is_empty()),
             Kind::Commit => value.as_str().is_some_and(is_commit),
             Kind::Repository => value.as_str().is_some_and(|s| Repository::parse(s).is_some()),
+            Kind::Switch => value.is_boolean(),
         };
         if ok { Ok(()) } else { Err(self.expects().to_owned()) }
     }
@@ -65,6 +78,7 @@ impl Kind {
             Kind::Text => "not a text",
             Kind::Commit => "not a full commit id, of 40 hex digits",
             Kind::Repository => "not a repository, as OWNER/NAME",
+            Kind::Switch => "not true or false",
         }
     }
 
@@ -74,6 +88,7 @@ impl Kind {
             Kind::Seconds => json!({"type": "integer", "minimum": 0}),
             Kind::Commit => json!({"type": "string", "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"}),
             Kind::Text | Kind::Repository => json!({"type": "string"}),
+            Kind::Switch => json!({"type": "boolean"}),
         }
     }
 }
@@ -129,6 +144,8 @@ const RUN_FIELDS: &[&str] = &[
 ];
 
 const RUN: Param = Param { name: "run", kind: Kind::Number, required: true, help: "The run's id, from `run list`." };
+
+const CHANGE_FIELDS: &[&str] = &["attempt", "note", "run", "state", "url"];
 
 pub static OPERATIONS: &[Operation] = &[
     Operation {
@@ -190,6 +207,25 @@ pub static OPERATIONS: &[Operation] = &[
         ],
         fields: &["cut", "job", "log"],
         handler: run_log,
+    },
+    Operation {
+        command: ("run", "rerun"),
+        help: "Start a finished run again, on the same commit: all of it, also what it deploys, or only its failed jobs.",
+        safety: Safety::Limited { idempotent: false },
+        params: &[
+            RUN,
+            Param { name: "failed", kind: Kind::Switch, required: false, help: "Only the jobs that failed, and those that need them." },
+        ],
+        fields: CHANGE_FIELDS,
+        handler: run_rerun,
+    },
+    Operation {
+        command: ("run", "cancel"),
+        help: "Cancel a run that isn't finished.",
+        safety: Safety::Limited { idempotent: true },
+        params: &[RUN],
+        fields: CHANGE_FIELDS,
+        handler: run_cancel,
     },
     Operation {
         command: ("pr", "checks"),
@@ -268,6 +304,8 @@ pub struct Context {
     pub limits: Limits,
     /// Told what a wait is doing.
     pub progress: Box<dyn Fn(&str) + Send + Sync>,
+    /// What an agent changed so far, which limits what it may change. `None`: a person asks.
+    pub writes: Option<Arc<Writes>>,
 }
 
 /// Parameters that [`Operation::call`] has checked.
@@ -386,6 +424,21 @@ fn run_log(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
         let (log, cut) = log.tail(p.size("tail"), ctx.limits.log_bytes);
         Ok(Answer::Log(LogView { job, log, cut }))
     })
+}
+
+fn run_rerun(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let only_failed = p.0.get("failed").and_then(Value::as_bool).unwrap_or_default();
+        change_run(ctx, &p, Wish::Rerun { only_failed }).await
+    })
+}
+
+fn run_cancel(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move { change_run(ctx, &p, Wish::Cancel).await })
+}
+
+async fn change_run(ctx: &Context, p: &Params, wish: Wish) -> Result<Answer, Error> {
+    change(ctx, &p.repo(ctx)?, p.number("run").unwrap_or_default(), wish).await.map(Answer::Changed)
 }
 
 fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {

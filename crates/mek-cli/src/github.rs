@@ -95,6 +95,28 @@ impl GitHub {
         Err(Error::Answer { what, host: self.host.clone() })
     }
 
+    /// Asks for a change, once. It follows no redirect: `get` has no body to repeat and changes nothing
+    /// when it is sent twice, this does.
+    async fn post(&self, what: &'static str, path: &str) -> Result<(), Error> {
+        let unsure = || Error::Unsure { what, host: self.host.clone() };
+        let mut headers = self.headers(true, None);
+        // hyper leaves it out, and a server may refuse a POST that doesn't say it is empty.
+        headers.push((header::CONTENT_LENGTH, HeaderValue::from_static("0")));
+        let sent = self.http.send(Method::POST, &format!("{}{path}", self.api), &headers, None).await;
+        let answer = sent.map_err(|_| unsure())?;
+        if let Some(quota) = quota(&answer.headers) {
+            *lock(&self.quota) = Some(quota);
+        }
+        match answer.status {
+            s if s.is_server_error() => Err(unsure()),
+            s if s.is_redirection() => Err(Error::Usage("the repository has another name now: use that one".to_owned())),
+            StatusCode::CONFLICT => {
+                Err(Error::WrongState { only: "a run as mek saw it a moment ago can do that", state: "has changed since" })
+            }
+            _ => self.judge(what, true, answer).map(drop),
+        }
+    }
+
     /// `ours`: the request goes to the API's own origin. Only then does it carry the token.
     fn headers(&self, ours: bool, etag: Option<&HeaderValue>) -> Vec<(HeaderName, HeaderValue)> {
         let mut headers = vec![(header::USER_AGENT, HeaderValue::from_static("mek"))];
@@ -337,6 +359,24 @@ impl Backend for GitHub {
                 checks: runs.into_iter().map(Check::from).chain(statuses.into_iter().map(Check::from)).collect(),
             })
         })
+    }
+
+    fn rerun<'a>(&'a self, repo: &'a Repository, run: u64, only_failed: bool) -> BoxFut<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let rerun = if only_failed { "rerun-failed-jobs" } else { "rerun" };
+            self.post("starting the run again", &format!("/repos/{repo}/actions/runs/{run}/{rerun}")).await.map_err(|e| match e {
+                // GitHub's word for all of these is 403.
+                Error::Forbidden { host, needs } => {
+                    let needs = needs.map_or(String::new(), |needs| format!("{needs}, or "));
+                    Error::Forbidden { host, needs: Some(format!("{needs}a run of the last 30 days whose workflow isn't disabled")) }
+                }
+                e => e,
+            })
+        })
+    }
+
+    fn cancel<'a>(&'a self, repo: &'a Repository, run: u64) -> BoxFut<'a, Result<(), Error>> {
+        Box::pin(async move { self.post("cancelling the run", &format!("/repos/{repo}/actions/runs/{run}/cancel")).await })
     }
 
     fn quota(&self) -> Option<Quota> {

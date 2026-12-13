@@ -28,6 +28,22 @@ pub enum Error {
         /// When the limit ends and what time it is now, in seconds since the Unix epoch.
         resets: Option<(u64, u64)>,
     },
+    #[error("an agent may rerun or cancel {of} at most {times} times in {}; try again at {}, in {}. A person can do it now", time::span(*within), time::utc(*at), time::span(at.saturating_sub(*now)))]
+    TooOften {
+        of: &'static str,
+        times: usize,
+        /// In seconds.
+        within: u64,
+        /// When it is allowed and what time it is now, in seconds since the Unix epoch.
+        at: u64,
+        now: u64,
+    },
+    #[error("the run has had {attempts} attempts, so it doesn't fail by chance: an agent can't start another, a person can")]
+    TooManyAttempts { attempts: u64 },
+    #[error("only {only}; this one: {state}")]
+    WrongState { only: &'static str, state: &'static str },
+    #[error("{what}: {host} didn't confirm it. It may have happened: look at the run before you ask again")]
+    Unsure { what: &'static str, host: String },
     #[error("{host} can't {operation}: {why}")]
     Unsupported { host: String, operation: &'static str, why: &'static str },
     #[error("{what}: more than {limit}, which mek doesn't read; open it in a browser")]
@@ -52,6 +68,10 @@ impl Error {
             Error::Gone { .. } => "gone",
             Error::Unfinished { .. } => "unfinished",
             Error::RateLimited { .. } => "rate_limited",
+            Error::TooOften { .. } => "too_often",
+            Error::TooManyAttempts { .. } => "too_many_attempts",
+            Error::WrongState { .. } => "wrong_state",
+            Error::Unsure { .. } => "unsure",
             Error::Unsupported { .. } => "unsupported",
             Error::TooMuch { .. } => "too_much",
             Error::Unreachable { .. } => "unreachable",
@@ -64,12 +84,13 @@ impl Error {
     pub fn exit(&self) -> u8 {
         match self {
             Error::Usage(_) => 2,
-            Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } => 3,
+            Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } | Error::Unsure { .. } => 3,
             Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } => 4,
             Error::NotFound { .. } | Error::Gone { .. } => 5,
-            Error::RateLimited { .. } => 6,
+            Error::RateLimited { .. } | Error::TooOften { .. } | Error::TooManyAttempts { .. } => 6,
             Error::Unsupported { .. } => 7,
             Error::Unfinished { .. } => 8,
+            Error::WrongState { .. } => 9,
         }
     }
 

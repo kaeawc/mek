@@ -13,6 +13,7 @@
 
 mod answer;
 mod backend;
+mod change;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -27,8 +28,9 @@ mod time;
 mod token;
 mod wait;
 
-pub use answer::{Answer, ChecksView, LogView, RunView, RunsView, WhyView};
+pub use answer::{Answer, ChangeView, ChecksView, LogView, RunView, RunsView, WhyView};
 pub use backend::{Backend, BoxFut, Mek};
+pub use change::Writes;
 pub use error::Error;
 pub use github::GitHub;
 pub use host::{Asked, Host, Machine, Repository, Surroundings, Target};
@@ -69,7 +71,9 @@ fn arg(param: &Param) -> Arg {
         Kind::Text | Kind::Repository => "NAME",
         Kind::Commit => "SHA",
         Kind::Seconds => "TIME",
+        Kind::Switch => "",
     });
+    let arg = if kind == Kind::Switch { arg.action(ArgAction::SetTrue) } else { arg };
     if param.required { arg.required(true) } else { arg.long(param.name) }
 }
 
@@ -111,7 +115,7 @@ impl clap::Subcommand for Command {
                 .arg_required_else_help(true)
                 .subcommands(operations.map(subcommand))
         });
-        let mcp = clap::Command::new(MCP).about("Serve the same questions to an agent, over stdin and stdout (MCP). Read-only");
+        let mcp = clap::Command::new(MCP).about("Serve the same to an agent, over stdin and stdout (MCP)");
         command.subcommands(groups).subcommand(where_to_ask(mcp))
     }
 
@@ -167,7 +171,7 @@ pub fn connect(
         _ => Box::new(GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?),
     };
     let sleeper = Box::new(mek_client::TokioSleeper);
-    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Box::new(progress) })
+    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Box::new(progress), writes: None })
 }
 
 /// The public certificate authorities, and those in the file `SSL_CERT_FILE` names: an Enterprise Server

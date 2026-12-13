@@ -32,6 +32,9 @@ fn arguments_and_flags_become_parameters() {
     let wait = question("mek run wait 7 --timeout 2m -R git.example.com/o/r");
     assert_eq!(Value::from(wait.params), serde_json::json!({"run": 7, "timeout": 120}));
     assert_eq!((wait.asked.repo.as_deref(), wait.asked.host), (Some("git.example.com/o/r"), None));
+    let rerun = question("mek run rerun 7 --failed");
+    assert_eq!(Value::from(rerun.params), serde_json::json!({"run": 7, "failed": true}));
+    assert_eq!(Value::from(question("mek run rerun 7").params), serde_json::json!({"run": 7, "failed": false}));
     let list = question("mek run list --branch main --json id,state --host mek");
     assert_eq!(list.fields, Some(vec!["id".to_owned(), "state".to_owned()]));
     assert_eq!(list.asked.host.as_deref(), Some("mek"));
@@ -44,6 +47,7 @@ fn arguments_and_flags_become_parameters() {
         ("mek run list --commit abc1234", "not a full commit id"),
         ("mek run list --json nope", "possible values: attempt, branch"),
         ("mek run list --token x", "unexpected argument '--token'"),
+        ("mek run rerun 7 --failed=no", "unexpected value 'no'"),
         ("mek run", "Usage"),
     ] {
         let error = parse(wrong).err().expect(wrong);

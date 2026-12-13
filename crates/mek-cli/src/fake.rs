@@ -10,6 +10,7 @@ use tokio::net::TcpListener;
 /// A request the server got.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
+    pub method: String,
     /// With its query.
     pub path: String,
     /// Names in lower case.
@@ -125,9 +126,10 @@ impl Drop for FakeServer {
 
 fn parse(head: &str) -> Request {
     let mut lines = head.lines();
-    let path = lines.next().and_then(|l| l.split(' ').nth(1)).unwrap_or_default().to_owned();
+    let mut first = lines.next().unwrap_or_default().split(' ').map(str::to_owned);
+    let (method, path) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
     let headers = lines.filter_map(|l| l.split_once(':')).map(|(name, value)| (name.to_lowercase(), value.trim().to_owned())).collect();
-    Request { path, headers }
+    Request { method, path, headers }
 }
 
 /// [`Surroundings`] that hold only what a test puts there.
@@ -200,6 +202,18 @@ pub(crate) mod script {
         pub(crate) missing: Option<Result<Vec<Text>, Error>>,
         pub(crate) quota: Option<Quota>,
         pub(crate) filters: Mutex<Vec<(String, Filter)>>,
+        /// The attempt that the last look shows; each one before it shows the one before. Default: 1.
+        pub(crate) attempt: Option<u64>,
+        /// The changes asked for, and what the host says to each one.
+        pub(crate) changes: Arc<Mutex<Vec<String>>>,
+        pub(crate) refuses: Option<Error>,
+    }
+
+    impl Script {
+        fn change(&self, what: String) -> BoxFut<'_, Result<(), Error>> {
+            lock(&self.changes).push(what);
+            Box::pin(std::future::ready(self.refuses.clone().map_or(Ok(()), Err)))
+        }
     }
 
     pub(crate) fn run(id: u64, state: State) -> Run {
@@ -249,8 +263,9 @@ pub(crate) mod script {
 
         fn run<'a>(&'a self, _repo: &'a Repository, id: u64) -> BoxFut<'a, Result<Run, Error>> {
             let mut looks = lock(&self.looks);
+            let attempt = self.attempt.unwrap_or(1).saturating_sub(u64::from(looks.len() > 1));
             let look = if looks.len() > 1 { looks.pop_front() } else { looks.front().cloned() };
-            let look = look.unwrap_or(Ok(State::Passed)).map(|state| run(id, state));
+            let look = look.unwrap_or(Ok(State::Passed)).map(|state| Run { attempt, ..run(id, state) });
             Box::pin(std::future::ready(look))
         }
 
@@ -279,6 +294,14 @@ pub(crate) mod script {
             Box::pin(std::future::ready(Ok(Checks { commit, title, checks, unfinished, missing })))
         }
 
+        fn rerun<'a>(&'a self, repo: &'a Repository, run: u64, only_failed: bool) -> BoxFut<'a, Result<(), Error>> {
+            self.change(format!("rerun {repo} {run}{}", if only_failed { " failed" } else { "" }))
+        }
+
+        fn cancel<'a>(&'a self, repo: &'a Repository, run: u64) -> BoxFut<'a, Result<(), Error>> {
+            self.change(format!("cancel {repo} {run}"))
+        }
+
         fn quota(&self) -> Option<Quota> {
             self.quota
         }
@@ -303,7 +326,8 @@ pub(crate) mod script {
         let sleeps = Arc::new(Mutex::new(Vec::new()));
         let sleeper = Box::new(Jump(clock.clone(), sleeps.clone()));
         let repo = Repository::parse("o/r");
-        let ctx = Context { backend: Box::new(script), repo, clock: Arc::new(clock), sleeper, limits, progress: Box::new(|_| ()) };
+        let ctx =
+            Context { backend: Box::new(script), repo, clock: Arc::new(clock), sleeper, limits, progress: Box::new(|_| ()), writes: None };
         (ctx, sleeps)
     }
 }
