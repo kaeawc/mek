@@ -1242,6 +1242,7 @@ dependencies = [
 name = "mek-cli"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clap",
  "http",
  "mek-client",

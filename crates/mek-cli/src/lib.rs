@@ -211,7 +211,7 @@ pub async fn run(command: Command) -> u8 {
 
 /// Variables that agents were seen to set for the commands they run, whose shell can have a terminal. An agent
 /// that isn't here counts as a person if its shell has a terminal.
-const AGENTS: &[&str] = &["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI"];
+const AGENTS: &[&str] = &["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "GEMINI_CLI"];
 
 /// Agents have shells too, so who asks from one, or without a terminal, has their limits and is counted with
 /// them.

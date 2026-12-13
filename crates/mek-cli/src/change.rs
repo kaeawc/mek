@@ -258,6 +258,7 @@ pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, attempt: O
     };
     // Before any request: who asks too often costs nothing.
     allowed(false).await?;
+    ctx.admit_change()?;
     let before = ctx.backend.run(repo, id).await?;
     if let Some(asked) = attempt.filter(|asked| *asked != before.attempt) {
         return Err(Error::OtherAttempt { asked, now: before.attempt });
@@ -266,6 +267,8 @@ pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, attempt: O
     if ctx.writes.is_some() && wish != Wish::Cancel && before.attempt >= ATTEMPTS {
         return Err(Error::TooManyAttempts { attempts: before.attempt });
     }
+    // The look may have been the last request: then nothing is sent, and nothing counts.
+    ctx.any_left()?;
     // From here it counts, whatever the host answers: it may have done it all the same.
     allowed(true).await?;
     match wish {
@@ -274,6 +277,9 @@ pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, attempt: O
     }
     let mut run = before.clone();
     for look in 0..LOOKS {
+        if ctx.any_left().is_err() {
+            break;
+        }
         if look > 0 {
             ctx.sleeper.sleep_for(PAUSE).await;
         }

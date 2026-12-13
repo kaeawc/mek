@@ -78,7 +78,7 @@ fn only_a_person_at_a_terminal_has_no_limit() {
     assert!(writes(&around).is_some());
     let around = around.at_a_terminal();
     assert!(writes(&around).is_none());
-    for agent in ["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI"] {
+    for agent in ["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "GEMINI_CLI"] {
         assert!(writes(&around.clone().var(agent, "1")).is_some(), "{agent}");
         for no in ["", "0", "false"] {
             assert!(writes(&around.clone().var(agent, no)).is_none(), "{agent}={no}");

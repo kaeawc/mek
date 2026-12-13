@@ -315,7 +315,10 @@ impl Operation {
                 Need::Agent | Need::Never => {}
             }
         }
-        ctx.admit()?;
+        // A change has limits of its own, see `change`.
+        if !matches!(self.safety, Safety::Limited { .. }) {
+            ctx.admit()?;
+        }
         (self.handler)(ctx, Params(params)).await
     }
 }
@@ -360,6 +363,16 @@ impl Context {
     /// Whether the host may be asked something now.
     pub(crate) fn admit(&self) -> Result<(), Error> {
         self.budget.as_ref().map_or(Ok(()), |budget| budget.admit(self.backend.host(), self.backend.quota()))
+    }
+
+    /// Whether a run may be looked at now to change it. That counts.
+    pub(crate) fn admit_change(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.admit_change(self.backend.host(), self.backend.quota()))
+    }
+
+    /// Whether the host answers anything at all.
+    pub(crate) fn any_left(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.any_left(self.backend.host(), self.backend.quota()))
     }
 }
 

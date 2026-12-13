@@ -1,9 +1,10 @@
 use super::*;
 use crate::answer::Answer;
-use crate::fake::Around;
 use crate::fake::script::{Jump, Script, context};
-use crate::model::State;
+use crate::fake::{Around, FakeServer, Reply};
+use crate::model::{Quota, State};
 use crate::table::{Limits, OPERATIONS};
+use crate::{Budget, GitHub, Host, Token};
 use mek_core::clock::{Fake, lock};
 use mek_testkit::Scratch;
 use serde_json::{Value, json};
@@ -395,6 +396,73 @@ async fn another_attempt_than_the_one_looked_at_is_left_alone() {
         let told = call(tool, json!({"run": 7, "attempt": 2}), looks(&[state], 2), writes()).await;
         assert_eq!(told.sent.len(), 1);
     }
+}
+
+/// What GitHub has left for this context, and all reads spent.
+fn spent(script: Script, remaining: u64, dir: &Scratch) -> Context {
+    let quota = Some(Quota { remaining, limit: Some(5_000), resets: NOW + 3_000 });
+    let (mut ctx, _) = context(Script { quota, ..script }, Limits::TOOL);
+    let budget = Budget::new(ctx.clock.clone());
+    (0..1_000).for_each(|_| budget.spend());
+    (ctx.budget, ctx.writes) = (Some(Arc::new(budget)), Some(Arc::new(counted_in(dir))));
+    ctx
+}
+
+async fn cancel(ctx: &Context) -> Result<Answer, Error> {
+    let operation = OPERATIONS.iter().find(|o| o.tool() == "run_cancel").expect("run_cancel");
+    operation.call(ctx, json!({"run": 7, "attempt": 1}).as_object().cloned().expect("an object")).await
+}
+
+#[tokio::test]
+async fn reading_cant_use_up_what_a_cancel_needs() {
+    let dir = Scratch::new("changes");
+    for remaining in [4_000, 500] {
+        let script = looks(&[State::Running], 1);
+        let changes = script.changes.clone();
+        let answer = cancel(&spent(script, remaining, &dir)).await;
+        assert!(answer.is_ok(), "{remaining}: {:?}", answer.err());
+        assert_eq!(*lock(&changes), ["cancel o/r 7"]);
+    }
+    let script = looks(&[State::Running], 1);
+    let changes = script.changes.clone();
+    assert_eq!(cancel(&spent(script, 0, &dir)).await.expect_err("nothing left").code(), "rate_limited");
+    assert_eq!(*lock(&changes), [""; 0]);
+}
+
+/// A cancel of a run that has ended changes nothing, so no limit on changes counts it. It still looks.
+#[tokio::test]
+async fn a_cancel_is_no_way_to_look_without_a_limit() {
+    let dir = Scratch::new("changes");
+    let ctx = spent(looks(&[State::Passed], 1), 4_000, &dir);
+    let mut codes = std::collections::BTreeMap::new();
+    for _ in 0..100 {
+        *codes.entry(cancel(&ctx).await.expect_err("it has ended").code()).or_insert(0) += 1;
+    }
+    assert_eq!(codes, [("wrong_state", 20), ("too_fast", 80)].into());
+}
+
+/// GitHub says with the look that it was the last request.
+#[tokio::test]
+async fn nothing_is_sent_or_counted_when_the_look_was_the_last_request() {
+    let server = FakeServer::start(|_, _| {
+        let run = json!({
+            "id": 7, "name": "CI", "display_title": "Fix it", "event": "push", "status": "in_progress", "run_attempt": 1,
+            "head_branch": "main", "head_sha": "a".repeat(40), "html_url": "https://github.com/o/r/actions/runs/7",
+        });
+        Reply::json(&run)
+            .with("x-ratelimit-limit", "5000")
+            .with("x-ratelimit-remaining", "0")
+            .with("x-ratelimit-reset", (NOW + 3_000).to_string())
+    })
+    .await;
+    let dir = Scratch::new("changes");
+    let mut ctx = spent(Script::default(), 4_000, &dir);
+    let host = Host::parse(&server.address).expect("an address");
+    let github = GitHub::new(&host, Token("not a token".into()), mek_tls::Trust::WebPki, ctx.clock.clone()).expect("a client");
+    ctx.backend = Arc::new(github.counted_in(ctx.budget.clone()));
+    assert_eq!(cancel(&ctx).await.expect_err("nothing left").code(), "rate_limited");
+    assert_eq!(server.paths(), ["/api/v3/repos/o/r/actions/runs/7"]);
+    assert_eq!(std::fs::read_to_string(dir.join("state/mek/agent-changes")).expect("the file"), "");
 }
 
 #[cfg(unix)]

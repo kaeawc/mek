@@ -28,8 +28,8 @@ pub enum Error {
         /// When the limit ends and what time it is now, in seconds since the Unix epoch.
         resets: Option<(u64, u64)>,
     },
-    #[error("mek asks {host} at most {} times at once and 30 times a minute for an agent; ask again at {}, in {}", crate::budget::BURST, time::utc(*at), time::span(at.saturating_sub(*now)))]
-    TooFast { host: String, at: u64, now: u64 },
+    #[error("mek {rule}; ask again at {}, in {}", time::utc(*at), time::span(at.saturating_sub(*now)))]
+    TooFast { rule: String, at: u64, now: u64 },
     #[error("{host} has {remaining} of {limit} requests left until {}, and an agent leaves the last fifth to the person's other tools; ask again in {}", time::utc(*at), time::span(at.saturating_sub(*now)))]
     Reserved { host: String, remaining: u64, limit: u64, at: u64, now: u64 },
     #[error("an agent or a script may rerun or cancel {of} at most {times} times in {}; try again at {}, in {}", time::span(*within), time::utc(*at), time::span(at.saturating_sub(*now)))]

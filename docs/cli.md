@@ -198,29 +198,40 @@ nothing else.
 
 A wait by a tool ends after 50 seconds and says that the run goes on, because clients commonly give up
 after 60. Other messages are answered meanwhile. At most 32 calls run at once: one more gets an error that
-says so, at once. When the client closes the input, calls have two more seconds, and the client two more to
-read.
+says so, at once. 8 reruns and cancels have turns beside them, since waits can take all others for minutes.
+
+When the client closes the input, calls have two more seconds. The client gets every answer as long as it
+reads. Once it has taken nothing for two seconds, mek ends with code 3, because answers are missing.
 
 A client that asks and doesn't read can't fill the memory: once 128 requests wait for an answer or for the
-client to take it, mek reads no more. If that lasts a minute, mek ends.
+client to take it, mek answers no more, and reads at most 1 MB more. If the client then takes nothing for a
+minute, mek ends with code 3. It ends within seconds if the client has closed the input too, except if more
+than that 1 MB is left to read: then mek can't see that the input has ended.
 
 ### What an agent may ask
 
 GitHub gives an account 5,000 requests an hour, and the person's other tools use the same ones. An agent that
-goes round in a circle could spend them in less than a minute. So each `mek mcp` has two limits of its own, and
-they count requests to GitHub, not calls, since one call can need several:
+goes round in a circle could spend them in less than a minute. So each `mek mcp` has limits of its own. The
+first two count requests to GitHub, not calls, since one call can need several:
 
 | Limit | | Why |
 | --- | --- | --- |
 | Budget | 300 at once, then 30 a minute | 300 are about 100 looks at a run and its jobs, more than an agent needs at a time. 30 a minute are five waits for a run at their fastest, one look every 10 seconds. In its first hour a server spends at most some 2,100 of the 5,000 |
-| Reserve | none while less than a fifth of GitHub's limit is left | For the person's other tools, and for other agents' servers, which have budgets of their own |
+| Reserve | none while less than a fifth of GitHub's limit is left | For the person's other tools, for other agents' servers, which have budgets of their own, and for changes |
+| Looks before a change | 20 at once, then one a minute | As many as an agent may [change](#what-an-agent-may-change) in an hour, and 60 more that end with the look |
 
+- **Reading can't use up what a cancel needs.** The first two limits refuse no rerun and no cancel. Those have
+  the third, because a cancel of a run that has ended changes nothing, and would otherwise be a way to look at
+  runs without a limit. A change needs at most 7 requests: the look, the change and 5 looks whether it worked.
+  They count in the budget, so that reading waits for them, and take at most some 200 an hour of the reserve.
+  When GitHub says that nothing is left, mek sends no change either.
 - A refusal says when to ask again. It is there before any request, so an answer is never half of one; a call
   that has begun ends, also if it spends more than was left.
 - A wait that meets a limit looks again when it may, and otherwise gives the run as it last saw it.
 - mek knows what is left from GitHub's last answer, so the first call after a start always goes out. A server
   that states no limit, as an Enterprise Server may, has no reserve.
-- A person has neither limit, and neither has an agent in a shell, where each command is a program of its own.
+- A person has none of these limits, and neither has an agent in a shell, where each command is a program of its
+  own.
 
 ### What an agent may change
 
@@ -229,8 +240,8 @@ refuses doesn't. The limits hold over MCP and for every `mek run rerun` and `mek
 a terminal, because agents have shells too. So they hold for scripts as well. A person at a terminal has none.
 
 **Some agents' shells have a terminal.** mek counts those as agents that set one of these variables for their
-commands, to anything but `0` or `false`: `AI_AGENT`, `CLAUDE_CODE_CHILD_SESSION` or `CODEX_CI`. An agent whose
-shell has a terminal and none of them has no limit: to mek it is a person.
+commands, to anything but `0` or `false`: `AI_AGENT`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_CI` or `GEMINI_CLI`.
+An agent whose shell has a terminal and none of them has no limit: to mek it is a person.
 
 | At most | In |
 | --- | --- |
@@ -289,7 +300,7 @@ batches of messages: a client that asks for it is offered 2025-11-25.
 | Cancelling | the call ends, its requests too, and nothing more is said about it |
 | Progress | a wait tells each new state, to clients that ask for it |
 | `subscriptions/listen` | acknowledged, for nothing: the list of tools never changes. Open until the client cancels it or leaves, then its final result. At most 32 |
-| Limits on use | 32 calls at once; on [requests to GitHub](#what-an-agent-may-ask); on [changes](#what-an-agent-may-change); on the size of messages and answers, and on answers that nobody reads |
+| Limits on use | 32 calls at once, and 8 changes; on [requests to GitHub](#what-an-agent-may-ask); on [changes](#what-an-agent-may-change); on the size of messages and answers, and on answers that nobody reads |
 | Errors for what is no message | not JSON, nested more than 128 deep or over 1 MB: `-32700`; JSON but no message: `-32600` |
 | The older revisions: `initialize`, `ping` | the new one has neither |
 
@@ -311,7 +322,7 @@ JSON schema, 2026-12-13. The official conformance suite tests servers only over 
 one. The clients of the official TypeScript SDK were tried by hand and work with it, 2026-12-13.
 
 **The official Rust SDK, `rmcp`,** does the protocol. The tools, the limits, the labels, what a subscription
-does and how the server ends are ours. So are the lines in and out (`src/mcp/lines.rs`, 200 lines with their
+does and how the server ends are ours. So are the lines in and out (`src/mcp/lines.rs`, 280 lines with their
 comments): the SDK's own transport keeps every answer that the client doesn't read, and is silent about a line
 that it can't read.
 

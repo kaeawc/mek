@@ -406,7 +406,7 @@ async fn the_reserve_stops_a_call_before_any_request() {
     let changes = script.changes.clone();
     let (mut ctx, _) = context(script, Limits::TOOL);
     ctx.budget = Some(std::sync::Arc::new(Budget::new(ctx.clock.clone())));
-    for tool in ["run_view", "run_wait", "run_rerun"] {
+    for tool in ["run_view", "run_wait"] {
         let refused = find(tool).call(&ctx, json!({"run": 7}).as_object().cloned().expect("an object")).await;
         assert_eq!(refused.expect_err("the reserve").code(), "reserved", "{tool}");
     }

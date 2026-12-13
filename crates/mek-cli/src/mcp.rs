@@ -41,6 +41,9 @@ pub const PROTOCOL_VERSIONS: &[ProtocolVersion] =
 /// The most calls mek works on at once. As many subscriptions stay open.
 const MAX_CALLS: usize = 32;
 
+/// The most changes beside them: waits can take every other turn for minutes, and a cancel can't wait.
+const MAX_CHANGES: usize = 8;
+
 /// How long calls may still take when the client has gone, and then the client to read.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -67,6 +70,7 @@ pub struct Server {
     sleeper: Arc<dyn Sleep>,
     writes: Arc<Writes>,
     calls: Semaphore,
+    changes: Semaphore,
     subscriptions: Semaphore,
     /// Whether the client has closed its side.
     gone: watch::Sender<bool>,
@@ -82,6 +86,7 @@ impl Server {
             sleeper,
             writes: Arc::new(writes),
             calls: Semaphore::new(MAX_CALLS),
+            changes: Semaphore::new(MAX_CHANGES),
             subscriptions: Semaphore::new(MAX_CALLS),
             gone: watch::Sender::new(false),
         }
@@ -201,8 +206,9 @@ impl ServerHandler for Server {
             answer
         };
         // Answered, so that the client isn't left to wonder, instead of waiting for a turn.
-        let Ok(_turn) = self.calls.try_acquire() else {
-            return Ok(signed(failed(&format!("too_many_calls: {MAX_CALLS} others are running; ask again when one has ended"))).into());
+        let (turns, most) = if operation.safety == Safety::ReadOnly { (&self.calls, MAX_CALLS) } else { (&self.changes, MAX_CHANGES) };
+        let Ok(_turn) = turns.try_acquire() else {
+            return Ok(signed(failed(&format!("too_many_calls: {most} others are running; ask again when one has ended"))).into());
         };
         let (tell, mut told) = mpsc::unbounded_channel();
         let progress = Arc::new(move |doing: &str| {

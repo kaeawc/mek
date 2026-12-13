@@ -291,7 +291,7 @@ async fn it_ends_though_nobody_reads() {
         }
         let Client { mut child, input, output } = client;
         drop(input);
-        assert!(child.child().wait().expect("wait").success());
+        assert_eq!(child.child().wait().expect("wait").code(), Some(3), "answers are missing");
         drop(output);
     })
     .await;

@@ -5,7 +5,7 @@ use crate::table::{Kind, Limits, Need, OPERATIONS, Param};
 use crate::{Answer, BoxFut};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
 
 // The protocol itself is tested with the built program, in `apps/mek/tests/questions/mcp.rs`.
 
@@ -285,7 +285,7 @@ async fn the_server_ends_with_its_input() {
     let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Once(slept.clone())), nowhere());
     let replies = talk(server, &[wait(1)]).await;
     assert_eq!(said(&replies[0]), (true, "closed: the client closed its side before there was an answer".to_owned()));
-    assert_eq!(*mek_core::clock::lock(&slept), [2, 2], "for the call, and for the client to read");
+    assert_eq!(*mek_core::clock::lock(&slept), [2], "for the call; the client has read by then");
     assert_eq!(talk(server_of_nothing(), &[]).await, Vec::<Value>::new(), "nobody asked anything");
 }
 
@@ -340,54 +340,167 @@ impl crate::Sleep for Told {
     }
 }
 
-/// Or the answers would fill the memory.
-#[tokio::test]
-async fn who_takes_no_answers_isnt_read_either() {
+/// Asks much, `lines` each time, and reads only once mek has stopped reading. Gives how often it had asked by
+/// then, and what mek said in all.
+async fn ask_without_reading(times: usize, lines: impl Fn(usize) -> String + Send + 'static) -> (usize, Vec<Value>) {
     let stopped = Arc::new(Told(Duration::from_mins(1), tokio::sync::Notify::new()));
     let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), stopped.clone(), nowhere());
-    // Less than one answer, and only some questions.
+    // Less than one answer.
     let (mut input, theirs) = tokio::io::duplex(1 << 10);
     let (output, ours) = tokio::io::duplex(1 << 10);
     let served = tokio::spawn(server.serve(theirs, ours));
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
-    let asks = tokio::spawn(async move {
-        for id in 0..400 {
-            input.write_all(format!("{}\n", ask(id, "tools/list", json!({}))).as_bytes()).await.expect("sent");
+    let mut asks = tokio::spawn(async move {
+        for n in 0..times {
+            input.write_all(lines(n).as_bytes()).await.expect("sent");
             count.fetch_add(1, Ordering::Relaxed);
         }
     });
-    stopped.1.notified().await;
-    tokio::task::yield_now().await;
-    // Those that are open, and what fits into the buffers on the way: 8 KB and 1 KB.
-    let asked = asked.load(Ordering::Relaxed);
-    assert!((lines::MAX_OPEN..lines::MAX_OPEN + 100).contains(&asked), "{asked}");
-
-    // All answers come once it reads.
-    let mut output = BufReader::new(output).lines();
-    let mut ids = std::collections::BTreeSet::new();
-    while let Some(line) = output.next_line().await.expect("read") {
-        ids.insert(serde_json::from_str::<Value>(&line).expect("JSON")["id"].as_u64());
+    tokio::select! {
+        () = stopped.1.notified() => {}
+        _ = &mut asks => panic!("it reads on"),
     }
-    assert_eq!(ids.len(), 400);
+    // Until nothing moves any more.
+    let mut before = 0;
+    while before != asked.load(Ordering::Relaxed) {
+        before = asked.load(Ordering::Relaxed);
+        pause().await;
+    }
+    let mut output = BufReader::new(output).lines();
+    let mut answers = Vec::new();
+    while let Some(line) = output.next_line().await.expect("read") {
+        answers.push(serde_json::from_str(&line).expect("JSON"));
+    }
     asks.await.expect("join");
     served.await.expect("join").expect("served");
+    (before, answers)
 }
 
-/// Whether it closes its side or not, nobody is there when nobody reads.
+/// Lets all others do what they can without this one.
+async fn pause() {
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// So much that 100 of them are as much as mek reads on.
+fn padded(id: usize, method: &str) -> String {
+    ask(id as u64, method, json!({"notifications": {}, "x": "x".repeat(10 << 10)})) + "\n"
+}
+
+/// Or the answers would fill the memory.
+#[tokio::test]
+async fn who_takes_no_answers_isnt_read_either() {
+    let (asked, answers) = ask_without_reading(400, |id| padded(id, "tools/list")).await;
+    assert!((lines::MAX_OPEN + 90..lines::MAX_OPEN + 110).contains(&asked), "{asked}");
+    let ids: std::collections::BTreeSet<_> = answers.iter().map(|answer| answer["id"].as_u64()).collect();
+    assert_eq!(ids.len(), 400, "all of them come once it reads");
+}
+
+/// What was said about a request before it was cancelled waits for the client too.
+#[tokio::test]
+async fn who_cancels_without_reading_isnt_read_either() {
+    let cancel = |id| json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}});
+    let (asked, _) = ask_without_reading(1_000, move |id| format!("{}{}\n", padded(id, "subscriptions/listen"), cancel(id))).await;
+    // The first ones went into the buffers on the way.
+    assert!(asked < lines::MAX_OPEN + 120, "{asked}");
+}
+
+/// Sleeps of at most some seconds that end once the others have done what they can.
+struct Soon;
+
+impl crate::Sleep for Soon {
+    fn sleep_for(&self, time: Duration) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            if time > Duration::from_secs(5) {
+                std::future::pending::<()>().await;
+            }
+            pause().await;
+        })
+    }
+}
+
+/// Nobody is there when nobody reads. Some answers are missing then, so it doesn't end well.
 #[tokio::test]
 async fn the_server_ends_though_nobody_reads() {
-    for (questions, closes) in [(40, true), (400, false)] {
-        let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Once(Arc::default())), nowhere());
+    let short: Arc<dyn crate::Sleep> = Arc::new(Soon);
+    let any: Arc<dyn crate::Sleep> = Arc::new(Once(Arc::default()));
+    // With 200 it can't have read all questions when the client closes its side.
+    for (questions, closes, sleeper) in [(40, true, &short), (200, true, &short), (400, false, &any)] {
+        let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), sleeper.clone(), nowhere());
         let (mut input, theirs) = tokio::io::duplex(1 << 20);
         let (_output, ours) = tokio::io::duplex(1 << 10);
         for id in 0..questions {
             input.write_all(format!("{}\n", ask(id, "tools/list", json!({}))).as_bytes()).await.expect("sent");
         }
         let open = (!closes).then_some(input);
-        server.serve(theirs, ours).await.expect("served");
+        let served = tokio::time::timeout(Duration::from_secs(20), server.serve(theirs, ours)).await;
+        let error = served.expect("it ends within seconds").expect_err("answers are missing");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{questions}");
         drop(open);
     }
+}
+
+/// Each sleep ends once the client has read some more, however long that takes.
+struct Read(Arc<Semaphore>);
+
+impl crate::Sleep for Read {
+    fn sleep_for(&self, _: Duration) -> BoxFut<'_, ()> {
+        Box::pin(async {
+            self.0.acquire().await.expect("open").forget();
+            pause().await;
+        })
+    }
+}
+
+/// Before and after it has closed its side.
+#[tokio::test]
+async fn a_slow_reader_gets_every_answer() {
+    let read = Arc::new(Semaphore::new(0));
+    let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Read(read.clone())), nowhere());
+    let (mut input, theirs) = tokio::io::duplex(1 << 20);
+    let (mut output, ours) = tokio::io::duplex(1 << 10);
+    for id in 0..200 {
+        input.write_all(format!("{}\n", ask(id, "tools/list", json!({}))).as_bytes()).await.expect("sent");
+    }
+    drop(input);
+    let served = tokio::spawn(server.serve(theirs, ours));
+    let (mut all, mut part) = (Vec::new(), vec![0; 4 << 10]);
+    loop {
+        let mut got = 0;
+        // A read gives what the pipe holds, and that is less.
+        while got < part.len() {
+            match output.read(&mut part[got..]).await.expect("read") {
+                0 => break,
+                more => got += more,
+            }
+        }
+        all.extend_from_slice(&part[..got]);
+        read.add_permits(1);
+        if got < part.len() {
+            break;
+        }
+    }
+    served.await.expect("join").expect("it ends well");
+    let ids: std::collections::BTreeSet<_> = String::from_utf8(all)
+        .expect("text")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a whole line")["id"].as_u64())
+        .collect();
+    assert_eq!(ids.len(), 200);
+}
+
+/// Waits can take every other turn for minutes.
+#[tokio::test]
+async fn a_cancel_has_a_turn_beside_the_waits() {
+    let mut client = Client::of(Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Forever), nowhere()));
+    for id in 0..MAX_CALLS as u64 {
+        client.send(&wait(id)).await;
+    }
+    client.send(&call(100, "run_cancel", json!({"run": 7, "attempt": 1}))).await;
+    let (_, text) = said(&client.next().await.expect("an answer"));
+    assert!(text.starts_with("uncounted: "), "it began: {text}");
 }
 
 #[tokio::test]

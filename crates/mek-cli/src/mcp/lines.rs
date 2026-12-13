@@ -3,15 +3,18 @@
 
 use super::GRACE;
 use crate::wait::Sleep;
+use bytes::BytesMut;
 use rmcp::RoleServer;
 use rmcp::model::{ClientJsonRpcMessage, ClientNotification, ErrorData, JsonRpcMessage, RequestId, ServerJsonRpcMessage};
 use rmcp::transport::Transport;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::Result;
+use std::io::{Error, ErrorKind, Result};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -19,52 +22,84 @@ use tokio::task::JoinHandle;
 const MAX_LINE: usize = 1 << 20;
 
 /// How many requests may wait for their answer or for the client to take it. Twice as many as can stay open
-/// (32 calls and 32 subscriptions), so a ping is always read. While there are so many, mek reads no more.
+/// (32 calls and 32 subscriptions), so a ping is always read. While there are so many, mek answers no more.
 pub(super) const MAX_OPEN: usize = 128;
 
 /// A client that takes nothing for this long, while so many answers wait, isn't there any more.
 const UNREAD: Duration = Duration::from_mins(1);
 
-/// A line to write, and the place of the request that it answers: free once it is written.
+/// What is written at once. Small, so that a slow reader is seen to read.
+const PART: usize = 1 << 10;
+
+/// A line to write, and the place that is free once it is written. Without a line it only frees the place,
+/// after all that was said before.
 type Outgoing = (Vec<u8>, Option<OwnedSemaphorePermit>);
 
+type Timer = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 pub(super) struct Lines<R> {
-    input: BufReader<R>,
-    /// What has been read of the next line. It is here because `receive` can be dropped at any time.
-    line: Vec<u8>,
+    input: R,
+    /// What has been read and not used yet. It is here because `receive` can be dropped at any time.
+    ahead: BytesMut,
+    /// How much of it has no end of a line.
+    searched: usize,
     /// Whether the line is too long, so that the rest of it is only skipped.
     skips: bool,
+    /// Whether the client has closed its side. There can still be something in `ahead`.
+    ended: bool,
     output: mpsc::UnboundedSender<Outgoing>,
+    taken: Arc<AtomicU64>,
     places: Arc<Semaphore>,
     /// For the next request.
     place: Option<OwnedSemaphorePermit>,
     open: HashMap<RequestId, OwnedSemaphorePermit>,
+    /// Ends when the client isn't there any more. Only while there is no place.
+    idle: Option<Timer>,
     sleeper: Arc<dyn Sleep>,
     gone: watch::Sender<bool>,
 }
 
-/// Writes lines until there are no more, or nobody reads them.
-async fn write(mut output: impl AsyncWrite + Unpin, mut lines: mpsc::UnboundedReceiver<Outgoing>) -> Result<()> {
+/// Writes lines until there are no more, or nobody reads them, and counts in `taken` the parts that the
+/// client took.
+async fn write(mut output: impl AsyncWrite + Unpin, mut lines: mpsc::UnboundedReceiver<Outgoing>, taken: Arc<AtomicU64>) -> Result<()> {
     while let Some((line, _place)) = lines.recv().await {
-        output.write_all(&line).await?;
-        output.flush().await?;
+        for part in line.chunks(PART) {
+            output.write_all(part).await?;
+            output.flush().await?;
+            taken.fetch_add(1, Ordering::Relaxed);
+        }
     }
     Ok(())
 }
 
+/// Ends when the client has taken nothing for this long.
+async fn idle(taken: Arc<AtomicU64>, sleeper: Arc<dyn Sleep>, time: Duration) {
+    loop {
+        let before = taken.load(Ordering::Relaxed);
+        sleeper.sleep_for(time).await;
+        if taken.load(Ordering::Relaxed) == before {
+            return;
+        }
+    }
+}
+
 /// What is written. It ends with the [`Lines`], or with the client.
-pub(super) struct Writing(JoinHandle<Result<()>>, Arc<dyn Sleep>);
+pub(super) struct Writing {
+    task: JoinHandle<Result<()>>,
+    taken: Arc<AtomicU64>,
+    sleeper: Arc<dyn Sleep>,
+}
 
 impl Writing {
-    /// Waits until the client has taken the rest, but not for long: it may have stopped reading.
-    pub(super) async fn finish(self) -> Result<()> {
-        let mut task = self.0;
+    /// Waits until the client has taken the rest, as long as it takes anything. If it doesn't, that is an
+    /// error: an answer is missing, or only half there.
+    pub(super) async fn finish(mut self) -> Result<()> {
         tokio::select! {
             biased;
-            done = &mut task => done.map_err(std::io::Error::other)?,
-            () = self.1.sleep_for(GRACE) => {
-                task.abort();
-                Ok(())
+            done = &mut self.task => done.map_err(Error::other)?,
+            () = idle(self.taken, self.sleeper, GRACE) => {
+                self.task.abort();
+                Err(Error::new(ErrorKind::TimedOut, "the client stopped reading before it had every answer"))
             }
         }
     }
@@ -79,51 +114,78 @@ impl<R: AsyncRead + Send + Unpin> Lines<R> {
         gone: watch::Sender<bool>,
     ) -> (Lines<R>, Writing) {
         let (sender, lines) = mpsc::unbounded_channel();
-        let writing = Writing(tokio::spawn(write(output, lines)), sleeper.clone());
-        let places = Arc::new(Semaphore::new(MAX_OPEN));
-        let (input, line, open) = (BufReader::new(input), Vec::new(), HashMap::new());
-        (Lines { input, line, skips: false, output: sender, places, place: None, open, sleeper, gone }, writing)
+        let taken = Arc::new(AtomicU64::new(0));
+        let writing = Writing { task: tokio::spawn(write(output, lines, taken.clone())), taken: taken.clone(), sleeper: sleeper.clone() };
+        let lines = Lines {
+            input,
+            ahead: BytesMut::new(),
+            searched: 0,
+            skips: false,
+            ended: false,
+            output: sender,
+            taken,
+            places: Arc::new(Semaphore::new(MAX_OPEN)),
+            place: None,
+            open: HashMap::new(),
+            idle: None,
+            sleeper,
+            gone,
+        };
+        (lines, writing)
     }
 
     fn put(&self, message: &ServerJsonRpcMessage, place: Option<OwnedSemaphorePermit>) -> Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        self.output.send((line, place)).map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+        self.output.send((line, place)).map_err(|_| ErrorKind::BrokenPipe.into())
+    }
+
+    /// Waits for a place for the next request, or gives none when nobody takes the answers. Meanwhile it reads
+    /// on, as much as one message may have: only so does it see that the client has closed its side.
+    async fn room(&mut self) -> Option<()> {
+        while self.place.is_none() {
+            let time = if self.ended { GRACE } else { UNREAD };
+            let idle = self.idle.get_or_insert_with(|| Box::pin(idle(self.taken.clone(), self.sleeper.clone(), time)));
+            tokio::select! {
+                biased;
+                place = self.places.clone().acquire_owned() => self.place = Some(place.ok()?),
+                () = self.output.closed() => return None,
+                ended = read_on(&mut self.input, &mut self.ahead), if !self.ended && self.ahead.len() <= MAX_LINE => {
+                    if ended {
+                        (self.ended, self.idle) = (true, None);
+                    }
+                }
+                () = idle => return None,
+            }
+        }
+        self.idle = None;
+        Some(())
     }
 
     /// The next line, without its end, or none when there are no more or nobody takes the answers.
     async fn next(&mut self) -> Option<Read> {
-        if self.place.is_none() {
-            self.place = self.places.clone().try_acquire_owned().ok();
-        }
-        if self.place.is_none() {
-            tokio::select! {
-                place = self.places.clone().acquire_owned() => self.place = Some(place.ok()?),
-                () = self.sleeper.sleep_for(UNREAD) => return None,
-                () = self.output.closed() => return None,
-            }
-        }
+        self.room().await?;
         loop {
-            let read = tokio::select! {
-                read = self.input.fill_buf() => read.unwrap_or_default(),
-                () = self.output.closed() => return None,
-            };
-            let end = read.iter().position(|byte| *byte == b'\n');
-            let part = &read[..end.unwrap_or(read.len())];
-            self.skips |= self.line.len().saturating_add(part.len()) > MAX_LINE;
-            if self.skips {
-                self.line.clear();
-            } else {
-                self.line.extend_from_slice(part);
+            let end = self.ahead[self.searched..].iter().position(|byte| *byte == b'\n').map(|end| self.searched.saturating_add(end));
+            let used = end.unwrap_or(self.ahead.len());
+            self.skips |= used > MAX_LINE;
+            if end.is_some() || (self.ended && (used > 0 || self.skips)) {
+                let line = self.ahead.split_to(used);
+                // Its end, if it has one.
+                let _ = self.ahead.split_to(usize::from(end.is_some()));
+                self.searched = 0;
+                return Some(if std::mem::take(&mut self.skips) { Read::TooLong } else { Read::Line(line) });
             }
-            let (ended, used) = (read.is_empty(), part.len().saturating_add(usize::from(end.is_some())));
-            self.input.consume(used);
-            if ended && self.line.is_empty() && !self.skips {
+            if self.ended {
                 return None;
             }
-            if ended || end.is_some() {
-                let line = std::mem::take(&mut self.line);
-                return Some(if std::mem::take(&mut self.skips) { Read::TooLong } else { Read::Line(line) });
+            if self.skips {
+                self.ahead.clear();
+            }
+            self.searched = self.ahead.len();
+            tokio::select! {
+                ended = read_on(&mut self.input, &mut self.ahead) => self.ended = ended,
+                () = self.output.closed() => return None,
             }
         }
     }
@@ -148,8 +210,14 @@ impl<R: AsyncRead + Send + Unpin> Lines<R> {
     }
 }
 
+/// Reads some more, and gives whether there is no more. What was read stays if this is dropped.
+async fn read_on(input: &mut (impl AsyncRead + Unpin), ahead: &mut BytesMut) -> bool {
+    ahead.reserve(8 << 10);
+    input.read_buf(ahead).await.unwrap_or_default() == 0
+}
+
 enum Read {
-    Line(Vec<u8>),
+    Line(BytesMut),
     TooLong,
 }
 
@@ -184,8 +252,10 @@ impl<R: AsyncRead + Send + Unpin> Transport<RoleServer> for Lines<R> {
                         && let ClientNotification::CancelledNotification(cancelled) = &notice.notification
                         && let Some(id) = &cancelled.params.request_id
                     {
-                        // It gets no answer.
-                        self.open.remove(id);
+                        // It gets no answer, but what was said about it waits for the client too.
+                        if let Some(place) = self.open.remove(id) {
+                            self.output.send((Vec::new(), Some(place))).ok()?;
+                        }
                     }
                     return Some(message);
                 }
