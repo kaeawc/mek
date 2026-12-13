@@ -94,8 +94,8 @@ jobs:
         env:
           MEK_TEST_DATABASE_URL: postgres://mek:mek@localhost:5417/mek?sslmode=disable
           MEK_TEST_VALKEY_URL: redis://localhost:6379/0
-          # The crash model of the runs: one seed on a pull request, all of them on main.
-          MEK_TEST_LONG: ${{ github.event_name == 'push' && '1' || '' }}
+          # The crash model of the runs: one seed on a pull request, all of them on main and by hand.
+          MEK_TEST_LONG: ${{ github.event_name != 'pull_request' && '1' || '' }}
       - name: loom
         if: steps.changes.outputs.rust == 'true' && steps.changes.outputs.loom == 'true'
         run: scripts/verify.sh --require loom
