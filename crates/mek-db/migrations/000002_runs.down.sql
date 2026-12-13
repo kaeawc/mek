@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS mek_run_job;
+DROP TABLE IF EXISTS mek_run;

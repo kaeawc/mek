@@ -499,6 +499,29 @@ async fn postgres_job_store_meets_the_store_contract() {
     drop(c);
 }
 
+/// Runs and their jobs: the store contract, then meks that crash, restart and overlap (`mek_runs::conformance`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_survive_crashes_on_test_backend() {
+    use mek_runs::conformance::{replay, run_all, steps};
+
+    let db = test_database().await;
+    let store: Arc<dyn mek_runs::Store> = match &db {
+        None => Arc::new(mek_runs::MemStore::default()),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            test_migrator(Some(db)).up_all().await.expect("migrate");
+            Arc::new(mek_runs::PgStore::new(mek_db::pg::pool(db.url(), 8).expect("pool")))
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(db) => match *db {},
+    };
+    run_all(store.clone()).await;
+    for seed in 0..40 {
+        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, 60)).await;
+        assert!(reached.is_ok(), "seed {seed}: {reached:?}");
+    }
+}
+
 #[cfg(feature = "valkey")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn valkey_cache_get_set_incr() {
