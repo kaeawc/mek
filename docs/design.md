@@ -200,9 +200,9 @@ backtracks, so each program gets a thread of its own.
 ## What each tool must offer
 
 lock-rules 0.4 has all of this, and mek links it. The other four released ones are programs without a
-library target, and ci-setup is not released. Each needs a `[lib]`, with the command line (and clap) as a thin user of it, and public functions that return
-their answer instead of printing it or exiting. The logic of the first four is already separate and
-pure. Read at each `main` on 2026-12-13.
+library target, and ci-setup is not released. Each needs a `[lib]`, with the command line (and clap) as
+a thin user of it, and public functions that return their answer instead of printing it or exiting. The
+logic of the first four is already separate and pure. Read at each `main` on 2026-12-13.
 
 | Tool | Function and input | Answer | What is missing |
 | --- | --- | --- | --- |
