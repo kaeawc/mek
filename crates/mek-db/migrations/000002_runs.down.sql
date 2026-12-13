@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS mek_run_job;
+DROP TABLE IF EXISTS mek_run;
+DROP SEQUENCE IF EXISTS mek_run_boot;

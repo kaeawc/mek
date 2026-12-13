@@ -11,8 +11,9 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 1. One check, no machine: a webhook whose signature is checked before its body is parsed, the two
    versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
    by the GitHub App. No pipeline and no database. Built: `crates/mek-github`.
-2. Pipelines in psychoscript, with the functions that need no machine. Runs and jobs are in Postgres;
-   first the job queue must stop polling it when idle (docs/hosting.md).
+2. Pipelines in psychoscript, with the functions that need no machine. Their tables and store are
+   built, `crates/mek-runs`, and nothing uses them yet. The job queue must stop polling Postgres when
+   idle before mek uses it (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.
 4. The runner interface, with Fly Machines first, small enough to add another provider. A fork never
@@ -109,6 +110,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
 - `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a fake GitHub for tests.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
+- `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer; `MemStore`, `PgStore` (feature `postgres`), the `Store` contract suite and its crash model.
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.

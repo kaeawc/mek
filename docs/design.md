@@ -143,7 +143,8 @@ Every deploy restarts mek in the middle of something. psychoscript can save a wa
 only the build that saved it can load it, and a deploy is a new build. So mek saves no programs. It
 keeps the jobs in Postgres, each under its run, function and arguments, and after a restart runs the
 program again from its first line. A call it has seen gets the same job or its answer, so nothing
-starts twice; a test does this to the example. Machines run on and report when mek is back.
+starts twice; a test does this to the example. If the new build makes a call differently, that is a new job, and
+the run's verdict no longer counts the old one. Machines run on and report when mek is back.
 
 psychoscript cancels a program's jobs when its run is dropped. mek must not let a shutdown do that.
 
@@ -302,8 +303,9 @@ In a started run `ci.yml` skips its job `semver`, and `ci` is green without it. 
 for the job. A read that nobody declared then fails on the pull request, instead of serving an old answer
 later. In 17 of 40 changes to rust-build, inputs taken from the crates alone missed a file that a test
 reads ([K7](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)). A script that calls `git`
-declares everything. Some inputs stay hidden: time, chance, the machine, and a test that skips itself when a
-file is missing.
+declares everything, and the commit. A file's mode and kind count too. What changes outside the repository has to be
+an input as well: the day's advisories for `dependencyPolicy`, the crate's newest release for `publicApi`. Some
+inputs stay hidden: time, chance, the machine, and a test that skips itself when a file is missing.
 
 **Network.** mek's program on the machine keeps it, for the code, the crates and the reports. Each job runs
 as another user, not root, in a Linux network namespace with only localhost. Fly's API on the machine is a

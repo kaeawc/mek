@@ -20,7 +20,12 @@ path = "src/main.rs"
 # OpenTelemetry trace export + propagation (`--otlp-endpoint`).
 otel = ["mek-telemetry/otel", "mek-server/otel", "mek-client/otel"]
 # Postgres migrations, job store and readiness probe (`--database-url`).
-postgres = ["mek-db/postgres", "mek-jobs/postgres", "mek-server/postgres"]
+postgres = [
+    "mek-db/postgres",
+    "mek-jobs/postgres",
+    "mek-runs/postgres",
+    "mek-server/postgres",
+]
 # The Valkey cache in mek-db. The server has nothing to cache yet: only the tests use it.
 valkey = ["mek-db/valkey"]
 # Everything. The deployed image has `postgres` (fly.toml).
@@ -60,6 +65,8 @@ axum.workspace = true
 mek-github = { workspace = true, features = ["fake"] }
 # The Store contract suite, run against PgStore where a test database is set.
 mek-jobs = { workspace = true, features = ["conformance"] }
+# Runs and their jobs: nothing in the server uses them yet, only the tests do.
+mek-runs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 mek-testkit.workspace = true
 # Runs the example pipeline of docs/design.md.

@@ -1153,6 +1153,7 @@ dependencies = [
  "mek-db",
  "mek-github",
  "mek-jobs",
+ "mek-runs",
  "mek-server",
  "mek-telemetry",
  "mek-testkit",
@@ -1272,6 +1273,19 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "mek-runs"
+version = "0.1.0"
+dependencies = [
+ "mek-core",
+ "mek-db",
+ "ring",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

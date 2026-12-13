@@ -61,6 +61,9 @@ mod pg {
             let admin = pool(base, 1)?;
             let c = admin.get().await.map_err(|e| PgError::Pool(e.to_string()))?;
             c.batch_execute(&format!("CREATE DATABASE {name}")).await?;
+            // Nobody needs the data after a crash of the server, and a commit that waits for the disk takes longer
+            // than the rest of a test.
+            c.batch_execute(&format!("ALTER DATABASE {name} SET synchronous_commit = off")).await?;
             let url = super::with_database(base, &name);
             Ok(TestDatabase { base: base.to_string(), name, url })
         }
