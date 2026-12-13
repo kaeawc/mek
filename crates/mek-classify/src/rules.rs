@@ -232,6 +232,62 @@ mod tests {
         assert!(!cfg_names("loom cfg(test)", "loom"));
     }
 
+    /// Whether `line` is an attribute (`#[…]`, `#![…]`) whose `cfg(` or `cfg_attr(` names loom.
+    fn loom_attribute(line: &str) -> bool {
+        let line = line.trim_start();
+        (line.starts_with("#[") || line.starts_with("#!["))
+            && (cfg_names(line, "loom") || cfg_names(&line.replace("cfg_attr(", "cfg("), "loom"))
+    }
+
+    /// Whether a manifest line opens a `[target.'cfg(loom)'…]` section.
+    fn loom_section(line: &str) -> bool {
+        let line = line.trim_start();
+        line.starts_with("[target.") && cfg_names(line, "loom")
+    }
+
+    #[test]
+    fn loom_attributes_and_sections_are_told_from_mentions() {
+        assert!(loom_attribute("#[cfg(loom)]"));
+        assert!(loom_attribute("    #![cfg(all(test, loom))]"));
+        assert!(loom_attribute("#[cfg_attr(loom, ignore)]"));
+        assert!(!loom_attribute("#[cfg(not_loom)]"));
+        assert!(!loom_attribute("// #[cfg(loom)] in a comment"));
+        assert!(!loom_attribute("assert!(cfg_names(\"#[cfg(loom)]\", \"loom\"));"));
+        assert!(!loom_attribute("let loom = 1; // cfg(test)"));
+        assert!(loom_section("[target.'cfg(loom)'.dev-dependencies]"));
+        assert!(!loom_section("loom = { version = \"0.7\" } # cfg(loom)"));
+        assert!(!loom_section("[dev-dependencies]"));
+    }
+
+    /// A pull request that adds `cfg(loom)` tests to a new file, or a loom dev-dependency to
+    /// another crate, must plan `loom=true`: the list in ci-verdict.toml is kept by hand, and
+    /// changes.sh used to find these files from their contents.
+    #[test]
+    fn every_loom_file_is_covered_by_the_loom_check() {
+        let root = root();
+        let tracked = crate::git::tracked(&root).expect("git ls-files");
+        let uncovered: Vec<&String> = tracked
+            .iter()
+            .filter(|path| {
+                let Ok(bytes) = std::fs::read(root.join(path)) else { return false };
+                let text = String::from_utf8_lossy(&bytes);
+                if Path::new(path).extension().is_some_and(|e| e == "rs") {
+                    text.lines().any(loom_attribute)
+                } else if path.ends_with("Cargo.toml") {
+                    text.lines().any(loom_section)
+                } else {
+                    false
+                }
+            })
+            .filter(|path| !plan(&[(*path).clone()]).loom)
+            .collect();
+        assert!(
+            uncovered.is_empty(),
+            "these files have loom tests or a loom dependency but a change to them does not plan loom; \
+             add each to `[check.loom]` in ci-verdict.toml: {uncovered:?}"
+        );
+    }
+
     #[test]
     fn source_crate_is_the_crate_of_a_source_file() {
         assert_eq!(source_crate("crates/mek-core/src/lib.rs"), Some("mek-core"));

@@ -10,6 +10,9 @@ updates:
       interval: monthly
     cooldown:
       default-days: 3
+    ignore:
+      # The crate is pinned to the binary in ci/tools.txt (=x.y.z): move both by hand, together.
+      - dependency-name: ci-verdict
     groups:
       cargo:
         patterns: ["*"]
