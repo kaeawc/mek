@@ -6,4 +6,3 @@ crates/              # e2e walks every Rust source for compile-time manifest dir
 ci/Dockerfile        # e2e checks that fly.toml's dockerfile exists
 clippy.toml          # e2e checks its msrv
 ci/runtime-reads.txt # mek-classify reads these declarations
-!web/dist            # mek-web's build.rs: built by CI's web step and the image, never committed

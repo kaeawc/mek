@@ -1,6 +1,6 @@
 [package]
 name = "mek"
-description = "mek CLI: server, HTTP/WebSocket client, load generator, certs, tokens."
+description = "mek CLI: server, HTTP client, load generator, migrations, jobs, certs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,18 +19,15 @@ path = "src/main.rs"
 [features]
 # OpenTelemetry trace export + propagation (`--otlp-endpoint`).
 otel = ["mek-telemetry/otel", "mek-server/otel", "mek-client/otel"]
-# Postgres user store, migrations and job store (`--database-url`).
+# Postgres migrations, job store and readiness probe (`--database-url`).
 postgres = ["mek-db/postgres", "mek-jobs/postgres", "mek-server/postgres"]
-# Valkey response cache (`--valkey-url`).
-valkey = ["mek-db/valkey", "mek-server/valkey"]
-# The web UI embedded in the binary, served by `mek serve` (build it first: `make web`).
-web = ["dep:mek-web"]
-# Everything. The deployed image has `postgres,web` (fly.toml).
+# The Valkey cache in mek-db. The server has nothing to cache yet: only the tests use it.
+valkey = ["mek-db/valkey"]
+# Everything. The deployed image has `postgres` (fly.toml).
 full = [
     "otel",
     "postgres",
     "valkey",
-    "web",
 ]
 
 [lints]
@@ -47,16 +44,13 @@ mek-db.workspace = true
 mek-jobs.workspace = true
 mek-server.workspace = true
 mek-tls.workspace = true
-mek-tokens.workspace = true
 mek-telemetry.workspace = true
-mek-web = { workspace = true, optional = true }
-ring.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The e2e suite mounts a stand-in fallback router (what `--features web` mounts).
+# The e2e suite serves the public and the internal router through one helper.
 axum.workspace = true
 # The Store contract suite, run against PgStore where a test database is set.
 mek-jobs = { workspace = true, features = ["conformance"] }

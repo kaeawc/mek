@@ -1,18 +1,12 @@
-pub(crate) mod admin;
-pub(crate) mod call;
 pub(crate) mod cert;
 pub(crate) mod devup;
-pub(crate) mod env;
 pub(crate) mod get;
 pub(crate) mod inspect;
 pub(crate) mod jobs;
 pub(crate) mod loadgen;
-pub(crate) mod mcp;
 pub(crate) mod migrate;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
-pub(crate) mod token;
-pub(crate) mod ws;
 
 use std::path::Path;
 

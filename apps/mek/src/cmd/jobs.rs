@@ -31,15 +31,10 @@ pub(crate) enum Command {
 
 /// The workers every `mek` process knows.
 pub(crate) fn runner(store: Arc<dyn Store>, clock: SharedClock) -> Runner {
-    Runner::new(store, clock, RunnerConfig::default())
-        .worker(Worker::new(|args: PingArgs| async move {
-            tracing::info!(message = %args.message, "jobs.ping");
-            Ok(())
-        }))
-        .worker(Worker::new(|args: mek_server::UserCreated| async move {
-            tracing::info!(user_id = args.user_id, name = %args.name, "jobs.user_created");
-            Ok(())
-        }))
+    Runner::new(store, clock, RunnerConfig::default()).worker(Worker::new(|args: PingArgs| async move {
+        tracing::info!(message = %args.message, "jobs.ping");
+        Ok(())
+    }))
 }
 
 pub(crate) async fn run(c: Command) -> anyhow::Result<()> {

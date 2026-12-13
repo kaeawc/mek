@@ -67,8 +67,7 @@ Code whose correctness is a rule over every input, or over every sequence of act
 tests, in a `props` (properties) or `model` (action sequences) module:
 
 - **Properties**: parsers and codecs round-trip and never panic on garbage (`mek-core`
-  `paginator`), a computation is total over its whole input range (`retry`), a token verifies and
-  rejects any one-byte change (`mek-tokens`).
+  `paginator`), a computation is total over its whole input range (`retry`).
 - **Model tests**: a generated sequence of actions and fake-clock jumps against the real type,
   checking after every step only the facts the type exposes, never a shadow re-implementation
   (`circuitbreaker`, `ratelimit`). Bias the generator toward edges: bursts, cancels mid-flight,
@@ -108,8 +107,8 @@ scripts/cloud-env-setup.sh --no-warm  # tools only
 
 It's safe to re-run. A step that fails prints a warning and the rest still run; `--strict` exits 1
 instead. `.devcontainer/devcontainer.json` runs it on create. When you bump a tool it downloads as
-a tarball (cargo-binstall, shellcheck, bun), add the new SHA-256 to `ci/tools.sha256`: the e2e test
-`tool_pins_agree_across_ci_and_the_setup_script` fails without it.
+a tarball (cargo-binstall, shellcheck), add the new SHA-256 to `ci/tools.sha256`: the e2e test
+`tool_pins_have_their_checksums` fails without it.
 
 ## Small VMs: low-disk mode
 

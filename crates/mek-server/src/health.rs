@@ -14,8 +14,21 @@ pub trait Probe: Send + Sync + 'static {
     fn check(&self) -> ProbeFuture<'_>;
 }
 
+/// One round trip to Postgres.
+#[cfg(feature = "postgres")]
+pub struct PgProbe(pub mek_db::pg::Pool);
+
+#[cfg(feature = "postgres")]
+impl Probe for PgProbe {
+    fn name(&self) -> &'static str {
+        "database"
+    }
+    fn check(&self) -> ProbeFuture<'_> {
+        Box::pin(async move { mek_db::pg::ping(&self.0).await.map_err(|e| e.to_string()) })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
     pub name: String,

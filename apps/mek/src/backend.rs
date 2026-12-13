@@ -1,9 +1,8 @@
-//! Builds storage backends from flags/env. Each backend needs its cargo feature; asking for one
-//! the binary wasn't built with is an error that says which feature to enable.
+//! Builds storage backends from flags/env. Postgres needs its cargo feature; asking for it in a
+//! binary built without is an error that says which feature to enable.
 
-#[cfg_attr(not(any(feature = "postgres", feature = "valkey")), expect(unused_imports, reason = "used by the backend features"))]
+#[cfg_attr(not(feature = "postgres"), expect(unused_imports, reason = "used by the `postgres` feature"))]
 use anyhow::{Context as _, bail};
-use mek_core::cache::Cache;
 use mek_core::clock::SharedClock;
 use mek_db::migrate::{FakeMigrator, MIGRATIONS, Migrator};
 use mek_jobs::{MemStore, Store};
@@ -18,9 +17,6 @@ pub(crate) struct DbArgs {
     /// queue's LISTEN, which a transaction pooler such as Neon's breaks. Default: the database URL.
     #[arg(long, env = "DATABASE_URL_DIRECT", hide_env_values = true)]
     pub database_url_direct: Option<String>,
-    /// Valkey URL, e.g. <redis://localhost:6379> or rediss://… (feature `valkey`).
-    #[arg(long, env = "VALKEY_URL", hide_env_values = true)]
-    pub valkey_url: Option<String>,
     /// Postgres pool size.
     #[arg(long, default_value_t = 16)]
     pub db_pool_size: usize,
@@ -34,7 +30,7 @@ impl DbArgs {
 }
 
 #[cfg(feature = "postgres")]
-pub(crate) fn pool(a: &DbArgs) -> anyhow::Result<Option<mek_db::pg::Pool>> {
+fn pool(a: &DbArgs) -> anyhow::Result<Option<mek_db::pg::Pool>> {
     a.database_url.as_deref().map(|url| mek_db::pg::pool(url, a.db_pool_size).context("postgres pool")).transpose()
 }
 
@@ -45,29 +41,14 @@ fn require_postgres(a: &DbArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(not(feature = "valkey"), expect(clippy::unused_async, reason = "awaits only with `valkey`"))]
-pub(crate) async fn cache(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn Cache>>> {
-    let Some(url) = a.valkey_url.as_deref() else { return Ok(None) };
-    #[cfg(feature = "valkey")]
-    {
-        let c = mek_db::valkey::ValkeyCache::connect(url).await.context("valkey")?;
-        Ok(Some(Arc::new(c)))
-    }
-    #[cfg(not(feature = "valkey"))]
-    {
-        let _ = url;
-        bail!("VALKEY_URL is set but this build lacks the `valkey` feature (cargo build -p mek --features valkey)")
-    }
-}
-
-/// The user store: Postgres when `DATABASE_URL` is set, otherwise the seeded in-memory store.
-pub(crate) fn user_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::UserStore>> {
+/// What the server depends on: the database, when there is one.
+pub(crate) fn probes(a: &DbArgs) -> anyhow::Result<Vec<Arc<dyn mek_server::Probe>>> {
     require_postgres(a)?;
     #[cfg(feature = "postgres")]
     if let Some(p) = pool(a)? {
-        return Ok(Arc::new(mek_server::PgUserStore(p)));
+        return Ok(vec![Arc::new(mek_server::PgProbe(p))]);
     }
-    Ok(Arc::new(mek_server::MemoryStore::seeded(&["Ada", "Grace", "Linus", "Barbara", "Ken"])))
+    Ok(Vec::new())
 }
 
 /// The job store: Postgres (with LISTEN) when `DATABASE_URL` is set, otherwise in-memory.

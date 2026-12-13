@@ -1,6 +1,6 @@
 [package]
 name = "mek-client"
-description = "HTTP/1.1 + HTTP/2 client over rustls (ring), WebSocket client, and a load-generation engine."
+description = "HTTP/1.1 + HTTP/2 client over rustls (ring), and a load-generation engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,7 +21,6 @@ otel = ["mek-telemetry/otel"]
 
 [dependencies]
 bytes.workspace = true
-futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -34,7 +33,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
-tokio-tungstenite.workspace = true
 tower.workspace = true
 tracing.workspace = true
 

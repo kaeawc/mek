@@ -1,6 +1,6 @@
-# Version updates, grouped into one PR per ecosystem per month: each PR is a paid CI run, and its
-# merge another plus a deploy. Each entry states its cooldown: a release must be this many days old
-# before a PR proposes it, so a broken or yanked release is usually caught by others first.
+# Version updates, grouped into one PR per ecosystem per month: each merge deploys. Each entry
+# states its cooldown: a release must be this many days old before a PR proposes it, so a broken or
+# yanked release is usually caught by others first.
 # Security updates ignore the cooldown and the schedule.
 version: 2
 updates:
@@ -10,25 +10,8 @@ updates:
       interval: monthly
     cooldown:
       default-days: 3
-    ignore:
-      # Pinned to the version axum depends on; bump together with axum (see deny.toml [bans]).
-      - dependency-name: tokio-tungstenite
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       cargo:
-        patterns: ["*"]
-  - package-ecosystem: bun
-    directory: /web
-    schedule:
-      interval: monthly
-    cooldown:
-      default-days: 3
-    ignore:
-      # typescript-eslint refuses to run on TypeScript 7 (typescript-eslint#10940). Drop this once it does.
-      - dependency-name: typescript
-        update-types: ["version-update:semver-major"]
-    groups:
-      web:
         patterns: ["*"]
   # rust-toolchain.toml.
   - package-ecosystem: rust-toolchain

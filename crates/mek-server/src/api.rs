@@ -1,20 +1,13 @@
 use crate::error::ApiError;
-use crate::methods;
 use crate::state::AppState;
-use crate::store::{NewUser, User};
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, MatchedPath, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
-use mek_tokens::StandardClaims;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::net::SocketAddr;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use serde::Serialize;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
@@ -25,61 +18,23 @@ use tower_http::trace::TraceLayer;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
-/// Builds the full application router.
+/// The public router: everything in it answers anyone on the internet, with no secret.
 ///
-/// - `GET /healthz` liveness (cached), `GET /readyz` readiness (fails while shutting down)
-/// - `GET /api/info` protocol/peer details (handy for checking HTTP/2 negotiation)
-/// - `GET|POST /api/users` cursor-paginated list (cached) / create
-/// - `POST /api/token`, `GET /api/me` HS256 bearer tokens
-/// - `GET /api/admin/traffic`, `GET /api/admin/healthchecks`
-/// - `GET /api/methods` the capability table, `POST /api/call/{name}` call one of its methods
-/// - `/ws` WebSocket echo (HTTP/1.1 upgrade or HTTP/2 extended CONNECT)
-/// - `GET /metrics` Prometheus/OpenMetrics exposition
+/// - `GET /` is a static page that says what mek is
+/// - `GET /healthz` says the process is up, and nothing else
 ///
-/// Anything else is a JSON 404.
+/// A route that needs a secret checks it before anything else, and refuses when the secret isn't
+/// configured. Metrics and probes go on [`internal_router`]. Anything else is a JSON 404.
 pub fn router(state: AppState) -> Router {
-    build(state, None)
-}
-
-/// [`router`], with `fallback` answering every path no route matches, except under `/api`,
-/// which keeps its JSON 404. The fallback runs inside the same layers (request ids, tracing,
-/// timeouts, compression, security headers). This is how `mek serve --features web` mounts the
-/// embedded web UI.
-pub fn router_with_fallback(state: AppState, fallback: Router) -> Router {
-    build(state, Some(fallback))
-}
-
-fn build(state: AppState, fallback: Option<Router>) -> Router {
-    let api = Router::new()
-        .route("/info", get(info))
-        .route("/users", get(list_users).post(create_user))
-        .route("/token", post(issue_token))
-        .route("/me", get(me))
-        .route("/admin/traffic", get(admin_traffic))
-        .route("/admin/healthchecks", get(admin_healthchecks))
-        .route("/methods", get(list_methods))
-        .route("/call/{name}", post(call_method))
-        .route_layer(middleware::from_fn_with_state(state.clone(), track_traffic))
-        // Unknown `/api/*` paths stay JSON 404s even when a fallback serves everything else.
-        .fallback(|| async { ApiError::not_found() });
-
     let ids = Ids(state.clone());
-    let timeout = state.0.cfg.request_timeout;
-    let app = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz))
-        .route("/ws", any(ws))
-        .route("/metrics", get(metrics))
-        .nest("/api", api);
-    let app = match fallback {
-        Some(f) => app.fallback_service(f),
-        None => app.fallback(|| async { ApiError::not_found() }),
-    };
+    let timeout = state.0.request_timeout;
+    let app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(|| async { ApiError::not_found() });
     app.layer(
         ServiceBuilder::new()
             .layer(SetRequestIdLayer::new(REQUEST_ID, ids))
             .layer(TraceLayer::new_for_http().make_span_with(make_span))
             .layer(PropagateRequestIdLayer::new(REQUEST_ID))
+            .layer(middleware::from_fn_with_state(state.clone(), observe))
             .layer(CatchPanicLayer::custom(|_| ApiError::internal("handler panicked").into_response()))
             .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, timeout))
             .layer(CompressionLayer::new().gzip(true))
@@ -88,6 +43,27 @@ fn build(state: AppState, fallback: Option<Router>) -> Router {
             .layer(SetResponseHeaderLayer::if_not_present(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"))),
     )
     .with_state(state)
+}
+
+/// The operator's router, for a listener the internet can't reach (`mek serve --internal-addr`):
+///
+/// - `GET /readyz` runs every probe, the database included; 503 while shutting down
+/// - `GET /metrics` Prometheus/OpenMetrics exposition
+pub fn internal_router(state: AppState) -> Router {
+    Router::new()
+        .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics))
+        .fallback(|| async { ApiError::not_found() })
+        .with_state(state)
+}
+
+/// The page has no script, style or form, so its policy allows nothing.
+async fn index() -> Response {
+    let headers = [
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (headers, Html(include_str!("index.html"))).into_response()
 }
 
 #[derive(Clone)]
@@ -108,199 +84,124 @@ fn make_span(req: &http::Request<axum::body::Body>) -> tracing::Span {
     span
 }
 
-async fn track_traffic(State(s): State<AppState>, matched: Option<MatchedPath>, req: Request, next: Next) -> Response {
-    let method = req.method().to_string();
-    let path = matched.map_or_else(|| "(unmatched)".to_string(), |m| m.as_str().to_string());
+/// The method as a metrics label. Anyone can send any method name, and each new label is memory
+/// kept for good, so the unusual ones share one.
+fn method_label(method: &Method) -> &'static str {
+    match method.as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        _ => "other",
+    }
+}
+
+/// Counts and times each request, by matched route, never by raw path.
+async fn observe(State(s): State<AppState>, matched: Option<MatchedPath>, req: Request, next: Next) -> Response {
+    let method = method_label(req.method());
+    let route = matched.map_or_else(|| "(unmatched)".to_string(), |m| m.as_str().to_string());
     let start = s.0.clock.now();
     s.0.metrics.http_in_flight.inc();
     let resp = next.run(req).await;
     s.0.metrics.http_in_flight.dec();
     let elapsed = s.0.clock.now().saturating_duration_since(start);
-    let status = resp.status().as_u16();
-    s.0.traffic.record(&method, &path, status, elapsed);
-    s.0.metrics.observe_http(&method, &path, status, elapsed);
+    s.0.metrics.observe_http(method, &route, resp.status().as_u16(), elapsed);
     resp
 }
 
-async fn metrics(State(s): State<AppState>) -> Response {
-    render_metrics(s.metrics())
-}
-
-fn render_metrics(m: &mek_telemetry::metrics::Metrics) -> Response {
-    ([(header::CONTENT_TYPE, mek_telemetry::metrics::CONTENT_TYPE)], m.render()).into_response()
-}
-
-/// A router that serves only `GET /metrics` from `metrics` (plus a JSON 404), for processes that
-/// aren't the API server.
-pub fn metrics_router(metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>) -> Router {
-    Router::new().route("/metrics", get(move || async move { render_metrics(&metrics) })).fallback(|| async { ApiError::not_found() })
-}
-
-/// Body of `/healthz` and `/readyz` (`probes` only on `/readyz`).
+/// Body of `/healthz`.
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
-pub struct HealthStatus {
-    /// `ok`, `unhealthy` or `shutting_down`.
-    pub status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub probes: Option<Vec<crate::ProbeResult>>,
+struct HealthStatus {
+    /// Always `ok`: a process that can't say so doesn't answer.
+    status: &'static str,
 }
 
-async fn healthz(State(s): State<AppState>) -> Response {
-    let no_store = [(header::CACHE_CONTROL, "no-store")];
-    if s.healthy_cached().await {
-        (no_store, Json(HealthStatus { status: "ok", probes: None })).into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, no_store, Json(HealthStatus { status: "unhealthy", probes: None })).into_response()
-    }
+/// The process is up and answering. It asks nothing else, on purpose: Fly calls this every few
+/// seconds, and a query would keep Neon's compute from ever suspending.
+async fn healthz() -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(HealthStatus { status: "ok" })).into_response()
+}
+
+/// Body of `/readyz`.
+#[derive(Serialize)]
+struct ReadyStatus {
+    /// `ok`, `unhealthy` or `shutting_down`.
+    status: &'static str,
+    probes: Vec<crate::ProbeResult>,
 }
 
 async fn readyz(State(s): State<AppState>) -> Response {
     if s.is_shutting_down() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(HealthStatus { status: "shutting_down", probes: None })).into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(ReadyStatus { status: "shutting_down", probes: Vec::new() })).into_response();
     }
     let probes = s.probe_all().await;
-    let ok = probes.iter().all(|p| p.healthy);
-    let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    (status, Json(HealthStatus { status: if ok { "ok" } else { "unhealthy" }, probes: Some(probes) })).into_response()
-}
-
-/// Body of `/api/info`.
-#[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct Info {
-    pub http_version: String,
-    pub peer: Option<String>,
-    pub uptime_secs: u64,
-    pub version: &'static str,
-}
-
-async fn info(State(s): State<AppState>, req: Request) -> Json<Info> {
-    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(a)| a.to_string());
-    Json(Info {
-        http_version: format!("{:?}", req.version()),
-        peer,
-        uptime_secs: s.0.clock.now().saturating_duration_since(s.0.started).as_secs(),
-        version: env!("CARGO_PKG_VERSION"),
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ListQuery {
-    page_size: Option<String>,
-    cursor: Option<String>,
-}
-
-async fn list_users(State(s): State<AppState>, Query(q): Query<ListQuery>) -> Result<Response, ApiError> {
-    let (body, hit) = methods::list_users(&s, q.page_size.as_deref(), q.cursor.as_deref()).await?;
-    let cache = if hit { "hit" } else { "miss" };
-    Ok(([(header::CONTENT_TYPE, "application/json")], [(HeaderName::from_static("x-cache"), cache)], body).into_response())
-}
-
-async fn create_user(State(s): State<AppState>, Json(new): Json<NewUser>) -> Result<(StatusCode, Json<User>), ApiError> {
-    Ok((StatusCode::CREATED, Json(methods::create_user(&s, &new.name).await?)))
-}
-
-/// Body of `POST /api/token`.
-#[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
-#[serde(rename_all = "camelCase")]
-pub struct TokenRequest {
-    pub sub: String,
-    pub ttl_secs: Option<u64>,
-}
-
-/// Response of `POST /api/token`.
-#[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[serde(rename_all = "camelCase")]
-pub struct TokenResponse {
-    pub token: String,
-    pub expires_at: u64,
-}
-
-async fn issue_token(State(s): State<AppState>, Json(req): Json<TokenRequest>) -> Result<Json<TokenResponse>, ApiError> {
-    methods::issue_token(&s, &req.sub, req.ttl_secs).map(Json)
-}
-
-async fn me(State(s): State<AppState>, headers: HeaderMap) -> Result<Json<StandardClaims>, ApiError> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or_else(|| ApiError::unauthorized("missing bearer token"))?;
-    s.tokens().verify::<StandardClaims>(token).map(Json).map_err(|e| ApiError::unauthorized(e.to_string()))
-}
-
-async fn admin_traffic(State(s): State<AppState>) -> impl IntoResponse {
-    Json(s.traffic().snapshot())
-}
-
-async fn admin_healthchecks(State(s): State<AppState>) -> impl IntoResponse {
-    Json(s.probe_all().await)
-}
-
-async fn list_methods() -> Json<Vec<methods::MethodInfo>> {
-    Json(methods::METHODS.iter().map(methods::Method::info).collect())
-}
-
-/// `POST /api/call/{name}`: the body (a JSON object, or empty for no params) goes to the
-/// capability table; the result is the method's JSON.
-///
-/// A body, and any call to a method that changes state, must be `Content-Type: application/json`:
-/// browsers send that type cross-site only after a CORS preflight, which this server never grants,
-/// so a page on another origin can't call `write`/`destructive` methods with a simple POST.
-async fn call_method(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>, ApiError> {
-    let empty = body.iter().all(u8::is_ascii_whitespace);
-    let changes_state = methods::find(&name).is_some_and(|m| m.safety != methods::Safety::ReadOnly);
-    if (!empty || changes_state) && !is_json(&headers) {
-        return Err(ApiError::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
-            "send the params with Content-Type: application/json",
-        ));
+    if probes.iter().all(|p| p.healthy) {
+        Json(ReadyStatus { status: "ok", probes }).into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, Json(ReadyStatus { status: "unhealthy", probes })).into_response()
     }
-    let params =
-        if empty { Value::Null } else { serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("body must be a JSON object"))? };
-    methods::call(&s, &name, params).await.map(Json)
 }
 
-/// True when `Content-Type` is `application/json` (parameters such as `charset` allowed).
-fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+async fn metrics(State(s): State<AppState>) -> Response {
+    ([(header::CONTENT_TYPE, mek_telemetry::metrics::CONTENT_TYPE)], s.metrics().render()).into_response()
 }
 
-async fn ws(State(s): State<AppState>, up: WebSocketUpgrade) -> Response {
-    let metrics = s.metrics().clone();
-    up.on_upgrade(move |socket| async move {
-        metrics.ws_connections.inc();
-        echo(socket, &metrics).await;
-        metrics.ws_connections.dec();
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Probe, ProbeFuture};
+    use axum::body::Body;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt as _;
 
-async fn echo(mut socket: WebSocket, metrics: &mek_telemetry::metrics::Metrics) {
-    while let Some(Ok(msg)) = socket.recv().await {
-        match msg {
-            Message::Text(_) | Message::Binary(_) => {
-                metrics.ws_messages.inc();
-                if socket.send(msg).await.is_err() {
-                    break;
-                }
-            }
-            Message::Close(_) => break,
-            Message::Ping(_) | Message::Pong(_) => {}
+    /// A dependency that is down, counting how often it is asked.
+    #[derive(Default)]
+    struct Down(AtomicUsize);
+
+    impl Probe for Down {
+        fn name(&self) -> &'static str {
+            "database"
+        }
+        fn check(&self) -> ProbeFuture<'_> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Err("down".to_string())))
+        }
+    }
+
+    async fn status(app: Router, method: &str, path: &str) -> StatusCode {
+        let req = Request::builder().method(method).uri(path).body(Body::empty()).expect("request");
+        app.oneshot(req).await.expect("response").status()
+    }
+
+    /// The health check leaves the database alone; only `/readyz`, on the internal listener, asks.
+    #[tokio::test]
+    async fn healthz_never_asks_a_dependency() {
+        let down = Arc::new(Down::default());
+        let state = AppState::new(Config { probes: vec![down.clone()], ..Config::default() });
+        for _ in 0..3 {
+            assert_eq!(status(router(state.clone()), "GET", "/healthz").await, StatusCode::OK);
+        }
+        assert_eq!(down.0.load(Ordering::SeqCst), 0);
+        assert_eq!(status(internal_router(state), "GET", "/readyz").await, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(down.0.load(Ordering::SeqCst), 1);
+    }
+
+    /// A stranger can't grow the metrics: made-up methods and paths share one label each.
+    #[tokio::test]
+    async fn unknown_methods_and_paths_share_a_metrics_label() {
+        let state = AppState::new(Config::default());
+        for (method, path) in [("AAA", "/healthz"), ("BBB", "/healthz"), ("GET", "/x1"), ("GET", "/x2")] {
+            status(router(state.clone()), method, path).await;
+        }
+        let text = state.metrics().render();
+        assert!(text.contains(r#"mek_http_requests_total{method="other",route="/healthz",status="405"} 2"#), "{text}");
+        assert!(text.contains(r#"mek_http_requests_total{method="GET",route="(unmatched)",status="404"} 2"#), "{text}");
+        for made_up in ["AAA", "BBB", "/x1", "/x2"] {
+            assert!(!text.contains(made_up), "{made_up}: {text}");
         }
     }
 }

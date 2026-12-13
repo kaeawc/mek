@@ -21,8 +21,6 @@ enum Kind {
     Crate { name: String },
     /// An `mek` subcommand under apps/mek/src/cmd/.
     Command { name: String },
-    /// An axum handler module under crates/mek-server/src/handlers/.
-    Handler { name: String },
 }
 
 fn valid(name: &str, allow_dash: bool) -> bool {
@@ -71,22 +69,6 @@ fn plan(kind: &Kind) -> anyhow::Result<(Vec<(PathBuf, String)>, String)> {
                 ),
             )
         }
-        Kind::Handler { name } => {
-            if !valid(name, false) {
-                bail!("handler names are snake_case");
-            }
-            let module = format!(
-                "//! `GET /api/{route}`.\n\nuse axum::Json;\nuse serde_json::{{Value, json}};\n\npub async fn get() -> Json<Value> {{\n    Json(json!({{ \"{name}\": \"ok\" }}))\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[tokio::test]\n    async fn returns_ok() {{\n        let axum::Json(v) = super::get().await;\n        assert_eq!(v[\"{name}\"], \"ok\");\n    }}\n}}\n",
-                route = name.replace('_', "-")
-            );
-            (
-                vec![(PathBuf::from(format!("crates/mek-server/src/handlers/{name}.rs")), module)],
-                format!(
-                    "Wire it up: add `mod handlers {{ pub mod {name}; }}` (or `pub mod {name};` in handlers/mod.rs) to mek-server's lib.rs and `.route(\"/{}\", get(handlers::{name}::get))` to the `/api` router in api.rs.",
-                    name.replace('_', "-")
-                ),
-            )
-        }
     })
 }
 
@@ -129,7 +111,7 @@ mod tests {
         assert!(next.contains("mek_widgets::hello()"));
         let (_, next) = plan(&Kind::Command { name: "say_hi".into() }).expect("plan");
         assert!(next.contains("SayHi(cmd::say_hi::Args)"));
-        assert!(plan(&Kind::Handler { name: "Nope".into() }).is_err());
+        assert!(plan(&Kind::Command { name: "Nope".into() }).is_err());
     }
 
     #[test]

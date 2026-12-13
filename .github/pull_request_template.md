@@ -4,7 +4,7 @@
 
 ## Validation
 
-<!-- The commands you ran and what they showed, e.g. `make ci`, `make web-test`. -->
+<!-- The commands you ran and what they showed, e.g. `make ci`. -->
 
 ## Checklist
 

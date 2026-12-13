@@ -29,7 +29,7 @@ macro_rules! migration {
 }
 
 /// Every migration, ascending by version. Add new files here as well as on disk.
-pub static MIGRATIONS: &[Migration] = &[migration!(1, "users", "000001_users"), migration!(2, "jobs", "000002_jobs")];
+pub static MIGRATIONS: &[Migration] = &[migration!(1, "jobs", "000001_jobs")];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -196,18 +196,18 @@ mod tests {
 
     #[test]
     fn fake_walks_up_down_and_refuses_when_dirty() {
-        let m = FakeMigrator::new(MIGRATIONS);
-        assert_eq!(block_on(m.status()).map(|s| s.pending().len()), Ok(MIGRATIONS.len()));
+        let two = [1, 2].map(|version| Migration { version, name: "m", up: "", down: "" });
+        let m = FakeMigrator::new(&two);
+        assert_eq!(block_on(m.status()).map(|s| s.pending().len()), Ok(2));
         assert_eq!(block_on(m.up_one()), Ok(Some(1)));
-        assert_eq!(block_on(m.up_all()), Ok(MIGRATIONS[1..].iter().map(|m| m.version).collect()));
+        assert_eq!(block_on(m.up_all()), Ok(vec![2]));
         assert_eq!(block_on(m.up_one()), Ok(None));
-        let last = MIGRATIONS.last().map(|m| m.version);
-        assert_eq!(block_on(m.status()).map(|s| (s.current, s.pending().len())), Ok((last, 0)));
+        assert_eq!(block_on(m.status()).map(|s| (s.current, s.pending().len())), Ok((Some(2), 0)));
         assert_eq!(block_on(m.down_one()), Ok(Some(1)));
         assert_eq!(block_on(m.down_one()), Ok(None));
         assert_eq!(block_on(m.down_one()), Ok(None));
 
-        let failing = FakeMigrator { fail_on: Some(2), ..FakeMigrator::new(MIGRATIONS) };
+        let failing = FakeMigrator { fail_on: Some(2), ..FakeMigrator::new(&two) };
         assert!(matches!(block_on(failing.up_all()), Err(MigrateError::Failed { version: 2, .. })));
         assert_eq!(block_on(failing.up_one()), Err(MigrateError::Dirty(2)));
         assert_eq!(block_on(failing.force(Some(1))), Ok(()));

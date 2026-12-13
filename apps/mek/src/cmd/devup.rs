@@ -1,4 +1,4 @@
-//! `mek devup`: the local stack (Postgres, Valkey, `OTel` collector, the API) via `docker compose`.
+//! `mek devup`: the local stack (Postgres, Valkey, `OTel` collector, the server) via `docker compose`.
 //! Subprocesses go through [`Runner`] so tests check the exact commands without running Docker.
 
 use anyhow::bail;
@@ -70,7 +70,6 @@ fn compose_args(file: &std::path::Path, action: &Action) -> Option<Vec<String>> 
 }
 
 pub(crate) const STACK_ENV: &str = "DATABASE_URL=postgres://appuser:apppass@127.0.0.1:5432/appdb?sslmode=disable
-VALKEY_URL=redis://127.0.0.1:6379
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318";
 
 pub(crate) fn run_with(a: Args, runner: &dyn Runner) -> anyhow::Result<()> {

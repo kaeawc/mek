@@ -27,14 +27,13 @@ build --bes_header=x-buildbuddy-api-key=<key>
 | `--config=cache` | Builds here, sharing results through BuildBuddy's cache |
 | `--config=rbe` | Builds and tests on BuildBuddy's x86_64 Linux machines |
 
-CI is `buildbuddy.yaml`: one `bazel` check on every pull request and every commit on main. It
-starts once the repository is linked on BuildBuddy's Workflows page. It isn't part of the required
-`ci` check.
+`buildbuddy.yaml` would add one `bazel` check on every pull request and every commit on main. It
+does nothing until the repository is linked on BuildBuddy's Workflows page, and mek isn't linked.
 
-A pull request from a fork runs main's `buildbuddy.yaml` without the API key, so it can't write to the
-shared cache, and the check may fail for lack of one. **Read a fork's `buildbuddy.yaml`, `.bazelrc` and
-`MODULE.bazel` before approving its pull request:** an approving review from someone with write access
-makes BuildBuddy run the fork's own version with the key.
+**Think twice before linking it.** A pull request from a fork runs main's `buildbuddy.yaml` without
+the API key, but an approving review from someone with write access makes BuildBuddy run the fork's
+own version with the key. It would be the one way a fork's code can reach a secret of this
+repository.
 
 ## Is it faster?
 

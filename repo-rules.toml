@@ -22,16 +22,6 @@ at = [
     { file = "ci/Dockerfile", pattern = '^FROM rust:([\d.]+)-' },
 ]
 
-# Today: part of e2e test tool_pins_agree_across_ci_and_the_setup_script.
-[[agree]]
-id = "bun"
-why = "CI and the image use the pinned bun"
-at = [
-    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
-    { file = ".github/workflows/ci.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
-    { file = "ci/Dockerfile", pattern = '^FROM oven/bun:([\d.]+)-' },
-]
-
 # Today: e2e test no_compile_time_manifest_dir_outside_build_scripts.
 [[forbid]]
 id = "baked-manifest-dir"
@@ -69,16 +59,7 @@ why = "pin actions to a full commit SHA"
 files = [".github/workflows/*.yml"]
 pattern = 'uses: [^@]+@(?:[^0-9a-f]|[0-9a-f]{1,39}(?:[^0-9a-f]|$))'
 
-# Today: the rest of e2e test tool_pins_agree_across_ci_and_the_setup_script.
-[[agree]]
-id = "bun-sha256"
-why = "a new version needs its SHA-256 in ci/tools.sha256"
-at = [
-    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
-    { file = "ci/tools.sha256", pattern = '  bun-([\d.]+)-linux-x64\.' },
-    { file = "ci/tools.sha256", pattern = '  bun-([\d.]+)-linux-aarch64\.' },
-]
-
+# Today: e2e test tool_pins_have_their_checksums.
 [[agree]]
 id = "binstall-sha256"
 why = "a new version needs its SHA-256 in ci/tools.sha256"

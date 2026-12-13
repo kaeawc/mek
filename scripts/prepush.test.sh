@@ -37,24 +37,14 @@ expect_plan "test" normal fly.toml
 expect_plan "test" normal CONTRIBUTING.md
 expect_plan "test" normal .github/workflows/deploy.yml
 
-# A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
+# A Rust change: fmt, both clippy passes, docs, tests; no deny.
 expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal crates/mek-tls/src/lib.rs
 expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal apps/mek/src/cmd/serve.rs
 
-# The ts-rs DTO crates also check web/src/api/gen for drift.
-expect_plan "fmt unsafe shear clippy clippy-all-features doc types test" normal crates/mek-server/src/api.rs
-
 # Dependency changes add the dependency policy.
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal Cargo.lock
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc test" normal Cargo.lock
 expect_plan "fmt unsafe deny shear clippy clippy-all-features doc test" normal crates/mek-tls/Cargo.toml
-# A DTO crate's manifest plans both deny and the ts-rs drift check.
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-server/Cargo.toml
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-core/Cargo.toml
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-tokens/Cargo.toml
 expect_plan "deny shear test" normal deny.toml
-
-# The web UI only runs its own step.
-expect_plan "web" normal web/src/routes/index.tsx
 
 # The unsafe-boundary list (AGENTS.md) and its checker plan the unsafe check.
 expect_plan "unsafe test" normal AGENTS.md

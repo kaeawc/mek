@@ -54,33 +54,6 @@ serve:
 serve-tls:
 	cargo run -p mek -- serve --addr 127.0.0.1:8443 --self-signed
 
-.PHONY: web web-dev web-test serve-web web-e2e types
-web:              ## build the web UI into web/dist (embedded by `--features web`)
-	cd web && bun install --frozen-lockfile && bun run build
-
-web-dev:          ## Vite dev server on :5173, proxying /api, /healthz, /readyz, /ws to `make serve`
-	cd web && bun run dev
-
-web-test:         ## web lint, types, unit tests with coverage gate, dead code
-	cd web && bun run validate
-
-serve-web: web    ## mek serve with the embedded UI on http://127.0.0.1:8080
-	cargo run -p mek --features web -- serve
-
-web-e2e: web      ## Playwright + axe against `mek serve --features web`
-	cargo build --profile ci -p mek --features web
-	cd web && MEK_BIN=../target/ci/mek bun run e2e
-
-TYPES_GEN = TS_RS_LARGE_INT=number cargo test -q -p mek-server -p mek-core -p mek-tokens --features ts export_bindings
-types:            ## regenerate web/src/api/gen from the Rust DTOs (ts-rs); CI fails on drift
-	rm -rf web/src/api/gen
-	TS_RS_EXPORT_DIR=$(CURDIR)/web/src/api/gen $(TYPES_GEN)
-
-types-check:      ## fail if web/src/api/gen is stale (generates into target/types-check, leaves the tree alone)
-	rm -rf target/types-check
-	TS_RS_EXPORT_DIR=$(CURDIR)/target/types-check $(TYPES_GEN)
-	diff -r target/types-check web/src/api/gen
-
 dist:             ## smallest, fastest binary (thin LTO, 1 CGU)
 	cargo build --profile dist -p mek
 

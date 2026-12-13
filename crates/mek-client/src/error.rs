@@ -18,6 +18,4 @@ pub enum Error {
     Status { status: u16, body: String },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("websocket: {0}")]
-    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
 }

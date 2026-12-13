@@ -31,8 +31,7 @@ impl Default for ServeOptions {
 pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
     let mut builder = Builder::new(TokioExecutor::new());
     builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
-    // RFC 8441: lets `WebSocketUpgrade` accept WebSockets over HTTP/2.
-    builder.http2().timer(hyper_util::rt::TokioTimer::new()).enable_connect_protocol();
+    builder.http2().timer(hyper_util::rt::TokioTimer::new());
     let acceptor = opts.tls.map(TlsAcceptor::from);
     let graceful = GracefulShutdown::new();
     let mut shutdown = std::pin::pin!(shutdown);
@@ -63,7 +62,7 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
             });
             let result = match acceptor {
                 Some(acceptor) => match tokio::time::timeout(handshake_timeout, acceptor.accept(tcp)).await {
-                    Ok(Ok(tls)) => watcher.watch(builder.serve_connection_with_upgrades(TokioIo::new(tls), svc).into_owned()).await,
+                    Ok(Ok(tls)) => watcher.watch(builder.serve_connection(TokioIo::new(tls), svc).into_owned()).await,
                     Ok(Err(e)) => {
                         tracing::debug!(%peer, error = %e, "tls handshake failed");
                         return;
@@ -73,7 +72,7 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
                         return;
                     }
                 },
-                None => watcher.watch(builder.serve_connection_with_upgrades(TokioIo::new(tcp), svc).into_owned()).await,
+                None => watcher.watch(builder.serve_connection(TokioIo::new(tcp), svc).into_owned()).await,
             };
             if let Err(e) = result {
                 tracing::debug!(%peer, error = %e, "connection ended with error");

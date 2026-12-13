@@ -76,7 +76,7 @@ mod tests {
         let (all, findings) = audit_checkout(&repo_root()).unwrap_or_else(|e| panic!("{e}"));
         let has = |path: &str| all.iter().any(|r| r.input == reads::Input::Path(path.to_owned()));
         assert!(has("docs/hosting.md") && has("ci/tools.txt"), "the scan found e2e's repo_file reads: {all:?}");
-        assert!(has("fly.toml") && has(".github/workflows/ci.yml"), "and the hosting and BUN_VERSION checks' reads: {all:?}");
+        assert!(has("fly.toml") && has(".github/workflows"), "and the hosting and fork checks' reads: {all:?}");
         let shown: Vec<String> = findings.iter().map(|f| format!("{}:{} reads {}", f.read.source, f.read.line, f.path)).collect();
         assert!(shown.is_empty(), "a change to these skips the job that runs their reader:\n{}", shown.join("\n"));
     }
@@ -107,7 +107,6 @@ mod tests {
         paths.extend(
             ["docs/new.md", "NEW.md", ".github/new.md", "LICENSE-X", "crates/x/src/a.rs", ".github/workflows/new.yml"].map(str::to_owned),
         );
-        paths.push("web/new.ts".to_owned());
         paths.push(".bazelnew".to_owned());
         let script = repo_root().join("scripts/ci/changes.sh");
         let text = std::fs::read_to_string(&script).expect("read changes.sh");

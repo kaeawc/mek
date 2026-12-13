@@ -14,15 +14,10 @@ publish.workspace = true
 # Doctests compile and link one binary per example; unit tests cover the same ground far faster.
 doctest = false
 
-[features]
-# Derive TypeScript bindings (ts-rs) for the DTOs; see `make types`.
-ts = ["dep:ts-rs"]
-
 [dependencies]
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tear-pbt.workspace = true

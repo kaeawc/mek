@@ -36,7 +36,6 @@ const NOT_RUST: &[Pat] = &[
     Pat::Prefix("docs/"),
     Pat::Prefix(".claude/"),
     Pat::Prefix(".github/ISSUE_TEMPLATE/"),
-    Pat::Prefix("web/"),
     Pat::Exact(".github/dependabot.yml"),
     Pat::Exact(".github/CODEOWNERS"),
     Pat::Prefix(".bazel"),
@@ -226,7 +225,6 @@ mod tests {
         check("rust=false", &["docs/ci.md"]);
         check("rust=false", &["NOTES.md", "LICENSE-MIT"]);
         check("rust=true", &["CONTRIBUTING.md"]);
-        check("rust=false", &["web/src/main.tsx"]);
         check("rust=true", &["fly.toml"]);
         check("rust=true", &[".github/workflows/deploy.yml"]);
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);

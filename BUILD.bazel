@@ -33,7 +33,6 @@ filegroup(
             "rust-toolchain.toml",
             "rustfmt.toml",
             "scripts/**",
-            "sql/**",
         ],
         allow_empty = True,
         exclude = ["**/__pycache__/**"] + SECRETS,
@@ -49,8 +48,6 @@ filegroup(
         "//crates/mek-telemetry:repo_files",
         "//crates/mek-testkit:repo_files",
         "//crates/mek-tls:repo_files",
-        "//crates/mek-tokens:repo_files",
-        "//crates/mek-web:repo_files",
     ],
     visibility = ["//visibility:public"],
 )

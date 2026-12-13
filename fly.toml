@@ -10,13 +10,15 @@ kill_timeout = "30s"
 dockerfile = "ci/Dockerfile"
 
 [build.args]
-FEATURES = "postgres,web"
+FEATURES = "postgres"
 # Not the Dockerfile's default `dist`: thin LTO takes longer, and the deploy job waits for it.
 PROFILE = "release"
 
-# Secrets, never here: DATABASE_URL, DATABASE_URL_DIRECT, MEK_TOKEN_SECRET (docs/hosting.md).
+# Secrets, never here: DATABASE_URL, DATABASE_URL_DIRECT (docs/hosting.md).
 [env]
 MEK_ADDR = "0.0.0.0:8080"
+# Metrics and readiness. No service below names this port, so only Fly's private network reaches it.
+MEK_INTERNAL_ADDR = "[::]:9091"
 # Applies pending migrations before it listens. Without DATABASE_URL it warns and starts anyway.
 MEK_MIGRATE_ON_BOOT = "true"
 
@@ -28,8 +30,13 @@ auto_stop_machines = "off"
 auto_start_machines = true
 min_machines_running = 1
 
+# Scraped by Fly's own Prometheus, over the private network.
+[metrics]
+port = 9091
+path = "/metrics"
+
 [[http_service.checks]]
-# Liveness with a database ping, cached for 5 s.
+# The process answers. It must not ask the database: a query every 15 s would keep Neon awake.
 path = "/healthz"
 method = "GET"
 protocol = "http"

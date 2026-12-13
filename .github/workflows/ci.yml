@@ -1,8 +1,10 @@
 name: CI
 
-# Three jobs, because GitHub bills each job of a private repository rounded up to a minute:
-# `check` (format, lint, test), `policy` (what needs no compiling) and `ci`, the one to require.
-# What was cut from the template, and what to run by hand instead: docs/ci.md.
+# Three jobs: `check` (format, lint, test), `policy` (what needs no compiling) and `ci`, the one to
+# require. What was cut from the template, and what to run by hand instead: docs/ci.md.
+#
+# This runs a stranger's code on every pull request from a fork, so it uses no secret, no
+# environment and a read-only token (the e2e test a_fork_reaches_no_secret_and_no_environment).
 #
 # Pushes to main share one concurrency group that never cancels: while a run goes, the newest push
 # waits and replaces any older waiting one. A pull request cancels its own superseded runs.
@@ -20,8 +22,6 @@ permissions:
   contents: read
 
 env:
-  # Bump together with web/package.json "packageManager" and ci/tools.txt.
-  BUN_VERSION: 1.4.5
   CARGO_TERM_COLOR: always
   # CI builds from a restored cache, never from incremental state: skip writing it.
   CARGO_INCREMENTAL: 0
@@ -40,23 +40,19 @@ jobs:
           fetch-depth: 2
       # A pull request runs only the steps its files can affect; main runs them all.
       - id: changes
-        run: |
-          scripts/ci/changes.sh
-          if [[ "$EVENT" != pull_request ]] || ! git diff --quiet HEAD^1 HEAD -- web; then
-            echo "web=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: scripts/ci/changes.sh
         env:
           EVENT: ${{ github.event_name }}
       # In the background: pulled and ready by the time the tests are built.
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/services.sh start 17
-      - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.web == 'true'
+      - if: steps.changes.outputs.rust == 'true'
         uses: ./.github/actions/toolchain
         with:
           save: "true"
       - if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
-      - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.web == 'true'
+      - if: steps.changes.outputs.rust == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: check
@@ -101,18 +97,6 @@ jobs:
       - name: loom
         if: steps.changes.outputs.rust == 'true' && steps.changes.outputs.loom == 'true'
         run: scripts/verify.sh --require loom
-      - name: TypeScript types match the Rust ones
-        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.web == 'true'
-        run: make types-check
-      # npm, with registry integrity checks, rather than one more action to trust.
-      - name: Web lint, types, tests and build
-        if: steps.changes.outputs.web == 'true'
-        working-directory: web
-        run: |
-          npm install --global "bun@${BUN_VERSION}"
-          bun install --frozen-lockfile
-          bun run validate
-          git diff --exit-code -- src/routeTree.gen.ts
 
   # Nothing here compiles this repository.
   policy:

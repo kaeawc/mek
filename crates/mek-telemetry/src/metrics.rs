@@ -40,8 +40,6 @@ pub struct Metrics {
     pub http_requests: Family<HttpLabels, Counter>,
     pub http_duration: Family<RouteLabels, Histogram>,
     pub http_in_flight: Gauge,
-    pub ws_connections: Gauge,
-    pub ws_messages: Counter,
 }
 
 impl Metrics {
@@ -57,12 +55,7 @@ impl Metrics {
         root.register("http_request_duration_seconds", "HTTP request latency by matched route", http_duration.clone());
         root.register("http_requests_in_flight", "HTTP requests being served", http_in_flight.clone());
 
-        let ws_connections = Gauge::default();
-        let ws_messages = Counter::default();
-        root.register("websocket_connections", "Open WebSocket connections", ws_connections.clone());
-        root.register("websocket_messages", "WebSocket messages echoed", ws_messages.clone());
-
-        Metrics { registry: Mutex::new(root), http_requests, http_duration, http_in_flight, ws_connections, ws_messages }
+        Metrics { registry: Mutex::new(root), http_requests, http_duration, http_in_flight }
     }
 
     /// Records one finished HTTP request.
@@ -93,13 +86,13 @@ mod tests {
     #[test]
     fn renders_http_and_build_info() {
         let m = Metrics::new("mek", "1.2.3");
-        m.observe_http("GET", "/api/users", 200, Duration::from_millis(3));
-        m.observe_http("GET", "/api/users", 200, Duration::from_millis(5));
+        m.observe_http("GET", "/healthz", 200, Duration::from_millis(3));
+        m.observe_http("GET", "/healthz", 200, Duration::from_millis(5));
         m.http_in_flight.inc();
         let text = m.render();
         assert!(text.contains(r#"mek_build_info{version="1.2.3"} 1"#), "{text}");
-        assert!(text.contains(r#"mek_http_requests_total{method="GET",route="/api/users",status="200"} 2"#), "{text}");
-        assert!(text.contains(r#"mek_http_request_duration_seconds_count{method="GET",route="/api/users"} 2"#), "{text}");
+        assert!(text.contains(r#"mek_http_requests_total{method="GET",route="/healthz",status="200"} 2"#), "{text}");
+        assert!(text.contains(r#"mek_http_request_duration_seconds_count{method="GET",route="/healthz"} 2"#), "{text}");
         assert!(text.contains("mek_http_requests_in_flight 1"), "{text}");
         assert!(text.trim_end().ends_with("# EOF"));
     }

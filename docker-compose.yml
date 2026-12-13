@@ -1,7 +1,8 @@
-# The local stack `mek devup` drives: Postgres, Valkey, an OpenTelemetry collector and the API.
+# The local stack `mek devup` drives: Postgres, Valkey, an OpenTelemetry collector and the server.
 #   mek devup up            # all services, waits for health checks
-#   mek devup up postgres valkey && eval "$(mek devup env)" && cargo run -p mek --features full -- serve --migrate
-# Ports, user and password match `mek devup env` (an e2e test keeps them in step).
+#   mek devup up postgres && eval "$(mek devup env)" && cargo run -p mek --features full -- serve --migrate
+# Ports, user and password match `mek devup env` (an e2e test keeps them in step). Local only: every
+# port is on 127.0.0.1, and nothing hosted uses this file or its password.
 
 services:
   postgres:
@@ -43,17 +44,15 @@ services:
         PROFILE: release
     environment:
       DATABASE_URL: postgres://appuser:apppass@postgres:5432/appdb?sslmode=disable
-      VALKEY_URL: redis://valkey:6379
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       MEK_MIGRATE_ON_BOOT: "true"
       MEK_JOBS: "true"
     ports: ["127.0.0.1:8080:8080"]
     depends_on:
       postgres: { condition: service_healthy }
-      valkey: { condition: service_healthy }
       otel-collector: { condition: service_started }
     healthcheck:
-      test: ["CMD", "/mek", "get", "http://127.0.0.1:8080/readyz"]
+      test: ["CMD", "/mek", "get", "http://127.0.0.1:8080/healthz"]
       interval: 2s
       timeout: 5s
       retries: 30

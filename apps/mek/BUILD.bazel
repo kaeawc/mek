@@ -21,7 +21,6 @@ rust_binary(
         "//crates/mek-server",
         "//crates/mek-telemetry",
         "//crates/mek-tls",
-        "//crates/mek-tokens",
     ],
 )
 
@@ -63,7 +62,6 @@ rust_test(
         "//crates/mek-server",
         "//crates/mek-telemetry",
         "//crates/mek-tls",
-        "//crates/mek-tokens",
         "//crates/mek-testkit",
     ],
 )

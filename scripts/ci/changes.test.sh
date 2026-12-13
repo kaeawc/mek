@@ -17,7 +17,6 @@ check() {
 check rust=false docs/ci.md
 check rust=false NOTES.md LICENSE-MIT
 check rust=true CONTRIBUTING.md
-check rust=false web/src/main.tsx
 check rust=true fly.toml
 check rust=true .github/workflows/deploy.yml
 check rust=false .github/ISSUE_TEMPLATE/bug.yml .github/pull_request_template.md

@@ -44,7 +44,6 @@ mapfile -t crates < <(awk '!/^#/ && NF >= 2 && $3 != "-" && $1 != "cargo-binstal
 if $plan; then
   echo "rust $toolchain"
   for t in cargo-binstall "${crates[@]}" shellcheck actionlint; do echo "$t $(version "$t")"; done
-  echo "bun $(version bun)"
   scripts/low-disk.sh status | head -1
   exit 0
 fi
@@ -132,17 +131,6 @@ shellcheck_bin() {
     shellcheck -V | sed -n 's/^version: /shellcheck /p'
 }
 
-bun_bin() {
-  local v bun_arch=${arch/x86_64/x64}
-  v=$(version bun)
-  [[ "$(bun --version 2>/dev/null)" == "$v" ]] && { echo "bun $v"; return 0; }
-  local name="bun-$v-linux-$bun_arch.zip"
-  fetch "https://github.com/oven-sh/bun/releases/download/bun-v$v/bun-linux-$bun_arch.zip" "$tmp/$name" "$name" &&
-    unzip -q -o "$tmp/$name" -d "$tmp" &&
-    install -m 755 "$tmp/bun-linux-$bun_arch/bun" "$bin/bun" &&
-    echo "bun $(bun --version)"
-}
-
 low_disk() {
   scripts/low-disk.sh status || return 1
   scripts/low-disk.sh enabled || return 0
@@ -179,7 +167,6 @@ echo "== cargo-binstall"; binstall || warn cargo-binstall
 echo "== cargo tools"; cargo_tools || warn "cargo tools"
 echo "== shellcheck"; shellcheck_bin || warn shellcheck
 echo "== actionlint"; scripts/ci/actionlint.sh "$bin" || warn actionlint
-echo "== bun"; bun_bin || warn bun
 echo "== low-disk mode"; low_disk || warn "low-disk mode"
 if $warm; then echo "== warm caches"; warm || warn "warm caches"; fi
 echo

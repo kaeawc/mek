@@ -1,6 +1,6 @@
 # mek-server
 
-JSON API + WebSocket server: HTTP/1.1 and HTTP/2 (TLS via ALPN or h2c), graceful shutdown.
+HTTP/1.1 and HTTP/2 server (TLS via ALPN or h2c): public and internal routers, graceful shutdown.
 
 An internal crate of [mek](https://github.com/kaeawc/mek): its API follows what the
 rest of the workspace needs and may change

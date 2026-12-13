@@ -20,13 +20,11 @@ cd "$(dirname "$0")/../.."
 # Rust. Tests read README.md, CONTRIBUTING.md, docs/hosting.md, every Cargo.toml (e2e's license
 # test) and the workflows (`mek-classify audit` lists what tests read;
 # crates/mek-classify/src/rules.rs has the same rules).
-# The web UI has its own steps, and web/dist isn't committed.
 not_rust() {
   case "$1" in
     docs/hosting.md | README.md | AGENTS.md | CONTRIBUTING.md) return 1 ;;
     Cargo.toml | */Cargo.toml) return 1 ;;
     docs/* | .claude/* | .github/ISSUE_TEMPLATE/*) return 0 ;;
-    web/*) return 0 ;;
     .github/dependabot.yml | .github/CODEOWNERS) return 0 ;;
     .bazel* | buildbuddy.yaml | bazel/*) return 0 ;;
     scripts/template/*) return 0 ;;

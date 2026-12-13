@@ -18,7 +18,7 @@ set -euo pipefail
 PREPUSH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Steps in run order: cheapest first, so the common failure (formatting) costs seconds.
-ALL_STEPS="fmt script-tests unsafe lint-scripts deny shear clippy clippy-all-features doc types test web"
+ALL_STEPS="fmt script-tests unsafe lint-scripts deny shear clippy clippy-all-features doc test"
 QUICK_STEPS="fmt clippy test"
 
 # The command for a step: CI's. (CI also runs the tests under leak-check.sh with a fixed PBT_SEED.)
@@ -34,14 +34,12 @@ step_cmd() {
     clippy) echo "cargo clippy --locked --all-targets --profile ci -- -D warnings" ;;
     clippy-all-features) echo "cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings" ;;
     doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --all-features --profile ci" ;;
-    types) echo "make types-check" ;;
     test)
       if command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo nextest run --locked --cargo-profile ci --profile ci"
       else
         echo "cargo test --locked --profile ci"
       fi ;;
-    web) echo "make web-test" ;;
     *) echo "unknown step: $1" >&2; return 2 ;;
   esac
 }
@@ -53,7 +51,6 @@ step_missing() {
     unsafe)
       bash -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' || echo "needs bash 4.4 or newer on PATH" ;;
     shear) command -v cargo-shear >/dev/null 2>&1 || echo "cargo-shear not installed: cargo binstall cargo-shear" ;;
-    web) command -v bun >/dev/null 2>&1 || echo "bun not installed" ;;
   esac
   return 0
 }
@@ -81,7 +78,7 @@ changed_files() {
 
 # The steps to run, one per line, for MODE (normal|quick|all) and the changed paths on stdin.
 plan_steps() {
-  local mode="$1" path paths rust=0 unsafe=0 deny=0 types=0 web=0 self=0 test=0 all=0 steps step
+  local mode="$1" path paths rust=0 unsafe=0 deny=0 self=0 test=0 all=0 steps step
   paths="$(cat)"
   # Tests read files outside the crates too (README.md, AGENTS.md, scripts/): run them for
   # every change CI runs them for.
@@ -90,12 +87,8 @@ plan_steps() {
     case "$path" in
       "") ;;
       "*") all=1 ;;
-      web/*) web=1 ;;
-      Cargo.toml | Cargo.lock) rust=1; deny=1; types=1 ;;
-      # Before the DTO-crate arm, so a DTO crate's manifest still plans deny.
-      crates/mek-server/Cargo.toml | crates/mek-core/Cargo.toml | crates/mek-tokens/Cargo.toml) rust=1; deny=1; types=1 ;;
+      Cargo.toml | Cargo.lock) rust=1; deny=1 ;;
       crates/*/Cargo.toml | apps/*/Cargo.toml) rust=1; deny=1 ;;
-      crates/mek-server/* | crates/mek-core/* | crates/mek-tokens/*) rust=1; types=1 ;;
       crates/* | apps/*) rust=1 ;;
       deny.toml) deny=1 ;;
       rust-toolchain.toml | rustfmt.toml | clippy.toml | .cargo/* | .config/nextest.toml) rust=1 ;;
@@ -118,8 +111,6 @@ plan_steps() {
       deny) [[ "$deny" == 1 ]] && echo "$step" ;;
       # A source edit can drop a dependency's last use.
       shear) [[ "$rust" == 1 || "$deny" == 1 ]] && echo "$step" ;;
-      types) [[ "$types" == 1 ]] && echo "$step" ;;
-      web) [[ "$web" == 1 ]] && echo "$step" ;;
     esac
   done
   return 0

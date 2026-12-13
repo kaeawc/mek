@@ -5,8 +5,6 @@ locale = "en-us"
 [default.extend-words]
 # This project.
 mek = "mek"
-# axe-core, the accessibility checker.
-axe = "axe"
 # flate2, the compression crate.
 flate = "flate"
 # "look-alikes".
@@ -17,8 +15,4 @@ Fo = "Fo"
 [files]
 extend-exclude = [
     "*.lock",
-    "web/bun.lock",
-    "web/src/api/gen/",
-    "web/src/routeTree.gen.ts",
-    "web/src/components/ui/",
 ]

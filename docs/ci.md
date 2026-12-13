@@ -1,18 +1,21 @@
 # CI
 
-`kaeawc/mek` is private, so GitHub bills every job, rounded up to a whole minute. CI is therefore
-three jobs in one workflow, `ci.yml`, for pull requests and pushes to main:
+CI is three jobs in one workflow, `ci.yml`, for pull requests and pushes to main. One Rust job
+compiles the workspace once; more of them would each compile it again.
 
 | Job | What |
 | --- | --- |
-| `check` | rustfmt, clippy (default and all features), docs, every test, the data-layer tests on Postgres 17 and Valkey 8, the Rust-to-TypeScript types, and the web UI's lint, tests and build |
+| `check` | rustfmt, clippy (default and all features), docs, every test, the data-layer tests on Postgres 17 and Valkey 8 |
 | `policy` | what compiles nothing: workflows, shell scripts, spelling, links, `unsafe`, `repo-rules.toml`, `cargo deny` (with RustSec advisories), `cargo shear`, TLC |
 | `ci` | red if either failed. The one check to require |
 
 `deploy.yml` adds one job after CI passes on main ([hosting.md](hosting.md)).
 
+The repository is public, so CI runs strangers' code. It has a read-only token and no secret, and
+only a push to main writes a cache.
+
 A pull request runs only the steps its files can affect: `scripts/ci/changes.sh` decides as the
-first step, so a docs-only change still reports green, in a minute. `mek-classify` holds the same
+first step, so a docs-only change still reports green. `mek-classify` holds the same
 rules in Rust, and its tests fail when the two disagree or when a test reads a file whose change
 would skip that test. Main runs everything. Pushes to main coalesce: while a run goes, the newest
 push waits and replaces an older waiting one.
@@ -24,21 +27,20 @@ The template runs these; mek doesn't. The right column is how to do it by hand.
 | Cut | Why | By hand |
 | --- | --- | --- |
 | `Release`, `Changelog`, the `semver` job | nothing is published | |
-| `App broker`, `CI tick` | they need the waaagh GitHub App | |
+| `App broker`, `CI tick` | they serve the template's own automation | |
 | `Template`, `Strip` | they test the template itself | |
 | `Hosts` (macOS, Windows), `i686`, cross-target clippy | mek runs on x86_64 Linux only | `scripts/cross-clippy.sh <target>` |
-| `Web` | its steps are in `check` | |
-| The browser tests (Playwright and axe) | several minutes for a UI that is still the template's | `make web-e2e` |
+| `Web` and the browser tests | there is no web app | |
 | `integration` on Postgres 15, 16 and 18 | Neon runs one major; `check` has 17 | `MEK_TEST_DATABASE_URL=... cargo t` |
 | `features` (each feature alone) | two feature sets are built: the default and all | |
 | `coverage` | a second full build | `make coverage` |
 | `build` | the deploy builds the image | `make docker-dev` |
-| `Properties` (nightly) | scheduled | `make props`, `scripts/verify.sh tla-all` |
-| `Stress` (weekly) | scheduled | `make stress` |
+| `Properties` (nightly) | nobody watches a nightly run here yet | `make props`, `scripts/verify.sh tla-all` |
+| `Stress` (weekly) | the same | `make stress` |
 | `Reads` (strace after each merge) | a second test run | `mek-classify trace --help` |
-| `Audit` (daily) | scheduled; `cargo deny` checks advisories on every run, and Dependabot alerts cover the quiet days | `cargo deny check advisories` |
+| `Audit` (daily) | `cargo deny` checks advisories on every run, and Dependabot alerts cover the quiet days | `cargo deny check advisories` |
 | `Devup` | tests the local compose stack | `mek devup up` |
-| `Interaction limits` | for public repositories | |
+| `Interaction limits` | it needs a token with admin rights | the repository's Settings, Moderation options |
 | Kani | no crate has harnesses, and no job would run them | `scripts/verify.sh kani` |
 | Self-hosted runners | mek has none | |
 
