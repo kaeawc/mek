@@ -2,6 +2,8 @@
 //! whole suite (each `tests/*.rs` file links its own binary, so they're kept together).
 #![expect(clippy::disallowed_methods, reason = "end-to-end tests drive the built binary and the scripts as child processes")]
 
+mod pipelines;
+
 use mek_client::{ClientOptions, HttpClient};
 use mek_server::{AppState, Config, ServeOptions};
 use serde_json::Value;

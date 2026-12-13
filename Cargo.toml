@@ -37,6 +37,9 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "client", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1", "http2"] }
+# The language pipelines are written in (docs/design.md): a dev-dependency until mek runs them. Without
+# `locale` (6 MB more in the binary) and `preserve-order`, which would turn it on in every crate's serde_json.
+psychoscript = { version = "0.9", default-features = false, features = ["compiler"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

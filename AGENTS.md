@@ -6,15 +6,20 @@ the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md]
 
 ## Next
 
-In this order, each its own pull request:
+In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list is the owner's:
 
-1. Webhook receiver, with GitHub's signature checked before the body is parsed.
-2. Posting a check run as the GitHub App.
+1. One check, no machine: a webhook whose signature is checked before its body is parsed, the two
+   versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
+   by the GitHub App. No pipeline and no database.
+2. Pipelines in psychoscript, with the functions that need no machine. Runs and jobs are in Postgres;
+   first the job queue must stop polling it when idle (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.
 4. The runner interface, with Fly Machines first, small enough to add another provider. Runners
    have a limit of $25 a month, which mek itself enforces: at the limit it starts no more machines
    and leaves the jobs to GitHub's runners.
+5. The functions that need a machine, beside rust-build's `ci.yml` until both always agree.
+6. The Rune interface, desktop and browser.
 
 ## Working rules
 

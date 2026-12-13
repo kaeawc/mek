@@ -14,7 +14,7 @@ backend of a GitHub App that:
 **None of that exists yet.** What is here is a skeleton, made from the
 [rust-build template](docs/template.md), that builds, is tested and can be deployed: an HTTP server
 with a health check and one static page, a database with migrations, and a background job queue.
-What comes next, in order, is in [AGENTS.md](AGENTS.md#next).
+How it will work, what a pipeline looks like, and what comes first: [docs/design.md](docs/design.md).
 
 How it is hosted, what a stranger can reach, and the one-time setup:
 [docs/hosting.md](docs/hosting.md).

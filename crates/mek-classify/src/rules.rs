@@ -27,6 +27,7 @@ const ALWAYS_RUST: &[&str] = &[
     "AGENTS.md",       // e2e checks its size
     "CONTRIBUTING.md", // e2e checks its license sentence
     "README.md",       // e2e checks its command and route tables
+    "docs/design.md",  // e2e runs the pipeline it shows
     "docs/hosting.md", // e2e checks its commands against fly.toml and deploy.yml
 ];
 
@@ -234,6 +235,7 @@ mod tests {
         check("rust=false", &["scripts/template/init.py", "scripts/template/update.sh"]);
         check("rust=false", &["scripts/repo/labels.sh", ".github/labels.tsv"]);
         check("rust=true", &["ci/tools.txt"]);
+        check("rust=true", &["docs/design.md"]);
         check("rust=true", &["docs/hosting.md"]);
         check("rust=true", &["README.md"]);
         check("rust=true", &["AGENTS.md"]);

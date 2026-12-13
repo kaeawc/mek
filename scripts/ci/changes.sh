@@ -17,12 +17,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # A path that can't affect the Rust steps (lint, test). Everything else can: when unsure, a path is
-# Rust. Tests read README.md, CONTRIBUTING.md, docs/hosting.md, every Cargo.toml (e2e's license
-# test) and the workflows (`mek-classify audit` lists what tests read;
+# Rust. Tests read README.md, CONTRIBUTING.md, docs/design.md, docs/hosting.md, every Cargo.toml
+# (e2e's license test) and the workflows (`mek-classify audit` lists what tests read;
 # crates/mek-classify/src/rules.rs has the same rules).
 not_rust() {
   case "$1" in
-    docs/hosting.md | README.md | AGENTS.md | CONTRIBUTING.md) return 1 ;;
+    docs/design.md | docs/hosting.md | README.md | AGENTS.md | CONTRIBUTING.md) return 1 ;;
     Cargo.toml | */Cargo.toml) return 1 ;;
     docs/* | .claude/* | .github/ISSUE_TEMPLATE/*) return 0 ;;
     .github/dependabot.yml | .github/CODEOWNERS) return 0 ;;

@@ -26,6 +26,7 @@ check rust=false .bazelrc bazel/crate.bzl buildbuddy.yaml docs/bazel.md
 check rust=false scripts/template/init.py scripts/template/update.sh
 check rust=false scripts/repo/labels.sh .github/labels.tsv
 check rust=true ci/tools.txt
+check rust=true docs/design.md
 check rust=true docs/hosting.md
 check rust=true README.md
 check rust=true AGENTS.md

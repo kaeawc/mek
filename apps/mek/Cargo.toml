@@ -56,6 +56,8 @@ axum.workspace = true
 mek-jobs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 mek-testkit.workspace = true
+# Runs the example pipeline of docs/design.md.
+psychoscript.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]
