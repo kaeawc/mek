@@ -264,16 +264,16 @@ backtracks, so each program gets a thread of its own.
 
 ## What each tool must offer
 
-The five released ones are programs without a library target, and ci-setup is not released. Each needs
-a `[lib]`, with the command line (and clap) as a thin user of it, and public functions that return
-their answer instead of printing it or exiting. The logic of the first four is already separate and
-pure. Read at each `main` on 2026-12-13.
+lock-rules 0.4 has all of this, and mek links it. The other four released ones are programs without a
+library target, and ci-setup is not released. Each needs a `[lib]`, with the command line (and clap) as
+a thin user of it, and public functions that return their answer instead of printing it or exiting. The
+logic of the first four is already separate and pure. Read at each `main` on 2026-12-13.
 
 | Tool | Function and input | Answer | What is missing |
 | --- | --- | --- | --- |
 | ci-verdict | `Config::plan(&self, changed: &[String])` | `Plan`: for each check, `run` and `why` | `Config` from data, not only from TOML text |
 | | `judge(&Plan, &BTreeMap<String, Job>)` | `(bool, String)`: green, and the summary | making a `Job` from code |
-| lock-rules | `compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind])` | `Report`: `changes`, `warnings`, `problems` | `Kind` without clap |
+| lock-rules | `compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind])` | `Report`: `changes`, `warnings`, `problems` | |
 | | `stale(lock: &Lock, with: &Lock, with_name: &str)` | crates compared, and the problems | |
 | repo-rules | `Rules::parse(&str)`, `Rules::check(&self, only, paths, read, base)`; `read` gives a file's text | `Checked`: `problems`, `notes` | reading a `Problem`'s place, rule and message |
 | release-plan | `decide(&Version, &Event, Option<&Changelog>)`, `manifest::version(&str)` | `Decision`: `mode`, `why`, `version` | reading a `Decision`'s fields |

@@ -136,11 +136,15 @@ three secrets. Without them `/github/webhook` is a 404 and everything else works
 is missing or malformed; then the log also has an error, "the GitHub App is off", with the variable's name
 and never its value.
 
-It is about the `Cargo.lock` at the repository's root only. Until
-[lock-rules](https://github.com/kaeawc/lock-rules) 0.4 is released, a stand-in judges it: the check is
-green if the file is unchanged, and grey ("not judged") if it changed. Don't require it. It is red when the
-file can't be judged: over 512 KiB, not text, added, removed, over 10 seconds of work, or GitHub didn't
-give mek what it needs.
+It is about the `Cargo.lock` at the repository's root only, and
+[lock-rules](https://github.com/kaeawc/lock-rules) judges it. The check lists what changed. It is red when a
+crate's checksum changed and its version didn't. A crate that is now compiled in more versions, or comes from
+a new source, is a warning: cargo-deny judges those by the repository's own rules. It is also red when the
+file can't be judged: over 512 KiB, a line that Cargo wouldn't write in version 3 or 4, added, removed, over
+10 seconds of work, or GitHub didn't give mek what it needs.
+
+It doesn't warn when a git dependency moves to another commit. The list shows that only as the same version
+twice, `~ b 1.0.0 -> 1.0.0`, and lock-rules doesn't report the commits yet.
 
 A check sits on a commit, and one commit can be in several pull requests with different targets. So mek
 compares with the default branch only, and a pull request for another branch has no check until it is
@@ -174,7 +178,8 @@ mek has to be deployed first (steps 3 and 4 above). No secret is shown, saved in
 3. The browser then goes to an address on `localhost` that doesn't load. That is expected. Copy the whole
    address, paste it where the script waits, and press Enter. It has a code that works once, within an
    hour. The script sends nothing unless the address has one, then trades it for the App's id, key and
-   webhook secret and gives them to Fly, which restarts mek.
+   webhook secret and gives them to Fly, which restarts mek. Last it asks mek, and says so if mek didn't take
+   them.
 
 4. Install the App: on <https://github.com/settings/apps>, choose it, then "Install App", your account,
    and "Only select repositories" with the ones in `MEK_GITHUB_REPOSITORIES`.
@@ -201,8 +206,10 @@ fly secrets unset --app mek MEK_GITHUB_APP_ID MEK_GITHUB_APP_KEY MEK_GITHUB_WEBH
   the pull request is now, and doesn't post a check that is already there. Two meks at the same moment can
   both post one; each looks again afterwards, so the newest check is the right one.
 - **GitHub fails:** mek tries four times, and waits for a rate limit that ends within a minute. Then it logs
-  the error and posts a red "Not judged", unless the commit already has a check. If even that fails, no
-  check appears.
+  the error and posts a red "Not judged", unless the commit already has a check. If GitHub doesn't answer
+  that question, or the post fails, no check appears.
+- **Someone sends a `Cargo.lock` made to be slow:** it gets a red check, and other pull requests wait until that
+  work ends. If that takes over some 45 seconds, they get "Not judged" and need another push.
 - **A stranger floods the webhook:** only a whole body shows whether its signature is right, so mek reads
   strangers' too: 128 at once, each for at most 3 seconds and 1 MiB. When another arrives, the one that has
   been unfinished longest gives way, so requests that stall can't keep GitHub out. It takes more than 128

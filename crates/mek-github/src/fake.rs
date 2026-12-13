@@ -66,6 +66,8 @@ pub enum Trouble {
     LostAfter(&'static str),
     /// The next request gets this status with these headers.
     Limited(u16, Vec<(&'static str, u64)>),
+    /// The next check that is posted comes just after this one, from another mek.
+    Overtaken(Value),
     /// Every request for a path that starts like this fails from now on.
     Broken(&'static str),
     /// The next token comes as bare text, which a careless error message would quote.
@@ -161,6 +163,14 @@ impl FakeGithub {
     /// Gives a commit this `Cargo.lock`.
     pub fn lock_at(&self, at: &str, text: &str) {
         lock(&self.state).locks.insert(at.to_owned(), text.to_owned());
+    }
+
+    pub fn remove_lock(&self, at: &str) {
+        lock(&self.state).locks.remove(at);
+    }
+
+    pub fn forget_checks(&self) {
+        lock(&self.state).checks.clear();
     }
 
     pub fn trouble(&self, trouble: Trouble) {
@@ -262,6 +272,11 @@ impl State {
     fn repository(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: Value) -> Answered {
         let missing = || refused(StatusCode::NOT_FOUND);
         if *method == Method::POST && path == "/check-runs" {
+            if matches!(self.trouble.front(), Some(Trouble::Overtaken(_)))
+                && let Some(Trouble::Overtaken(first)) = self.trouble.pop_front()
+            {
+                self.checks.push(first);
+            }
             self.checks.push(body);
             return (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec());
         }
@@ -281,11 +296,15 @@ impl State {
             let text = self.locks.get(at).filter(|_| raw);
             return text.map_or_else(missing, |text| (StatusCode::OK, HeaderMap::new(), text.clone().into_bytes()));
         }
-        let at =
-            path.strip_prefix("/commits/").and_then(|p| p.strip_suffix(&format!("/check-runs?app_id={APP_ID}&filter=latest&per_page=100")));
-        // The latest check of each name; mek has one.
-        let latest = at.map(|at| self.checks.iter().rev().find(|c| c["head_sha"] == at).into_iter().collect::<Vec<_>>());
-        latest.map_or_else(missing, |runs| ok(&json!({"total_count": runs.len(), "check_runs": runs})))
+        let listed = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("&per_page=100"));
+        let listed = listed.and_then(|p| p.split_once(&format!("/check-runs?app_id={APP_ID}&filter=")));
+        // `latest` is the latest check of each name; mek has one.
+        let Some((at, most)) = listed.and_then(|(at, filter)| Some((at, *[("latest", 1), ("all", 100)].iter().find(|f| f.0 == filter)?)))
+        else {
+            return missing();
+        };
+        let runs: Vec<_> = self.checks.iter().rev().filter(|c| c["head_sha"] == at).take(most.1).collect();
+        ok(&json!({"total_count": runs.len(), "check_runs": runs}))
     }
 }
 

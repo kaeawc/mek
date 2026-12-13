@@ -255,6 +255,15 @@ impl InstallationApi<'_> {
 
     /// The id of the newest check this App posted on the commit.
     pub(crate) async fn newest_check(&self, at: &Sha) -> Result<Option<String>, Error> {
+        Ok(self.check_ids(at, "latest").await?.into_iter().next())
+    }
+
+    /// The ids of every check this App posted on the commit, also of those that a newer one covers.
+    pub(crate) async fn all_checks(&self, at: &Sha) -> Result<Vec<String>, Error> {
+        self.check_ids(at, "all").await
+    }
+
+    async fn check_ids(&self, at: &Sha, filter: &str) -> Result<Vec<String>, Error> {
         #[derive(Deserialize)]
         struct Run {
             name: String,
@@ -264,9 +273,9 @@ impl InstallationApi<'_> {
         struct Answer {
             check_runs: Vec<Run>,
         }
-        let path = format!("/commits/{at}/check-runs?app_id={}&filter=latest&per_page=100", self.github.app_id);
+        let path = format!("/commits/{at}/check-runs?app_id={}&filter={filter}&per_page=100", self.github.app_id);
         let answer: Answer = self.get("listing the commit's checks", &path).await?;
-        Ok(answer.check_runs.into_iter().find(|run| run.name == CHECK).map(|run| run.external_id.unwrap_or_default()))
+        Ok(answer.check_runs.into_iter().filter(|run| run.name == CHECK).map(|run| run.external_id.unwrap_or_default()).collect())
     }
 
     pub(crate) async fn post_check(&self, at: &Sha, id: &str, verdict: &Verdict) -> Result<(), Error> {

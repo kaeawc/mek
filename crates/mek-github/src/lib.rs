@@ -4,7 +4,7 @@
 //! - [`Receiver`] takes a delivery. It checks the signature before it parses anything, ignores all but
 //!   pull requests of the allowed repositories, and queues the rest.
 //! - [`Worker`] takes them from the queue, one at a time.
-//! - `lock.rs` decides, within limits of size and time: a stand-in until lock-rules can be linked.
+//! - `lock.rs` decides, with lock-rules, within limits of size and time, on what Cargo could have written.
 //!
 //! **A delivery is only a hint.** The worker uses its repository, number and installation, and asks
 //! GitHub for everything else as it is now. So a delivery that comes twice, late or out of order can't
