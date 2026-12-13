@@ -37,7 +37,7 @@ pub(crate) async fn finished(ctx: &Context, repo: &crate::host::Repository, id: 
             Ok(run) => {
                 failures = 0;
                 if told != Some(run.state) {
-                    (ctx.progress)(&format!("{} is {}", run.workflow.as_str(), run.state.word()));
+                    (ctx.progress)(&format!("run {id} is {}", run.state.word()));
                     told = Some(run.state);
                 }
                 interval(waited, ctx.backend.quota(), now)

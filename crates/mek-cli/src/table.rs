@@ -339,14 +339,15 @@ impl Limits {
 }
 
 /// What an operation runs with.
+#[derive(Clone)]
 pub struct Context {
-    pub backend: Box<dyn Backend>,
+    pub backend: Arc<dyn Backend>,
     pub repo: Option<Repository>,
     pub clock: SharedClock,
-    pub sleeper: Box<dyn Sleep>,
+    pub sleeper: Arc<dyn Sleep>,
     pub limits: Limits,
-    /// Told what a wait is doing.
-    pub progress: Box<dyn Fn(&str) + Send + Sync>,
+    /// Told what a wait is doing, in mek's own words: nothing in them comes from strangers.
+    pub progress: Arc<dyn Fn(&str) + Send + Sync>,
     /// What agents changed so far, which limits what they may change. `None`: a person at a terminal asks.
     pub writes: Option<Arc<Writes>>,
 }

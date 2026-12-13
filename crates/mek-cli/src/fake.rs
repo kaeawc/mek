@@ -347,10 +347,10 @@ pub(crate) mod script {
         let clock = Fake::default();
         assert_eq!(clock.unix().as_secs(), 1_700_000_000, "the tests count from here");
         let sleeps = Arc::new(Mutex::new(Vec::new()));
-        let sleeper = Box::new(Jump(clock.clone(), sleeps.clone()));
+        let sleeper = Arc::new(Jump(clock.clone(), sleeps.clone()));
         let repo = Repository::parse("o/r");
         let ctx =
-            Context { backend: Box::new(script), repo, clock: Arc::new(clock), sleeper, limits, progress: Box::new(|_| ()), writes: None };
+            Context { backend: Arc::new(script), repo, clock: Arc::new(clock), sleeper, limits, progress: Arc::new(|_| ()), writes: None };
         (ctx, sleeps)
     }
 }

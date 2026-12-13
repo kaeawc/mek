@@ -167,12 +167,12 @@ pub fn connect(
 ) -> Result<Context, Error> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
     let target = Target::choose(asked, around)?;
-    let backend: Box<dyn Backend> = match target.host.kind {
-        host::Kind::Mek => Box::new(Mek),
-        _ => Box::new(GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?),
+    let backend: Arc<dyn Backend> = match target.host.kind {
+        host::Kind::Mek => Arc::new(Mek),
+        _ => Arc::new(GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?),
     };
-    let sleeper = Box::new(mek_client::TokioSleeper);
-    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Box::new(progress), writes: None })
+    let sleeper = Arc::new(mek_client::TokioSleeper);
+    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Arc::new(progress), writes: None })
 }
 
 /// The public certificate authorities, and those in the file `SSL_CERT_FILE` names: an Enterprise Server
@@ -191,8 +191,8 @@ pub async fn run(command: Command) -> u8 {
         Command::Ask(question) => ask(question, &Machine).await,
         Command::Mcp(asked) => {
             let connect = move || connect(&asked, &Machine, Limits::TOOL, |_| ());
-            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper), Writes::of_user(&Machine));
-            let served = server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
+            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Arc::new(mek_client::TokioSleeper), Writes::of_user(&Machine));
+            let served = server.serve(tokio::io::stdin(), tokio::io::stdout()).await;
             Ok(served.map_or_else(|e| print_failed(&e), |()| 0))
         }
     };

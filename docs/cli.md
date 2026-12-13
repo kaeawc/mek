@@ -12,8 +12,9 @@
   for all its sessions. Any other change by an agent needs the owner's word first.
 - The MCP server implements the whole of [MCP's version 2](#mcp-version-2).
 
-**Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), and release
-binaries once the tool is useful, not now.
+**Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), the
+[official MCP SDK](#mcp-version-2) instead of our own code, and release binaries once the tool is useful, not
+now.
 
 **Open:** may a program sign in to mek with a token that only reads? The owner is asked when mek has an
 API for reading.
@@ -247,46 +248,64 @@ honest mistakes, such as an agent that goes round in a circle, not one that want
 TypeScript and Python SDKs call the releases that implement it. So both readings lead to the same place, and
 **the target is revision 2026-07-28**, with the older ones for clients that aren't there yet.
 
-It has no handshake and no session: every request says which version and abilities the client has. Today
-`mek mcp` speaks 2025-11-25, 2025-06-18 and 2024-11-05. Not 2025-03-26, which requires batches.
+It has no handshake and no session: every request says which version and abilities the client has. `mek mcp`
+speaks it, and 2025-11-25, 2025-06-18 and 2024-11-05 with their handshake. Not 2025-03-26, which requires
+batches of messages: a client that asks for it is offered 2025-11-25.
 
-| 2026-07-28 | `mek mcp` today | With the SDK |
+| Served | |
+| --- | --- |
+| Version and abilities checked in each request | an error names what is missing, or lists the versions |
+| `server/discover` | versions, abilities, instructions; may be kept for an hour |
+| `tools/list` | fixed order, schemas, annotations; may be kept for an hour |
+| `tools/call` | a mistake in the arguments, and a failure, is an answer the model can read |
+| `resultType`, and the server's name and version, in each result | older clients get results as their revision has them |
+| Cancelling | the call ends, its requests too, and nothing more is said about it |
+| Progress | a wait tells each new state, to clients that ask for it |
+| `subscriptions/listen` | acknowledged, for nothing: the list of tools never changes. Open until the client cancels it or leaves, then its final result. At most 32 |
+| Limits on use | 32 calls at once; on [changes](#what-an-agent-may-change); on the size of messages and answers |
+| The older revisions: `initialize`, `ping` | the new one has neither |
+
+| Not served | Why |
+| --- | --- |
+| Prompts, resources, completion, and notices that they changed | mek has only tools, and says so |
+| Notice of a changed list of tools | it is the same as long as the server runs |
+| Structured results and their schemas | optional. The answer is JSON in text; both would double what the model reads |
+| Asking the person or the client's model something during a call | optional. mek never needs to: what is missing is an error |
+| Tasks | an extension. `run_wait` says after 50 seconds that the run goes on, and is asked again |
+| Log messages to the client | deprecated. Warnings go to stderr |
+| Trace context | optional. mek doesn't pass it on |
+| HTTP, its headers and its sign-in | only stdio |
+
+Where it falls short of the specification, or of what one may expect:
+
+- A line that isn't JSON gets no answer, as in the other official SDKs. JSON-RPC would have an error.
+- Calls that only read have no limit in time, only the 32 at once. GitHub's own limit stops them, and the
+  answer says until when.
+
+The tests in `apps/mek/tests/questions/mcp.rs` speak each of these to the built program over stdio. Besides,
+the answers to `server/discover`, `tools/list` and `tools/call` were checked once against the specification's
+JSON schema, 2026-12-13. The official conformance suite tests servers only over HTTP, so it can't test this
+one. No real client has been tried yet.
+
+**The official Rust SDK, `rmcp`,** reads and writes the messages. The tools, the limits, the labels, what a
+subscription does and how the server ends are ours.
+
+| | Own code | `rmcp` 3.13.0 |
 | --- | --- | --- |
-| Version and abilities checked in each request | no | yes |
-| `server/discover` | no | yes |
-| An error that lists the versions, for one it doesn't speak | no | yes |
-| `resultType` in each result, the server's name and version too | no | yes |
-| How long a client may keep the list of tools | no | yes |
-| `subscriptions/listen` | no | only a hook: ours to write |
-| Limits on how often tools are called | 32 at once; slice 2 limits changes | ours to write |
-| Tools with schemas and annotations, in a fixed order | yes | yes |
-| Cancelling a call | yes | yes |
-| The older revisions and their handshake | yes | yes |
-| Optional: structured results, progress | no | yes, if we use it |
-| Optional: prompts, resources, completion, tasks | no, and no use for them | not used |
-
-Both programs were sent the same requests, and the answers checked against the specification's JSON schema.
-The official conformance suite tests servers only over HTTP, so it can't test this one. The SDK isn't
-complete either: it offers 2025-03-26 and rejects its batches, and it doesn't answer a line that isn't JSON.
-
-**Proposal: the official Rust SDK, `rmcp`,** in place of our own code, as a pull request of its own.
-
-| The tool alone | Own code | `rmcp` 3.13.0 |
-| --- | --- | --- |
-| Program (`dist` profile) | 3.6 MB | 5.1 MB |
+| `mek` (`dist` profile) | 7.6 MB | 9.2 MB |
+| The tool alone (`dist` profile) | 3.6 MB | 5.1 MB |
 | Its build from nothing | 94 CPU seconds | 133 |
 | `cargo check` from nothing | 32 CPU seconds | 44 |
 | More crates | | 15, no duplicates |
 
-Medians of 3 on an Apple M3 Max, busy with other builds, 2026-12-13: `cargo build --profile dist` and
-`cargo check`, in a copy of the first slice. The own code is today's, without what the first table lacks.
+On an Apple M3 Max, busy with other builds, 2026-12-13. `mek`: `cargo build --profile dist -p mek`, before
+and after. The tool alone: medians of 3 in a copy of the first slice, `cargo build --profile dist` and
+`cargo check`; the own code lacked most of what the first table has.
 
-- **For it:** the whole specification is the goal, the missing parts are the ones where clients and servers
-  must agree exactly, and the next revision is an update instead of work.
+- **For it:** clients and servers must agree exactly on these parts, and the next revision is an update
+  instead of work.
 - **Against it:** 15 crates more in a process that holds the person's token. Their versions are locked and
   `cargo deny` checks them.
-- The table of commands, the limits and the labels stay ours; the SDK replaces only the code that reads and
-  writes messages.
 
 ## Two programs
 

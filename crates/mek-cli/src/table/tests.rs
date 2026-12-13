@@ -339,7 +339,7 @@ async fn a_run_that_waits_for_a_person_says_so() {
 #[tokio::test]
 async fn mek_itself_says_that_it_cant_answer_yet() {
     let (mut ctx, _) = context(Script::default(), Limits::TERMINAL);
-    ctx.backend = Box::new(crate::Mek);
+    ctx.backend = std::sync::Arc::new(crate::Mek);
     for (tool, arguments, what) in [
         ("run_list", json!({}), "list runs"),
         ("run_view", json!({"run": 1}), "show a run"),
