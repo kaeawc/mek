@@ -7,6 +7,6 @@ a6ecf6ba095275c13bf859566a541e820c699346250c57ea8d17b222050aaef7  cargo-binstall
 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644  actionlint_1.7.12_darwin_amd64.tar.gz
 aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7.12_darwin_arm64.tar.gz
 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools-1.7.4.jar
-cf469fffc72684b8aa6a3ca72d3f70dc8d41b7185728eca209ae59da483d9716  repo-rules-x86_64-unknown-linux-musl-v0.1.0.tar.gz
-bf15903ad5981eb9846eddfaec2a8df5fb5b519dac533552ca1ff5b486652f83  repo-rules-aarch64-unknown-linux-musl-v0.1.0.tar.gz
-ba1174445a0b363ce65575770d295ea523c2d96b9f21371af083b8ea600cc137  repo-rules-aarch64-apple-darwin-v0.1.0.tar.gz
+135c6b4ac2f2259aa7c38ecf63c64f6c6be1165672cdca8b7705a201e1c8cb68  repo-rules-x86_64-unknown-linux-musl-v0.3.0.tar.gz
+b5799a512dfdaacb8b32b5d034ab665529fcf1cd0d04f29deaeae0394f7ffd5c  repo-rules-aarch64-unknown-linux-musl-v0.3.0.tar.gz
+1267e02e357532a09d7ca46c65b28d972ad8b78d56a5c42fd00df6cd7ec0744c  repo-rules-aarch64-apple-darwin-v0.3.0.tar.gz

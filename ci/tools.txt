@@ -24,4 +24,4 @@ typos                  1.53.0    typos-cli
 cargo-shear            1.14.1
 tla2tools              1.7.4     -
 kani-verifier          0.68.0    -
-repo-rules             0.1.0     -
+repo-rules             0.3.0     -
