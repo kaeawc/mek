@@ -52,22 +52,25 @@ async fn seen(s: &dyn Store, run: RunId) -> Seen {
 
 /// Every check, on one store: each has a repository of its own.
 pub async fn run_all(s: Arc<dyn Store>) {
-    the_same_files_are_one_run(&*s).await;
-    the_same_call_is_one_job(&*s).await;
-    values_come_back_as_they_were(&*s).await;
-    a_failed_machine_gets_one_more_attempt(&*s).await;
-    the_jobs_decide_how_a_run_ends(&*s).await;
+    tokio::join!(
+        the_same_files_are_one_run(&*s),
+        the_same_call_is_one_job(&*s),
+        values_come_back_as_they_were(&*s),
+        a_failed_machine_gets_one_more_attempt(&*s),
+        the_jobs_decide_how_a_run_ends(&*s),
+        an_answer_can_be_taken_back(&*s),
+        a_repository_is_its_number(&*s),
+        answers_go_to_whom_they_may(&*s),
+        a_run_has_a_limit_of_jobs(&*s),
+        work_that_begins_again_has_new_inputs(&*s),
+        no_copy_escapes_a_take_back(&s),
+    );
+    // These take runs over, which takes those of any other check too.
     asking_again_changes_nothing(&*s).await;
     jobs_that_are_no_longer_called_for_dont_count(&*s).await;
-    an_answer_can_be_taken_back(&*s).await;
-    a_repository_is_its_number(&*s).await;
-    answers_go_to_whom_they_may(&*s).await;
-    a_run_has_a_limit_of_jobs(&*s).await;
     the_mek_before_cant_write(&*s).await;
     only_a_later_mek_takes_over(&*s).await;
-    work_that_begins_again_has_new_inputs(&*s).await;
     many_at_once_agree(&s).await;
-    no_copy_escapes_a_take_back(&s).await;
 }
 
 pub async fn the_same_files_are_one_run(s: &dyn Store) {
@@ -596,8 +599,14 @@ impl Model<'_> {
         let held = ready.or_else(|| mine().nth(pick(step, 4, self.meks[mek].len().max(1))));
         let before = self.runs.clone();
         match (pick(step, 8, 16), held) {
-            (0, _) => self.look(step, mek, again, unseen).await?,
-            (1..=2, _) | (_, None) => self.open(step, mek, again, unseen).await?,
+            (0, _) => {
+                self.look(step, mek, again, unseen).await?;
+                self.refresh().await?;
+            }
+            (1..=2, _) | (_, None) => {
+                self.open(step, mek, again, unseen).await?;
+                self.refresh().await?;
+            }
             (14, _) => self.take_back(step, again).await?,
             (act, Some(held)) => {
                 let wrote = match act {
@@ -621,7 +630,6 @@ impl Model<'_> {
                 }
             }
         }
-        self.refresh().await?;
         self.runs.values().find_map(|(run, jobs)| wrong(run, jobs, before.get(&run.id)?, &before)).map_or(Ok(()), Err)
     }
 

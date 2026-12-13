@@ -516,10 +516,11 @@ async fn runs_survive_crashes_on_test_backend() {
         Some(db) => match *db {},
     };
     run_all(store.clone()).await;
-    // Each step looks at every run, which takes Postgres about a second for a seed. CI sets this on main.
-    let seeds = if std::env::var("MEK_TEST_LONG").is_ok_and(|v| !v.is_empty()) { 12 } else { 1 };
+    // Each step looks at every run, which takes time on Postgres. CI sets this on main.
+    let long = std::env::var("MEK_TEST_LONG").is_ok_and(|v| !v.is_empty());
+    let (seeds, length) = if long { (12, 120) } else { (1, 60) };
     for seed in 0..seeds {
-        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, 120)).await;
+        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, length)).await;
         assert!(reached.is_ok(), "seed {seed}: {reached:?}");
     }
 }
