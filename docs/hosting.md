@@ -48,7 +48,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 
 Run these in order, signed in to `gh` and `fly`. None of them prints a secret.
 
-For `kaeawc/mek`, all of it was done on 2026-12-13: mek runs at <https://mek.fly.dev>
+For `tinkworks/mek`, all of it was done on 2026-12-13: mek runs at <https://mek.fly.dev>
 with its database in the Neon project `mek` (AWS us-east-1), and each merge to main deploys. The commands stay here for anyone who hosts
 their own: put your repository and app name in them.
 
@@ -62,24 +62,24 @@ their own: put your repository and app name in them.
 2. Create the `production` environment, which only main may use.
 
    ```bash
-   printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/kaeawc/mek/environments/production --input - --silent
+   printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/tinkworks/mek/environments/production --input - --silent
    ```
 
    ```bash
-   gh api -X POST repos/kaeawc/mek/environments/production/deployment-branch-policies -f name=main --silent
+   gh api -X POST repos/tinkworks/mek/environments/production/deployment-branch-policies -f name=main --silent
    ```
 
 3. Create a deploy token that can only touch this app, straight into the environment. It lasts a
    year.
 
    ```bash
-   fly tokens create deploy --app mek --expiry 8760h | gh secret set FLY_API_TOKEN --env production -R kaeawc/mek
+   fly tokens create deploy --app mek --expiry 8760h | gh secret set FLY_API_TOKEN --env production -R tinkworks/mek
    ```
 
 4. Deploy. The next merge to main does it; or re-run the last Deploy run, which had no token:
 
    ```bash
-   gh run rerun -R kaeawc/mek "$(gh run list -R kaeawc/mek -w deploy.yml -L 1 --json databaseId -q '.[0].databaseId')"
+   gh run rerun -R tinkworks/mek "$(gh run list -R tinkworks/mek -w deploy.yml -L 1 --json databaseId -q '.[0].databaseId')"
    ```
 
    When it has finished:
@@ -120,13 +120,13 @@ their own: put your repository and app name in them.
 7. Let people report a security problem privately:
 
    ```bash
-   gh api -X PUT repos/kaeawc/mek/private-vulnerability-reporting --silent
+   gh api -X PUT repos/tinkworks/mek/private-vulnerability-reporting --silent
    ```
 
 On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
 General choose "Require approval for all external contributors": CI runs a pull request's own code. If
-Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `kaeawc/ci-setup` and
-`taiki-e/install-action`.
+Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `kaeawc/ci-setup`,
+`kaeawc/ci-verdict` and `taiki-e/install-action`. Moving the repository resets this to all actions: set it again.
 
 ## The first check
 
@@ -181,8 +181,8 @@ mek has to be deployed first (steps 3 and 4 above). No secret is shown, saved in
    webhook secret and gives them to Fly, which restarts mek. Last it asks mek, and says so if mek didn't take
    them.
 
-4. Install the App: on <https://github.com/settings/apps>, choose it, then "Install App", your account,
-   and "Only select repositories" with the ones in `MEK_GITHUB_REPOSITORIES`.
+4. Install the App: on <https://github.com/organizations/tinkworks/settings/apps>, choose it, then
+   "Install App", the tinkworks organization, and "Only select repositories" with the ones in `MEK_GITHUB_REPOSITORIES`.
 
 5. Open a pull request, or push to one. Its check appears within seconds, and the log says
    `looked at a pull request`:

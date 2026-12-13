@@ -48,7 +48,7 @@ the first error, in one verdict, and in a wait that spends little of the request
 $ mek run view 49097292329
 failed: Post a check about Cargo.lock on pull requests, as a GitHub App
   CI, pull_request on work/lock-check at 7fa33d1, attempt 1, 12m old
-  https://github.com/kaeawc/mek/actions/runs/49097292329
+  https://github.com/tinkworks/mek/actions/runs/49097292329
 
 STATE   JOB           TIME  NAME
 failed  151027125174  25s   check

@@ -4,5 +4,5 @@
 template = "kaeawc/rust-build"
 name = "mek"
 bin = "mek"
-repo = "kaeawc/mek"
+repo = "tinkworks/mek"
 tree = "a1bd3b5bc929f79d3cd528371bc9ddb99e7e488b"
