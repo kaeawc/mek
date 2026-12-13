@@ -3,12 +3,14 @@
 
 use crate::answer::ChangeView;
 use crate::error::Error;
-use crate::host::Repository;
+use crate::host::{Repository, Surroundings};
 use crate::model::{Run, State, Verdict};
 use crate::table::Context;
 use crate::time;
-use mek_core::clock::lock;
-use std::sync::Mutex;
+use crate::wait::Sleep;
+use std::fs::{File, TryLockError};
+use std::io::{Read as _, Seek as _, Write as _};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How often an agent may change what `same` calls the same thing.
@@ -24,7 +26,8 @@ const HOUR: u64 = 3_600;
 
 /// Reruns and cancels count together, so that an agent can't go round in a circle of both.
 const LIMITS: &[Limit] = &[
-    // A run's number is the host's, whatever name the repository is asked for by.
+    // A run's number is the host's, whatever name the repository is asked for by. Another host can have the same: then
+    // they share this limit.
     Limit { of: "one run", times: 3, within: 24 * HOUR, same: |a, b| a.run == b.run },
     Limit { of: "the runs of one repository", times: 10, within: HOUR, same: |a, b| a.repo == b.repo },
     Limit { of: "all runs together", times: 20, within: HOUR, same: |_, _| true },
@@ -34,41 +37,166 @@ const LIMITS: &[Limit] = &[
 /// holds also for an agent that starts mek again and again.
 const ATTEMPTS: u64 = 5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Change {
     at: u64,
-    /// In lower case: GitHub takes a name in any.
-    repo: String,
     run: u64,
+    /// Stands for the repository, see [`Change::new`].
+    repo: u64,
 }
 
-/// The changes agents asked one MCP server for, as long as it lives. No parameter of a tool reaches it.
-#[derive(Default)]
-pub struct Writes(Mutex<Vec<Change>>);
+impl Change {
+    fn new(at: u64, host: &str, repo: &Repository, run: u64) -> Change {
+        // In lower case: GitHub takes a name in any.
+        let name = format!("{host}/{repo}").to_ascii_lowercase();
+        // FNV-1a, which is the same in every version of mek. If two names have one number, they share a limit.
+        let repo = name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        Change { at, run, repo }
+    }
+
+    fn line(self) -> String {
+        format!("{} {} {:016x}\n", self.at, self.run, self.repo)
+    }
+
+    /// Only exactly what [`Change::line`] writes, without its end.
+    fn parse(line: &str) -> Option<Change> {
+        let mut fields = line.split(' ');
+        let (at, run, repo) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, u64::from_str_radix(fields.next()?, 16).ok()?);
+        let change = Change { at, run, repo };
+        (change.line().trim_end() == line).then_some(change)
+    }
+}
+
+/// The changes that agents asked for, in one file for all MCP servers of this user on this machine: each
+/// session starts a server of its own, and a new one must not start the count anew. The file has a time, a
+/// run's number and a number for the repository in each line. Whoever can't count can't allow: without the
+/// file there are no changes. No parameter of a tool reaches it.
+pub struct Writes {
+    /// None if the surroundings don't say where this user's state is.
+    file: Option<PathBuf>,
+}
+
+/// How often and how long apart mek tries to lock the file, which others hold for some milliseconds.
+const TRIES: usize = 100;
+const TRY_AGAIN: Duration = Duration::from_millis(20);
+
+/// Far more than the limits let into it.
+const MAX_FILE: u64 = 1 << 20;
+
+/// Where programs keep what they must remember, on the system `os`.
+fn state_dir(os: &str, around: &dyn Surroundings) -> Option<PathBuf> {
+    // A relative path would be another file in each directory.
+    let dir = |name: &str| around.var(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let base = match os {
+        "macos" => dir("HOME")?.join("Library/Application Support"),
+        "windows" => dir("LOCALAPPDATA")?,
+        _ => dir("XDG_STATE_HOME").or_else(|| Some(dir("HOME")?.join(".local/state")))?,
+    };
+    Some(base.join("mek"))
+}
 
 impl Writes {
+    /// This user's.
+    pub fn of_user(around: &dyn Surroundings) -> Writes {
+        Writes { file: state_dir(std::env::consts::OS, around).map(|dir| dir.join("agent-changes")) }
+    }
+
     /// The limits in words.
     pub(crate) fn rules() -> String {
         let rules: Vec<String> =
             LIMITS.iter().map(|limit| format!("{} at most {} times in {}", limit.of, limit.times, time::span(limit.within))).collect();
-        format!("An agent may rerun or cancel {}. It can't rerun a run that has had {ATTEMPTS} attempts.", rules.join(", "))
+        format!(
+            "All agents of this user on this machine together may rerun or cancel {}. They can't rerun a run that has had {ATTEMPTS} attempts.",
+            rules.join(", ")
+        )
     }
 
-    /// Whether one more is allowed at the time `now`, and counts it if `count`.
-    fn one_more(&self, now: u64, repo: &Repository, run: u64, count: bool) -> Result<(), Error> {
-        let new = Change { at: now, repo: repo.to_string().to_ascii_lowercase(), run };
-        let mut changes = lock(&self.0);
-        // The limit that ends last is the one to wait for.
-        let full = LIMITS.iter().filter_map(|limit| Some((limit.full_until(&changes, &new)?, limit))).max_by_key(|(until, _)| *until);
-        if let Some((at, limit)) = full {
-            return Err(Error::TooOften { of: limit.of, times: limit.times, within: limit.within, at, now });
+    /// Whether `new` is allowed at its time, and counts it if `count`.
+    async fn one_more(&self, new: Change, count: bool, sleeper: &dyn Sleep) -> Result<(), Error> {
+        let path = self.file.as_deref().ok_or_else(|| uncounted(None, "no home directory is set".to_owned()))?;
+        for tried in 0..TRIES {
+            if tried > 0 {
+                sleeper.sleep_for(TRY_AGAIN).await;
+            }
+            // The lock ends with the file, at the latest when this process does.
+            if let Some(mut file) = locked(path).map_err(|e| uncounted(Some(path), e.to_string()))? {
+                let broken = |why: String| uncounted(Some(path), why);
+                let mut changes = read(&mut file).map_err(broken)?;
+                let (allowed, changed) = judge(&mut changes, new, count);
+                if changed {
+                    write(&mut file, &changes).map_err(|e| broken(e.to_string()))?;
+                }
+                return allowed;
+            }
         }
-        if count {
-            let longest = LIMITS.iter().map(|limit| limit.within).max().unwrap_or_default();
-            changes.retain(|change| change.at.saturating_add(longest) > now);
-            changes.push(new);
-        }
-        Ok(())
+        Err(uncounted(Some(path), "another program keeps it locked".to_owned()))
     }
+}
+
+fn uncounted(path: Option<&Path>, why: String) -> Error {
+    Error::Uncounted { path: path.map(|path| path.display().to_string()), why }
+}
+
+/// The file, locked for this process, or none if another one has the lock.
+fn locked(path: &Path) -> std::io::Result<Option<File>> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // To be read and written, also when it will only be read: so it is known before any request.
+    let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Whether `new` is allowed at its time after these `changes`, and whether they changed: `new` is added if
+/// it is allowed and `count`.
+fn judge(changes: &mut Vec<Change>, new: Change, count: bool) -> (Result<(), Error>, bool) {
+    // Counted by a clock that was ahead. They are taken as made now, and stay so: no limit is lifted, and
+    // none lasts until that clock's time.
+    let mut ahead = false;
+    for change in changes.iter_mut().filter(|change| change.at > new.at) {
+        (change.at, ahead) = (new.at, true);
+    }
+    // The limit that ends last is the one to wait for.
+    let full = LIMITS.iter().filter_map(|limit| Some((limit.full_until(changes, &new)?, limit))).max_by_key(|(until, _)| *until);
+    if let Some((at, limit)) = full {
+        return (Err(Error::TooOften { of: limit.of, times: limit.times, within: limit.within, at, now: new.at }), ahead);
+    }
+    if count {
+        let longest = LIMITS.iter().map(|limit| limit.within).max().unwrap_or_default();
+        changes.retain(|change| change.at.saturating_add(longest) > new.at);
+        changes.push(new);
+    }
+    (Ok(()), ahead || count)
+}
+
+fn read(file: &mut File) -> Result<Vec<Change>, String> {
+    let mut text = String::new();
+    let strange = || "it holds something that mek didn't write".to_owned();
+    match file.take(MAX_FILE + 1).read_to_string(&mut text) {
+        Ok(length) if length as u64 <= MAX_FILE => {}
+        Err(e) if e.kind() != std::io::ErrorKind::InvalidData => return Err(e.to_string()),
+        _ => return Err(strange()),
+    }
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A line without its end is one that was cut off.
+    let lines = text.strip_suffix('\n').ok_or_else(strange)?.split('\n');
+    lines.map(Change::parse).collect::<Option<_>>().ok_or_else(strange)
+}
+
+/// Over the old text, which is cut off only then: if this ends in the middle, the file has too many changes
+/// or is none that [`read`] takes, and never too few.
+fn write(file: &mut File, changes: &[Change]) -> std::io::Result<()> {
+    let text: String = changes.iter().map(|change| change.line()).collect();
+    file.rewind()?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
+    file.sync_all()
 }
 
 impl Limit {
@@ -119,19 +247,22 @@ impl Wish {
 /// Does it, once, and gives the run as the host shows it some seconds later. The old state can stay for
 /// a moment, and who then waits for the run would get the last attempt's result.
 pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, wish: Wish) -> Result<ChangeView, Error> {
-    let allowed = |count| match &ctx.writes {
-        Some(writes) => writes.one_more(ctx.clock.unix().as_secs(), repo, id, count),
+    let allowed = async |count| match &ctx.writes {
+        Some(writes) => {
+            let new = Change::new(ctx.clock.unix().as_secs(), &ctx.backend.host().to_string(), repo, id);
+            writes.one_more(new, count, &*ctx.sleeper).await
+        }
         None => Ok(()),
     };
     // Before any request: who asks too often costs nothing.
-    allowed(false)?;
+    allowed(false).await?;
     let before = ctx.backend.run(repo, id).await?;
     wish.fits(&before)?;
     if ctx.writes.is_some() && wish != Wish::Cancel && before.attempt >= ATTEMPTS {
         return Err(Error::TooManyAttempts { attempts: before.attempt });
     }
     // From here it counts, whatever the host answers: it may have done it all the same.
-    allowed(true)?;
+    allowed(true).await?;
     match wish {
         Wish::Rerun { only_failed } => ctx.backend.rerun(repo, id, only_failed).await?,
         Wish::Cancel => ctx.backend.cancel(repo, id).await?,

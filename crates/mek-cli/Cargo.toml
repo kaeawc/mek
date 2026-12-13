@@ -32,4 +32,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+mek-testkit.workspace = true
 tear-pbt.workspace = true

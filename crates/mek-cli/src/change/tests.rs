@@ -1,19 +1,24 @@
 use super::*;
 use crate::answer::Answer;
-use crate::fake::script::{Script, context};
+use crate::fake::Around;
+use crate::fake::script::{Jump, Script, context};
+use crate::model::State;
 use crate::table::{Limits, OPERATIONS};
+use mek_core::clock::{Fake, lock};
+use mek_testkit::Scratch;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const NOW: u64 = 1_700_000_000;
 
-fn repo(name: &str) -> Repository {
-    Repository::parse(name).expect("a repository")
+/// A change of `run` in `name` on github.com at `now`.
+fn wish(now: u64, name: &str, run: u64) -> Change {
+    Change::new(now, "github.com", &Repository::parse(name).expect("a repository"), run)
 }
 
-/// Asks at `now` to change `run` of `name`, as a tool does.
-fn ask(writes: &Writes, now: u64, name: &str, run: u64) -> Result<(), String> {
-    writes.one_more(now, &repo(name), run, true).map_err(|e| {
+/// Asks for it as a tool does, and counts it.
+fn ask(changes: &mut Vec<Change>, now: u64, name: &str, run: u64) -> Result<(), String> {
+    judge(changes, wish(now, name, run), true).0.map_err(|e| {
         assert_eq!((e.code(), e.exit()), ("too_often", 6));
         e.to_string()
     })
@@ -21,49 +26,177 @@ fn ask(writes: &Writes, now: u64, name: &str, run: u64) -> Result<(), String> {
 
 #[test]
 fn one_run_is_changed_three_times_a_day() {
-    let writes = Writes::default();
+    let mut changes = Vec::new();
     for minutes in [0, 10, 20] {
-        assert_eq!(ask(&writes, NOW + minutes * 60, "o/r", 7), Ok(()));
+        assert_eq!(ask(&mut changes, NOW + minutes * 60, "o/r", 7), Ok(()));
     }
     // Its number is its own in every repository, so another name for the repository doesn't help.
     for name in ["o/r", "renamed/r"] {
         assert_eq!(
-            ask(&writes, NOW + 7_200, name, 7).expect_err("the fourth"),
+            ask(&mut changes, NOW + 7_200, name, 7).expect_err("the fourth"),
             "an agent may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 22h. A person can do it now"
         );
     }
-    assert_eq!(ask(&writes, NOW + 7_200, "o/r", 8), Ok(()), "another run");
-    assert!(ask(&writes, NOW + 24 * HOUR - 1, "o/r", 7).is_err());
-    assert_eq!(ask(&writes, NOW + 24 * HOUR, "o/r", 7), Ok(()), "the first one is a day old");
-    assert!(ask(&writes, NOW + 24 * HOUR, "o/r", 7).is_err(), "the second one isn't");
+    assert_eq!(ask(&mut changes, NOW + 7_200, "o/r", 8), Ok(()), "another run");
+    assert!(ask(&mut changes, NOW + 24 * HOUR - 1, "o/r", 7).is_err());
+    assert_eq!(ask(&mut changes, NOW + 24 * HOUR, "o/r", 7), Ok(()), "the first one is a day old");
+    assert!(ask(&mut changes, NOW + 24 * HOUR, "o/r", 7).is_err(), "the second one isn't");
 }
 
 #[test]
 fn a_repository_and_all_together_have_a_limit_an_hour() {
-    let writes = Writes::default();
+    let mut changes = Vec::new();
     for run in 0..10 {
-        assert_eq!(ask(&writes, NOW, if run % 2 == 0 { "o/r" } else { "O/R" }, run), Ok(()));
+        assert_eq!(ask(&mut changes, NOW, if run % 2 == 0 { "o/r" } else { "O/R" }, run), Ok(()));
     }
-    let full = ask(&writes, NOW + 60, "o/R", 99).expect_err("the eleventh");
+    let full = ask(&mut changes, NOW + 60, "o/R", 99).expect_err("the eleventh");
     assert!(
         full.starts_with("an agent may rerun or cancel the runs of one repository at most 10 times in 60m; try again at 23:13"),
         "{full}"
     );
+    let elsewhere = Change::new(NOW + 60, "git.example.com", &Repository::parse("o/r").expect("a repository"), 99);
+    assert_eq!(judge(&mut changes.clone(), elsewhere, false).0, Ok(()), "another host's repository of that name");
     for run in 100..110 {
-        assert_eq!(ask(&writes, NOW + 120, "o/other", run), Ok(()));
+        assert_eq!(ask(&mut changes, NOW + 120, "o/other", run), Ok(()));
     }
-    let full = ask(&writes, NOW + 180, "o/third", 200).expect_err("the twenty-first");
+    let full = ask(&mut changes, NOW + 180, "o/third", 200).expect_err("the twenty-first");
     assert!(full.starts_with("an agent may rerun or cancel all runs together at most 20 times in 60m"), "{full}");
-    assert_eq!(ask(&writes, NOW + HOUR, "o/third", 200), Ok(()));
+    assert_eq!(ask(&mut changes, NOW + HOUR, "o/third", 200), Ok(()));
 }
 
 #[test]
-fn a_clock_that_goes_back_lifts_no_limit() {
-    let writes = Writes::default();
-    for _ in 0..3 {
-        assert_eq!(ask(&writes, NOW, "o/r", 7), Ok(()));
+fn a_users_servers_share_one_file() {
+    let home = || Around::default().var("HOME", "/home/me");
+    for (os, around, dir) in [
+        ("linux", home(), "/home/me/.local/state/mek"),
+        ("linux", home().var("XDG_STATE_HOME", "/state"), "/state/mek"),
+        ("freebsd", home().var("XDG_STATE_HOME", "relative"), "/home/me/.local/state/mek"),
+        ("macos", home().var("XDG_STATE_HOME", "/state"), "/home/me/Library/Application Support/mek"),
+    ] {
+        assert_eq!(state_dir(os, &around), Some(PathBuf::from(dir)), "{os}");
     }
-    assert!(ask(&writes, NOW - 7 * 24 * HOUR, "o/r", 7).is_err() && ask(&writes, 0, "o/r", 7).is_err());
+    for (os, around) in [("linux", Around::default()), ("macos", Around::default().var("HOME", "here")), ("windows", home())] {
+        assert_eq!(state_dir(os, &around), None, "{os}");
+    }
+}
+
+/// The count of the server whose file is in `dir`.
+fn counted_in(dir: &Path) -> Writes {
+    Writes { file: Some(dir.join("state/mek/agent-changes")) }
+}
+
+/// Sleeps by moving a clock that nobody looks at.
+fn sleeper() -> Jump {
+    Jump(Fake::default(), Arc::default())
+}
+
+async fn change_at(writes: &Writes, now: u64, run: u64) -> Result<(), Error> {
+    writes.one_more(wish(now, "o/r", run), true, &sleeper()).await
+}
+
+#[tokio::test]
+async fn two_servers_and_a_restarted_one_count_together() {
+    let dir = Scratch::new("changes");
+    let (one, two) = (counted_in(&dir), counted_in(&dir));
+    for server in [&one, &two, &one] {
+        assert_eq!(change_at(server, NOW, 7).await, Ok(()));
+    }
+    drop(one);
+    for server in [&two, &counted_in(&dir)] {
+        assert_eq!(change_at(server, NOW + 60, 7).await.expect_err("the fourth").code(), "too_often");
+    }
+    let text = std::fs::read_to_string(two.file.as_deref().expect("a path")).expect("the file");
+    assert_eq!(text, "1700000000 7 c78b735a34286f8e\n".repeat(3), "times and numbers, and the same in every version");
+}
+
+#[tokio::test]
+async fn a_clock_that_goes_back_lifts_no_limit_and_locks_nobody_out() {
+    let dir = Scratch::new("changes");
+    let week = 7 * 24 * HOUR;
+    for _ in 0..3 {
+        assert_eq!(change_at(&counted_in(&dir), NOW + week, 7).await, Ok(()));
+    }
+    // Now they count from here, not from the time of the clock that was ahead.
+    let refused = change_at(&counted_in(&dir), NOW, 7).await.expect_err("back a week");
+    assert!(matches!(refused, Error::TooOften { at, .. } if at == NOW + 24 * HOUR), "{refused}");
+    assert!(change_at(&counted_in(&dir), NOW + 24 * HOUR - 1, 7).await.is_err());
+    assert_eq!(change_at(&counted_in(&dir), NOW + 24 * HOUR, 7).await, Ok(()));
+}
+
+/// Asks for a change when nothing can be counted: nothing is sent, and reading works.
+async fn refuses(writes: Writes, why: &str) {
+    let told = call("run_rerun", json!({"run": 7}), looks(&[State::Failed], 1), Some(Arc::new(writes))).await;
+    let error = told.answer.expect_err(why);
+    assert_eq!((error.code(), error.exit(), told.sent), ("uncounted", 6, vec![]));
+    let text = error.to_string();
+    assert!(text.starts_with("an agent may rerun or cancel only what mek can count") && text.contains(why), "{text}");
+    let told = call("run_view", json!({"run": 7}), looks(&[State::Failed], 1), told.writes).await;
+    assert!(told.answer.is_ok());
+}
+
+#[tokio::test]
+async fn a_file_that_mek_didnt_write_allows_nothing() {
+    let good = wish(NOW, "o/r", 7).line();
+    let dir = Scratch::new("changes");
+    let path = dir.join("state/mek/agent-changes");
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+    for bad in [
+        b"{}".to_vec(),
+        b"\n".to_vec(),
+        b"\xff\xfe".to_vec(),
+        vec![0; 64],
+        good.trim_end().into(),
+        good[..good.len() - 2].into(),
+        format!("{good}{good}x").into(),
+        format!("{good}\n").into(),
+        format!("+{good}").into(),
+        good.replace(' ', "  ").into(),
+        good.repeat(40_000).into(),
+    ] {
+        std::fs::write(&path, &bad).expect("write");
+        refuses(counted_in(&dir), "agent-changes: it holds something that mek didn't write").await;
+        assert_eq!(std::fs::read(&path).expect("read"), bad, "left for a person to look at");
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_cant_be_used_allows_nothing() {
+    refuses(Writes { file: None }, "no home directory is set").await;
+
+    let dir = Scratch::new("changes");
+    std::fs::write(dir.join("state"), "").expect("write");
+    refuses(counted_in(&dir), "state/mek/agent-changes: ").await;
+
+    let dir = Scratch::new("changes");
+    std::fs::create_dir_all(dir.join("state/mek/agent-changes")).expect("mkdir");
+    refuses(counted_in(&dir), "state/mek/agent-changes: ").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_directory_that_cant_be_written_allows_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new("changes");
+    let state = dir.join("state");
+    std::fs::create_dir(&state).expect("mkdir");
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    // Root may write all the same.
+    if std::fs::write(state.join("probe"), "").is_err() {
+        refuses(counted_in(&dir), "Permission denied").await;
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_stays_locked_allows_nothing() {
+    let dir = Scratch::new("changes");
+    let writes = counted_in(&dir);
+    let held = locked(writes.file.as_deref().expect("a path")).expect("opened").expect("locked");
+    let sleeper = sleeper();
+    let refused = writes.one_more(wish(NOW, "o/r", 7), true, &sleeper).await.expect_err("locked");
+    assert!(refused.to_string().contains("another program keeps it locked"), "{refused}");
+    assert_eq!(lock(&sleeper.1).len(), TRIES - 1);
+    drop(held);
+    assert_eq!(change_at(&writes, NOW, 7).await, Ok(()));
 }
 
 mod props {
@@ -77,19 +210,20 @@ mod props {
     fn no_limit_is_exceeded_and_the_time_named_is_right() {
         let wishes = gens::vec(gens::u64_range(0..=24_059), 0..=80);
         property((wishes,), |_cx, (wishes,): (Vec<u64>,)| {
-            let writes = Writes::default();
+            let mut changes = Vec::new();
             let mut now = NOW;
             let mut done: Vec<Change> = Vec::new();
-            for wish in wishes {
+            for one in wishes {
                 // Up to 200 seconds later, one of 3 repositories and one of 40 runs.
-                now += wish / 120;
-                let (name, run) = (repo(&format!("o/{}", wish % 3)), wish / 3 % 40);
-                match writes.one_more(now, &name, run, true) {
-                    Ok(()) => done.push(Change { at: now, repo: name.to_string(), run }),
+                now += one / 120;
+                let new = wish(now, &format!("o/{}", one % 3), one / 3 % 40);
+                match judge(&mut changes, new, true).0 {
+                    Ok(()) => done.push(new),
                     Err(Error::TooOften { at, .. }) => {
                         prop_assert!(at > now, "{at} isn't after {now}");
-                        prop_assert!(writes.one_more(at - 1, &name, run, false).is_err(), "allowed before {at}");
-                        prop_assert!(writes.one_more(at, &name, run, false).is_ok(), "still refused at {at}");
+                        let asked = |at| judge(&mut changes.clone(), Change { at, ..new }, false).0;
+                        prop_assert!(asked(at - 1).is_err(), "allowed before {at}");
+                        prop_assert!(asked(at).is_ok(), "still refused at {at}");
                     }
                     Err(other) => panic!("{other}"),
                 }
@@ -100,6 +234,15 @@ mod props {
                     prop_assert!(same <= limit.times, "{} {same} times", limit.of);
                 }
             }
+        })
+        .check();
+    }
+
+    #[test]
+    fn a_line_is_read_as_it_was_written() {
+        property((gens::vec(gens::u64_range(0..=u64::MAX), 3..=3),), |_cx, (n,): (Vec<u64>,)| {
+            let change = Change { at: n[0], run: n[1], repo: n[2] };
+            prop_assert!(Change::parse(change.line().trim_end()) == Some(change), "{change:?}");
         })
         .check();
     }
@@ -178,10 +321,11 @@ async fn a_run_in_the_wrong_state_is_left_alone_and_doesnt_count() {
         ),
         ("run_cancel", json!({"run": 7}), State::Failed, "only a run that isn't finished can be cancelled; this one: failed"),
     ] {
-        let told = call(tool, params, looks(&[state], 1), Some(Arc::default())).await;
+        let dir = Scratch::new("changes");
+        let told = call(tool, params, looks(&[state], 1), Some(Arc::new(counted_in(&dir)))).await;
         let error = told.answer.expect_err(says);
         assert_eq!((error.to_string().as_str(), error.exit(), told.sent), (says, 9, vec![]));
-        assert!(told.writes.is_some_and(|writes| lock(&writes.0).is_empty()));
+        assert_eq!(std::fs::read_to_string(dir.join("state/mek/agent-changes")).expect("the file"), "");
     }
     for (tool, state) in
         [("run_rerun", State::Blocked), ("run_rerun", State::Passed), ("run_cancel", State::Unknown), ("run_cancel", State::Blocked)]
@@ -198,7 +342,8 @@ async fn an_agent_is_limited_and_a_person_isnt() {
         refuses: Some(Error::Unsure { what: "starting the run again", host: "github.com".into() }),
         ..looks(&[State::Failed], 1)
     };
-    let writes = Arc::new(Writes::default());
+    let dir = Scratch::new("changes");
+    let writes = Arc::new(counted_in(&dir));
     for _ in 0..3 {
         let told = call("run_rerun", json!({"run": 7}), refused(), Some(writes.clone())).await;
         assert_eq!((told.answer.expect_err("unsure").code(), told.sent.len()), ("unsure", 1));

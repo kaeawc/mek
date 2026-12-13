@@ -38,6 +38,8 @@ pub enum Error {
         at: u64,
         now: u64,
     },
+    #[error("an agent may rerun or cancel only what mek can count, and it can't{}: {why}. Reading still works, and a person can rerun and cancel", path.as_ref().map_or(String::new(), |path| format!(" in {path}")))]
+    Uncounted { path: Option<String>, why: String },
     #[error("the run has had {attempts} attempts, so it doesn't fail by chance: an agent can't start another, a person can")]
     TooManyAttempts { attempts: u64 },
     #[error("only {only}; this one: {state}")]
@@ -69,6 +71,7 @@ impl Error {
             Error::Unfinished { .. } => "unfinished",
             Error::RateLimited { .. } => "rate_limited",
             Error::TooOften { .. } => "too_often",
+            Error::Uncounted { .. } => "uncounted",
             Error::TooManyAttempts { .. } => "too_many_attempts",
             Error::WrongState { .. } => "wrong_state",
             Error::Unsure { .. } => "unsure",
@@ -87,7 +90,7 @@ impl Error {
             Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } | Error::Unsure { .. } => 3,
             Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } => 4,
             Error::NotFound { .. } | Error::Gone { .. } => 5,
-            Error::RateLimited { .. } | Error::TooOften { .. } | Error::TooManyAttempts { .. } => 6,
+            Error::RateLimited { .. } | Error::TooOften { .. } | Error::Uncounted { .. } | Error::TooManyAttempts { .. } => 6,
             Error::Unsupported { .. } => 7,
             Error::Unfinished { .. } => 8,
             Error::WrongState { .. } => 9,

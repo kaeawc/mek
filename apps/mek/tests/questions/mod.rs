@@ -155,6 +155,40 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
     }
 }
 
+/// Each session of an agent starts a server of its own. They count together, also with one that starts
+/// when the others have ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_servers_of_a_user_share_the_limits() {
+    let server = FakeServer::start(|request, own| match request.method.as_str() {
+        "POST" => Reply::status(201),
+        _ => github(request, own),
+    })
+    .await;
+    let dir = checkout(&server.address);
+    let session = |calls: u64| {
+        let mut command = mek(&dir, &["mcp"], &[("LOCALAPPDATA", dir.to_str().expect("UTF-8"))]);
+        tokio::task::spawn_blocking(move || {
+            let mut child =
+                mek_testkit::spawn_group(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).expect("spawn mek mcp");
+            let mut input = child.child().stdin.take().expect("stdin");
+            let output = std::io::BufReader::new(child.child().stdout.take().expect("stdout"));
+            for id in 0..calls {
+                // A cancel of a finished run isn't sent and doesn't count.
+                let name = if id == 0 { "run_cancel" } else { "run_rerun" };
+                let call = json!({"name": name, "arguments": {"run": 7}});
+                writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": call})).expect("write");
+            }
+            let answers = output.lines().take(usize::try_from(calls).expect("few"));
+            answers.map(|line| line.expect("a line")).filter(|line| line.contains("too_often: ")).count()
+        })
+    };
+    let (one, two) = tokio::join!(session(5), session(5));
+    assert_eq!(one.expect("join") + two.expect("join"), 5, "8 reruns asked for, 3 allowed");
+    assert_eq!(session(3).await.expect("join"), 3, "a new server, and the cancel is too often now too");
+    let sent = server.requests().iter().filter(|request| request.method == "POST").count();
+    assert_eq!(sent, 3);
+}
+
 /// `mek mcp`, as a client starts it: one line in, one line out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_asks_over_stdio() {

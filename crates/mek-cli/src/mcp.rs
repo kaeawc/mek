@@ -52,7 +52,6 @@ pub struct Server {
     connect: Connect,
     context: Mutex<Option<Arc<Context>>>,
     sleeper: Box<dyn Sleep>,
-    /// Outlives each context, so a new sign-in doesn't start the count again.
     writes: Arc<Writes>,
 }
 
@@ -66,8 +65,8 @@ enum Next {
 
 impl Server {
     /// A server for `table`, of which it offers what is read-only and what an agent may do within limits.
-    pub fn new(table: &'static [Operation], connect: Connect, sleeper: Box<dyn Sleep>) -> Server {
-        Server { table, connect, context: Mutex::new(None), sleeper, writes: Arc::default() }
+    pub fn new(table: &'static [Operation], connect: Connect, sleeper: Box<dyn Sleep>, writes: Writes) -> Server {
+        Server { table, connect, context: Mutex::new(None), sleeper, writes: Arc::new(writes) }
     }
 
     fn tools(&self) -> impl Iterator<Item = &'static Operation> {

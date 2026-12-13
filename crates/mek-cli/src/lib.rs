@@ -190,7 +190,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Ask(question) => ask(question, &Machine).await,
         Command::Mcp(asked) => {
             let connect = move || connect(&asked, &Machine, Limits::TOOL, |_| ());
-            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper));
+            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper), Writes::of_user(&Machine));
             let served = server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
             Ok(served.map_or_else(|e| print_failed(&e), |()| 0))
         }
