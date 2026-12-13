@@ -29,6 +29,8 @@ pub struct ServeOptions {
     pub tls_handshake_timeout: Duration,
     /// How long a connection with a refused body still takes what arrives, so that its sender gets the answer.
     pub linger: Duration,
+    /// How long a connection may wait for a request, or for the rest of one's head: 10 s by default.
+    pub head_timeout: Duration,
 }
 
 /// How long a connection may wait for a request, or for the rest of one's head. Then it ends without notice, so
@@ -47,6 +49,7 @@ impl Default for ServeOptions {
             shutdown_timeout: Duration::from_secs(10),
             tls_handshake_timeout: Duration::from_secs(10),
             linger: Duration::from_secs(1),
+            head_timeout: IDLE,
         }
     }
 }
@@ -55,7 +58,7 @@ impl Default for ServeOptions {
 /// `shutdown_timeout`.
 pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutdown: impl Future<Output = ()>) -> io::Result<()> {
     let mut builder = Builder::new(TokioExecutor::new());
-    builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(IDLE);
+    builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(opts.head_timeout);
     builder.http2().timer(hyper_util::rt::TokioTimer::new());
     let acceptor = opts.tls.map(TlsAcceptor::from);
     let graceful = GracefulShutdown::new();
@@ -76,9 +79,8 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
             () = &mut shutdown => break,
         };
         let _ = tcp.set_nodelay(true);
-        let unread = Arc::new(AtomicBool::new(false));
-        let tcp =
-            Lingering { tcp, unread: unread.clone(), limit: opts.linger, stopping: stopping.clone(), room: LINGER_BYTES, until: None };
+        let (unread, started) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let tcp = Lingering::new(tcp, unread.clone(), started.clone(), opts.linger, stopping.clone());
         let app = app.clone();
         let builder = builder.clone();
         let acceptor = acceptor.clone();
@@ -86,6 +88,7 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
         let handshake_timeout = opts.tls_handshake_timeout;
         tokio::spawn(async move {
             let svc = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
+                started.store(true, Ordering::Relaxed);
                 req.extensions_mut().insert(ConnectInfo(peer));
                 answer(app.clone(), req, unread.clone())
             });
@@ -171,21 +174,59 @@ const LINGER_BYTES: usize = 2 * mek_github::MAX_DELIVERY;
 ///
 /// A stranger can make mek read for nothing with this, so it has a limit of time and one of bytes, and mek
 /// doesn't wait for it when it stops.
+///
+/// Nor does mek wait for a connection whose first request hasn't started when it stops: what has arrived is still
+/// read, then the connection ends without an answer, as at the end of [`IDLE`]. hyper ends one that has sent nothing
+/// yet, or nothing since its last answer, but it waits for the rest of a first request's head.
 struct Lingering {
     tcp: TcpStream,
     /// Whether a body was left unread. Any other connection closes at once.
     unread: Arc<AtomicBool>,
+    /// Whether a request has started on this connection.
+    started: Arc<AtomicBool>,
     limit: Duration,
     stopping: watch::Receiver<bool>,
+    /// Until mek stops.
+    stop: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     /// How many bytes it still takes.
     room: usize,
     /// Set once the end is sent: the time is over, or mek stops.
     until: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
+impl Lingering {
+    fn new(
+        tcp: TcpStream,
+        unread: Arc<AtomicBool>,
+        started: Arc<AtomicBool>,
+        limit: Duration,
+        stopping: watch::Receiver<bool>,
+    ) -> Lingering {
+        let mut stopped = stopping.clone();
+        let stop = Box::pin(async move { drop(stopped.wait_for(|stop| *stop).await) });
+        Lingering { tcp, unread, started, limit, stopping, stop: Some(stop), room: LINGER_BYTES, until: None }
+    }
+
+    fn stopped(&mut self, cx: &mut Context<'_>) -> bool {
+        if let Some(stop) = &mut self.stop {
+            if stop.as_mut().poll(cx).is_pending() {
+                return false;
+            }
+            self.stop = None;
+        }
+        true
+    }
+}
+
 impl AsyncRead for Lingering {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.tcp).poll_read(cx, buf)
+        let this = &mut *self;
+        let read = Pin::new(&mut this.tcp).poll_read(cx, buf);
+        if read.is_pending() && !this.started.load(Ordering::Relaxed) && this.stopped(cx) {
+            // The end of the stream.
+            return Poll::Ready(Ok(()));
+        }
+        read
     }
 }
 
@@ -282,7 +323,7 @@ mod tests {
         let app = Router::new()
             .route("/refuse", post(|| async { StatusCode::UNAUTHORIZED }))
             .route("/read", post(|body: Bytes| async move { body.len().to_string() }));
-        let opts = ServeOptions { shutdown_timeout: NEVER, linger: NEVER, ..ServeOptions::default() };
+        let opts = ServeOptions { shutdown_timeout: NEVER, linger: NEVER, head_timeout: NEVER, ..ServeOptions::default() };
         (address, tokio::spawn(serve(listener, app, opts, stop)))
     }
 
@@ -343,7 +384,7 @@ mod tests {
         let stranger = TcpStream::connect(listener.local_addr().expect("an address")).await.expect("connect");
         let (stop, stopping) = watch::channel(false);
         let (tcp, unread) = (listener.accept().await.expect("accept").0, Arc::new(AtomicBool::new(true)));
-        (stranger, Lingering { tcp, unread, limit, stopping, room: LINGER_BYTES, until: None }, stop)
+        (stranger, Lingering::new(tcp, unread, Arc::new(AtomicBool::new(true)), limit, stopping), stop)
     }
 
     /// A generous limit for what should take no time.
@@ -378,6 +419,47 @@ mod tests {
             clients.push(tcp);
         }
         stop.send(()).expect("the server runs");
+        soon("the stop", server).await.expect("the server").expect("no error");
+    }
+
+    /// Half of a head holds up no stop, the first request's (`a`) or a later one's (`b`). Whether or not `a`'s
+    /// bytes were read before the stop, its connection ends without an answer.
+    #[tokio::test]
+    async fn half_a_head_doesnt_hold_up_a_stop() {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (address, server) = start_until(async move { drop(stopped.await) }).await;
+        let half = "POST /read HTTP/1.1\r\nhost: mek\r\n";
+        let mut a = TcpStream::connect(address).await.expect("connect");
+        a.write_all(half.as_bytes()).await.expect("send");
+        let mut b = TcpStream::connect(address).await.expect("connect");
+        b.write_all((head("/read", 0) + half).as_bytes()).await.expect("send");
+        assert!(answer(&mut b).await.starts_with("http/1.1 200 "));
+        let mut c = TcpStream::connect(address).await.expect("connect");
+        c.write_all(head("/read", 0).as_bytes()).await.expect("send");
+        assert!(answer(&mut c).await.starts_with("http/1.1 200 "));
+        stop.send(()).expect("the server runs");
+        soon("the stop", server).await.expect("the server").expect("no error");
+        // It ends without an answer.
+        assert_eq!(soon("the end", a.read(&mut [0; 8])).await.unwrap_or(0), 0);
+    }
+
+    /// A request whose head is complete still gets its answer when mek stops, here one that waits for its body.
+    #[tokio::test]
+    async fn a_stop_waits_for_a_request_in_progress() {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (address, server) = start_until(async move { drop(stopped.await) }).await;
+        let mut tcp = TcpStream::connect(address).await.expect("connect");
+        let head = head("/read", 5).replace("host: mek", "host: mek\r\nexpect: 100-continue");
+        tcp.write_all(head.as_bytes()).await.expect("send");
+        // The handler asks for the body.
+        assert!(answer(&mut tcp).await.starts_with("http/1.1 100 "));
+        stop.send(()).expect("the server runs");
+        // mek has stopped once it takes no new connection.
+        soon("the stop", async { while TcpStream::connect(address).await.is_ok() {} }).await;
+        tcp.write_all(b"hello").await.expect("the body");
+        let read = answer(&mut tcp).await;
+        assert!(read.starts_with("http/1.1 200 ") && read.contains("connection: close"), "{read}");
+        assert_eq!(tcp.read_u8().await.expect("the length"), b'5');
         soon("the stop", server).await.expect("the server").expect("no error");
     }
 
