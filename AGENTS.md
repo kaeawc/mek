@@ -31,8 +31,8 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 - A public route (`router` in `mek-server/src/api.rs`) shows nothing internal and does nothing for a
   stranger: one that needs a secret checks it first and refuses when it isn't set. Metrics and
   probes go on `internal_router`.
-- A secret has no default in the source. `mek serve` refuses to start without one it needs, and says
-  which variable to set.
+- A secret has no default in the source. Without one, or with a malformed one, `mek serve` leaves off
+  what needs it and logs the variable's name. It doesn't refuse to start: a failed deploy takes mek down.
 - Nothing asks the database on a timer while mek is idle: that keeps Neon awake (docs/hosting.md).
 - CI runs strangers' pull requests: no secret, no environment, no `pull_request_target`.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only

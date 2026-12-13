@@ -39,6 +39,10 @@ tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+mek-github = { workspace = true, features = ["fake"] }
+mek-testkit.workspace = true
+
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]
 all-features = true

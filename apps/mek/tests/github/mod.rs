@@ -20,8 +20,8 @@ async fn listen(github: Arc<FakeGithub>) -> String {
             let (head, body) = request.into_parts();
             let body = axum::body::to_bytes(body, 1 << 20).await.expect("a body");
             let path = head.uri.path_and_query().expect("a path").as_str();
-            let (status, body) = github.answer(&head.method, path, &head.headers, &body).expect("the fake always answers here");
-            (status, Body::from(body))
+            let (status, headers, body) = github.answer(&head.method, path, &head.headers, &body).expect("the fake always answers here");
+            (status, headers, Body::from(body))
         }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -62,7 +62,11 @@ async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
 
     let http = client(ClientOptions::default());
     let post = async |signature: Option<String>, event: &'static str, body: Vec<u8>| {
-        let mut headers = vec![(HeaderName::from_static("x-github-event"), HeaderValue::from_static(event))];
+        let mut headers = vec![
+            (HeaderName::from_static("content-type"), HeaderValue::from_static("application/json")),
+            (HeaderName::from_static("x-github-delivery"), HeaderValue::from_static("72d3162e-cc78-11e3-81ab-4c9367dc0958")),
+            (HeaderName::from_static("x-github-event"), HeaderValue::from_static(event)),
+        ];
         headers.extend(signature.map(|s| (HeaderName::from_static("x-hub-signature-256"), s.parse().expect("a header"))));
         let answer = http.send(Method::POST, &url, &headers, Some(body.into())).await.expect("an answer");
         (answer.status, answer.json::<Value>().expect("JSON"))
@@ -81,11 +85,12 @@ async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
     assert_eq!(github.credentials().len(), 0, "none of these made mek ask GitHub anything");
 
     assert_eq!(post(Some(sign(&body)), "pull_request", body.clone()).await, (StatusCode::ACCEPTED, json!({"status": "queued"})));
-    wait("the first attempt to fail", "could not check a pull request").await.expect("an error in the log");
+    wait("the first attempt to fail", "gave up on a pull request").await.expect("an error in the log");
     assert_eq!(post(Some(sign(&body)), "pull_request", body).await.0, StatusCode::ACCEPTED);
     wait("the check", "looked at a pull request").await.expect("a line in the log");
     let checks = github.checks();
-    assert_eq!((checks.len(), &checks[0]["head_sha"], &checks[0]["conclusion"]), (1, &json!(sha(2)), &json!("neutral")));
+    let conclusions: Vec<&Value> = checks.iter().map(|c| &c["conclusion"]).collect();
+    assert_eq!(conclusions, ["failure", "neutral"], "it said that it gave up, then judged: {checks:?}");
 
     let log = read_log();
     let key = FakeGithub::env(&pem, &api).into_iter().find(|(name, _)| *name == "MEK_GITHUB_APP_KEY").expect("the key").1;
@@ -98,17 +103,25 @@ async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
     }
 }
 
-/// A setup with one secret missing or wrong doesn't look like a working one.
-#[test]
-fn half_a_github_app_stops_the_boot() {
+/// A missing or malformed setting of the App costs the checks, not the server: it starts and is healthy, the
+/// webhook is off, and the log names the setting without its value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_github_setting_turns_the_webhook_off_and_nothing_else() {
     let pem = mek_testkit::rsa_key();
     let env = FakeGithub::env(&pem, "https://api.github.com");
+    let http = client(ClientOptions::default());
     for name in ["MEK_GITHUB_APP_ID", "MEK_GITHUB_APP_KEY", "MEK_GITHUB_WEBHOOK_SECRET", "MEK_GITHUB_REPOSITORIES"] {
-        let rest: Vec<(&str, &str)> = env.iter().filter(|(n, _)| *n != name).map(|(n, v)| (*n, v.as_str())).collect();
-        let (child, log) = serve_with(&rest);
-        assert!(!log.contains("listening on ") && log.contains(&format!("{name} is not set")), "{log}");
-        assert!(!log.contains(SECRET), "{log}");
-        assert!(!child.wait_with_output().expect("mek serve exits").status.success());
+        for bad in [None, Some("bad-value")] {
+            let mut settings: Vec<(&str, &str)> = env.iter().filter(|(n, _)| *n != name).map(|(n, v)| (*n, v.as_str())).collect();
+            settings.extend(bad.map(|value| (name, value)));
+            let (_mek, log) = serve_with(&settings);
+            let url = logged_url(&log, "listening on ").unwrap_or_else(|| panic!("mek serve never listened:\n{log}"));
+            assert!(log.contains("the GitHub App is off") && log.contains(&format!("{name} is not ")), "{log}");
+            assert!(!log.contains("bad-value") && !log.contains(SECRET), "{log}");
+            assert_eq!(http.get(&format!("{url}/healthz")).await.expect("healthz").status, StatusCode::OK);
+            let webhook = http.send(Method::POST, &format!("{url}/github/webhook"), &[], None).await.expect("an answer");
+            assert_eq!(webhook.status, StatusCode::NOT_FOUND);
+        }
     }
 }
 
@@ -128,8 +141,10 @@ fn the_app_form_asks_for_what_mek_uses() {
     assert!(repo_file("crates/mek-server/src/api.rs").contains(".route(\"/github/webhook\""));
 
     let hosting = repo_file("docs/hosting.md");
+    let script = repo_file("scripts/github-app.sh");
+    assert!(hosting.contains("\n   scripts/github-app.sh\n"), "docs/hosting.md says how to run it");
     for name in ["MEK_GITHUB_APP_ID", "MEK_GITHUB_APP_KEY", "MEK_GITHUB_WEBHOOK_SECRET"] {
-        assert!(hosting.contains(&format!("\"{name}=\\(")), "docs/hosting.md has no command that sets {name}");
+        assert!(script.contains(&format!("\"{name}=\\(")), "scripts/github-app.sh doesn't set {name}");
         assert!(!repo_file("fly.toml").contains(&format!("{name} =")), "{name} is a Fly secret");
     }
     for name in permissions.keys() {

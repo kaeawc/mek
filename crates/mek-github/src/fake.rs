@@ -23,6 +23,7 @@ use std::sync::Mutex;
 pub const REPOSITORY: &str = "octo/repo";
 /// The webhook secret deliveries are signed with.
 pub const SECRET: &str = "a-webhook-secret-for-tests";
+const DEFAULT_BRANCH: &str = "trunk";
 const APP_ID: u64 = 4242;
 const INSTALLATION: u64 = 77;
 
@@ -63,12 +64,17 @@ pub enum Trouble {
     Status(u16),
     /// The next request for this method and path works, but its answer doesn't arrive.
     LostAfter(&'static str),
+    /// The next request gets this status with these headers.
+    Limited(u16, Vec<(&'static str, u64)>),
+    /// Every request for a path that starts like this fails from now on.
+    Broken(&'static str),
     /// The next token comes as bare text, which a careless error message would quote.
     TokenAsText,
 }
 
 struct Pull {
     open: bool,
+    target: String,
     head: String,
     base: String,
     merge_base: String,
@@ -83,6 +89,7 @@ struct State {
     tokens: Vec<String>,
     credentials: Vec<String>,
     trouble: VecDeque<Trouble>,
+    broken: Vec<&'static str>,
 }
 
 /// The fake. It knows the App by its public key.
@@ -92,14 +99,14 @@ pub struct FakeGithub {
     state: Mutex<State>,
 }
 
-type Answered = (StatusCode, Vec<u8>);
+type Answered = (StatusCode, HeaderMap, Vec<u8>);
 
 fn ok(body: &Value) -> Answered {
-    (StatusCode::OK, body.to_string().into_bytes())
+    (StatusCode::OK, HeaderMap::new(), body.to_string().into_bytes())
 }
 
 fn refused(status: StatusCode) -> Answered {
-    (status, br#"{"message":"refused"}"#.to_vec())
+    (status, HeaderMap::new(), br#"{"message":"refused"}"#.to_vec())
 }
 
 impl FakeGithub {
@@ -133,11 +140,16 @@ impl FakeGithub {
         Settings::from_env(get).expect("good settings").expect("all settings")
     }
 
-    /// Opens pull request `number`, or moves it: to the commit `head`, for a branch that is at `base`
-    /// and that it left at `merge_base`.
+    /// Opens pull request `number`, or moves it: to the commit `head`, for the default branch, which is at
+    /// `base` and which it left at `merge_base`.
     pub fn pull(&self, number: u64, head: &str, base: &str, merge_base: &str) {
-        let pull = Pull { open: true, head: head.to_owned(), base: base.to_owned(), merge_base: merge_base.to_owned() };
-        lock(&self.state).pulls.insert(number, pull);
+        self.pull_into(DEFAULT_BRANCH, number, head, base, merge_base);
+    }
+
+    /// [`FakeGithub::pull`] for another branch.
+    pub fn pull_into(&self, target: &str, number: u64, head: &str, base: &str, merge_base: &str) {
+        let [target, head, base, merge_base] = [target, head, base, merge_base].map(str::to_owned);
+        lock(&self.state).pulls.insert(number, Pull { open: true, target, head, base, merge_base });
     }
 
     pub fn close(&self, number: u64) {
@@ -152,7 +164,11 @@ impl FakeGithub {
     }
 
     pub fn trouble(&self, trouble: Trouble) {
-        lock(&self.state).trouble.push_back(trouble);
+        let mut state = lock(&self.state);
+        match trouble {
+            Trouble::Broken(path) => state.broken.push(path),
+            trouble => state.trouble.push_back(trouble),
+        }
     }
 
     /// Every check posted, oldest first, as it was sent.
@@ -193,10 +209,19 @@ impl FakeGithub {
         let bearer = bearer.unwrap_or_default().to_owned();
         let mut state = lock(&self.state);
         state.credentials.push(bearer.clone());
-        if let Some(Trouble::Status(status)) = state.trouble.front() {
-            let status = StatusCode::from_u16(*status).unwrap_or_default();
+        if state.broken.iter().any(|start| path.starts_with(start)) {
+            return Some(refused(StatusCode::INTERNAL_SERVER_ERROR));
+        }
+        let refusal = match state.trouble.front() {
+            Some(Trouble::Status(status)) => Some((*status, HeaderMap::new())),
+            Some(Trouble::Limited(status, headers)) => {
+                Some((*status, headers.iter().map(|(n, v)| (HeaderName::from_static(n), HeaderValue::from(*v))).collect()))
+            }
+            _ => None,
+        };
+        if let Some((status, headers)) = refusal {
             state.trouble.pop_front();
-            return Some(refused(status));
+            return Some((StatusCode::from_u16(status).unwrap_or_default(), headers, b"{}".to_vec()));
         }
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let answer = if path == format!("/app/installations/{INSTALLATION}/access_tokens") && *method == Method::POST {
@@ -238,12 +263,13 @@ impl State {
         let missing = || refused(StatusCode::NOT_FOUND);
         if *method == Method::POST && path == "/check-runs" {
             self.checks.push(body);
-            return (StatusCode::CREATED, b"{}".to_vec());
+            return (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec());
         }
         if let Some(number) = path.strip_prefix("/pulls/") {
             let Some(pull) = number.parse().ok().and_then(|n: u64| self.pulls.get(&n)) else { return missing() };
             let state = if pull.open { "open" } else { "closed" };
-            return ok(&json!({"state": state, "head": {"sha": pull.head}, "base": {"sha": pull.base}}));
+            let base = json!({"ref": pull.target, "sha": pull.base, "repo": {"default_branch": DEFAULT_BRANCH}});
+            return ok(&json!({"state": state, "head": {"sha": pull.head}, "base": base}));
         }
         if let Some(range) = path.strip_prefix("/compare/").and_then(|p| p.strip_suffix("?per_page=1&page=2")) {
             let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
@@ -253,7 +279,7 @@ impl State {
             self.files_read.push(at.to_owned());
             let raw = headers.get(header::ACCEPT).is_some_and(|v| v == "application/vnd.github.raw+json");
             let text = self.locks.get(at).filter(|_| raw);
-            return text.map_or_else(missing, |text| (StatusCode::OK, text.clone().into_bytes()));
+            return text.map_or_else(missing, |text| (StatusCode::OK, HeaderMap::new(), text.clone().into_bytes()));
         }
         let at =
             path.strip_prefix("/commits/").and_then(|p| p.strip_suffix(&format!("/check-runs?app_id={APP_ID}&filter=latest&per_page=100")));
@@ -276,10 +302,8 @@ impl Http for FakeGithub {
         let answer = self.answer(&method, path, &headers, &body.unwrap_or_default());
         Box::pin(std::future::ready(match answer {
             None => Err(mek_client::Error::Timeout(std::time::Duration::from_secs(20))),
-            Some((_, body)) if body.len() > MAX_ANSWER => Err(mek_client::Error::TooLarge(MAX_ANSWER)),
-            Some((status, body)) => {
-                Ok(Response { status, version: http::Version::HTTP_11, headers: HeaderMap::new(), body: Bytes::from(body) })
-            }
+            Some((_, _, body)) if body.len() > MAX_ANSWER => Err(mek_client::Error::TooLarge(MAX_ANSWER)),
+            Some((status, headers, body)) => Ok(Response { status, version: http::Version::HTTP_11, headers, body: Bytes::from(body) }),
         }))
     }
 }

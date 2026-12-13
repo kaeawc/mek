@@ -4,6 +4,7 @@ exports_files(["Cargo.toml"])
 
 mek_library(
     name = "mek-server",
+    dev_deps = ["//crates/mek-testkit"],
     deps = [
         "//crates/mek-core",
         "//crates/mek-github",

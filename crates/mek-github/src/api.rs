@@ -21,6 +21,10 @@ use std::time::Duration;
 /// The longest answer mek reads. A pull request with a long description is some 300 KB.
 pub(crate) const MAX_ANSWER: usize = 2 << 20;
 
+/// The longest mek waits for a rate limit to end. Other pull requests wait too, but they would meet the
+/// same limit.
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
+
 /// The name of the check on a commit.
 pub(crate) const CHECK: &str = "mek / Cargo.lock";
 
@@ -61,6 +65,8 @@ pub enum Error {
     Transport { what: &'static str, source: mek_client::Error },
     #[error("{what}: GitHub answered {status}")]
     Status { what: &'static str, status: StatusCode },
+    #[error("{what}: GitHub's rate limit is reached for {wait:?}")]
+    RateLimited { what: &'static str, wait: Duration },
     #[error("{what}: GitHub's answer isn't what it documents")]
     Answer { what: &'static str },
     #[error("the App's key can't sign")]
@@ -75,6 +81,7 @@ impl Error {
         match self {
             Error::Transport { source, .. } => !matches!(source, mek_client::Error::TooLarge(_)),
             Error::Status { status, .. } => status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS,
+            Error::RateLimited { wait, .. } => *wait <= MAX_WAIT,
             Error::Busy => true,
             Error::Answer { .. } | Error::Key => false,
         }
@@ -101,6 +108,8 @@ impl fmt::Display for Sha {
 /// A pull request as it is now.
 pub(crate) struct Pull {
     pub(crate) open: bool,
+    /// Whether it would be merged into the repository's default branch.
+    pub(crate) into_default: bool,
     pub(crate) head: Sha,
     pub(crate) base: Sha,
 }
@@ -143,7 +152,12 @@ impl Github {
             (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
         ];
         let body = body.map(|b| Bytes::from(b.to_string()));
-        self.http.send(method, &format!("{}{path}", self.api), &headers, body).await.map_err(|source| Error::Transport { what, source })
+        let answer = self.http.send(method, &format!("{}{path}", self.api), &headers, body).await;
+        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        match rate_limit(&answer, self.clock.unix()) {
+            Some(wait) => Err(Error::RateLimited { what, wait }),
+            None => Ok(answer),
+        }
     }
 
     /// Asks for a token for `repository` alone, with [`PERMISSIONS`] alone, also when the App may do
@@ -182,14 +196,30 @@ impl InstallationApi<'_> {
             sha: String,
         }
         #[derive(Deserialize)]
+        struct Repo {
+            default_branch: String,
+        }
+        #[derive(Deserialize)]
+        struct Target {
+            #[serde(rename = "ref")]
+            branch: String,
+            sha: String,
+            repo: Repo,
+        }
+        #[derive(Deserialize)]
         struct Answer {
             state: String,
             head: Commit,
-            base: Commit,
+            base: Target,
         }
         let what = "reading the pull request";
         let answer: Answer = self.get(what, &format!("/pulls/{number}")).await?;
-        Ok(Pull { open: answer.state == "open", head: Sha::parse(answer.head.sha, what)?, base: Sha::parse(answer.base.sha, what)? })
+        Ok(Pull {
+            open: answer.state == "open",
+            into_default: answer.base.branch == answer.base.repo.default_branch,
+            head: Sha::parse(answer.head.sha, what)?,
+            base: Sha::parse(answer.base.sha, what)?,
+        })
     }
 
     /// The commit where `head` left `base`: comparing with it shows what the pull request changes, and
@@ -223,8 +253,8 @@ impl InstallationApi<'_> {
         }
     }
 
-    /// Whether this App already posted the check `id` on the commit, and nothing newer.
-    pub(crate) async fn has_check(&self, at: &Sha, id: &str) -> Result<bool, Error> {
+    /// The id of the newest check this App posted on the commit.
+    pub(crate) async fn newest_check(&self, at: &Sha) -> Result<Option<String>, Error> {
         #[derive(Deserialize)]
         struct Run {
             name: String,
@@ -236,7 +266,7 @@ impl InstallationApi<'_> {
         }
         let path = format!("/commits/{at}/check-runs?app_id={}&filter=latest&per_page=100", self.github.app_id);
         let answer: Answer = self.get("listing the commit's checks", &path).await?;
-        Ok(answer.check_runs.iter().any(|run| run.name == CHECK && run.external_id.as_deref() == Some(id)))
+        Ok(answer.check_runs.into_iter().find(|run| run.name == CHECK).map(|run| run.external_id.unwrap_or_default()))
     }
 
     pub(crate) async fn post_check(&self, at: &Sha, id: &str, verdict: &Verdict) -> Result<(), Error> {
@@ -252,6 +282,24 @@ impl InstallationApi<'_> {
         let path = format!("/repos/{}/check-runs", self.repository);
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
+}
+
+/// How long GitHub wants to be left alone, if that is why it refused. It says so with a 429, or with the
+/// 403 that also means "not allowed", and then only its headers tell the two apart.
+fn rate_limit(answer: &Response, now: Duration) -> Option<Duration> {
+    if !matches!(answer.status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
+        return None;
+    }
+    let number = |name: &str| answer.headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Some(Duration::from_secs(seconds));
+    }
+    if number("x-ratelimit-remaining") == Some(0) {
+        // Without a time, GitHub asks for at least a minute.
+        let reset = number("x-ratelimit-reset").map(Duration::from_secs);
+        return Some(reset.map_or(Duration::from_secs(60), |at| at.saturating_sub(now)));
+    }
+    None
 }
 
 fn success(what: &'static str, answer: &Response) -> Result<(), Error> {

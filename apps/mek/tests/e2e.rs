@@ -259,8 +259,8 @@ async fn serve_without_a_database_is_healthy_though_told_to_migrate() {
     assert!(log.contains("listening on ") && !log.contains("metrics and readiness at"), "{log}");
 }
 
-/// A database URL that doesn't work stops the process, so the deploy fails and the old version
-/// stays: the health check never asks the database, so nothing later would notice.
+/// A database URL that doesn't work stops the process, so the deploy fails: the health
+/// check never asks the database, so nothing later would notice.
 #[cfg(feature = "postgres")]
 #[test]
 fn serve_refuses_to_start_when_its_database_is_unreachable() {

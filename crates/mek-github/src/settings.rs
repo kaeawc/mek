@@ -68,7 +68,7 @@ impl Settings {
     /// Reads the settings with `get`, the environment. An empty value counts as none.
     ///
     /// None of the App's id, key and webhook secret: `None`, and mek has no webhook. Only some of them,
-    /// or no repository: an error, so a half-done setup can't look like a working one.
+    /// or no repository: an error, so a half-done setup is said to be one.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<Settings>, SettingsError> {
         let get = |name: &str| get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
         let (id, key, secret) = (get(APP_ID), get(APP_KEY), get(WEBHOOK_SECRET));

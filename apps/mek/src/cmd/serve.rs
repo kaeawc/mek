@@ -32,8 +32,12 @@ pub(crate) struct Args {
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
-    // First, so a wrong setting stops the boot before anything is changed.
-    let github = mek_github::Settings::from_env(|name| std::env::var(name).ok())?;
+    // A wrong secret costs the checks, not the server: Fly replaces the one machine in place, so a mek that
+    // doesn't start is a mek that is gone (docs/hosting.md).
+    let github = mek_github::Settings::from_env(|name| std::env::var(name).ok()).unwrap_or_else(|error| {
+        tracing::error!(%error, "the GitHub App is off, and /github/webhook is a 404, until this is corrected");
+        None
+    });
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
     // A hosted service is deployed before its database exists, and has to pass its health check then.

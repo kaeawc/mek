@@ -1,4 +1,4 @@
-//! What mek says about a change to `Cargo.lock`.
+//! What mek says about a change to the `Cargo.lock` at a repository's root.
 //!
 //! Both versions can be written by anyone who can open a pull request. So there is a limit on their
 //! size and on the time to judge them, what the judge says is shown as plain text, and whatever can't
@@ -51,6 +51,13 @@ impl Verdict {
     fn new(conclusion: Conclusion, title: impl Into<String>, summary: impl Into<String>) -> Verdict {
         Verdict { conclusion, title: title.into(), summary: summary.into() }
     }
+
+    /// What mek posts when GitHub didn't let it find an answer.
+    pub(crate) fn gave_up() -> Verdict {
+        let summary = "mek couldn't read what it needs from GitHub, so it didn't judge the root `Cargo.lock`. Push again, or close and \
+                       reopen the pull request, and mek tries again.";
+        Verdict::new(Conclusion::Failure, "Not judged", summary)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -81,7 +88,7 @@ pub(crate) struct Report {
 #[expect(clippy::unnecessary_wraps, reason = "lock-rules can fail, and goes here")]
 fn compare(_old: &str, _new: &str) -> Result<Report, String> {
     Ok(Report {
-        warnings: vec!["mek can't judge a change to Cargo.lock yet: this check says nothing about it".to_owned()],
+        warnings: vec!["mek can't judge a change to the root Cargo.lock yet: this check says nothing about it".to_owned()],
         ..Report::default()
     })
 }
@@ -91,6 +98,7 @@ fn compare(_old: &str, _new: &str) -> Result<Report, String> {
 type Compare = dyn Fn(&str, &str) -> Result<Report, String> + Send + Sync;
 
 /// Runs [`compare`] within its limits.
+#[derive(Clone)]
 pub(crate) struct Judge {
     compare: Arc<Compare>,
     limit: Duration,
@@ -113,21 +121,25 @@ impl Judge {
         let cannot = |title: &str, why: &str| Ok(Verdict::new(Conclusion::Failure, title, why));
         let (old, new) = match (old, new) {
             (File::TooLarge, _) | (_, File::TooLarge) => {
-                let why = format!("`Cargo.lock` is over {} KiB before or after this change, the most mek judges.", MAX_LOCK >> 10);
+                let why = format!("The root `Cargo.lock` is over {} KiB before or after this change, the most mek judges.", MAX_LOCK >> 10);
                 return cannot("Too large to judge", &why);
             }
             (File::Missing, File::Missing) => {
-                return Ok(Verdict::new(Conclusion::Neutral, "No Cargo.lock", "There is no `Cargo.lock` at the root."));
+                return Ok(Verdict::new(Conclusion::Neutral, "No root Cargo.lock", "There is no `Cargo.lock` at the root."));
             }
-            (File::Missing, _) => return cannot("Added, so not judged", "There was no `Cargo.lock` to compare this one with."),
-            (_, File::Missing) => return cannot("Removed", "This pull request removes `Cargo.lock`."),
+            (File::Missing, _) => return cannot("Added, so not judged", "There was no root `Cargo.lock` to compare this one with."),
+            (_, File::Missing) => return cannot("Removed", "This pull request removes the root `Cargo.lock`."),
             (File::Bytes(old), File::Bytes(new)) => (old, new),
         };
         if old == new {
-            return Ok(Verdict::new(Conclusion::Success, "Unchanged", "This pull request doesn't change `Cargo.lock`."));
+            return Ok(Verdict::new(
+                Conclusion::Success,
+                "Root Cargo.lock unchanged",
+                "This pull request doesn't change the root `Cargo.lock`. mek looks at no other one.",
+            ));
         }
         let (Ok(old), Ok(new)) = (String::from_utf8(old.into()), String::from_utf8(new.into())) else {
-            return cannot("Not a lockfile", "`Cargo.lock` isn't UTF-8 text.");
+            return cannot("Not a lockfile", "The root `Cargo.lock` isn't UTF-8 text.");
         };
 
         let running = tokio::time::timeout(self.limit, self.running.clone().acquire_owned()).await;
@@ -144,8 +156,8 @@ impl Judge {
         }
         match tokio::time::timeout(self.limit, answered).await {
             Ok(Ok(report)) => Ok(verdict(report)),
-            Ok(Err(_)) => cannot("Could not be judged", "mek's judge crashed on this `Cargo.lock`."),
-            Err(_) => cannot("Too slow to judge", &format!("Judging this `Cargo.lock` took over {} s.", self.limit.as_secs())),
+            Ok(Err(_)) => cannot("Could not be judged", "mek's judge crashed on the root `Cargo.lock`."),
+            Err(_) => cannot("Too slow to judge", &format!("Judging the root `Cargo.lock` took over {} s.", self.limit.as_secs())),
         }
     }
 }
@@ -227,7 +239,8 @@ mod tests {
     #[tokio::test]
     async fn the_stand_in_is_green_only_for_no_change() {
         let judge = Judge::new();
-        assert_eq!(judged(&judge, text("a"), text("a")).await.conclusion, Conclusion::Success);
+        let unchanged = judged(&judge, text("a"), text("a")).await;
+        assert_eq!((unchanged.conclusion, unchanged.title.as_str()), (Conclusion::Success, "Root Cargo.lock unchanged"));
         assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Neutral);
         assert_eq!(judged(&judge, File::Missing, File::Missing).await.conclusion, Conclusion::Neutral);
     }

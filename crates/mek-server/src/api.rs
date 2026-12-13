@@ -1,3 +1,4 @@
+use crate::bodies::Unread;
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::Json;
@@ -138,8 +139,19 @@ struct DeliveryStatus {
     status: &'static str,
 }
 
-/// A delivery from GitHub, or from someone who says so. The body is read only if there is a signature,
-/// and parsed only if it is right. The work is done later: GitHub waits ten seconds for an answer.
+/// Whether the headers are what GitHub sends with each delivery. Anyone can send the same: this only
+/// refuses what can't be a delivery before its body takes any room.
+fn looks_like_a_delivery(headers: &HeaderMap) -> bool {
+    let header = |name| headers.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
+    let id = header("x-github-delivery").is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    let event = header("x-github-event").is_some_and(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    let json = header("content-type").is_some_and(|t| t.split(';').next() == Some("application/json"));
+    id && event && json
+}
+
+/// A delivery from GitHub, or from someone who says so. The body is read only if the headers are a
+/// delivery's, and parsed only if its signature is right. The work is done later: GitHub waits ten seconds
+/// for an answer.
 async fn github_webhook(State(s): State<AppState>, headers: HeaderMap, body: Body) -> Response {
     let refuse = |status, code, message: &str| ApiError::new(status, code, message).into_response();
     let unsigned = || refuse(StatusCode::UNAUTHORIZED, "unsigned", "the signature is missing or wrong");
@@ -147,9 +159,19 @@ async fn github_webhook(State(s): State<AppState>, headers: HeaderMap, body: Bod
     let header = |name| headers.get(name).map(HeaderValue::as_bytes);
     let Some(receiver) = &s.0.github else { return ApiError::not_found().into_response() };
     let Some(signature) = header("x-hub-signature-256").and_then(Signature::parse) else { return unsigned() };
-    let Ok(_reading) = s.0.webhook_bodies.try_acquire() else { return busy() };
-    let Ok(body) = axum::body::to_bytes(body, mek_github::MAX_DELIVERY).await else {
-        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the body is over 1 MiB, or was cut short");
+    if !looks_like_a_delivery(&headers) {
+        return refuse(StatusCode::BAD_REQUEST, "malformed", "a header of a GitHub delivery is missing or wrong");
+    }
+    let too_large = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the body is over 1 MiB, or was cut short");
+    let length = header("content-length").and_then(|v| std::str::from_utf8(v).ok()?.parse::<u64>().ok());
+    if length.is_some_and(|length| usize::try_from(length).map_or(true, |length| length > mek_github::MAX_DELIVERY)) {
+        return too_large();
+    }
+    let body = match s.0.webhook_bodies.read(body).await {
+        Ok(body) => body,
+        Err(Unread::TooLarge) => return too_large(),
+        Err(Unread::TooSlow) => return refuse(StatusCode::REQUEST_TIMEOUT, "too_slow", "the body took too long"),
+        Err(Unread::GaveWay) => return busy(),
     };
     match receiver.receive(&signature, header("x-github-event"), &body) {
         Answer::Queued => (StatusCode::ACCEPTED, Json(DeliveryStatus { status: "queued" })).into_response(),
@@ -223,6 +245,61 @@ mod tests {
         assert_eq!(down.0.load(Ordering::SeqCst), 0);
         assert_eq!(status(internal_router(state), "GET", "/readyz").await, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(down.0.load(Ordering::SeqCst), 1);
+    }
+
+    /// Strangers with made-up signatures and bodies that never end, more than mek reads at once, and all
+    /// before GitHub: its delivery is taken all the same.
+    #[tokio::test]
+    async fn stalled_bodies_dont_keep_a_signed_delivery_out() {
+        use futures_util::stream;
+        use mek_github::fake::{FakeGithub, delivery, sign};
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::default());
+        let pem = mek_testkit::rsa_key();
+        let http = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        let settings = FakeGithub::settings(&pem, "https://api.github.com");
+        let (receiver, _worker) = mek_github::start(settings, http, clock, mek_core::retry::Instant::default());
+        let state =
+            AppState::new(Config { github: Some(receiver), request_timeout: std::time::Duration::from_secs(600), ..Config::default() });
+        let app = router(state.clone());
+        let post = |signature: String, body: Body| {
+            let request = Request::post("/github/webhook")
+                .header("content-type", "application/json")
+                .header("x-github-delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958")
+                .header("x-github-event", "pull_request")
+                .header("x-hub-signature-256", signature);
+            app.clone().oneshot(request.body(body).expect("request"))
+        };
+        let mut strangers = tokio::task::JoinSet::new();
+        for _ in 0..300 {
+            strangers.spawn(post(sign(b"made up"), Body::from_stream(stream::pending::<Result<&str, std::io::Error>>())));
+        }
+        // The first one to end was pushed out, so every place was taken.
+        let refused = strangers.join_next().await.expect("one ends").expect("join").expect("an answer");
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = delivery("opened", 5);
+        assert_eq!(post(sign(&body), Body::from(body)).await.expect("an answer").status(), StatusCode::ACCEPTED);
+        assert_eq!(state.github_waiting(), 1);
+    }
+
+    /// A request that can't be a delivery is refused without waiting for its body.
+    #[test]
+    fn a_delivery_has_githubs_headers() {
+        let good = [
+            ("content-type", "application/json"),
+            ("x-github-delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+            ("x-github-event", "pull_request"),
+        ];
+        let headers = |pairs: &[(&'static str, &'static str)]| -> HeaderMap {
+            pairs.iter().map(|(n, v)| (HeaderName::from_static(n), HeaderValue::from_static(v))).collect()
+        };
+        assert!(looks_like_a_delivery(&headers(&good)));
+        for (i, (name, _)) in good.iter().enumerate() {
+            let mut bad = good.to_vec();
+            bad[i] = (name, "not this");
+            assert!(!looks_like_a_delivery(&headers(&bad)), "{name}");
+            bad.remove(i);
+            assert!(!looks_like_a_delivery(&headers(&bad)), "{name}");
+        }
     }
 
     /// A stranger can't grow the metrics: made-up methods and paths share one label each.

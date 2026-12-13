@@ -1,3 +1,4 @@
+use crate::bodies::Bodies;
 use crate::health::{Probe, ProbeResult, run_all};
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
@@ -5,11 +6,6 @@ use mek_telemetry::metrics::Metrics;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::Semaphore;
-
-/// How many webhook bodies are read at once. A stranger can send them too, and each takes up to
-/// [`mek_github::MAX_DELIVERY`] of memory until its signature turns out wrong: 128 MiB of mek's 1 GB.
-const MAX_WEBHOOK_BODIES: usize = 128;
 
 pub struct Config {
     pub clock: SharedClock,
@@ -47,8 +43,7 @@ pub(crate) struct Inner {
     pub ids: Arc<dyn IdGen>,
     pub probes: Vec<Arc<dyn Probe>>,
     pub github: Option<mek_github::Receiver>,
-    /// One permit for each webhook body being read.
-    pub webhook_bodies: Semaphore,
+    pub webhook_bodies: Bodies,
     pub metrics: Arc<Metrics>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
@@ -62,7 +57,7 @@ impl AppState {
             ids: cfg.ids,
             probes: cfg.probes,
             github: cfg.github,
-            webhook_bodies: Semaphore::new(MAX_WEBHOOK_BODIES),
+            webhook_bodies: Bodies::new(),
             metrics: cfg.metrics,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
