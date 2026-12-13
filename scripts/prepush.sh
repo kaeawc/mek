@@ -112,9 +112,9 @@ plan_steps() {
       web/*) web=1 ;; # strip:web
       Cargo.toml | Cargo.lock) rust=1; deny=1; types=1 ;;
       # Before the DTO-crate arm, so a DTO crate's manifest still plans deny.
-      crates/rb-server/Cargo.toml | crates/rb-core/Cargo.toml | crates/rb-tokens/Cargo.toml) rust=1; deny=1; types=1 ;;
+      crates/mek-server/Cargo.toml | crates/mek-core/Cargo.toml | crates/mek-tokens/Cargo.toml) rust=1; deny=1; types=1 ;;
       crates/*/Cargo.toml | apps/*/Cargo.toml) rust=1; deny=1 ;;
-      crates/rb-server/* | crates/rb-core/* | crates/rb-tokens/*) rust=1; types=1 ;;
+      crates/mek-server/* | crates/mek-core/* | crates/mek-tokens/*) rust=1; types=1 ;;
       crates/* | apps/*) rust=1 ;;
       deny.toml) deny=1 ;;
       rust-toolchain.toml | rustfmt.toml | clippy.toml) rust=1; desktop=1 ;;

@@ -1118,6 +1118,215 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "clap",
+ "futures-util",
+ "http",
+ "mek-client",
+ "mek-core",
+ "mek-db",
+ "mek-jobs",
+ "mek-server",
+ "mek-telemetry",
+ "mek-testkit",
+ "mek-tls",
+ "mek-tokens",
+ "mek-tunnel",
+ "mek-web",
+ "ring",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mek-boundary-example"
+version = "0.1.0"
+
+[[package]]
+name = "mek-classify"
+version = "0.1.0"
+dependencies = [
+ "mek-testkit",
+ "tear-pbt",
+]
+
+[[package]]
+name = "mek-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mek-core",
+ "mek-telemetry",
+ "mek-tls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "mek-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "loom",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "ts-rs",
+]
+
+[[package]]
+name = "mek-db"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "deadpool-postgres",
+ "mek-core",
+ "mek-tls",
+ "redis",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "mek-jobs"
+version = "0.1.0"
+dependencies = [
+ "mek-core",
+ "mek-db",
+ "prometheus-client",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mek-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "mek-core",
+ "mek-db",
+ "mek-jobs",
+ "mek-telemetry",
+ "mek-tls",
+ "mek-tokens",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
+name = "mek-telemetry"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "prometheus-client",
+ "thiserror",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mek-testkit"
+version = "0.1.0"
+
+[[package]]
+name = "mek-tls"
+version = "0.1.0"
+dependencies = [
+ "mek-testkit",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror",
+ "webpki-roots",
+]
+
+[[package]]
+name = "mek-tokens"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "mek-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "ts-rs",
+]
+
+[[package]]
+name = "mek-tunnel"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mek-core",
+ "mek-telemetry",
+ "mek-tls",
+ "tear-pbt",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "mek-web"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http",
+ "http-body-util",
+ "include_dir",
+ "ring",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,215 +1784,6 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "rb"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "clap",
- "futures-util",
- "http",
- "rb-client",
- "rb-core",
- "rb-db",
- "rb-jobs",
- "rb-server",
- "rb-telemetry",
- "rb-testkit",
- "rb-tls",
- "rb-tokens",
- "rb-tunnel",
- "rb-web",
- "ring",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-boundary-example"
-version = "0.1.0"
-
-[[package]]
-name = "rb-classify"
-version = "0.1.0"
-dependencies = [
- "rb-testkit",
- "tear-pbt",
-]
-
-[[package]]
-name = "rb-client"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "rb-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "loom",
- "serde",
- "serde_json",
- "tear-pbt",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-db"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "deadpool-postgres",
- "rb-core",
- "rb-tls",
- "redis",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "rb-jobs"
-version = "0.1.0"
-dependencies = [
- "prometheus-client",
- "rb-core",
- "rb-db",
- "ring",
- "serde",
- "serde_json",
- "tear-pbt",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "http",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-db",
- "rb-jobs",
- "rb-telemetry",
- "rb-tls",
- "rb-tokens",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tower",
- "tower-http",
- "tracing",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-telemetry"
-version = "0.1.0"
-dependencies = [
- "http",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "prometheus-client",
- "thiserror",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rb-testkit"
-version = "0.1.0"
-
-[[package]]
-name = "rb-tls"
-version = "0.1.0"
-dependencies = [
- "rb-testkit",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "thiserror",
- "webpki-roots",
-]
-
-[[package]]
-name = "rb-tokens"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "rb-core",
- "ring",
- "serde",
- "serde_json",
- "tear-pbt",
- "thiserror",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-tunnel"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "tear-pbt",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "rb-web"
-version = "0.1.0"
-dependencies = [
- "axum",
- "http",
- "http-body-util",
- "include_dir",
- "ring",
- "tokio",
- "tower",
- "tracing",
-]
 
 [[package]]
 name = "rcgen"

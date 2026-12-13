@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS mek_periodic;
+DROP TABLE IF EXISTS mek_job;

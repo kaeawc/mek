@@ -5,7 +5,7 @@ When `unsafe` is unavoidable (FFI, mmap, signal masks, zero-copy buffers), it go
 crate**: a thin crate listed under "Unsafe boundaries" in AGENTS.md. Nothing else uses `unsafe`,
 and nobody scatters `#[allow]`s or drops the workspace lints to get there.
 
-`crates/rb-boundary-example` is the compiled example.
+`crates/mek-boundary-example` is the compiled example.
 
 ## Making a boundary crate
 

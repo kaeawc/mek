@@ -7,7 +7,7 @@ pull requests, main and your machine, and runs the rest on its own machines.
 ```bash
 bazel test //...                    # every crate's unit tests, and the e2e suite
 bazel test --config=clippy //...    # the same, plus clippy with warnings as errors
-bazel test //crates/rb-core:unit    # one crate
+bazel test //crates/mek-core:unit    # one crate
 ```
 
 `bazelisk` (or a `bazel` that reads `.bazelversion`) is the only thing to install.
@@ -43,9 +43,9 @@ Cargo set up as in CI (not incremental). A plain `cargo t` on your own machine i
 Bazel gains less there:
 
 - **Lint: no.** Cargo is faster in every case, and by about 5 times on a new machine after an edit.
-- **Tests on a warm machine: yes**, 2.2 s against 4.8 s after editing `rb`.
+- **Tests on a warm machine: yes**, 2.2 s against 4.8 s after editing `mek`.
 - **Tests on a new machine: it depends.** Faster when nothing changed, about the same after an
-  `rb` edit, slower after an `rb-core` edit.
+  `mek` edit, slower after an `mek-core` edit.
 - **Release build:** about the same after an edit on a warm machine, slower from nothing.
 - **Memory and disk:** the background server holds about 630 MB, and the build state takes 3 to 7
   times the disk.
@@ -54,13 +54,13 @@ So Cargo stays the required check, and Bazel runs beside it.
 
 ## What it covers
 
-Every workspace crate with its default features (plus `conformance` in `rb-jobs`): libraries, the
-`rb` binary, unit tests, clippy and the e2e suite. Cargo is still the only one that covers:
+Every workspace crate with its default features (plus `conformance` in `mek-jobs`): libraries, the
+`mek` binary, unit tests, clippy and the e2e suite. Cargo is still the only one that covers:
 
 - the release scripts' and license e2e tests, which need the host's `cargo`, `python3` or a git
   checkout;
 - optional features, macOS and Windows;
-- releases. A Bazel-built `rb` reports version 0.0.0.
+- releases. A Bazel-built `mek` reports version 0.0.0.
 
 ## Changing things
 
@@ -68,7 +68,7 @@ Every workspace crate with its default features (plus `conformance` in `rb-jobs`
   third-party crates need nothing else. A dependency on another workspace crate also goes in the
   crate's `BUILD.bazel`.
 - **A new crate:** add its `Cargo.toml` to `MODULE.bazel`, a `BUILD.bazel` that calls
-  `rb_library` (`bazel/crate.bzl`), and its `:repo_files` to the root `BUILD.bazel`.
+  `mek_library` (`bazel/crate.bzl`), and its `:repo_files` to the root `BUILD.bazel`.
 - **The toolchain:** `MODULE.bazel` and `rust-toolchain.toml` name the same version.
 
 The e2e test `bazel_names_every_crate_and_the_pinned_toolchain` fails when a crate or the toolchain

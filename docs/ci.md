@@ -10,12 +10,12 @@ How CI is laid out, what a red main means and how to forward-fix it.
   success, so required checks stay green. The decision is a step, not a separate `changes` job: a
   `needs:` would put a whole job in front of `test`, the critical path. The same step gates the
   formal checks (TLC in `scripts`, loom in `test`) on their own files
-  ([verification.md](verification.md#placement)). `crates/rb-classify` holds the same rules in
+  ([verification.md](verification.md#placement)). `crates/mek-classify` holds the same rules in
   Rust (a test fails when the two disagree on any tracked path) and audits the files code reads
   from the checkout: a test that reads a path whose change would skip the Rust jobs fails
-  (`rb-classify audit`). Reads it can't see in the source, through a variable, are declared in
+  (`mek-classify audit`). Reads it can't see in the source, through a variable, are declared in
   `ci/runtime-reads.txt`. On main, the `Reads` workflow runs the tests under strace and reports
-  each path a test read that the scan and the declarations miss (`rb-classify trace`).
+  each path a test read that the scan and the declarations miss (`mek-classify trace`).
 - **Left to main**: a pull request gets `fmt`, `scripts`, `lint`, `deny`, `semver` and `test`
   (Linux, default features). These run after the merge instead, and what they catch is fixed forward:
   - `features`: every feature combination
@@ -85,9 +85,9 @@ it fails on a finding once main's report is clean. Locally:
 
 ```bash
 cargo nextest run --cargo-profile ci --no-run
-strace -f -qq -y -e signal=none -s 400 -e "trace=$(cargo run -q -p rb-classify -- trace --syscalls)" \
+strace -f -qq -y -e signal=none -s 400 -e "trace=$(cargo run -q -p mek-classify -- trace --syscalls)" \
   -o target/strace.txt cargo nextest run --cargo-profile ci
-cargo run -q -p rb-classify -- trace target/strace.txt --report
+cargo run -q -p mek-classify -- trace target/strace.txt --report
 ```
 
 The `Strip` workflow strips throwaway copies of the template to fewer components

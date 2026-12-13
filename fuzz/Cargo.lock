@@ -431,6 +431,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mek-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "mek-core",
+ "mek-tokens",
+ "mek-tunnel",
+]
+
+[[package]]
+name = "mek-telemetry"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "prometheus-client",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mek-tls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror",
+ "webpki-roots",
+]
+
+[[package]]
+name = "mek-tokens"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "mek-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mek-tunnel"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mek-core",
+ "mek-telemetry",
+ "mek-tls",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -612,76 +682,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "rb-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rb-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "rb-core",
- "rb-tokens",
- "rb-tunnel",
-]
-
-[[package]]
-name = "rb-telemetry"
-version = "0.1.0"
-dependencies = [
- "http",
- "prometheus-client",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rb-tls"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "thiserror",
- "webpki-roots",
-]
-
-[[package]]
-name = "rb-tokens"
-version = "0.1.0"
-dependencies = [
- "base64",
- "rb-core",
- "ring",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "rb-tunnel"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
 
 [[package]]
 name = "rcgen"

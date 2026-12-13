@@ -11,7 +11,7 @@ leak-timeout = { period = "500ms", result = "fail" }
 # Groups cap how many of a kind of test run at once. A heavy test joins a group with a reason;
 # a slow test gets its own override with a reason, never a global timeout bump.
 [test-groups]
-# Tests that run the built `rb` binary and its clients over every front (HTTP, MCP over stdio,
+# Tests that run the built `mek` binary and its clients over every front (HTTP, MCP over stdio,
 # the CLI): each spawns processes and a server, so one per CPU keeps a loaded runner from timing
 # them out.
 fronts = { max-threads = "num-cpus" }

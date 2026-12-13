@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Table test for changes.sh: each row is one expected output line (key=value), then the changed
-# paths. The formal-check rows read the checkout: rb-core's quota.rs has loom tests.
-# rb-tunnel has Kani harnesses. strip:tunnel
+# paths. The formal-check rows read the checkout: mek-core's quota.rs has loom tests.
+# mek-tunnel has Kani harnesses. strip:tunnel
 set -euo pipefail
 here=$(dirname "$0")
 fail=0
@@ -34,27 +34,27 @@ check rust=true ci/tools.txt
 check rust=true docs/benchmarks.md
 check rust=true README.md
 check rust=true AGENTS.md
-check rust=true crates/rb-core/README.md
+check rust=true crates/mek-core/README.md
 check rust=true Cargo.lock
 check rust=true rust-toolchain.toml
 check rust=true .cargo/config.toml
 check rust=true .github/workflows/ci.yml
 check rust=true scripts/ci/changes.sh
 check rust=true desktop/src/main.rs # strip:desktop
-check rust=true docs/ci.md crates/rb-core/src/lib.rs
+check rust=true docs/ci.md crates/mek-core/src/lib.rs
 check rust=false
 check tla=true docs/verification/JobLease.cfg
 check tla=true scripts/verify.sh
-check tla=false docs/ci.md crates/rb-jobs/src/mem.rs
-check loom=true crates/rb-core/src/quota.rs
+check tla=false docs/ci.md crates/mek-jobs/src/mem.rs
+check loom=true crates/mek-core/src/quota.rs
 check loom=true Cargo.lock
-check loom=false crates/rb-core/src/retry.rs docs/verification/JobLease.tla
-check kani=rb-tunnel crates/rb-tunnel/src/target.rs crates/rb-tunnel/src/allow.rs crates/rb-core/src/quota.rs # strip:tunnel
-check kani= crates/rb-core/src/retry.rs crates/rb-tunnel/Cargo.toml docs/verification/JobLease.tla # strip:tunnel
-check kani=rb-tunnel ci/tools.txt # strip:tunnel
-check kani=rb-tunnel scripts/verify.sh # strip:tunnel
-check loom=false crates/rb-boundary-example/Cargo.toml # strip:boundary-example
-check loom=true crates/rb-core/Cargo.toml
+check loom=false crates/mek-core/src/retry.rs docs/verification/JobLease.tla
+check kani=mek-tunnel crates/mek-tunnel/src/target.rs crates/mek-tunnel/src/allow.rs crates/mek-core/src/quota.rs # strip:tunnel
+check kani= crates/mek-core/src/retry.rs crates/mek-tunnel/Cargo.toml docs/verification/JobLease.tla # strip:tunnel
+check kani=mek-tunnel ci/tools.txt # strip:tunnel
+check kani=mek-tunnel scripts/verify.sh # strip:tunnel
+check loom=false crates/mek-boundary-example/Cargo.toml # strip:boundary-example
+check loom=true crates/mek-core/Cargo.toml
 check kani=
 
 # What each event runs, in a throwaway repository whose only Kani crate is `proved`.

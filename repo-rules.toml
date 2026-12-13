@@ -50,7 +50,7 @@ id = "unsafe"
 why = "move the unsafe into a boundary crate, listed in AGENTS.md and in this rule's allow (docs/unsafe-boundaries.md)"
 files = ["**/*.rs"]
 pattern = '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\('
-allow = [{ files = "crates/rb-boundary-example/**", why = "the listed boundary crate" }] # strip:boundary-example
+allow = [{ files = "crates/mek-boundary-example/**", why = "the listed boundary crate" }] # strip:boundary-example
 
 # Today: e2e test internal_dependencies_are_pinned_to_the_workspace_version.
 [[agree]]

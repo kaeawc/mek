@@ -1,4 +1,4 @@
-# rust-build
+# mek
 
 A Rust rewrite of [golang-build](https://github.com/kaeawc/golang-build): the same server, client
 tooling and building blocks, plus TLS everywhere, HTTP/2, a TLS tunnel, and a
@@ -15,17 +15,17 @@ command (`scripts/template/init.py`) and lists the settings, secrets and parts t
 
 | Path | What |
 | --- | --- |
-| `crates/rb-core` | Dependency-light building blocks: `Clock` (+ `Fake`), id generators, PCG random, retry with backoff + jitter, circuit breaker, token-bucket rate limiter, sharded TTL kv store, sync/async event bus, cursor pagination, latency stats, waits with a clock deadline. |
-| `crates/rb-tokens` | HS256 JWT-compatible tokens on `ring` (alg pinned, exp/nbf with leeway, clock-injected). |
-| `crates/rb-tls` | rustls configs on the `ring` provider: server (optional mTLS), client (webpki roots / custom CA / insecure), self-signed dev certs. |
-| `crates/rb-server` | axum app + hyper-util serve loop: HTTP/1.1 and HTTP/2 (ALPN under TLS, h2c in plaintext), WebSockets (incl. RFC 8441 over h2), request ids, traffic stats, health/readiness probes, graceful drain. |
-| `crates/rb-db` | Storage backends behind features: Postgres (`postgres`: tokio-postgres + deadpool, TLS through rustls/ring) with golang-migrate-compatible migrations from `crates/rb-db/migrations`, and a Valkey cache (`valkey`). |
-| `crates/rb-jobs` | Background jobs (River's shape): retries with backoff, scheduling, priority, uniqueness, periodic jobs, rescue, graceful drain. Postgres (`FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wakeups, transactional enqueue) or in-memory. |
-| `crates/rb-client` | Pooled HTTP/1.1 + HTTP/2 client whose connector does TCP + rustls itself, WebSocket client (`ws://`/`wss://`), load-generation engine with live snapshots. |
-| `crates/rb-tunnel` | stunnel-style TLS tunnel: server terminates TLS → TCP upstream; client accepts TCP → TLS to the server. HTTP/2 multiplexing (one TLS connection, an extended-CONNECT stream per TCP connection) with fallback to 1:1, per-stream targets checked against an allowlist, SNI routing, idle timeouts/keepalives, mTLS in every mode, `rb_tunnel_*` metrics. <!-- strip:tunnel --> |
-| `crates/rb-web` | Serves the web UI from inside the binary (feature `web`): precompressed `.br`/`.gz`, SHA-256 ETags, immutable hashed assets, SPA fallback, CSP. <!-- strip:web --> |
+| `crates/mek-core` | Dependency-light building blocks: `Clock` (+ `Fake`), id generators, PCG random, retry with backoff + jitter, circuit breaker, token-bucket rate limiter, sharded TTL kv store, sync/async event bus, cursor pagination, latency stats, waits with a clock deadline. |
+| `crates/mek-tokens` | HS256 JWT-compatible tokens on `ring` (alg pinned, exp/nbf with leeway, clock-injected). |
+| `crates/mek-tls` | rustls configs on the `ring` provider: server (optional mTLS), client (webpki roots / custom CA / insecure), self-signed dev certs. |
+| `crates/mek-server` | axum app + hyper-util serve loop: HTTP/1.1 and HTTP/2 (ALPN under TLS, h2c in plaintext), WebSockets (incl. RFC 8441 over h2), request ids, traffic stats, health/readiness probes, graceful drain. |
+| `crates/mek-db` | Storage backends behind features: Postgres (`postgres`: tokio-postgres + deadpool, TLS through rustls/ring) with golang-migrate-compatible migrations from `crates/mek-db/migrations`, and a Valkey cache (`valkey`). |
+| `crates/mek-jobs` | Background jobs (River's shape): retries with backoff, scheduling, priority, uniqueness, periodic jobs, rescue, graceful drain. Postgres (`FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wakeups, transactional enqueue) or in-memory. |
+| `crates/mek-client` | Pooled HTTP/1.1 + HTTP/2 client whose connector does TCP + rustls itself, WebSocket client (`ws://`/`wss://`), load-generation engine with live snapshots. |
+| `crates/mek-tunnel` | stunnel-style TLS tunnel: server terminates TLS → TCP upstream; client accepts TCP → TLS to the server. HTTP/2 multiplexing (one TLS connection, an extended-CONNECT stream per TCP connection) with fallback to 1:1, per-stream targets checked against an allowlist, SNI routing, idle timeouts/keepalives, mTLS in every mode, `mek_tunnel_*` metrics. <!-- strip:tunnel --> |
+| `crates/mek-web` | Serves the web UI from inside the binary (feature `web`): precompressed `.br`/`.gz`, SHA-256 ETags, immutable hashed assets, SPA fallback, CSP. <!-- strip:web --> |
 | `web/` | The web UI: TypeScript SPA (bun, Vite 8, React 19, TanStack Router + Query, Tailwind 4, shadcn/ui on Radix). Types come from the Rust DTOs via ts-rs. <!-- strip:web --> |
-| `apps/rb` | The `rb` CLI: `serve`, `get`, `ws`, `loadgen`, `tunnel server|client`, `cert`, `token issue|verify`, `env`. |
+| `apps/mek` | The `mek` CLI: `serve`, `get`, `ws`, `loadgen`, `tunnel server|client`, `cert`, `token issue|verify`, `env`. |
 | `desktop/` | Rune desktop control panel (its own workspace): health + HTTP version, per-route traffic, 5 s load test, WebSocket ping, embedded server. <!-- strip:desktop --> |
 
 A project that needs only some of this starts from a stripped copy:
@@ -35,85 +35,85 @@ everything that refers to them, from workspace members to CI jobs and these docs
 
 ## Install
 
-Each release attaches a prebuilt `rb` for Linux (glibc and static musl, x86_64 and aarch64), macOS
+Each release attaches a prebuilt `mek` for Linux (glibc and static musl, x86_64 and aarch64), macOS
 (Apple silicon and Intel) and Windows (x86_64). [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
 downloads the one for your machine instead of compiling:
 
 ```bash
-cargo binstall --git https://github.com/kaeawc/rust-build rb   # reads the metadata from this repo
-cargo binstall rb                                               # once `rb` is on crates.io
+cargo binstall --git https://github.com/kaeawc/mek mek   # reads the metadata from this repo
+cargo binstall mek                                               # once `mek` is on crates.io
 ```
 
-The `[package.metadata.binstall]` block in `apps/rb/Cargo.toml` points at the release archives,
+The `[package.metadata.binstall]` block in `apps/mek/Cargo.toml` points at the release archives,
 and every release run checks it against them (`scripts/release/check-binstall.sh`). No release has
 been published yet, so these commands work from the first release on. Until then, build from
-source with `cargo install --path apps/rb`.
+source with `cargo install --path apps/mek`.
 
 ## Quick start
 
 ```bash
-cargo run -p rb -- serve                                  # http://127.0.0.1:8080 (h1 + h2c)
-cargo run -p rb -- serve --addr 127.0.0.1:8443 --self-signed   # https, h2 via ALPN
-cargo run -p rb -- get -k -i https://127.0.0.1:8443/api/info    # → HTTP/2.0
-cargo run -p rb -- ws -k wss://127.0.0.1:8443/ws hello
-cargo run -p rb -- loadgen -c 32 -d 10s http://127.0.0.1:8080/healthz
-cargo run -p rb -- cert --out certs                       # cert.pem + key.pem for localhost
-cargo run -p rb -- tunnel server --listen :9443 --upstream 127.0.0.1:8080 --cert certs/cert.pem --key certs/key.pem
-cargo run -p rb -- tunnel client --listen 127.0.0.1:9000 --remote 127.0.0.1:9443 --ca certs/cert.pem
+cargo run -p mek -- serve                                  # http://127.0.0.1:8080 (h1 + h2c)
+cargo run -p mek -- serve --addr 127.0.0.1:8443 --self-signed   # https, h2 via ALPN
+cargo run -p mek -- get -k -i https://127.0.0.1:8443/api/info    # → HTTP/2.0
+cargo run -p mek -- ws -k wss://127.0.0.1:8443/ws hello
+cargo run -p mek -- loadgen -c 32 -d 10s http://127.0.0.1:8080/healthz
+cargo run -p mek -- cert --out certs                       # cert.pem + key.pem for localhost
+cargo run -p mek -- tunnel server --listen :9443 --upstream 127.0.0.1:8080 --cert certs/cert.pem --key certs/key.pem
+cargo run -p mek -- tunnel client --listen 127.0.0.1:9000 --remote 127.0.0.1:9443 --ca certs/cert.pem
 cd desktop && cargo run                                   # desktop app (starts an embedded server)
 cd desktop && cargo run -- --snap panel.png --scene demo  # render it headless
 ```
 
 ### Commands
 
-`rb --help` lists them; `rb <command> --help` gives the flags.
+`mek --help` lists them; `mek <command> --help` gives the flags.
 
 | Command | |
 | --- | --- |
-| `rb serve` | the API server (`--database-url`, `--valkey-url`, `--migrate`, `--jobs`) |
-| `rb get`, `rb ws`, `rb loadgen` | HTTP/1.1 + HTTP/2 client, WebSocket client, load generator |
-| `rb call`, `rb mcp` | the capability table from the command line, or as an MCP server over stdio |
-| `rb token`, `rb cert`, `rb env` | HS256 tokens, self-signed certificates, `.env` presets |
-| `rb tunnel server\|client` | the TLS tunnel <!-- strip:tunnel --> |
-| `rb migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
-| `rb jobs ping\|counts\|work` | enqueue, count and run background jobs |
-| `rb admin users\|health\|traffic\|status` | inspect a running server over its API (`--url`, `--json`) |
-| `rb devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml): Postgres 17, Valkey 8, an OTel collector and the API |
-| `rb scaffold crate\|command\|handler <name>` | generate a new crate, subcommand or handler (`--dry-run`; never overwrites) |
-| `rb inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
+| `mek serve` | the API server (`--database-url`, `--valkey-url`, `--migrate`, `--jobs`) |
+| `mek get`, `mek ws`, `mek loadgen` | HTTP/1.1 + HTTP/2 client, WebSocket client, load generator |
+| `mek call`, `mek mcp` | the capability table from the command line, or as an MCP server over stdio |
+| `mek token`, `mek cert`, `mek env` | HS256 tokens, self-signed certificates, `.env` presets |
+| `mek tunnel server\|client` | the TLS tunnel <!-- strip:tunnel --> |
+| `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
+| `mek jobs ping\|counts\|work` | enqueue, count and run background jobs |
+| `mek admin users\|health\|traffic\|status` | inspect a running server over its API (`--url`, `--json`) |
+| `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml): Postgres 17, Valkey 8, an OTel collector and the API |
+| `mek scaffold crate\|command\|handler <name>` | generate a new crate, subcommand or handler (`--dry-run`; never overwrites) |
+| `mek inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
 
 ```bash
-cargo run -p rb -- devup up postgres valkey && eval "$(cargo run -q -p rb -- devup env)"
-cargo run -p rb --features full -- serve --migrate --jobs
-cargo run -p rb -- admin status                           # liveness, readiness, protocol, uptime
+cargo run -p mek -- devup up postgres valkey && eval "$(cargo run -q -p mek -- devup env)"
+cargo run -p mek --features full -- serve --migrate --jobs
+cargo run -p mek -- admin status                           # liveness, readiness, protocol, uptime
 ```
 
 The [devup workflow](.github/workflows/devup.yml) starts the whole stack on a CI runner whenever
-it changes, then checks the API with `rb admin status|health|users|traffic`.
+it changes, then checks the API with `mek admin status|health|users|traffic`.
 
 <!-- strip:tunnel begin -->
 ### Tunnel
 
 Each client connection is one TLS connection (raw mode) unless the client names a `--target`.
 Then one TLS + HTTP/2 connection carries every forwarded connection as its own stream (RFC 8441
-extended CONNECT, `:protocol rb-tunnel`, path `/tcp/{host}/{port}`). The server dials a target only
+extended CONNECT, `:protocol mek-tunnel`, path `/tcp/{host}/{port}`). The server dials a target only
 if `--upstream`, the SNI route's upstream or an `--allow` rule permits it. CIDR rules are checked
 against the resolved addresses. A client whose server can't multiplex falls back to raw mode, and
 raw clients work against multiplexing servers.
 
 ```bash
 # Server: default upstream, extra allowed targets, a second service by SNI with its own cert.
-rb tunnel server --listen :9443 --cert certs/cert.pem --key certs/key.pem \
+mek tunnel server --listen :9443 --cert certs/cert.pem --key certs/key.pem \
   --upstream 127.0.0.1:8080 --allow 10.0.0.0/8:5432 --allow cache.internal:6379-6380 \
   --route admin.example=127.0.0.1:9090,cert=admin.pem,key=admin-key.pem \
   --idle-timeout 10m --keepalive 30s --metrics-addr 127.0.0.1:9100
 # Client: several local ports over one multiplexed connection.
-rb tunnel client --remote tunnel.example:9443 --ca certs/cert.pem \
+mek tunnel client --remote tunnel.example:9443 --ca certs/cert.pem \
   --listen 127.0.0.1:5432 --target 10.0.0.5:5432 --forward 127.0.0.1:6379=cache.internal:6379
 ```
 
 Add `--client-ca ca.pem` on the server and `--client-cert/--client-key` on the client for mTLS.
-It applies to every mode and route. `--metrics-addr` serves `rb_tunnel_connections`,
+It applies to every mode and route. `--metrics-addr` serves `mek_tunnel_connections`,
 `_connections_active`, `_streams`, `_denied`, `_failures`, `_idle_closed` and `_bytes`.
 The server also accepts a classic HTTP/2 CONNECT whose authority is the target.
 
@@ -121,13 +121,13 @@ The server also accepts a classic HTTP/2 CONNECT whose authority is the target.
 <!-- strip:web begin -->
 ### Web UI
 
-`web/` is a React SPA (dashboard, users, tokens, admin, WebSocket console) that `rb serve`
+`web/` is a React SPA (dashboard, users, tokens, admin, WebSocket console) that `mek serve`
 embeds when built with `--features web` (included in `full`). It needs [bun](https://bun.sh)
 1.4.5. Nothing else in the build does.
 
 ```bash
-make serve-web    # bun build → web/dist, then rb serve --features web on :8080
-make serve        # dev loop, terminal 1: rb on :8080
+make serve-web    # bun build → web/dist, then mek serve --features web on :8080
+make serve        # dev loop, terminal 1: mek on :8080
 make web-dev      # dev loop, terminal 2: Vite on :5173 (HMR), proxying /api, /healthz, /readyz, /ws
 make web-test     # lint (+ type-aware), typecheck, bun:test with the coverage gate, knip, build
 make web-e2e      # Playwright + axe against the real binary
@@ -153,33 +153,33 @@ Off by default. Build with `--features postgres`, `valkey`, or `full` (everythin
 ```bash
 export DATABASE_URL='postgres://user:pass@localhost:5432/app?sslmode=disable'
 export VALKEY_URL='redis://localhost:6379'
-cargo run -p rb --features postgres -- migrate status   # also: up, up-one, down, force <v|none>
-cargo run -p rb --features full -- serve --migrate      # apply pending migrations, then serve
+cargo run -p mek --features postgres -- migrate status   # also: up, up-one, down, force <v|none>
+cargo run -p mek --features full -- serve --migrate      # apply pending migrations, then serve
 ```
 
 - `DATABASE_URL` (`--database-url`) moves users and jobs into Postgres; `sslmode` is `disable`,
-  `prefer` (default) or `require`, verified against webpki roots plus the PEM file in `RB_PG_CA`.
+  `prefer` (default) or `require`, verified against webpki roots plus the PEM file in `MEK_PG_CA`.
 - `VALKEY_URL` (`--valkey-url`) moves the response cache into Valkey (`rediss://` for TLS).
-- `--migrate` (`RB_MIGRATE_ON_BOOT`) applies pending migrations at boot. Migrations share
+- `--migrate` (`MEK_MIGRATE_ON_BOOT`) applies pending migrations at boot. Migrations share
   golang-migrate's `schema_migrations` table and advisory lock, so the Go and Rust tools can
   migrate the same database.
 - Data-layer tests (`*_on_test_backend`) run on the in-memory fakes by default; with
-  `RB_TEST_DATABASE_URL` set each gets a throwaway database (`rb_test_<pid>_<n>`, dropped
+  `MEK_TEST_DATABASE_URL` set each gets a throwaway database (`mek_test_<pid>_<n>`, dropped
   `WITH (FORCE)` when it ends; the role needs `CREATEDB`). The other integration tests run when
-  `RB_TEST_DATABASE_URL`, `RB_TEST_DATABASE_TLS_URL` (+ `RB_PG_CA`) and `RB_TEST_VALKEY_URL` are
+  `MEK_TEST_DATABASE_URL`, `MEK_TEST_DATABASE_TLS_URL` (+ `MEK_PG_CA`) and `MEK_TEST_VALKEY_URL` are
   set, and skip otherwise:
-  `cargo nextest run -p rb --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'`.
+  `cargo nextest run -p mek --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'`.
 
 ### Background jobs
 
-`rb serve --jobs` (`RB_JOBS`) runs job workers in the server process; `rb jobs work` runs them on
-their own. With `--database-url` jobs live in Postgres (table `rb_job`, from the migrations) and
+`mek serve --jobs` (`MEK_JOBS`) runs job workers in the server process; `mek jobs work` runs them on
+their own. With `--database-url` jobs live in Postgres (table `mek_job`, from the migrations) and
 any number of processes share the queue; without it they live in memory and die with the process.
 
 ```bash
-cargo run -p rb --features postgres -- jobs ping hello      # enqueue (deduped per message per minute)
-cargo run -p rb --features postgres -- jobs counts          # jobs by state
-cargo run -p rb --features postgres -- jobs work --heartbeat 1m
+cargo run -p mek --features postgres -- jobs ping hello      # enqueue (deduped per message per minute)
+cargo run -p mek --features postgres -- jobs counts          # jobs by state
+cargo run -p mek --features postgres -- jobs work --heartbeat 1m
 ```
 
 - Delivery is at-least-once: a worker can run a job twice (after a crash or a rescue), so workers
@@ -188,11 +188,11 @@ cargo run -p rb --features postgres -- jobs work --heartbeat 1m
   then the job is discarded. A job that runs longer than an hour is assumed dead and rescued.
 - On shutdown, running jobs get 30 s to finish. Jobs still running after that are cancelled and
   put back as available with that attempt refunded, so the next worker starts them at once.
-- With `--jobs`, `/metrics` adds `rb_jobs_enqueued_total`, `rb_jobs_completed_total`,
-  `rb_jobs_failed_total` (every failed attempt) and `rb_jobs_discarded_total` by `kind`,
-  `rb_jobs_run_duration_seconds` by `kind`, and `rb_jobs_depth` by `state` (refreshed every
+- With `--jobs`, `/metrics` adds `mek_jobs_enqueued_total`, `mek_jobs_completed_total`,
+  `mek_jobs_failed_total` (every failed attempt) and `mek_jobs_discarded_total` by `kind`,
+  `mek_jobs_run_duration_seconds` by `kind`, and `mek_jobs_depth` by `state` (refreshed every
   second; `available` includes scheduled and retrying jobs).
-- `MemStore` and `PgStore` pass the same contract suite (`rb_jobs::conformance`); the integration
+- `MemStore` and `PgStore` pass the same contract suite (`mek_jobs::conformance`); the integration
   job runs it against Postgres. Design notes: [docs/research/job-queue.md](docs/research/job-queue.md).
 
 ### API
@@ -254,7 +254,7 @@ What makes it fast, and why:
   ([S1](docs/benchmarks.md#sizes)), with a GPU stack. Excluding `desktop/` means root
   `cargo check`/`test` never fetch it, resolve it, or feature-unify the shared crates against it.
 - **One feature set per dependency.** Every crate inherits deps from `[workspace.dependencies]`,
-  so `cargo test -p rb-core` followed by a full build doesn't rebuild shared deps with different
+  so `cargo test -p mek-core` followed by a full build doesn't rebuild shared deps with different
   features. ([not yet measured](docs/benchmarks.md#not-yet-measured))
 - **`ring` everywhere, no aws-lc.** rustls, tokio-rustls and rcgen run on `ring` (default
   features off), so there's no `aws-lc-sys` CMake build in the graph. The HTTP client's connector
@@ -288,7 +288,7 @@ CI (`.github/workflows/ci.yml`): `fmt` (no compile, no cache) · `lint` (clippy,
 plus macOS and Windows targets from Linux via `scripts/cross-clippy.sh`)
 · `test` (nextest, JUnit) · `coverage` (`cargo llvm-cov nextest`, fails below the line-coverage
 floor `COVERAGE_FLOOR` in the `Makefile`, which only ever rises; `lcov.info` artifact) ·
-`integration` (one build, tested on Postgres 15–18 and Valkey 8, TLS to Postgres) · `build` (release `rb` artifact),
+`integration` (one build, tested on Postgres 15–18 and Valkey 8, TLS to Postgres) · `build` (release `mek` artifact),
 each with its own
 [rust-cache](https://github.com/Swatinem/rust-cache) key saved only from `main`, `--locked`,
 `CARGO_INCREMENTAL=0`, debuginfo-free `ci` profile, prebuilt tools via `taiki-e/install-action`.
@@ -301,18 +301,18 @@ time and per-job times: [B4, B5](docs/benchmarks.md#build-loop).
 
 ## Mapping from golang-build
 
-| golang-build | rust-build |
+| golang-build | mek |
 | --- | --- |
-| `cmd/server` (gorilla/mux) | `rb serve` / `rb-server` (axum + hyper-util) |
-| `internal/handlers`, `internal/middleware`, `internal/httpmw` | `rb-server` routes + tower layers (request id, trace, catch-panic, timeout, gzip, secure headers, traffic) |
-| `internal/httpserver`, `internal/shutdown` | `rb_server::serve` + `shutdown_signal` (graceful drain, readiness flip) |
-| `internal/healthcheck` | `rb_server::Probe`, parallel with per-probe timeout |
-| `cmd/loadgen` | `rb loadgen` / `rb_client::loadgen`, and the desktop app's load card |
-| `cmd/onboard --preset --yes` | `rb env --preset` |
-| `cmd/admin` TUI | `rb admin`, and the desktop app (traffic, health, embedded server) |
-| `internal/clock`, `idgen`, `random`, `retry`, `circuitbreaker`, `ratelimit`, `kv`, `eventbus`, `paginator`, `tokens` | `rb-core` modules, `rb-tokens` |
-| River jobs | `rb-jobs`, `rb jobs`, `rb serve --jobs` |
-| — | `rb-tls`, `rb-tunnel`, HTTP/2, `wss://`, mTLS |
+| `cmd/server` (gorilla/mux) | `mek serve` / `mek-server` (axum + hyper-util) |
+| `internal/handlers`, `internal/middleware`, `internal/httpmw` | `mek-server` routes + tower layers (request id, trace, catch-panic, timeout, gzip, secure headers, traffic) |
+| `internal/httpserver`, `internal/shutdown` | `mek_server::serve` + `shutdown_signal` (graceful drain, readiness flip) |
+| `internal/healthcheck` | `mek_server::Probe`, parallel with per-probe timeout |
+| `cmd/loadgen` | `mek loadgen` / `mek_client::loadgen`, and the desktop app's load card |
+| `cmd/onboard --preset --yes` | `mek env --preset` |
+| `cmd/admin` TUI | `mek admin`, and the desktop app (traffic, health, embedded server) |
+| `internal/clock`, `idgen`, `random`, `retry`, `circuitbreaker`, `ratelimit`, `kv`, `eventbus`, `paginator`, `tokens` | `mek-core` modules, `mek-tokens` |
+| River jobs | `mek-jobs`, `mek jobs`, `mek serve --jobs` |
+| — | `mek-tls`, `mek-tunnel`, HTTP/2, `wss://`, mTLS |
 
 Not ported (yet): the web SPA.
 
@@ -346,20 +346,20 @@ The design is in `docs/research/release-pipeline.md`.
 - **Gates:** `desktop/Cargo.toml` must match `workspace.package.version`, the commit must be on
   `main`, and the CI workflow must have passed on that SHA (it waits up to 20 minutes). A `-`
   suffix (`0.2.0-rc.1`) makes a prerelease: no `latest`, no Homebrew.
-- **CLI:** `rb` is built for 7 targets on native runners, with no caches and with
+- **CLI:** `mek` is built for 7 targets on native runners, with no caches and with
   `--locked --profile dist --features full` (web UI included):
   - Linux gnu and musl, x86_64 and aarch64
   - macOS aarch64 and x86_64
   - Windows MSVC (static CRT)
 
-  Each target ships an archive `rb-<ver>-<target>.tar.gz|zip` and a CycloneDX SBOM.
+  Each target ships an archive `mek-<ver>-<target>.tar.gz|zip` and a CycloneDX SBOM.
 - **Desktop app:** a macOS `.app` (ad-hoc signed), a Linux tar.gz and a Windows zip.
 - **Checks before publishing:** one sorted `SHA256SUMS`. Each archive is unpacked and
   smoke-tested from there on a clean runner of its own OS/arch (musl inside Alpine). The image is smoke-tested per arch.
 - **Publishing:** a draft release is uploaded, gets an `actions/attest` provenance attestation
   over `SHA256SUMS`, is verified with `gh attestation verify`, and is then published. After that:
-  SBOM attestations, the multi-arch `ghcr.io/kaeawc/rust-build` image (BuildKit provenance + SBOM
-  and an attestation), and `Formula/rust-build.rb` in `kaeawc/homebrew-tap`.
+  SBOM attestations, the multi-arch `ghcr.io/kaeawc/mek` image (BuildKit provenance + SBOM
+  and an attestation), and `Formula/mek.rb` in `kaeawc/homebrew-tap`.
 - **Dry runs:** "Run workflow" (`workflow_dispatch`), the release PR (`release/` branch), and any
   PR touching `release.yml`, `scripts/release/` or `ci/Dockerfile`, run everything up to
   publishing. Nothing is pushed, and the artifacts are kept for 14 days. Merge the release PR once
@@ -403,17 +403,17 @@ deleting its `publish.workspace = true` line. From then on each release run:
   and re-run the job.
 
 Internal dependencies are pinned exactly in root `[workspace.dependencies]`
-(`rb-core = { path = "crates/rb-core", version = "=0.1.0" }`); `make release` rewrites the pins
+(`mek-core = { path = "crates/mek-core", version = "=0.1.0" }`); `make release` rewrites the pins
 with the version. Every crate already has a `README.md`, links to the license files and docs.rs settings.
 What a crate needs before it can opt in:
 
 - Every internal crate it depends on is publishable too (crates.io needs them all).
 - No git dependencies (crates.io rejects them).
-- Nothing embedded from outside the crate directory (`rb-db` keeps its migrations in
-  `crates/rb-db/migrations` for this; an e2e test fails on an `include_str!` that climbs out).
-  Tests that read outside it go in `exclude`, as `apps/rb` does with `tests/`. `rb-web` embeds
+- Nothing embedded from outside the crate directory (`mek-db` keeps its migrations in
+  `crates/mek-db/migrations` for this; an e2e test fails on an `include_str!` that climbs out).
+  Tests that read outside it go in `exclude`, as `apps/mek` does with `tests/`. `mek-web` embeds
   `web/dist` in a checkout; for the packaged crate the release copies the built UI into the
-  crate's gitignored `dist/`, which its `include` packages, so a published `rb-web` serves the UI.
+  crate's gitignored `dist/`, which its `include` packages, so a published `mek-web` serves the UI.
   cargo counts that copy as uncommitted, so `publish.sh` passes `--allow-dirty` only after
   checking that git shows no modified or untracked file.
 

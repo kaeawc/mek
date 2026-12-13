@@ -1,0 +1,12 @@
+load("//bazel:crate.bzl", "mek_library")
+
+exports_files(["Cargo.toml"])
+
+mek_library(
+    name = "mek-db",
+    compile_data = glob(["migrations/*.sql"]),
+    deps = [
+        "//crates/mek-core",
+        "//crates/mek-tls",
+    ],
+)

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Linker wrapper for measurement: runs cc (optionally with -fuse-ld=$RB_LD) and logs each link's wall time.
+# Linker wrapper for measurement: runs cc (optionally with -fuse-ld=$MEK_LD) and logs each link's wall time.
 out=?
 prev=
 for a in "$@"; do [[ "$prev" == -o ]] && out=$a; prev=$a; done
 s=$(date +%s.%N)
-cc "$@" ${RB_LD:+-fuse-ld=$RB_LD}
+cc "$@" ${MEK_LD:+-fuse-ld=$MEK_LD}
 rc=$?
 e=$(date +%s.%N)
-[[ -n "${RB_LINKLOG:-}" ]] && echo "$s $e ${out##*/}" >> "$RB_LINKLOG"
+[[ -n "${MEK_LINKLOG:-}" ]] && echo "$s $e ${out##*/}" >> "$MEK_LINKLOG"
 exit $rc

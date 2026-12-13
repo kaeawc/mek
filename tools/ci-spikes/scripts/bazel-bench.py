@@ -7,13 +7,13 @@ Linux only, as root, from a throwaway clean checkout: every command runs as the 
 cgroup of its own, which counts all its processes, Bazel's background server included.
 
 Operations: `lint` (clippy, warnings as errors), `test` (the tests both tools run), `both`
-(lint and test in one Bazel command; Cargo runs them as two jobs), `release` (the `rb` binary).
+(lint and test in one Bazel command; Cargo runs them as two jobs), `release` (the `mek` binary).
 States each one starts from:
   clean  nothing built; dependencies and toolchains downloaded
   pr     a new machine with what CI keeps from main. Cargo: built dependencies, no workspace
          crates (rust-cache). Bazel: no server, an empty output base, main's results in a cache
   warm   the machine that just built main. Cargo: its target directory. Bazel: its running server
-Changes: none, a function body in the `rb` app, or one in `rb-core`, with a new random literal, so
+Changes: none, a function body in the `mek` app, or one in `mek-core`, with a new random literal, so
 no cache has seen it. Cargo and Bazel alternate within a round.
 
 Per run: wall seconds; CPU seconds (user and system); peak MB of process memory (anonymous and
@@ -35,8 +35,8 @@ from pathlib import Path
 
 EDITS = {
     "none": None,
-    "app": ("apps/rb/src/cmd/env.rs", "let mut s = String::new();"),
-    "core": ("crates/rb-core/src/stats.rs", "let s = s.trim();"),
+    "app": ("apps/mek/src/cmd/env.rs", "let mut s = String::new();"),
+    "core": ("crates/mek-core/src/stats.rs", "let s = s.trim();"),
 }
 SKIP = "not (binary(e2e) & test(/license_is_one_choice_|publish_|release_|set_version_|version_on_/))"
 CARGO = {
@@ -48,7 +48,7 @@ BAZEL = {
     "lint": ["build", "--config=clippy", "--output_groups=clippy_checks", "//..."],
     "test": ["test", "//..."],
     "both": ["test", "--config=clippy", "//..."],
-    "release": ["build", "-c", "opt", "//apps/rb:rb"],
+    "release": ["build", "-c", "opt", "//apps/mek:mek"],
 }
 CGROUPS = Path("/sys/fs/cgroup/bazel-bench")
 UID, GID = int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
@@ -241,7 +241,7 @@ def main() -> None:
     args.add_argument("--out", type=Path)
     args.add_argument("op", nargs="*", default=list(BAZEL))
     opts = args.parse_args()
-    # rb-web's build script reruns every time while web/dist is missing.
+    # mek-web's build script reruns every time while web/dist is missing.
     Path("web/dist").mkdir(parents=True, exist_ok=True)
     for parent in (CGROUPS.parent, CGROUPS):
         parent.mkdir(exist_ok=True)

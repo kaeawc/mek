@@ -38,19 +38,19 @@ expect_plan "test" normal CONTRIBUTING.md
 expect_plan "test" normal .github/workflows/web.yml # strip:web
 
 # A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
-expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal crates/rb-tls/src/lib.rs
-expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal apps/rb/src/cmd/serve.rs
+expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal crates/mek-tls/src/lib.rs
+expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal apps/mek/src/cmd/serve.rs
 
 # The ts-rs DTO crates also check web/src/api/gen for drift. # strip:web
-expect_plan "fmt unsafe shear clippy clippy-all-features doc types test" normal crates/rb-server/src/api.rs # strip:web
+expect_plan "fmt unsafe shear clippy clippy-all-features doc types test" normal crates/mek-server/src/api.rs # strip:web
 
 # Dependency changes add the dependency policy.
 expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal Cargo.lock # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc test" normal crates/rb-tls/Cargo.toml
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc test" normal crates/mek-tls/Cargo.toml
 # A DTO crate's manifest plans both deny and the ts-rs drift check. # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/rb-server/Cargo.toml # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/rb-core/Cargo.toml # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/rb-tokens/Cargo.toml # strip:web
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-server/Cargo.toml # strip:web
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-core/Cargo.toml # strip:web
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-tokens/Cargo.toml # strip:web
 expect_plan "deny shear test" normal deny.toml
 
 # Web and desktop only run their own steps.
@@ -66,7 +66,7 @@ expect_plan "script-tests test" normal scripts/prepush.sh
 expect_plan "script-tests test" normal .githooks/pre-push
 
 # --quick: fmt, host clippy, tests, and still only what the change affects.
-expect_plan "fmt clippy test" quick crates/rb-tls/src/lib.rs Cargo.lock
+expect_plan "fmt clippy test" quick crates/mek-tls/src/lib.rs Cargo.lock
 expect_plan "" quick docs/guide.md
 expect_plan "test" quick README.md
 
@@ -120,7 +120,7 @@ grep -q '^prepush: one skipped (tool not installed)$' <<<"$out" || fail "no skip
 # End to end: a change no step covers exits at once with nothing run.
 out="$(PREPUSH_CHANGED=docs/logo.svg bash "$here/prepush.sh")" || fail "nothing-to-check run failed"
 [[ "$out" == "prepush: nothing to check (no file this gate covers changed)" ]] || fail "nothing-to-check output: $out"
-out="$(PREPUSH_CHANGED=crates/rb-core/src/lib.rs bash "$here/prepush.sh" --quick --plan | tr '\n' ' ')"
+out="$(PREPUSH_CHANGED=crates/mek-core/src/lib.rs bash "$here/prepush.sh" --quick --plan | tr '\n' ' ')"
 [[ "$out" == "fmt clippy test " ]] || fail "--quick --plan: $out"
 rc=0
 bash "$here/prepush.sh" --quick --all >/dev/null 2>&1 || rc=$?

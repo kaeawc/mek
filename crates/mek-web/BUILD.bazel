@@ -1,0 +1,16 @@
+load("//bazel:crate.bzl", "mek_library")
+
+exports_files(["Cargo.toml"])
+
+# An empty UI, as build.rs does when web/dist isn't built.
+genrule(
+    name = "empty-dist",
+    outs = ["dist/.empty"],
+    cmd = "touch $@",
+)
+
+mek_library(
+    name = "mek-web",
+    compile_data = [":empty-dist"],
+    rustc_env = {"MEK_WEB_DIST": "$${pwd}/$(BINDIR)/crates/mek-web/dist"},
+)

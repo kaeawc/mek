@@ -1,9 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// E2E against the real thing: `rb serve` built with `--features web`, so the embedded assets,
-// headers (CSP, caching), /api and /ws are all exercised. RB_BIN points at that binary.
-const port = Number(process.env["RB_E2E_PORT"] ?? 18090);
-const rb = process.env["RB_BIN"] ?? "../target/release/rb";
+// E2E against the real thing: `mek serve` built with `--features web`, so the embedded assets,
+// headers (CSP, caching), /api and /ws are all exercised. MEK_BIN points at that binary.
+const port = Number(process.env["MEK_E2E_PORT"] ?? 18090);
+const mek = process.env["MEK_BIN"] ?? "../target/release/mek";
 
 export default defineConfig({
 	testDir: "e2e",
@@ -14,7 +14,7 @@ export default defineConfig({
 	use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure" },
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 	webServer: {
-		command: `${rb} serve --addr 127.0.0.1:${port}`,
+		command: `${mek} serve --addr 127.0.0.1:${port}`,
 		url: `http://127.0.0.1:${port}/healthz`,
 		reuseExistingServer: false,
 		timeout: 30_000,

@@ -323,8 +323,8 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
       # Property and model tests (tear-pbt) run at a fixed seed here, so a PR's result is
       # reproducible; the nightly Properties workflow searches with random seeds.
-      # Under scripts/leak-check.sh: the run fails if it leaves an `rb-test-*` directory
-      # (rb_testkit::Scratch removes each on drop, panics included) or a process in its session
+      # Under scripts/leak-check.sh: the run fails if it leaves an `mek-test-*` directory
+      # (mek_testkit::Scratch removes each on drop, panics included) or a process in its session
       # (one a test orphaned, which nextest's leak-timeout can't see once it lets go of the output).
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/leak-check.sh scripts/ci/recover.sh cargo nextest run --locked --cargo-profile ci --profile ci
@@ -349,7 +349,7 @@ jobs:
   # The Postgres and Valkey backends against real servers, on every Postgres major still in
   # community support: the `*_on_test_backend` tests (which `test` runs on the fakes) on a
   # throwaway database each, PgStore's contract suite, TLS to Postgres (self-signed cert from
-  # `rb cert`, trusted through RB_PG_CA) and ValkeyCache. One job for every major: the tests take
+  # `mek cert`, trusted through MEK_PG_CA) and ValkeyCache. One job for every major: the tests take
   # about a second, and the setup and build before them about 30. Add a major to POSTGRES_MAJORS when it
   # ships, drop one at its end of life.
   integration:
@@ -358,8 +358,8 @@ jobs:
     timeout-minutes: 20
     env:
       POSTGRES_MAJORS: "15 16 17 18"
-      RB_PG_CA: ${{ github.workspace }}/pgtls/cert.pem
-      RB_TEST_VALKEY_URL: redis://localhost:6379/0
+      MEK_PG_CA: ${{ github.workspace }}/pgtls/cert.pem
+      MEK_TEST_VALKEY_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -393,16 +393,16 @@ jobs:
         uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: ${{ steps.tools.outputs.list }}
-      # Builds the `rb` binary too, for the certificate below.
+      # Builds the `mek` binary too, for the certificate below.
       - if: steps.changes.outputs.rust == 'true'
-        run: cargo nextest run --no-run --locked --cargo-profile ci --profile ci -p rb --features postgres,valkey --test e2e
+        run: cargo nextest run --no-run --locked --cargo-profile ci --profile ci -p mek --features postgres,valkey --test e2e
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/services.sh wait
       # Postgres starts without TLS: install a cert for `localhost` and turn ssl on (reload only).
       - name: Enable TLS on Postgres
         if: steps.changes.outputs.rust == 'true'
         run: |
-          target/ci/rb cert --hosts localhost --out pgtls
+          target/ci/mek cert --hosts localhost --out pgtls
           scripts/ci/services.sh tls pgtls
       # Every major runs, also after one failed.
       - name: Tests on each Postgres major
@@ -411,9 +411,9 @@ jobs:
           failed=()
           for major in $POSTGRES_MAJORS; do
             echo "== Postgres $major"
-            db="postgres://rb:rb@localhost:54$major/rb"
-            RB_TEST_DATABASE_URL="$db?sslmode=disable" RB_TEST_DATABASE_TLS_URL="$db?sslmode=require" \
-              cargo nextest run --locked --cargo-profile ci --profile ci -p rb --features postgres,valkey \
+            db="postgres://mek:mek@localhost:54$major/mek"
+            MEK_TEST_DATABASE_URL="$db?sslmode=disable" MEK_TEST_DATABASE_TLS_URL="$db?sslmode=require" \
+              cargo nextest run --locked --cargo-profile ci --profile ci -p mek --features postgres,valkey \
               --test e2e -E 'test(/postgres|valkey|on_test_backend/)' || failed+=("$major")
           done
           if ((${#failed[@]} > 0)); then
@@ -432,7 +432,7 @@ jobs:
       # One pool of 8 profile files per test binary, merged at process exit, instead of one
       # `.profraw` per test process (nextest runs each test in its own): the report step merges a
       # handful of files. cargo-llvm-cov sets LLVM_PROFILE_FILE itself; this names the files.
-      LLVM_PROFILE_FILE_NAME: "rb-%8m.profraw"
+      LLVM_PROFILE_FILE_NAME: "mek-%8m.profraw"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -496,12 +496,12 @@ jobs:
           shared-key: release
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.changes.outputs.rust == 'true'
-        run: cargo build --locked --release -p rb
+        run: cargo build --locked --release -p mek
       - if: steps.changes.outputs.rust == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rb-linux-x86_64
-          path: target/release/rb
+          name: mek-linux-x86_64
+          path: target/release/mek
 
   # The one check to require: red if any job above failed or was cancelled, green if the rest
   # passed or were skipped. On main it also lists the merges this run covers.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# package-cli.sh <label> <target>: target/<target>/dist/rb → dist/rb-<label>-<target>.{tar.gz,zip}
-# with one top-level directory holding rb, README.md and the LICENSE-* files.
+# package-cli.sh <label> <target>: target/<target>/dist/mek → dist/mek-<label>-<target>.{tar.gz,zip}
+# with one top-level directory holding mek, README.md and the LICENSE-* files.
 set -euo pipefail
 label="$1" target="$2"
-name="rb-${label}-${target}"
-exe=rb; [[ "$target" == *windows* ]] && exe=rb.exe
+name="mek-${label}-${target}"
+exe=mek; [[ "$target" == *windows* ]] && exe=mek.exe
 stage="dist/stage/$name"
 rm -rf dist/stage && mkdir -p "$stage"
 cp "target/$target/dist/$exe" README.md LICENSE-* "$stage/"

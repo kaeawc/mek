@@ -29,7 +29,7 @@ if [[ ${#presets[@]} -eq 0 ]]; then
   )
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/rb-strip.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/mek-strip.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 git_q() { git -c user.name=strip-check -c user.email=strip-check@example.invalid -c commit.gpgsign=false "$@"; }

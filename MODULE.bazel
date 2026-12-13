@@ -20,20 +20,20 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
-        "//apps/rb:Cargo.toml",
-        "//crates/rb-boundary-example:Cargo.toml",  # strip:boundary-example
-        "//crates/rb-classify:Cargo.toml",
-        "//crates/rb-client:Cargo.toml",
-        "//crates/rb-core:Cargo.toml",
-        "//crates/rb-db:Cargo.toml",
-        "//crates/rb-jobs:Cargo.toml",
-        "//crates/rb-server:Cargo.toml",
-        "//crates/rb-telemetry:Cargo.toml",
-        "//crates/rb-testkit:Cargo.toml",
-        "//crates/rb-tls:Cargo.toml",
-        "//crates/rb-tokens:Cargo.toml",
-        "//crates/rb-tunnel:Cargo.toml",  # strip:tunnel
-        "//crates/rb-web:Cargo.toml",  # strip:web
+        "//apps/mek:Cargo.toml",
+        "//crates/mek-boundary-example:Cargo.toml",  # strip:boundary-example
+        "//crates/mek-classify:Cargo.toml",
+        "//crates/mek-client:Cargo.toml",
+        "//crates/mek-core:Cargo.toml",
+        "//crates/mek-db:Cargo.toml",
+        "//crates/mek-jobs:Cargo.toml",
+        "//crates/mek-server:Cargo.toml",
+        "//crates/mek-telemetry:Cargo.toml",
+        "//crates/mek-testkit:Cargo.toml",
+        "//crates/mek-tls:Cargo.toml",
+        "//crates/mek-tokens:Cargo.toml",
+        "//crates/mek-tunnel:Cargo.toml",  # strip:tunnel
+        "//crates/mek-web:Cargo.toml",  # strip:web
     ],
 )
 use_repo(crate, "crates")

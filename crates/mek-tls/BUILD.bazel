@@ -1,0 +1,10 @@
+load("//bazel:crate.bzl", "mek_library")
+
+exports_files(["Cargo.toml"])
+
+mek_library(
+    name = "mek-tls",
+    dev_deps = [
+        "//crates/mek-testkit",
+    ],
+)
