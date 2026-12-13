@@ -28,7 +28,7 @@ pub enum Error {
         /// When the limit ends and what time it is now, in seconds since the Unix epoch.
         resets: Option<(u64, u64)>,
     },
-    #[error("an agent may rerun or cancel {of} at most {times} times in {}; try again at {}, in {}. A person can do it now", time::span(*within), time::utc(*at), time::span(at.saturating_sub(*now)))]
+    #[error("an agent or a script may rerun or cancel {of} at most {times} times in {}; try again at {}, in {}", time::span(*within), time::utc(*at), time::span(at.saturating_sub(*now)))]
     TooOften {
         of: &'static str,
         times: usize,
@@ -38,10 +38,14 @@ pub enum Error {
         at: u64,
         now: u64,
     },
-    #[error("an agent may rerun or cancel only what mek can count, and it can't{}: {why}. Reading still works, and a person can rerun and cancel", path.as_ref().map_or(String::new(), |path| format!(" in {path}")))]
+    #[error("an agent or a script may rerun or cancel only what mek can count, and it can't{}: {why}. Reading still works", path.as_ref().map_or(String::new(), |path| format!(" in {path}")))]
     Uncounted { path: Option<String>, why: String },
-    #[error("the run has had {attempts} attempts, so it doesn't fail by chance: an agent can't start another, a person can")]
+    #[error(
+        "the run has had {attempts} attempts, so it doesn't fail by chance: an agent or a script can't start another. Look at why it fails"
+    )]
     TooManyAttempts { attempts: u64 },
+    #[error("this is about attempt {asked}, but the run is at attempt {now}, so mek left it alone: look at it again")]
+    OtherAttempt { asked: u64, now: u64 },
     #[error("only {only}; this one: {state}")]
     WrongState { only: &'static str, state: &'static str },
     #[error("{what}: {host} didn't confirm it. It may have happened: look at the run before you ask again")]
@@ -73,6 +77,7 @@ impl Error {
             Error::TooOften { .. } => "too_often",
             Error::Uncounted { .. } => "uncounted",
             Error::TooManyAttempts { .. } => "too_many_attempts",
+            Error::OtherAttempt { .. } => "other_attempt",
             Error::WrongState { .. } => "wrong_state",
             Error::Unsure { .. } => "unsure",
             Error::Unsupported { .. } => "unsupported",
@@ -93,7 +98,7 @@ impl Error {
             Error::RateLimited { .. } | Error::TooOften { .. } | Error::Uncounted { .. } | Error::TooManyAttempts { .. } => 6,
             Error::Unsupported { .. } => 7,
             Error::Unfinished { .. } => 8,
-            Error::WrongState { .. } => 9,
+            Error::OtherAttempt { .. } | Error::WrongState { .. } => 9,
         }
     }
 

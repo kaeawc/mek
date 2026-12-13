@@ -22,6 +22,7 @@ mod host;
 mod log;
 pub mod mcp;
 mod model;
+mod private;
 mod table;
 mod text;
 mod time;
@@ -36,7 +37,7 @@ pub use github::GitHub;
 pub use host::{Asked, Host, Machine, Repository, Surroundings, Target};
 pub use log::FirstError;
 pub use model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
-pub use table::{Context, Kind, Limits, OPERATIONS, Operation, Param, Safety};
+pub use table::{Context, Kind, Limits, Need, OPERATIONS, Operation, Param, Safety};
 pub use text::Text;
 pub use token::Token;
 pub use wait::Sleep;
@@ -66,7 +67,7 @@ const MCP: &str = "mcp";
 fn arg(param: &Param) -> Arg {
     let kind = param.kind;
     let arg = Arg::new(param.name).help(param.help).value_parser(move |text: &str| kind.read(text)).value_name(match kind {
-        Kind::Number if param.required => "ID",
+        Kind::Number if param.need == Need::Always => "ID",
         Kind::Number => "N",
         Kind::Text | Kind::Repository => "NAME",
         Kind::Commit => "SHA",
@@ -74,7 +75,7 @@ fn arg(param: &Param) -> Arg {
         Kind::Switch => "",
     });
     let arg = if kind == Kind::Switch { arg.action(ArgAction::SetTrue) } else { arg };
-    if param.required { arg.required(true) } else { arg.long(param.name) }
+    if param.need == Need::Always { arg.required(true) } else { arg.long(param.name) }
 }
 
 fn where_to_ask(command: clap::Command) -> clap::Command {
@@ -201,8 +202,14 @@ pub async fn run(command: Command) -> u8 {
     })
 }
 
+/// Agents have shells too, so who asks without a terminal has their limits and is counted with them.
+fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
+    (!around.terminal()).then(|| Arc::new(Writes::of_user(around)))
+}
+
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {
-    let ctx = connect(&question.asked, around, Limits::TERMINAL, |doing| eprintln!("{doing}"))?;
+    let mut ctx = connect(&question.asked, around, Limits::TERMINAL, |doing| eprintln!("{doing}"))?;
+    ctx.writes = writes(around);
     let answer = question.operation.call(&ctx, question.params).await?;
     let text = match &question.fields {
         Some(fields) => format!("{:#}\n", answer.pick(fields)),

@@ -1,10 +1,11 @@
-//! Changing a run: starting it again and cancelling it. A person may do it as often as the host allows,
-//! an agent only within [`Writes`].
+//! Changing a run: starting it again and cancelling it. A person at a terminal may do it as often as the
+//! host allows, everybody else only within [`Writes`]: agents have shells too.
 
 use crate::answer::ChangeView;
 use crate::error::Error;
 use crate::host::{Repository, Surroundings};
 use crate::model::{Run, State, Verdict};
+use crate::private;
 use crate::table::Context;
 use crate::time;
 use crate::wait::Sleep;
@@ -67,8 +68,8 @@ impl Change {
     }
 }
 
-/// The changes that agents asked for, in one file for all MCP servers of this user on this machine: each
-/// session starts a server of its own, and a new one must not start the count anew. The file has a time, a
+/// The changes that agents and scripts asked for, in one file for this user on this machine: each session
+/// starts an MCP server of its own, and a new one, or a shell, must not start the count anew. The file has a time, a
 /// run's number and a number for the repository in each line. Whoever can't count can't allow: without the
 /// file there are no changes. No parameter of a tool reaches it.
 pub struct Writes {
@@ -106,7 +107,7 @@ impl Writes {
         let rules: Vec<String> =
             LIMITS.iter().map(|limit| format!("{} at most {} times in {}", limit.of, limit.times, time::span(limit.within))).collect();
         format!(
-            "All agents of this user on this machine together may rerun or cancel {}. They can't rerun a run that has had {ATTEMPTS} attempts.",
+            "All agents and scripts of this user on this machine together may rerun or cancel {}. They can't rerun a run that has had {ATTEMPTS} attempts.",
             rules.join(", ")
         )
     }
@@ -139,11 +140,8 @@ fn uncounted(path: Option<&Path>, why: String) -> Error {
 
 /// The file, locked for this process, or none if another one has the lock.
 fn locked(path: &Path) -> std::io::Result<Option<File>> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     // To be read and written, also when it will only be read: so it is known before any request.
-    let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+    let file = private::open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -246,7 +244,11 @@ impl Wish {
 
 /// Does it, once, and gives the run as the host shows it some seconds later. The old state can stay for
 /// a moment, and who then waits for the run would get the last attempt's result.
-pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, wish: Wish) -> Result<ChangeView, Error> {
+///
+/// `attempt` is the one that the caller looked at. If the run has another one, somebody started it again,
+/// and nothing happens. The host takes no attempt with the request, so this can still change between mek's
+/// look and the request, some milliseconds later.
+pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, attempt: Option<u64>, wish: Wish) -> Result<ChangeView, Error> {
     let allowed = async |count| match &ctx.writes {
         Some(writes) => {
             let new = Change::new(ctx.clock.unix().as_secs(), ctx.backend.host(), repo, id);
@@ -257,6 +259,9 @@ pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, wish: Wish
     // Before any request: who asks too often costs nothing.
     allowed(false).await?;
     let before = ctx.backend.run(repo, id).await?;
+    if let Some(asked) = attempt.filter(|asked| *asked != before.attempt) {
+        return Err(Error::OtherAttempt { asked, now: before.attempt });
+    }
     wish.fits(&before)?;
     if ctx.writes.is_some() && wish != Wish::Cancel && before.attempt >= ATTEMPTS {
         return Err(Error::TooManyAttempts { attempts: before.attempt });
@@ -287,7 +292,18 @@ pub(crate) async fn change(ctx: &Context, repo: &Repository, id: u64, wish: Wish
         Wish::Cancel => format!("{} took the request; the run ends when its jobs have stopped", ctx.backend.host()),
     });
     let asked = if wish == Wish::Cancel { "cancel" } else { "rerun" };
-    Ok(ChangeView { asked, run: run.id, attempt: run.attempt, state: run.state, url: run.url, note })
+    Ok(ChangeView {
+        asked,
+        repository: repo.to_string(),
+        workflow: run.workflow,
+        event: run.event,
+        branch: run.branch,
+        run: run.id,
+        attempt: run.attempt,
+        state: run.state,
+        url: run.url,
+        note,
+    })
 }
 
 #[cfg(test)]

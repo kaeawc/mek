@@ -138,6 +138,7 @@ pub struct Around {
     vars: BTreeMap<String, String>,
     remotes: Vec<(String, String)>,
     gh: BTreeMap<String, String>,
+    terminal: bool,
 }
 
 impl Around {
@@ -150,6 +151,13 @@ impl Around {
     #[must_use]
     pub fn remote(mut self, name: &str, url: &str) -> Around {
         self.remotes.push((name.to_owned(), url.to_owned()));
+        self
+    }
+
+    /// A person types.
+    #[must_use]
+    pub fn at_a_terminal(mut self) -> Around {
+        self.terminal = true;
         self
     }
 
@@ -172,6 +180,10 @@ impl Surroundings for Around {
 
     fn gh_token(&self, host: &str) -> Option<String> {
         self.gh.get(host).cloned()
+    }
+
+    fn terminal(&self) -> bool {
+        self.terminal
     }
 }
 

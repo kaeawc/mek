@@ -34,7 +34,7 @@ fn one_run_is_changed_three_times_a_day() {
     for name in ["o/r", "renamed/r"] {
         assert_eq!(
             ask(&mut changes, NOW + 7_200, name, 7).expect_err("the fourth"),
-            "an agent may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 22h. A person can do it now"
+            "an agent or a script may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 22h"
         );
     }
     assert_eq!(ask(&mut changes, NOW + 7_200, "o/r", 8), Ok(()), "another run");
@@ -51,7 +51,7 @@ fn a_repository_and_all_together_have_a_limit_an_hour() {
     }
     let full = ask(&mut changes, NOW + 60, "o/R", 99).expect_err("the eleventh");
     assert!(
-        full.starts_with("an agent may rerun or cancel the runs of one repository at most 10 times in 60m; try again at 23:13"),
+        full.starts_with("an agent or a script may rerun or cancel the runs of one repository at most 10 times in 60m; try again at 23:13"),
         "{full}"
     );
     let elsewhere = Change::new(NOW + 60, "git.example.com", &Repository::parse("o/r").expect("a repository"), 99);
@@ -60,7 +60,7 @@ fn a_repository_and_all_together_have_a_limit_an_hour() {
         assert_eq!(ask(&mut changes, NOW + 120, "o/other", run), Ok(()));
     }
     let full = ask(&mut changes, NOW + 180, "o/third", 200).expect_err("the twenty-first");
-    assert!(full.starts_with("an agent may rerun or cancel all runs together at most 20 times in 60m"), "{full}");
+    assert!(full.starts_with("an agent or a script may rerun or cancel all runs together at most 20 times in 60m"), "{full}");
     assert_eq!(ask(&mut changes, NOW + HOUR, "o/third", 200), Ok(()));
 }
 
@@ -125,11 +125,11 @@ async fn a_clock_that_goes_back_lifts_no_limit_and_locks_nobody_out() {
 
 /// Asks for a change when nothing can be counted: nothing is sent, and reading works.
 async fn refuses(writes: Writes, why: &str) {
-    let told = call("run_rerun", json!({"run": 7}), looks(&[State::Failed], 1), Some(Arc::new(writes))).await;
+    let told = call("run_rerun", json!({"run": 7, "attempt": 1}), looks(&[State::Failed], 1), Some(Arc::new(writes))).await;
     let error = told.answer.expect_err(why);
     assert_eq!((error.code(), error.exit(), told.sent), ("uncounted", 6, vec![]));
     let text = error.to_string();
-    assert!(text.starts_with("an agent may rerun or cancel only what mek can count") && text.contains(why), "{text}");
+    assert!(text.starts_with("an agent or a script may rerun or cancel only what mek can count") && text.contains(why), "{text}");
     let told = call("run_view", json!({"run": 7}), looks(&[State::Failed], 1), told.writes).await;
     assert!(told.answer.is_ok());
 }
@@ -279,10 +279,16 @@ async fn a_rerun_is_shown_once_the_host_shows_it() {
     // Its first look after the request still shows the old attempt, as GitHub can.
     let told = call("run_rerun", json!({"run": 7, "failed": true}), script, None).await;
     let url = "https://github.com/o/r/actions/runs/1";
-    assert_eq!(json(&told), json!({"run": 7, "attempt": 2, "state": "queued", "url": url, "note": null}));
+    assert_eq!(
+        json(&told),
+        json!({
+            "repository": "o/r", "workflow": "CI", "event": "push", "branch": "main",
+            "run": 7, "attempt": 2, "state": "queued", "url": url, "note": null,
+        })
+    );
     assert_eq!((told.sent, told.sleeps), (vec!["rerun o/r 7 failed".to_owned()], vec![2]));
     let answer = told.answer.expect("an answer");
-    assert_eq!((answer.text(0), answer.exit()), (format!("Asked for a rerun. Attempt 2: queued\n  {url}\n"), 0));
+    assert_eq!((answer.text(0), answer.exit()), (format!("Asked for a rerun. Attempt 2: queued\n  CI, push on main in o/r\n  {url}\n"), 0));
 
     let told = call("run_rerun", json!({"run": 7}), looks(&[State::Failed], 1), None).await;
     assert_eq!((json(&told)["note"].as_str().map(|n| n.contains("doesn't show the new attempt yet")), told.sleeps.len()), (Some(true), 4));
@@ -311,15 +317,20 @@ async fn a_look_that_fails_afterwards_is_no_error() {
 #[tokio::test]
 async fn a_run_in_the_wrong_state_is_left_alone_and_doesnt_count() {
     for (tool, params, state, says) in [
-        ("run_rerun", json!({"run": 7}), State::Running, "only a finished run can start again; this one: running"),
-        ("run_rerun", json!({"run": 7, "failed": true}), State::Passed, "only a run with a failed job can repeat those; this one: passed"),
+        ("run_rerun", json!({"run": 7, "attempt": 1}), State::Running, "only a finished run can start again; this one: running"),
         (
             "run_rerun",
-            json!({"run": 7, "failed": true}),
+            json!({"run": 7, "attempt": 1, "failed": true}),
+            State::Passed,
+            "only a run with a failed job can repeat those; this one: passed",
+        ),
+        (
+            "run_rerun",
+            json!({"run": 7, "attempt": 1, "failed": true}),
             State::Skipped,
             "only a run with a failed job can repeat those; this one: skipped",
         ),
-        ("run_cancel", json!({"run": 7}), State::Failed, "only a run that isn't finished can be cancelled; this one: failed"),
+        ("run_cancel", json!({"run": 7, "attempt": 1}), State::Failed, "only a run that isn't finished can be cancelled; this one: failed"),
     ] {
         let dir = Scratch::new("changes");
         let told = call(tool, params, looks(&[state], 1), Some(Arc::new(counted_in(&dir)))).await;
@@ -345,22 +356,58 @@ async fn an_agent_is_limited_and_a_person_isnt() {
     let dir = Scratch::new("changes");
     let writes = Arc::new(counted_in(&dir));
     for _ in 0..3 {
-        let told = call("run_rerun", json!({"run": 7}), refused(), Some(writes.clone())).await;
+        let told = call("run_rerun", json!({"run": 7, "attempt": 1}), refused(), Some(writes.clone())).await;
         assert_eq!((told.answer.expect_err("unsure").code(), told.sent.len()), ("unsure", 1));
     }
     for (tool, state) in [("run_rerun", State::Failed), ("run_cancel", State::Running)] {
-        let told = call(tool, json!({"run": 7}), looks(&[state], 1), Some(writes.clone())).await;
+        let told = call(tool, json!({"run": 7, "attempt": 1}), looks(&[state], 1), Some(writes.clone())).await;
         assert_eq!((told.answer.expect_err("the fourth").code(), told.sent.len()), ("too_often", 0), "they count together");
     }
 
-    let told = call("run_rerun", json!({"run": 8}), looks(&[State::Failed], ATTEMPTS), Some(writes.clone())).await;
+    let told = call("run_rerun", json!({"run": 8, "attempt": ATTEMPTS}), looks(&[State::Failed], ATTEMPTS), Some(writes.clone())).await;
     let error = told.answer.expect_err("worn out");
     assert_eq!((error.code(), error.exit(), told.sent.len()), ("too_many_attempts", 6, 0));
-    let told = call("run_cancel", json!({"run": 8}), looks(&[State::Running], ATTEMPTS), Some(writes)).await;
+    let told = call("run_cancel", json!({"run": 8, "attempt": ATTEMPTS}), looks(&[State::Running], ATTEMPTS), Some(writes)).await;
     assert_eq!(told.sent.len(), 1, "stopping is always sensible");
 
     for _ in 0..30 {
         let told = call("run_rerun", json!({"run": 7}), looks(&[State::Failed], ATTEMPTS + 1), None).await;
         assert_eq!(told.sent.len(), 1);
     }
+}
+
+/// Somebody started the run again after the agent had looked: what it meant has ended, and what runs now
+/// isn't its to stop.
+#[tokio::test]
+async fn another_attempt_than_the_one_looked_at_is_left_alone() {
+    let dir = Scratch::new("changes");
+    let writes = || Some(Arc::new(counted_in(&dir)));
+    for (tool, state) in [("run_cancel", State::Running), ("run_rerun", State::Failed)] {
+        // A person who names one means it too.
+        for who in [writes(), None] {
+            let told = call(tool, json!({"run": 7, "attempt": 1}), looks(&[state], 2), who).await;
+            let error = told.answer.expect_err("another attempt");
+            assert_eq!((error.code(), error.exit(), told.sent), ("other_attempt", 9, vec![]));
+            assert!(error.to_string().starts_with("this is about attempt 1, but the run is at attempt 2"), "{error}");
+        }
+        let told = call(tool, json!({"run": 7}), looks(&[state], 2), writes()).await;
+        assert!(told.answer.expect_err("which one?").to_string().starts_with("parameter `attempt`: missing"));
+        let told = call(tool, json!({"run": 7, "attempt": 2}), looks(&[state], 2), writes()).await;
+        assert_eq!(told.sent.len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nobody_else_can_read_the_count() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new("changes");
+    let folder = dir.join("state/mek");
+    let file = folder.join("agent-changes");
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::write(&file, "").expect("write");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(change_at(&counted_in(&dir), NOW, 7).await, Ok(()));
+    let mode = |path: &Path| std::fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+    assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
 }

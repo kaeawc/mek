@@ -368,7 +368,7 @@ async fn a_person_reads_aligned_columns() {
     let text = call("run_view", json!({"run": 7}), Script { jobs, ..looks(vec![Ok(State::Failed)]) }).await.expect("a run").text(now);
     assert_eq!(
         text,
-        "failed: Fix it\n  CI, push on main at aaaaaaa, 3m old\n  https://github.com/o/r/actions/runs/1\n\n\
+        "failed: Fix it\n  CI, push on main at aaaaaaa, attempt 1, 3m old\n  https://github.com/o/r/actions/runs/1\n\n\
          STATE    JOB  TIME  NAME\nfailed   1    60s   job 1\nrunning  22   3m    job 22\n\n\
          First error, in job 1, step Tests:\n  error: in job 1\nThe whole log: mek run log 1\n"
     );

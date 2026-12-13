@@ -21,7 +21,7 @@ fn every_operation_is_a_command() {
     for operation in OPERATIONS {
         let (group, verb) = operation.command;
         assert!(Command::has_subcommand(group));
-        let required: String = operation.params.iter().filter(|p| p.required).map(|_| " 7").collect();
+        let required: String = operation.params.iter().filter(|p| p.need == Need::Always).map(|_| " 7").collect();
         assert_eq!(question(&format!("mek {group} {verb}{required}")).operation.command, operation.command);
     }
     assert!(Command::has_subcommand("mcp") && !Command::has_subcommand("serve"));
@@ -32,8 +32,8 @@ fn arguments_and_flags_become_parameters() {
     let wait = question("mek run wait 7 --timeout 2m -R git.example.com/o/r");
     assert_eq!(Value::from(wait.params), serde_json::json!({"run": 7, "timeout": 120}));
     assert_eq!((wait.asked.repo.as_deref(), wait.asked.host), (Some("git.example.com/o/r"), None));
-    let rerun = question("mek run rerun 7 --failed");
-    assert_eq!(Value::from(rerun.params), serde_json::json!({"run": 7, "failed": true}));
+    let rerun = question("mek run rerun 7 --failed --attempt 2");
+    assert_eq!(Value::from(rerun.params), serde_json::json!({"run": 7, "failed": true, "attempt": 2}));
     assert_eq!(Value::from(question("mek run rerun 7").params), serde_json::json!({"run": 7, "failed": false}));
     let list = question("mek run list --branch main --json id,state --host mek");
     assert_eq!(list.fields, Some(vec!["id".to_owned(), "state".to_owned()]));
@@ -69,4 +69,12 @@ fn a_connection_needs_a_token_only_where_there_is_something_to_ask() {
 
     let missing = to("github.com", &signed_in.clone().var("SSL_CERT_FILE", "/no/such/file")).expect_err("no file");
     assert!(missing.to_string().starts_with("SSL_CERT_FILE: "), "{missing}");
+}
+
+/// An agent with a shell has no terminal, and the same limits in the same file as its MCP server.
+#[test]
+fn only_a_person_at_a_terminal_has_no_limit() {
+    let around = Around::default().var("HOME", "/home/me").var("LOCALAPPDATA", "/home/me");
+    assert!(writes(&around).is_some());
+    assert!(writes(&around.at_a_terminal()).is_none());
 }

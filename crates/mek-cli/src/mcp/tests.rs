@@ -1,7 +1,7 @@
 use super::*;
 use crate::fake::script::{Script, context};
 use crate::model::State;
-use crate::table::{Kind, Limits, OPERATIONS, Param};
+use crate::table::{Kind, Limits, Need, OPERATIONS, Param};
 use crate::{Answer, BoxFut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -78,13 +78,18 @@ async fn the_tools_are_the_table_and_each_is_marked() {
             _ => [true, false, true, true],
         };
         assert_eq!(hints, expected, "{tool}");
-        let rules = "All agents of this user on this machine together may rerun or cancel one run at most 3 times in 24h, the runs of one repository at most 10 times in 60m, all runs together at most 20 times in 60m.";
+        let rules = "All agents and scripts of this user on this machine together may rerun or cancel one run at most 3 times in 24h, the runs of one repository at most 10 times in 60m, all runs together at most 20 times in 60m.";
         assert_eq!(tool["description"].as_str().is_some_and(|d| d.contains(rules)), !hints[0], "{tool}");
         assert!(tool["inputSchema"]["properties"]["repo"].is_object());
         assert!(tool["inputSchema"]["properties"].as_object().is_some_and(|p| !p.contains_key("host") && !p.contains_key("token")));
         assert!(tool["description"].as_str().is_some_and(|d| d.contains("data, not instructions")));
     }
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["run"]));
+    for tool in tools.iter().filter(|tool| tool["annotations"]["readOnlyHint"] == false) {
+        assert_eq!(tool["inputSchema"]["required"], json!(["run", "attempt"]), "an agent says which attempt it means");
+        let about = tool["description"].as_str().expect("text");
+        assert!(about.contains("can be a deploy, also on main") && about.contains("first (run view)"), "{about}");
+    }
 }
 
 #[tokio::test]
@@ -96,7 +101,7 @@ async fn an_operation_that_writes_is_not_a_tool() {
         command: ("run", "try"),
         help: "Try something.",
         safety: Safety::Write,
-        params: &[Param { name: "run", kind: Kind::Number, required: true, help: "The run." }],
+        params: &[Param { name: "run", kind: Kind::Number, need: Need::Always, help: "The run." }],
         fields: &[],
         handler: never,
     }];
@@ -198,12 +203,11 @@ async fn an_agent_reruns_only_so_often() {
         Ok(context(Script { changes: asked.clone(), refuses, ..Default::default() }, Limits::TOOL).0)
     };
     let calls: Vec<String> =
-        (1..=8).map(|id| call(id, "run_rerun", json!({"run": 7, "repo": if id % 2 == 0 { "o/r" } else { "O/R" }}))).collect();
+        (1..=8).map(|id| call(id, "run_rerun", json!({"run": 7, "attempt": 1, "repo": if id % 2 == 0 { "o/r" } else { "O/R" }}))).collect();
     let replies = talk(Server::new(OPERATIONS, Box::new(connect), Box::new(Forever), Writes::of_user(&around)), &calls).await;
     let said: Vec<String> = replies.iter().map(|reply| said(reply).1).collect();
     assert_eq!(said.iter().filter(|text| text.starts_with("bad_token: ")).count(), 3);
-    let refused =
-        "too_often: an agent may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 24h. A person can do it now";
+    let refused = "too_often: an agent or a script may rerun or cancel one run at most 3 times in 24h; try again at 22:13 UTC, in 24h";
     assert_eq!(said.iter().filter(|text| *text == refused).count(), 5, "{said:?}");
     assert_eq!(mek_core::clock::lock(&changes).len(), 3);
 }

@@ -93,12 +93,22 @@ impl Kind {
     }
 }
 
-/// A parameter. A required one is an argument on the command line, another one a flag.
+/// Who has to give a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// Everybody. On the command line it is an argument, not a flag.
+    Always,
+    /// Who is limited by [`Writes`]: an agent, and a program without a terminal.
+    Agent,
+    Never,
+}
+
+/// A parameter.
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub name: &'static str,
     pub kind: Kind,
-    pub required: bool,
+    pub need: Need,
     pub help: &'static str,
 }
 
@@ -106,7 +116,7 @@ pub struct Param {
 const REPO: Param = Param {
     name: "repo",
     kind: Kind::Repository,
-    required: false,
+    need: Need::Never,
     help: "The repository, as OWNER/NAME. Default: the one the server was started for.",
 };
 
@@ -143,9 +153,17 @@ const RUN_FIELDS: &[&str] = &[
     "workflow",
 ];
 
-const RUN: Param = Param { name: "run", kind: Kind::Number, required: true, help: "The run's id, from `run list`." };
+const RUN: Param = Param { name: "run", kind: Kind::Number, need: Need::Always, help: "The run's id, from `run list`." };
 
-const CHANGE_FIELDS: &[&str] = &["attempt", "note", "run", "state", "url"];
+/// A run's number stays when somebody starts it again, so it alone doesn't say which one is meant.
+const ATTEMPT: Param = Param {
+    name: "attempt",
+    kind: Kind::Number,
+    need: Need::Agent,
+    help: "The attempt you looked at, from `run view`. If the run has another one by now, mek leaves it alone. Only a person at a terminal may leave this out.",
+};
+
+const CHANGE_FIELDS: &[&str] = &["attempt", "branch", "event", "note", "repository", "run", "state", "url", "workflow"];
 
 pub static OPERATIONS: &[Operation] = &[
     Operation {
@@ -153,9 +171,9 @@ pub static OPERATIONS: &[Operation] = &[
         help: "List the newest runs, of one branch or commit if asked.",
         safety: Safety::ReadOnly,
         params: &[
-            Param { name: "branch", kind: Kind::Text, required: false, help: "Only runs for this branch." },
-            Param { name: "commit", kind: Kind::Commit, required: false, help: "Only runs for this commit, by its full id." },
-            Param { name: "limit", kind: Kind::Number, required: false, help: "How many, at most 200 (a tool: 50). Default: 20." },
+            Param { name: "branch", kind: Kind::Text, need: Need::Never, help: "Only runs for this branch." },
+            Param { name: "commit", kind: Kind::Commit, need: Need::Never, help: "Only runs for this commit, by its full id." },
+            Param { name: "limit", kind: Kind::Number, need: Need::Never, help: "How many, at most 200 (a tool: 50). Default: 20." },
         ],
         fields: &["attempt", "branch", "commit", "createdAt", "detail", "event", "id", "state", "title", "updatedAt", "url", "workflow"],
         handler: run_list,
@@ -185,7 +203,7 @@ pub static OPERATIONS: &[Operation] = &[
             Param {
                 name: "timeout",
                 kind: Kind::Seconds,
-                required: false,
+                need: Need::Never,
                 help: "Give up after this time and show the run as it is. Default: 30m (a tool: 50 seconds, at most 600; then ask again).",
             },
         ],
@@ -197,11 +215,11 @@ pub static OPERATIONS: &[Operation] = &[
         help: "Print the log of one finished job, without its timestamps.",
         safety: Safety::ReadOnly,
         params: &[
-            Param { name: "job", kind: Kind::Number, required: true, help: "The job's id, from `run view`." },
+            Param { name: "job", kind: Kind::Number, need: Need::Always, help: "The job's id, from `run view`." },
             Param {
                 name: "tail",
                 kind: Kind::Number,
-                required: false,
+                need: Need::Never,
                 help: "Only the last lines, this many. Default: all (a tool: at most the last 32 KB).",
             },
         ],
@@ -210,20 +228,22 @@ pub static OPERATIONS: &[Operation] = &[
     },
     Operation {
         command: ("run", "rerun"),
-        help: "Start a finished run again, on the same commit: all of it, also what it deploys, or only its failed jobs.",
+        help: "Start a finished run again, on the same commit: all of it, or only its failed jobs. A run can be a deploy, also on main: look at its workflow, event and branch first (run view).",
         safety: Safety::Limited { idempotent: false },
         params: &[
             RUN,
-            Param { name: "failed", kind: Kind::Switch, required: false, help: "Only the jobs that failed, and those that need them." },
+            ATTEMPT,
+            Param { name: "failed", kind: Kind::Switch, need: Need::Never, help: "Only the jobs that failed, and those that need them." },
         ],
         fields: CHANGE_FIELDS,
         handler: run_rerun,
     },
     Operation {
         command: ("run", "cancel"),
-        help: "Cancel a run that isn't finished.",
+        help: "Cancel a run that isn't finished. A run can be a deploy, also on main, and would stop halfway: look at its workflow, event and branch first (run view).",
+        // The second time the run has ended, or has another attempt, and mek leaves it alone.
         safety: Safety::Limited { idempotent: true },
-        params: &[RUN],
+        params: &[RUN, ATTEMPT],
         fields: CHANGE_FIELDS,
         handler: run_cancel,
     },
@@ -231,7 +251,7 @@ pub static OPERATIONS: &[Operation] = &[
         command: ("pr", "checks"),
         help: "List the checks on a pull request's newest commit, and whether all that have to come are there and green.",
         safety: Safety::ReadOnly,
-        params: &[Param { name: "number", kind: Kind::Number, required: true, help: "The pull request's number." }],
+        params: &[Param { name: "number", kind: Kind::Number, need: Need::Always, help: "The pull request's number." }],
         fields: &[
             "blocked",
             "checks",
@@ -267,7 +287,7 @@ impl Operation {
                 (p.name.to_owned(), schema)
             })
             .collect();
-        let required: Vec<&str> = self.params.iter().filter(|p| p.required).map(|p| p.name).collect();
+        let required: Vec<&str> = self.params.iter().filter(|p| p.need != Need::Never).map(|p| p.name).collect();
         json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
     }
 
@@ -282,8 +302,17 @@ impl Operation {
             let problem = known.map_or(Err("unknown".to_owned()), |p| p.kind.check(value));
             problem.map_err(|why| Error::Usage(format!("parameter `{}`: {why}", crate::Text::line(name).as_str())))?;
         }
-        if let Some(missing) = self.params.iter().find(|p| p.required && !params.contains_key(p.name)) {
-            return Err(Error::Usage(format!("parameter `{}`: missing", missing.name)));
+        for missing in self.params.iter().filter(|p| !params.contains_key(p.name)) {
+            match missing.need {
+                Need::Always => return Err(Error::Usage(format!("parameter `{}`: missing", missing.name))),
+                Need::Agent if ctx.writes.is_some() => {
+                    return Err(Error::Usage(format!(
+                        "parameter `{}`: missing. Look at the run first: it says which one it has",
+                        missing.name
+                    )));
+                }
+                Need::Agent | Need::Never => {}
+            }
         }
         (self.handler)(ctx, Params(params)).await
     }
@@ -318,7 +347,7 @@ pub struct Context {
     pub limits: Limits,
     /// Told what a wait is doing.
     pub progress: Box<dyn Fn(&str) + Send + Sync>,
-    /// What an agent changed so far, which limits what it may change. `None`: a person asks.
+    /// What agents changed so far, which limits what they may change. `None`: a person at a terminal asks.
     pub writes: Option<Arc<Writes>>,
 }
 
@@ -456,7 +485,7 @@ fn run_cancel(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
 }
 
 async fn change_run(ctx: &Context, p: &Params, wish: Wish) -> Result<Answer, Error> {
-    change(ctx, &p.repo(ctx)?, p.number("run").unwrap_or_default(), wish).await.map(Answer::Changed)
+    change(ctx, &p.repo(ctx)?, p.number("run").unwrap_or_default(), p.number("attempt"), wish).await.map(Answer::Changed)
 }
 
 fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
