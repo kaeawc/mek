@@ -239,6 +239,21 @@ mod tests {
             && (cfg_names(line, "loom") || cfg_names(&line.replace("cfg_attr(", "cfg("), "loom"))
     }
 
+    /// Whether `line` uses loom's API: a `loom::` path or `use loom` in code, not in a comment or a string.
+    fn loom_use(line: &str) -> bool {
+        let line = line.replace("\\\"", "");
+        let code = line.split("//").next().unwrap_or("");
+        let mut outside = String::new();
+        for (i, part) in code.split('"').enumerate() {
+            if i % 2 == 0 {
+                outside.push_str(part);
+                outside.push(' ');
+            }
+        }
+        outside.contains("loom::")
+            || outside.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w == ["use", "loom"] || w == ["use", "loom;"])
+    }
+
     /// Whether a manifest line opens a `[target.'cfg(loom)'…]` section.
     fn loom_section(line: &str) -> bool {
         let line = line.trim_start();
@@ -254,6 +269,11 @@ mod tests {
         assert!(!loom_attribute("// #[cfg(loom)] in a comment"));
         assert!(!loom_attribute("assert!(cfg_names(\"#[cfg(loom)]\", \"loom\"));"));
         assert!(!loom_attribute("let loom = 1; // cfg(test)"));
+        assert!(loom_use("    let x = loom::sync::Arc::new(1);"));
+        assert!(loom_use("use loom::thread;"));
+        assert!(!loom_use("// loom::model(|| {})"));
+        assert!(!loom_use("let s = \"loom::model\";"));
+        assert!(!loom_use("let bloom = 1;"));
         assert!(loom_section("[target.'cfg(loom)'.dev-dependencies]"));
         assert!(!loom_section("loom = { version = \"0.7\" } # cfg(loom)"));
         assert!(!loom_section("[dev-dependencies]"));
@@ -266,21 +286,24 @@ mod tests {
     fn every_loom_file_is_covered_by_the_loom_check() {
         let root = root();
         let tracked = crate::git::tracked(&root).expect("git ls-files");
-        let uncovered: Vec<&String> = tracked
+        let found: Vec<&String> = tracked
             .iter()
             .filter(|path| {
                 let Ok(bytes) = std::fs::read(root.join(path)) else { return false };
                 let text = String::from_utf8_lossy(&bytes);
                 if Path::new(path).extension().is_some_and(|e| e == "rs") {
-                    text.lines().any(loom_attribute)
+                    text.lines().any(|line| loom_attribute(line) || loom_use(line))
                 } else if path.ends_with("Cargo.toml") {
                     text.lines().any(loom_section)
                 } else {
                     false
                 }
             })
-            .filter(|path| !plan(&[(*path).clone()]).loom)
             .collect();
+        for expected in ["crates/mek-core/src/quota.rs", "crates/mek-core/Cargo.toml"] {
+            assert!(found.iter().any(|path| path.as_str() == expected), "the detector no longer finds {expected}: {found:?}");
+        }
+        let uncovered: Vec<&String> = found.into_iter().filter(|path| !plan(&[(*path).clone()]).loom).collect();
         assert!(
             uncovered.is_empty(),
             "these files have loom tests or a loom dependency but a change to them does not plan loom; \

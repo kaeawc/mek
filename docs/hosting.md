@@ -50,7 +50,9 @@ Run these in order, signed in to `gh` and `fly`. None of them prints a secret.
 
 For `tinkworks/mek`, all of it was done on 2026-12-13: mek runs at <https://mek.fly.dev>
 with its database in the Neon project `mek` (AWS us-east-1), and each merge to main deploys. The commands stay here for anyone who hosts
-their own: put your repository and app name in them.
+their own: put your repository and app name in them. Change them in `ci/github-app.html` (the
+organization in the form's action URL, and the App's name and url), in `scripts/github-app.sh` (the
+install URL) and in `MEK_GITHUB_REPOSITORIES` in `fly.toml`.
 
 1. Create the Fly app. The name is global, so this fails if someone else has it; then change it in
    `fly.toml`, `deploy.yml` and here.
