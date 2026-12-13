@@ -68,7 +68,7 @@ and may change, JSON fields and these exit codes may not:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | answered; for `run wait` and `pr checks`, green |
+| 0 | answered; for `run wait` and `pr checks`, green, also if only "as far as mek can see" |
 | 1 | `run wait`, `pr checks`: red |
 | 2 | wrong command, flag or value |
 | 3 | no usable answer: the network, the host, or more than mek reads; after a change, nobody knows whether it happened |
