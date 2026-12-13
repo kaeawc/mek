@@ -140,17 +140,26 @@ async fn a_refused_request_never_costs_the_next_one_its_connection() {
     for h2c in [false, true] {
         let http = client(ClientOptions { h2c, ..ClientOptions::default() });
         peers.lock().expect("not poisoned").clear();
-        let mut lost = Vec::new();
-        for round in 0..300_usize {
-            let body = vec![b' '; (round % 20) * 8 * 1024 + 1];
-            let refused = http.send(Method::POST, &url, &headers("made up".to_owned()), Some(body.into())).await;
-            assert_eq!(refused.expect("an answer").status, StatusCode::UNAUTHORIZED);
-            match http.send(Method::POST, &url, &headers(sign(b"{}")), Some("{}".into())).await {
-                Ok(answer) => assert_eq!(answer.status, StatusCode::OK),
-                Err(error) => lost.push(format!("{round}: {error:?}")),
-            }
+        // Several senders at once keep the machine busy, so that a connection's end is often seen too late.
+        let mut senders = tokio::task::JoinSet::new();
+        for sender in 0..16_usize {
+            let (http, url, made_up, signed) = (http.clone(), url.clone(), headers("made up".to_owned()), headers(sign(b"{}")));
+            senders.spawn(async move {
+                let mut lost = Vec::new();
+                for round in 0..100_usize {
+                    let body = vec![b' '; ((sender + round) % 20) * 8 * 1024 + 1];
+                    for (headers, body, status) in [(&made_up, body, StatusCode::UNAUTHORIZED), (&signed, b"{}".to_vec(), StatusCode::OK)] {
+                        match http.send(Method::POST, &url, headers, Some(body.into())).await {
+                            Ok(answer) => assert_eq!(answer.status, status),
+                            Err(error) => lost.push(format!("wanted {status}: {error:?}")),
+                        }
+                    }
+                }
+                lost
+            });
         }
-        assert!(lost.is_empty(), "h2c {h2c}: {} of 300 deliveries lost, the first: {}", lost.len(), lost[0]);
+        let lost = senders.join_all().await.concat();
+        assert!(lost.is_empty(), "h2c {h2c}: {} of 3200 answers lost: {:#?}", lost.len(), BTreeSet::from_iter(&lost));
         let connections = peers.lock().expect("not poisoned").len();
         assert!(!h2c || connections == 1, "{connections} connections");
     }
