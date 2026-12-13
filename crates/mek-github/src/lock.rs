@@ -68,7 +68,7 @@ impl Verdict {
 
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "lock-rules-0.5 and git 2";
+pub(crate) const JUDGE: &str = "lock-rules-0.5 and git 3";
 
 /// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
 /// request's author chose.
@@ -146,19 +146,40 @@ fn no_commit(source: &str) -> &str {
     source.split_once('#').map_or(source, |(source, _)| source)
 }
 
+/// The repository of a git source: without its commit, and without the branch, tag or `rev` asked for.
+fn repository(source: &str) -> &str {
+    let source = no_commit(source);
+    source.split_once('?').map_or(source, |(source, _)| source)
+}
+
 /// What comes from git and wasn't there before: a package from a commit that the old file doesn't have, or one
-/// that the old file has, but not for the package that needs it now.
+/// that the old file has, but not for the package that needs it now. A package that needs a crate by a name it
+/// didn't need before, as when the crate was renamed between the two commits, is compared with what it needed from the
+/// same repository by any name.
 fn moved(old: &[Package], new: &[Package]) -> Vec<String> {
     let from_git = |source: &str| source.starts_with("git+");
     let locked: HashSet<(&str, &str)> = old.iter().map(|p| (p.name, p.source)).collect();
     let is_new = |name: &str, source: &str| from_git(source) && !locked.contains(&(name, source));
     let mut out: BTreeSet<String> = new.iter().filter(|p| is_new(p.name, p.source)).map(|p| format!("{} {}", p.name, p.source)).collect();
     let (before, now) = (needs(old), needs(new));
+    let mut repositories: HashMap<(&str, Option<&str>, &str), BTreeSet<&str>> = HashMap::new();
+    for ((package, version, _), sources) in &before {
+        for source in sources.iter().filter(|s| from_git(s)) {
+            repositories.entry((*package, *version, repository(source))).or_default().insert(*source);
+        }
+    }
     for ((package, version, name), sources) in now.iter().filter(|((_, version, _), _)| version.is_some()) {
         // What the same version needed, else what any did. A package that didn't need it at all has moved nothing.
-        let Some(had) = before.get(&(*package, *version, *name)).or_else(|| before.get(&(*package, None, *name))) else { continue };
-        for source in sources.difference(had).filter(|s| from_git(s) && !is_new(name, s)) {
-            out.insert(format!("{name} {source}, now for {package}"));
+        let had = before.get(&(*package, *version, *name)).or_else(|| before.get(&(*package, None, *name)));
+        for source in sources.iter().filter(|s| from_git(s) && !is_new(name, s)) {
+            // Needed by a name it didn't need before: what it needed from the same repository by any name.
+            let had = had.or_else(|| {
+                let repository = repository(source);
+                repositories.get(&(*package, *version, repository)).or_else(|| repositories.get(&(*package, None, repository)))
+            });
+            if had.is_some_and(|had| !had.contains(source)) {
+                out.insert(format!("{name} {source}, now for {package}"));
+            }
         }
     }
     out.into_iter().collect()
@@ -498,6 +519,47 @@ mod tests {
             let verdict = judged(&Judge::new(), text(&old), text(&new)).await;
             assert!(verdict.title.starts_with(title) && verdict.summary.contains(says), "{new}\n{verdict:?}");
         }
+    }
+
+    /// The crate was renamed between the two commits, so `x` needs it by another name than before: what `x` needed from
+    /// the same repository says it moved (#19).
+    #[tokio::test]
+    async fn a_switch_to_a_locked_commit_under_another_name_is_not_called_no_problem() {
+        let source = |commit: &str| format!("git+https://x.example/b?rev={commit}");
+        let package = |name: &str, needs: &[&str]| {
+            let needs: String = needs.iter().map(|n| format!(" \"{n}\",\n")).collect();
+            format!("\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [\n{needs}]\n")
+        };
+        let git = |name: &str, commit: &str| {
+            format!("\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nsource = \"{}#{commit}\"\n", source(commit))
+        };
+        let file = |x: &[&str], y: &[&str], locked: &[(&str, &str)]| {
+            let locked: String = locked.iter().map(|(name, commit)| git(name, commit)).collect();
+            format!("version = 4\n{}{}{locked}", package("x", x), package("y", y))
+        };
+        let old = file(&["b"], &["c"], &[("b", "aaa"), ("c", "bbb")]);
+        let moved = "A git dependency changed, not judged";
+        for (old, new, title, says) in [
+            (&old, file(&["c"], &["c"], &[("c", "bbb")]), moved, "c git+https://x.example/b?rev=bbb#bbb, now for x\n"),
+            (&old, file(&["b", "c"], &["c"], &[("b", "aaa"), ("c", "bbb")]), moved, "c git+https://x.example/b?rev=bbb#bbb, now for x\n"),
+            // Another crate of the same commit is no other commit.
+            (
+                &file(&["b"], &["c"], &[("b", "aaa"), ("c", "aaa")]),
+                file(&["c"], &["c"], &[("c", "aaa")]),
+                "No problems",
+                "has git dependencies",
+            ),
+        ] {
+            let verdict = judged(&Judge::new(), text(old), text(&new)).await;
+            assert!(verdict.title.starts_with(title) && verdict.summary.contains(says), "{new}\n{verdict:?}");
+            assert!(!verdict.summary.contains(", now for y"), "{verdict:?}");
+        }
+        // An ordinary switch is still named as it was, and only once.
+        let exactly = |commit: &str| format!("b 1.0.0 ({})", source(commit));
+        let old = file(&[&exactly("aaa")], &[&exactly("bbb")], &[("b", "aaa"), ("b", "bbb")]);
+        let switched = judged(&Judge::new(), text(&old), text(&file(&["b"], &["b"], &[("b", "bbb")]))).await;
+        assert_eq!(switched.summary.matches("now for").count(), 1, "{switched:?}");
+        assert!(switched.summary.contains("b git+https://x.example/b?rev=bbb#bbb, now for x\n"), "{switched:?}");
     }
 
     /// A TOML parser works through nested values with recursion. In 6.5 KB, this used up the judge thread's
