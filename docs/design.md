@@ -57,7 +57,8 @@ commit and main's newest. The checks go on the branch's commit, where GitHub loo
   keeps its answer, without a machine. If one changed, `mek` is pending again and that job runs, after the
   jobs of new pushes. Two merges within seconds can still break main together; main's own run shows it.
   What these runs cost is summed apart, to see whether they are worth it.
-- **Merged:** if main hadn't moved, its files are the ones already tested, and main's run has its answers.
+- **Merged:** if main hadn't moved, its files are the ones already tested, and main's run has every answer
+  that [may be shared](#who-may-write-the-cache).
 
 Only pull requests into the default branch are judged. A check sits on a commit, so with two targets one
 commit would have two answers under one name.
@@ -153,7 +154,8 @@ month. When the machine is gone, the booking becomes what it did cost. What is c
 [counts too](#what-fly-bills): the disks of stopped machines, volumes, and traffic.
 
 **Fly has no time limit for a machine.** mek's program on it ends it in time, but one that hangs would go
-on costing. So mek also asks Fly which machines there are, and removes each whose run is over or unknown.
+on costing. So mek also asks Fly which machines there are, and removes each that has no owner in Postgres.
+The owner is an open run, or the [stock of prepared machines](#machines-prepared-ahead).
 Only when that program hangs and mek is down as well does a machine cost more than its booking.
 
 If the sum would pass $25, no machine starts. mek starts [`ci.yml`](#what-ciyml-still-does) instead, and
@@ -194,7 +196,7 @@ The bullets are proposals, with what to measure to know whether each was worth i
 4. **Machines,** with the $25 limit from the first one, and with `repoRules` and `format`.
    - *[Undeclared files](#what-a-job-can-touch) aren't there.* Measure: how many reads that finds.
    - *[Main's cache](#who-may-write-the-cache) is read-only* for pull requests. Measure: a test that tries
-     to write it; the time it costs them.
+     to write it; the time it costs them, and the runs it costs main.
    - *[Prepared machines](#machines-prepared-ahead),* and a size chosen by run time. Measure first, before
      writing a cache: create and start with the real image; the same jobs on 2, 4 and 8 CPUs.
    - *[Intention first](#no-machine-lost-or-doubled).* Measure: each day, the machines Fly has and mek
@@ -219,6 +221,7 @@ Measure first, then decide: whether mek's own server should sleep when nothing h
 - How long Fly takes to create or start a machine with an image as large as mek's. Fly says about 300 ms
   in general, under 2 seconds for tiny images, and much slower for large ones.
 - How long GitHub takes to deliver a webhook. It is part of every "one second".
+- Whether a machine that is created but not started already has its image, so that its first start is quick.
 - That Actions can check out GitHub's merge commit by its id after main has moved on.
 
 ## What a pipeline can call
@@ -275,7 +278,15 @@ answer of `ci` only from a fork's own run for that commit, or from the run that 
 `ci` ran and passed: skipped, cancelled or missing isn't passed. When main moves, a fork's answer stays
 until its next push: mek doesn't start a run with a fork's code.
 
-To go back, do the steps in the opposite order.
+**Going back** isn't just the opposite order. Commits pushed in the meantime have a skipped `ci`, which
+GitHub counts as passed: without `mek` as the required check, a pull request that `mek` refused could
+merge. So `mek` stops being required last:
+
+1. Take the condition out of `ci.yml`, and require `ci` beside `mek`.
+2. Run `ci` again on every open pull request: close and reopen it, or push. "Re-run" isn't enough, because
+   it [uses the old commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+   and so the old `ci.yml`. A pull request with a conflict gets no run: it stays closed until that is solved.
+3. When the newest `ci` of each open one has run and wasn't skipped, stop requiring `mek`.
 
 When mek is down, `mek` is missing and nothing merges by accident. The owner can start `ci.yml` by hand,
 read its result and merge past the rule.
@@ -307,8 +318,16 @@ A machine runs dependencies that nobody here wrote, and they could leave a bad f
 
 - **Compiled files:** only a run of main writes main's level. A pull request reads that, and writes a level
   of its own that nobody else reads and that goes when it closes. The key has the level from the start.
-- **Answers** may be shared. A job can't choose what its answer is kept under: mek does, and it uses the
-  job's inputs, which include all the code that ran in it.
+- **Answers:** one is kept under the job's inputs, but a pull request's own level isn't among them. A bad
+  dependency could leave a file there, the next push removes the dependency, and the job passes because of
+  that file. So an answer from a run that read that level is for that pull request only. Main and the
+  others get answers only from runs that read nothing but main's level.
+
+That costs time or a run. A pull request's first push reads only main's level, so its answers can be shared.
+Later pushes are quicker with their own level, but then main runs the jobs that compile once more after the
+merge. And the forged answer still counts in its own pull request: only that run of main shows it. Measure
+both, how much quicker the own level is and how many runs of main it costs; if it isn't worth it, there is no
+own level, and every answer can be shared.
 
 ## Machines prepared ahead
 
@@ -318,19 +337,25 @@ starts one for a push. Fly resets the disk to the image at each start: every run
 prepared has to be in the image. That is the toolchain, the crates and main's compiled dependencies, so a
 new image is needed when those change, not after every merge.
 
+The stock owns them: each has a row in Postgres with its image and the price of its disk. A run that takes one
+becomes its owner in the same transaction that books the money, before the machine starts. It serves one run
+and is then removed, and mek prepares another. One with an old image loses its row, and so is removed too.
+
 A CPU costs the same in every size, by the second. A job that spreads over 8 CPUs costs what it costs on 2
 and ends sooner, so its run time chooses the size. Two stopped machines with 5 GB each cost $1.50 a month.
 
 ## No machine lost or doubled
 
 mek can stop between "Fly made it" and "mek knows it". So it writes the intention to Postgres first: the
-run, the machine and the money booked. Then it creates the machine, with that intention's id in its
+owner, the machine and the money booked. Then it creates the machine, with that intention's id in its
 metadata, `auto_destroy` on and `restart` set to `no`, because Fly starts a failed one again otherwise. Then
 it writes down Fly's id.
 
-After a restart, and before it tries again, mek asks Fly for machines with that id; Fly doesn't refuse a
-second one of the same name. A request that timed out can still make one later, and the sweep finds that.
-A model test stops mek at every point.
+After a restart, and before it tries again, mek asks Fly for machines with that id. Names don't help: Fly's
+[documentation](https://docs.fly.io/machines/api/machines-resource) calls a machine's name unique, its
+[API file](https://docs.fly.io/api/machines/openapi.json) says it needn't be, and mek relies on neither. A
+request that timed out can still make a machine later. So trying again is a new intention, the old one owns
+nothing from then on, and the sweep removes what it made. A model test stops mek at every point.
 
 ## Work that isn't pushed
 
