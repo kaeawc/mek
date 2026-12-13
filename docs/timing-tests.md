@@ -7,7 +7,7 @@ and on laptops running many worktrees, where a thread can be descheduled for sec
 pass there too, and fail only when the code is wrong.
 
 `make stress` runs the suite on an overloaded host on purpose
-([below](#the-stress-lane)), and the weekly `stress` workflow does the same in CI.
+([below](#the-stress-lane)). CI doesn't.
 
 ## Rules
 

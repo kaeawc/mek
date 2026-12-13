@@ -26,15 +26,11 @@ harness you touched: `scripts/verify.sh` ([docs/verification.md](docs/verificati
 - Time and sleeps go through `Clock` and `Sleeper`; tests never wait on wall time.
 - No `unsafe` outside the boundary crates ([docs/unsafe-boundaries.md](docs/unsafe-boundaries.md)).
 - Line coverage only goes up (`COVERAGE_FLOOR` in the `Makefile`).
-- Numbers in docs come from a dated row in [docs/benchmarks.md](docs/benchmarks.md).
-- User-visible changes add a fragment in [changelog.d/](changelog.d/README.md); never edit
-  CHANGELOG.md directly.
 
 ## Issues and pull requests
 
 Open an issue with a form (bug or feature). A feature issue says why, the steps, and when it's
-done; the PR template asks how you checked that. Security reports go through
-[SECURITY.md](SECURITY.md), never a public issue.
+done; the PR template asks how you checked that.
 
 By contributing you agree that your contribution is dual licensed under MIT OR Apache-2.0, as in
 the [README](README.md#license).

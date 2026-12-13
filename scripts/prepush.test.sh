@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/prepush.sh: which steps a change plans, the timing lines, and the runner's
 # stop-at-first-failure and rerun output. No cargo, no network: steps are stubbed.
-# Run: bash scripts/prepush.test.sh (scripts/lint.sh runs it, so CI's `scripts` job does).
+# Run: bash scripts/prepush.test.sh (scripts/lint.sh runs it, so CI's `policy` job does).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/prepush.sh
@@ -30,31 +30,31 @@ expect_plan() {
 # Prose plans nothing, or the tests when a test reads the file.
 expect_plan "" normal ""
 expect_plan "" normal docs/logo.svg
-expect_plan "" normal docs/guide.md changelog.d/x.fixed.md
+expect_plan "" normal docs/guide.md docs/bazel.md
 expect_plan "test" normal README.md
-expect_plan "test" normal docs/benchmarks.md
-expect_plan "test" normal .github/workflows/release.yml
+expect_plan "test" normal docs/hosting.md
+expect_plan "test" normal fly.toml
 expect_plan "test" normal CONTRIBUTING.md
-expect_plan "test" normal .github/workflows/web.yml # strip:web
+expect_plan "test" normal .github/workflows/deploy.yml
 
 # A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
 expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal crates/mek-tls/src/lib.rs
 expect_plan "fmt unsafe shear clippy clippy-all-features doc test" normal apps/mek/src/cmd/serve.rs
 
-# The ts-rs DTO crates also check web/src/api/gen for drift. # strip:web
-expect_plan "fmt unsafe shear clippy clippy-all-features doc types test" normal crates/mek-server/src/api.rs # strip:web
+# The ts-rs DTO crates also check web/src/api/gen for drift.
+expect_plan "fmt unsafe shear clippy clippy-all-features doc types test" normal crates/mek-server/src/api.rs
 
 # Dependency changes add the dependency policy.
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal Cargo.lock # strip:web
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal Cargo.lock
 expect_plan "fmt unsafe deny shear clippy clippy-all-features doc test" normal crates/mek-tls/Cargo.toml
-# A DTO crate's manifest plans both deny and the ts-rs drift check. # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-server/Cargo.toml # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-core/Cargo.toml # strip:web
-expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-tokens/Cargo.toml # strip:web
+# A DTO crate's manifest plans both deny and the ts-rs drift check.
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-server/Cargo.toml
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-core/Cargo.toml
+expect_plan "fmt unsafe deny shear clippy clippy-all-features doc types test" normal crates/mek-tokens/Cargo.toml
 expect_plan "deny shear test" normal deny.toml
 
-# Web and desktop only run their own steps.
-expect_plan "web" normal web/src/routes/index.tsx # strip:web
+# The web UI only runs its own step.
+expect_plan "web" normal web/src/routes/index.tsx
 
 # The unsafe-boundary list (AGENTS.md) and its checker plan the unsafe check.
 expect_plan "unsafe test" normal AGENTS.md

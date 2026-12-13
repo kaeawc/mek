@@ -8,14 +8,14 @@ use std::sync::Mutex;
 pub use mek_core::cache::BoxFut;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct User {
     pub id: i64,
     pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct NewUser {
     pub name: String,
 }
@@ -54,8 +54,7 @@ impl UserStore for MemoryStore {
     fn list(&self, after: Option<i64>, limit: usize) -> BoxFut<'_, Result<Vec<User>, StoreError>> {
         let users = lock(&self.users);
         // Ids ascend (see the type), so this is the first user past the cursor: O(log n) where a
-        // scan from the start was O(position), 80% of a deep page's CPU at 500,000 users
-        // (docs/benchmarks.md O3, O5).
+        // scan from the start is O(position).
         let start = after.map_or(0, |a| users.partition_point(|u| u.id <= a));
         let out = users.get(start..).unwrap_or_default().iter().take(limit).cloned().collect();
         Box::pin(std::future::ready(Ok(out)))

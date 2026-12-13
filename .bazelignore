@@ -1,6 +1,4 @@
 .claude
-fuzz
 node_modules
 target
-tools
 web

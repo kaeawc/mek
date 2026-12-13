@@ -1,8 +1,7 @@
 //! Schema migrations, compatible with golang-migrate.
 //!
-//! Files live in `crates/mek-db/migrations/NNNNNN_name.{up,down}.sql`, inside the crate so it packages
-//! for crates.io, and are embedded at compile time (a unit test fails if the list and the directory
-//! drift). State is golang-migrate's
+//! Files live in `crates/mek-db/migrations/NNNNNN_name.{up,down}.sql` and are embedded at compile
+//! time (a unit test fails if the list and the directory drift). State is golang-migrate's
 //! `schema_migrations(version bigint, dirty bool)`: a version is marked dirty before its file runs
 //! and clean after, and a dirty database refuses to migrate until [`Migrator::force`].
 

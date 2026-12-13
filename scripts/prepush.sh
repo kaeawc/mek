@@ -9,8 +9,8 @@
 # "start" line before it runs (a hung step is named) and its wall time after; a failure prints the
 # step's output and a one-line `rerun:` command. Installed as the pre-push hook by
 # scripts/install-hooks.sh; skip it once with `git push --no-verify`.
-# Left to CI: coverage, Postgres/Valkey integration, per-feature builds, cross-target clippy, semver,
-# the formal checks (scripts/verify.sh) and the jobs of the other workflows.
+# Left to CI: the data-layer tests on real Postgres and Valkey, and the formal checks
+# (scripts/verify.sh).
 # Portable to macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail
 
@@ -18,18 +18,8 @@ set -euo pipefail
 PREPUSH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Steps in run order: cheapest first, so the common failure (formatting) costs seconds.
-ALL_STEPS="fmt
-script-tests unsafe lint-scripts deny shear clippy clippy-all-features doc
-types # strip:web
-test
-web # strip:web
-"
-QUICK_STEPS="fmt
-clippy test"
-# The words of a step list, without the strip markers (docs/strip.md).
-steps_of() { printf '%s\n' "$1" | sed 's/#.*//' | xargs; }
-ALL_STEPS="$(steps_of "$ALL_STEPS")"
-QUICK_STEPS="$(steps_of "$QUICK_STEPS")"
+ALL_STEPS="fmt script-tests unsafe lint-scripts deny shear clippy clippy-all-features doc types test web"
+QUICK_STEPS="fmt clippy test"
 
 # The command for a step: CI's. (CI also runs the tests under leak-check.sh with a fixed PBT_SEED.)
 step_cmd() {
@@ -44,14 +34,14 @@ step_cmd() {
     clippy) echo "cargo clippy --locked --all-targets --profile ci -- -D warnings" ;;
     clippy-all-features) echo "cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings" ;;
     doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --all-features --profile ci" ;;
-    types) echo "make types-check" ;; # strip:web
+    types) echo "make types-check" ;;
     test)
       if command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo nextest run --locked --cargo-profile ci --profile ci"
       else
         echo "cargo test --locked --profile ci"
       fi ;;
-    web) echo "make web-test" ;; # strip:web
+    web) echo "make web-test" ;;
     *) echo "unknown step: $1" >&2; return 2 ;;
   esac
 }
@@ -63,7 +53,7 @@ step_missing() {
     unsafe)
       bash -c '((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))' || echo "needs bash 4.4 or newer on PATH" ;;
     shear) command -v cargo-shear >/dev/null 2>&1 || echo "cargo-shear not installed: cargo binstall cargo-shear" ;;
-    web) command -v bun >/dev/null 2>&1 || echo "bun not installed" ;; # strip:web
+    web) command -v bun >/dev/null 2>&1 || echo "bun not installed" ;;
   esac
   return 0
 }
@@ -90,9 +80,8 @@ changed_files() {
 }
 
 # The steps to run, one per line, for MODE (normal|quick|all) and the changed paths on stdin.
-# shellcheck disable=SC2034 # stripping a component (docs/strip.md) removes its flag's only reader
 plan_steps() {
-  local mode="$1" path paths rust=0 desktop=0 unsafe=0 deny=0 types=0 web=0 self=0 test=0 all=0 steps step
+  local mode="$1" path paths rust=0 unsafe=0 deny=0 types=0 web=0 self=0 test=0 all=0 steps step
   paths="$(cat)"
   # Tests read files outside the crates too (README.md, AGENTS.md, scripts/): run them for
   # every change CI runs them for.
@@ -101,7 +90,7 @@ plan_steps() {
     case "$path" in
       "") ;;
       "*") all=1 ;;
-      web/*) web=1 ;; # strip:web
+      web/*) web=1 ;;
       Cargo.toml | Cargo.lock) rust=1; deny=1; types=1 ;;
       # Before the DTO-crate arm, so a DTO crate's manifest still plans deny.
       crates/mek-server/Cargo.toml | crates/mek-core/Cargo.toml | crates/mek-tokens/Cargo.toml) rust=1; deny=1; types=1 ;;
@@ -109,8 +98,7 @@ plan_steps() {
       crates/mek-server/* | crates/mek-core/* | crates/mek-tokens/*) rust=1; types=1 ;;
       crates/* | apps/*) rust=1 ;;
       deny.toml) deny=1 ;;
-      rust-toolchain.toml | rustfmt.toml | clippy.toml) rust=1; desktop=1 ;;
-       .cargo/* | .config/nextest.toml) rust=1 ;;
+      rust-toolchain.toml | rustfmt.toml | clippy.toml | .cargo/* | .config/nextest.toml) rust=1 ;;
       *.rs) rust=1 ;;
       # The unsafe-boundary list lives in AGENTS.md.
       AGENTS.md | scripts/check-unsafe.sh) unsafe=1 ;;
@@ -126,12 +114,12 @@ plan_steps() {
       test) [[ "$rust" == 1 || "$test" == 1 ]] && echo "$step" ;;
       fmt | clippy | clippy-all-features | doc) [[ "$rust" == 1 ]] && echo "$step" ;;
       script-tests) [[ "$self" == 1 ]] && echo "$step" ;;
-      unsafe) [[ "$rust" == 1 || "$desktop" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
+      unsafe) [[ "$rust" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
       deny) [[ "$deny" == 1 ]] && echo "$step" ;;
       # A source edit can drop a dependency's last use.
       shear) [[ "$rust" == 1 || "$deny" == 1 ]] && echo "$step" ;;
-      types) [[ "$types" == 1 ]] && echo "$step" ;; # strip:web
-      web) [[ "$web" == 1 ]] && echo "$step" ;; # strip:web
+      types) [[ "$types" == 1 ]] && echo "$step" ;;
+      web) [[ "$web" == 1 ]] && echo "$step" ;;
     esac
   done
   return 0

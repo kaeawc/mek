@@ -7,7 +7,7 @@ either don't finish or need a proof project nobody maintains.
 
 ## The ladder
 
-| Tool | Aim it at | Example here | Pull requests | Nightly |
+| Tool | Aim it at | Example here | Pull requests | By hand |
 | --- | --- | --- | --- | --- |
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): mek-jobs' claim, rescue and finish | safety config, when a spec changes | every config, liveness included |
@@ -30,20 +30,17 @@ results, not this repository's (their timings are in those issues):
 | Kani 0.68 | a targeted harness on a header decoder's arithmetic | a real u64 overflow found |
 | Kani | a whole-decoder harness (32 symbolic bytes, `String` errors, `format!`) | did not finish |
 
-This repository's own timings of the examples are rows V1–V4 in
-[benchmarks.md](benchmarks.md#formal-checks).
-
 ## Placement
 
-No check gets a per-PR job of its own. Each is a step inside a job that already runs, gated on the
-paths it checks (`scripts/ci/changes.sh` prints `tla`, `loom` and `kani` beside `rust`), and the
-slow configurations run in the nightly `Properties` workflow's `formal` job:
+No check gets a job of its own. Each is a step inside a job that already runs, gated on the paths
+it checks (`scripts/ci/changes.sh` prints `tla` and `loom` beside `rust`). Nothing is scheduled, so
+run the slow configurations by hand when you change what they check:
 
-| Check | Step in | Runs on a PR when | Pushes to main | Nightly (`properties.yml`) |
+| Check | Job in `ci.yml` | Runs on a PR when | Pushes to main | By hand |
 | --- | --- | --- | --- | --- |
-| TLC, `<Spec>.cfg` | `ci.yml` `scripts` | `docs/verification/`, `scripts/verify.sh`, `ci.yml` or the tool pins change | yes | every `*.cfg` |
-| loom | `ci.yml` `test` | a file with `cfg(loom)` tests, its crate's manifest, the lockfile, `scripts/verify.sh` or `ci.yml` changes | yes | yes |
-| Kani | `ci.yml` `lint` | never | a source file of a crate with `cfg(kani)` harnesses changes: that crate's harnesses | every harness |
+| TLC, `<Spec>.cfg` | `policy` | `docs/verification/`, `scripts/verify.sh`, `ci.yml` or the tool pins change | yes | every `*.cfg` |
+| loom | `check` | a file with `cfg(loom)` tests, its crate's manifest, the lockfile, `scripts/verify.sh` or `ci.yml` changes | yes | |
+| Kani | none: no crate has harnesses yet | | | every harness |
 
 The same commands run locally. A missing tool prints what was skipped (CI passes `--require`):
 
@@ -52,17 +49,14 @@ scripts/verify.sh tla                # TLC on each <Spec>.cfg (needs java; fetch
 scripts/verify.sh tla-all            # every config, liveness included
 scripts/verify.sh loom               # each crate's loom_tests, under --cfg loom
 scripts/verify.sh kani [crate...]    # Kani harnesses (default: every crate with one)
-git diff --name-only --no-renames origin/main... | scripts/ci/changes.sh --stdin   # which of them it touches (a PR runs no Kani)
+git diff --name-only --no-renames origin/main... | scripts/ci/changes.sh --stdin   # which of them it touches
 ```
-
-There is no pre-push hook in this repository yet; run the line for what you changed.
 
 ## TLA+: designs before code
 
 A design with several actors that can crash, retry or time out has interleavings no test run
 covers. Write a small spec of the design before the code, let TLC check every interleaving of a
-small model in seconds ([V1, V2](benchmarks.md#formal-checks)), and settle the design while it is
-still cheap to change.
+small model in seconds, and settle the design while it is still cheap to change.
 
 [`docs/verification/JobLease.tla`](verification/JobLease.tla) models mek-jobs: one job row,
 competing workers that claim it (`fetch`), finish it (`complete`, `fail`, `snooze`) or crash, and
@@ -74,11 +68,11 @@ jobs.
 | Config | Checks | Runs |
 | --- | --- | --- |
 | [`JobLease.cfg`](verification/JobLease.cfg) | a runnable row has an attempt left, a running row was claimed, `completed` and `discarded` are final | PRs |
-| [`JobLease.liveness.cfg`](verification/JobLease.liveness.cfg) | every job finishes when handlers complete or fail (one that snoozes forever may) | nightly |
-| [`JobLease.fenced.cfg`](verification/JobLease.fenced.cfg) | the fix for the known gap below | nightly |
+| [`JobLease.liveness.cfg`](verification/JobLease.liveness.cfg) | every job finishes when handlers complete or fail (one that snoozes forever may) | by hand |
+| [`JobLease.fenced.cfg`](verification/JobLease.fenced.cfg) | the fix for the known gap below | by hand |
 
 Conventions: `<Spec>.cfg` is the safety config PRs run and stays at seconds; `<Spec>.<name>.cfg`
-runs nightly. Bound an unbounded model with a `CONSTRAINT`, and spell out the final state (`Quiet`
+runs by hand. Bound an unbounded model with a `CONSTRAINT`, and spell out the final state (`Quiet`
 in `JobLease.tla`) so that TLC's deadlock check still flags any other stuck state. Check that a
 property has teeth: drop the fairness it relies on, or the guard it protects, and watch it fail
 (without `WF_vars(Rescue)`, a crashed worker's job never finishes).
@@ -116,7 +110,7 @@ The pattern avoids a workspace-wide shim:
 - Its tests sit in a `loom_tests` module under `#[cfg(all(test, loom))]`.
   `RUSTFLAGS="--cfg loom"` changes every unit's flags, so it rebuilds the whole dependency tree of
   the crate under test (`scripts/verify.sh loom` uses `target/loom`, so the main build is kept):
-  in `mek-core` that is serde, base64 and loom's own tree ([V3](benchmarks.md#formal-checks)).
+  in `mek-core` that is serde, base64 and loom's own tree.
 
 `quota`'s loom tests check that workers share exactly the budget and that a stop racing them never
 overspends. `a_check_then_act_quota_is_caught` runs loom on the broken version, a load and a store
@@ -133,9 +127,6 @@ Sizes, offsets and values from the network, files or the CLI go through checked 
 nor refuses valid input. The harness rule: build a valid input, or call the small function that
 does the arithmetic, and make only the fields under test symbolic. Never push a whole symbolic
 buffer through a parser and its UTF-8 checks, allocations and `format!` paths: it does not finish.
-Here, a harness with just two symbolic bytes inside a four-byte host, run through
-`percent_decode`, did not finish here: the solver ran out of memory.
-
 
 `cfg(kani)` and `cfg(loom)` are declared in the workspace's `unexpected_cfgs` check, so clippy
 stays clean.

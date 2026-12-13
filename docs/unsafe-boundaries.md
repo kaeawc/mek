@@ -5,7 +5,7 @@ When `unsafe` is unavoidable (FFI, mmap, signal masks, zero-copy buffers), it go
 crate**: a thin crate listed under "Unsafe boundaries" in AGENTS.md. Nothing else uses `unsafe`,
 and nobody scatters `#[allow]`s or drops the workspace lints to get there.
 
-There is none yet; the template's example was stripped (docs/strip.md).
+There is none yet. The template has a worked example, `crates/rb-boundary-example`.
 
 ## Making a boundary crate
 
@@ -51,5 +51,5 @@ There is none yet; the template's example was stripped (docs/strip.md).
 
 6. **List it.** Add the crate to "Unsafe boundaries" in AGENTS.md, and to `allow` in the `unsafe` rule of
    `repo-rules.toml`, in the same PR.
-   `scripts/check-unsafe.sh` (CI `fmt` job) fails on `unsafe` outside listed paths and on a listed
+   `scripts/check-unsafe.sh` (CI `policy` job) fails on `unsafe` outside listed paths and on a listed
    crate missing the boundary lints.

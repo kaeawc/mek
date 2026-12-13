@@ -1,5 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: Security vulnerability
-    url: https://github.com/kaeawc/mek/security/advisories/new
-    about: Report privately (SECURITY.md), never in a public issue.

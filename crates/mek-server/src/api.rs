@@ -138,7 +138,7 @@ pub fn metrics_router(metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>) 
 
 /// Body of `/healthz` and `/readyz` (`probes` only on `/readyz`).
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct HealthStatus {
     /// `ok`, `unhealthy` or `shutting_down`.
     pub status: &'static str,
@@ -167,7 +167,7 @@ async fn readyz(State(s): State<AppState>) -> Response {
 
 /// Body of `/api/info`.
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub http_version: String,
@@ -205,7 +205,7 @@ async fn create_user(State(s): State<AppState>, Json(new): Json<NewUser>) -> Res
 
 /// Body of `POST /api/token`.
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct TokenRequest {
     pub sub: String,
@@ -214,7 +214,7 @@ pub struct TokenRequest {
 
 /// Response of `POST /api/token`.
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct TokenResponse {
     pub token: String,

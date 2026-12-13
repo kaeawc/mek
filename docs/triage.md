@@ -13,14 +13,12 @@ form asks for all three).
 | Label | Use when | Leaves when |
 | --- | --- | --- |
 | `needs-decision` | An owner's choice blocks it. Write the question, with the options, in the issue. | The owner answers in the issue. |
-| `needs-evidence` | Nothing measured or reproduced yet. Say which is missing: a benchmark row, a failing command, a log. | The evidence is in the issue. |
+| `needs-evidence` | Nothing measured or reproduced yet. Say which is missing: a measurement, a failing command, a log. | The evidence is in the issue. |
 | `needs-plan` | The goal is clear but there are no steps or no done-when. | Both are written. |
 | `likely-done` | Code on main or a merged PR seems to do it. | Verified: closed with the evidence, or narrowed (below). |
 | `blocked` | It waits on another issue (link it, below) or on an outside event, named in the issue. | The blocker closes or happens. |
 
-Two more labels are read by workflows: `no-changelog` (the Changelog check passes a PR that
-changes shipped code with nothing to tell users) and `breaking-change` (the CI semver job skips
-its check for an intended break). `tracking` marks an epic.
+`tracking` marks an epic. No workflow reads a label.
 
 ## Relationships, not text
 

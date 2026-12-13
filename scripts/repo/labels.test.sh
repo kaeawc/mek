@@ -31,7 +31,7 @@ grep -q question <<<"$out" && no "a label outside the file is never touched: $ou
 
 "$here/labels.sh" owner/repo >/dev/null
 grep -q '^api -X PATCH repos/owner/repo/labels/Blocked --silent -f new_name=blocked -f color=b60205 ' "$LOG" || no "PATCH: $(cat "$LOG")"
-grep -q '^api -X POST repos/owner/repo/labels --silent -f name=no-changelog -f color=ededed ' "$LOG" || no "POST: $(cat "$LOG")"
+grep -q '^api -X POST repos/owner/repo/labels --silent -f name=tracking -f color=5319e7 ' "$LOG" || no "POST: $(cat "$LOG")"
 grep -qE '(labels/|name=)(bug|question)( |$)' "$LOG" && no "only missing or changed labels are written: $(cat "$LOG")"
 
 # A failed read stops the run: an empty list would make every label look missing.

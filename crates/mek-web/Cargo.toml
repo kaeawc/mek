@@ -9,8 +9,6 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 publish.workspace = true
-# `dist/` is the release's copy of web/dist (gitignored, so listed here to be packaged).
-include = ["src/**", "build.rs", "dist/**", "README.md", "LICENSE-*"]
 
 [lib]
 doctest = false

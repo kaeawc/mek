@@ -12,15 +12,13 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/kaeawc/mek"
 keywords = ["http", "tls", "server", "cli"]
 categories = ["network-programming", "web-programming::http-server", "command-line-utilities"]
-# Opt-in crates.io publishing: a crate that drops `publish.workspace = true` is published by the
-# release workflow (scripts/release/publish.sh; README "Releases → crates.io").
+# A private service: nothing here is ever published.
 publish = false
 
 # Every crate inherits deps from here, so each dependency is built with one feature set no matter
 # which `-p` subset you build: switching between `cargo test -p mek-core` and a full build doesn't
 # recompile shared deps. TLS uses `ring` everywhere: no aws-lc-sys (cmake + a large C build).
-# Internal crates carry an exact `=X.Y.Z` pin: crates.io resolves a published crate's internal deps
-# by it. scripts/release/set-version.sh (run by bump.sh) rewrites the pins with the version.
+# Internal crates carry an exact `=X.Y.Z` pin, which moves with `workspace.package.version`.
 [workspace.dependencies]
 mek-core = { path = "crates/mek-core", version = "=0.1.0" }
 mek-tokens = { path = "crates/mek-tokens", version = "=0.1.0" }
@@ -31,9 +29,7 @@ mek-client = { path = "crates/mek-client", version = "=0.1.0" }
 mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
-# strip:web begin
 mek-web = { path = "crates/mek-web", version = "=0.1.0" }
-# strip:web end
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws", "matched-path"] }
@@ -75,11 +71,9 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-http = { version = "0.33", default-features = false }
 tracing-opentelemetry = { version = "0.34", default-features = false }
 webpki-roots = "1"
-# strip:web begin
 # Web UI: `web/dist` embedded in the binary (feature `web`). include_dir depends only on
 # proc-macro2/quote; rust-embed would pull sha2 0.11 and duplicate digest.
 include_dir = { version = "0.7", default-features = false }
-# strip:web end
 # Property and model tests (dev-dependency only): tear's engine, with shrinking and `tpbt2_`
 # replay tokens (docs/development.md#property-and-model-tests). Not on crates.io: pinned to a
 # commit, and Dependabot bumps the rev. Dev-dependencies without a version are dropped on publish.
@@ -87,10 +81,8 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad0
 # Model checking of the few lock-free protocols (docs/verification.md): a dev-dependency only under
 # RUSTFLAGS="--cfg loom", so ordinary builds never compile it.
 loom = { version = "0.7", default-features = false }
-# strip:web begin
 # Rust → TypeScript types for web/src/api/gen (feature `ts`, only for `make types`).
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
-# strip:web end
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -147,9 +139,9 @@ format_collect = "allow"
 [profile.dev]
 # Line tables keep backtraces useful at a fraction of full debuginfo's codegen + link time.
 debug = "line-tables-only"
-# Incremental builds default to 256 codegen units; 16 rebuilds faster after an edit
-# (docs/benchmarks.md B8; scripts/bench-variants.sh). Dependencies and the `ci` profile aren't
-# incremental, so they get 16 by default, and `release` sets 16 too.
+# Incremental builds default to 256 codegen units; the template measured 16 to rebuild faster
+# after an edit. Dependencies and the `ci` profile aren't incremental, so they get 16 by default,
+# and `release` sets 16 too.
 codegen-units = 16
 
 [profile.dev.package."*"]

@@ -5,8 +5,3 @@
 *.ico binary
 *.icns binary
 *.woff2 binary
-
-# Append-only lists whose line order doesn't matter: a merge keeps both sides' lines instead of
-# conflicting. Only for files of independent one-item bullets, never anything with structure
-# (tables, headings, ordered steps); union keeps both sides' text, it doesn't reconcile it.
-docs/benchmarks-pending.md merge=union

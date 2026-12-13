@@ -1,5 +1,5 @@
 # Fast paths for the inner loop. Everything is plain cargo underneath.
-.PHONY: check test stress coverage props lint lint-scripts fmt deny unsafe ci hooks watch worktree run serve serve-tls dist docker docker-dev tools release
+.PHONY: check test stress coverage props lint lint-scripts fmt deny unsafe ci hooks watch worktree run serve serve-tls dist docker docker-dev tools
 
 check:            ## type-check everything (no codegen, no link): the inner loop
 	cargo check --all-targets
@@ -35,7 +35,7 @@ deny:             ## dependency policy: duplicates, banned crates, advisories, l
 unsafe:           ## unsafe only in the boundary crates AGENTS.md lists
 	scripts/check-unsafe.sh
 
-ci:               ## CI's commands, fastest first (coverage, integration, cross-target clippy stay in CI); `scripts/prepush.sh` alone runs only what your change affects
+ci:               ## CI's commands, fastest first, without its Postgres and Valkey; `scripts/prepush.sh` alone runs only what your change affects
 	scripts/prepush.sh --all
 
 hooks:            ## pre-push runs scripts/prepush.sh (skip once: git push --no-verify)
@@ -54,7 +54,6 @@ serve:
 serve-tls:
 	cargo run -p mek -- serve --addr 127.0.0.1:8443 --self-signed
 
-# strip:web begin
 .PHONY: web web-dev web-test serve-web web-e2e types
 web:              ## build the web UI into web/dist (embedded by `--features web`)
 	cd web && bun install --frozen-lockfile && bun run build
@@ -81,11 +80,6 @@ types-check:      ## fail if web/src/api/gen is stale (generates into target/typ
 	rm -rf target/types-check
 	TS_RS_EXPORT_DIR=$(CURDIR)/target/types-check $(TYPES_GEN)
 	diff -r target/types-check web/src/api/gen
-
-# strip:web end
-release:          ## open the release PR for VERSION; merging it publishes (manual tag: scripts/release/bump.sh)
-	@test -n "$(VERSION)" || { echo "usage: make release VERSION=x.y.z" >&2; exit 2; }
-	scripts/release/release.sh $(VERSION)
 
 dist:             ## smallest, fastest binary (thin LTO, 1 CGU)
 	cargo build --profile dist -p mek

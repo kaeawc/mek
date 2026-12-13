@@ -68,7 +68,7 @@ test("create a user through the dialog: focus is trapped and returned, CSP holds
 	expect(await violations()).toEqual([]);
 });
 
-// The open question from docs/research/web-frontend.md: does Radix's scroll lock need
+// Does Radix's scroll lock need
 // `style-src 'unsafe-inline'`? Serve the page with a strict style-src and open a dialog. If this
 // starts failing (no violation), Radix stopped injecting styles: drop 'unsafe-inline' from
 // mek_web::CSP.

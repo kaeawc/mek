@@ -1,5 +1,5 @@
 name: Feature or change
-description: A new capability, or a change to how the template works.
+description: A new capability, or a change to how mek works.
 labels: [enhancement]
 body:
   - type: textarea

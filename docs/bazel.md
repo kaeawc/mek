@@ -38,29 +38,18 @@ makes BuildBuddy run the fork's own version with the key.
 
 ## Is it faster?
 
-On a 4 vCPU machine ([Z1–Z28](benchmarks.md#cargo-and-bazel)), without BuildBuddy's machines, and with
-Cargo set up as in CI (not incremental). A plain `cargo t` on your own machine is incremental, so
-Bazel gains less there:
-
-- **Lint: no.** Cargo is faster in every case, and by about 5 times on a new machine after an edit.
-- **Tests on a warm machine: yes**, 2.2 s against 4.8 s after editing `mek`.
-- **Tests on a new machine: it depends.** Faster when nothing changed, about the same after an
-  `mek` edit, slower after an `mek-core` edit.
-- **Release build:** about the same after an edit on a warm machine, slower from nothing.
-- **Memory and disk:** the background server holds about 630 MB, and the build state takes 3 to 7
-  times the disk.
-
-So Cargo stays the required check, and Bazel runs beside it.
+The template measured it on its own tree: Bazel was faster for tests on a warm machine, slower for
+lint, and took more memory and disk. Nothing has been measured here. Cargo is the required check,
+and Bazel runs beside it.
 
 ## What it covers
 
 Every workspace crate with its default features (plus `conformance` in `mek-jobs`): libraries, the
 `mek` binary, unit tests, clippy and the e2e suite. Cargo is still the only one that covers:
 
-- the release scripts' and license e2e tests, which need the host's `cargo`, `python3` or a git
-  checkout;
-- optional features, macOS and Windows;
-- releases. A Bazel-built `mek` reports version 0.0.0.
+- the license e2e test, which needs a git checkout;
+- optional features and macOS;
+- the deployed image. A Bazel-built `mek` reports version 0.0.0.
 
 ## Changing things
 

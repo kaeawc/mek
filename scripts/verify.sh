@@ -4,7 +4,7 @@
 # `--require`; locally a missing tool prints what was skipped.
 #
 #   scripts/verify.sh [--require] tla               each <Spec>.cfg: the safety configs PRs run
-#   scripts/verify.sh [--require] tla-all           every config, the nightly <Spec>.<name>.cfg too
+#   scripts/verify.sh [--require] tla-all           every config, the slow <Spec>.<name>.cfg too
 #   scripts/verify.sh [--require] loom              each crate's `loom_tests`, under --cfg loom
 #   scripts/verify.sh [--require] kani [crate...]   Kani harnesses (default: every crate with one)
 #

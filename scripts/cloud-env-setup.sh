@@ -44,7 +44,7 @@ mapfile -t crates < <(awk '!/^#/ && NF >= 2 && $3 != "-" && $1 != "cargo-binstal
 if $plan; then
   echo "rust $toolchain"
   for t in cargo-binstall "${crates[@]}" shellcheck actionlint; do echo "$t $(version "$t")"; done
-  echo "bun $(version bun)" # strip:web
+  echo "bun $(version bun)"
   scripts/low-disk.sh status | head -1
   exit 0
 fi
@@ -83,7 +83,7 @@ system_packages() {
   local want=(build-essential pkg-config git curl ca-certificates xz-utils unzip)
   local missing=() p
   for p in "${want[@]}"; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+    grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" || missing+=("$p")
   done
   [[ ${#missing[@]} -eq 0 ]] && { echo "all present"; return 0; }
   command -v apt-get >/dev/null || { echo "not Debian/Ubuntu: install ${missing[*]} yourself" >&2; return 1; }
@@ -132,7 +132,6 @@ shellcheck_bin() {
     shellcheck -V | sed -n 's/^version: /shellcheck /p'
 }
 
-# strip:web begin
 bun_bin() {
   local v bun_arch=${arch/x86_64/x64}
   v=$(version bun)
@@ -143,7 +142,6 @@ bun_bin() {
     install -m 755 "$tmp/bun-linux-$bun_arch/bun" "$bin/bun" &&
     echo "bun $(bun --version)"
 }
-# strip:web end
 
 low_disk() {
   scripts/low-disk.sh status || return 1
@@ -181,7 +179,7 @@ echo "== cargo-binstall"; binstall || warn cargo-binstall
 echo "== cargo tools"; cargo_tools || warn "cargo tools"
 echo "== shellcheck"; shellcheck_bin || warn shellcheck
 echo "== actionlint"; scripts/ci/actionlint.sh "$bin" || warn actionlint
-echo "== bun"; bun_bin || warn bun # strip:web
+echo "== bun"; bun_bin || warn bun
 echo "== low-disk mode"; low_disk || warn "low-disk mode"
 if $warm; then echo "== warm caches"; warm || warn "warm caches"; fi
 echo

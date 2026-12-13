@@ -39,16 +39,8 @@ rust_test(
 rust_test(
     name = "e2e",
     size = "medium",
-    # The release scripts' and license tests run the host's cargo, git, bash 4.4+ and python3, or
-    # read git's file list, which a remote machine doesn't have. `cargo t` runs them.
-    args = [
-        "--skip=first_publish_",
-        "--skip=license_is_one_choice_",
-        "--skip=publish_",
-        "--skip=release_",
-        "--skip=set_version_",
-        "--skip=version_on_",
-    ],
+    # The license test reads git's file list, which a remote machine doesn't have. `cargo t` runs it.
+    args = ["--skip=license_is_one_choice_"],
     srcs = glob(["tests/**/*.rs"]),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     crate_root = "tests/e2e.rs",

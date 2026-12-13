@@ -150,7 +150,7 @@ RunningWasClaimed == state = "running" => attempt >= 1
 \* completed and discarded are final: every update checks state = 'running'.
 TerminalIsFinal == [][(state \in Terminal) => state' = state]_vars
 
-\* Every job finishes, if handlers don't snooze forever (JobLease.liveness.cfg, nightly).
+\* Every job finishes, if handlers don't snooze forever (JobLease.liveness.cfg, run by hand).
 Finishes == <>(state \in Terminal)
 
 -----------------------------------------------------------------------------

@@ -3,8 +3,7 @@
 //! The logic ([`too_open`], [`exposed`]) builds and is tested on every host. Only the glue that
 //! reads or sets a file mode is gated: `keyfile/unix.rs` on Unix, `keyfile/unavailable.rs`
 //! elsewhere, which returns [`Error::Unavailable`] so callers still compile and decide what to do.
-//! CI lints both arms from Linux (`lint` job, `--target aarch64-apple-darwin` and
-//! `x86_64-pc-windows-msvc`).
+//! CI lints the Linux arm only; `scripts/cross-clippy.sh <target>` lints another.
 
 use crate::Error;
 use std::path::Path;

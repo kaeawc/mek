@@ -19,13 +19,11 @@ tear-pbt.workspace = true
 [lints]
 workspace = true
 
-# strip:web begin
 [features]
 ts = ["dep:ts-rs"]
 
-# strip:web end
 [dependencies]
-ts-rs = { workspace = true, optional = true } # strip:web
+ts-rs = { workspace = true, optional = true }
 base64.workspace = true
 mek-core.workspace = true
 ring.workspace = true
