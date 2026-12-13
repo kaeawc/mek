@@ -169,8 +169,8 @@ never spends more than a tenth of what is left until the limit resets. An unchan
 mek asks with the last answer's ETag.
 
 If the limit is spent, it sleeps until the reset, but only if that comes before the timeout; otherwise it
-ends at once with code 6. If GitHub names no time, it waits one minute, then two, then four, before it gives
-up.
+ends at once with code 6. If GitHub names no time, it waits one minute, then twice as long each
+time, and gives up after the fifth.
 
 ## MCP
 
