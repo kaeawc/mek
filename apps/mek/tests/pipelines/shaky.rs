@@ -49,6 +49,9 @@ impl Store for Shaky {
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
         self.reply(self.store.end(held, ending, summary))
     }
+    fn told(&self, held: Held) -> BoxFut<'_, Result<(), Error>> {
+        self.reply(self.store.told(held))
+    }
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {
         self.reply(self.store.take_back(job))
     }

@@ -38,8 +38,8 @@ So code that reads repository files resolves the path at run time:
 ## MSRV
 
 The minimum supported Rust version follows the pinned toolchain: `rust-version` in `Cargo.toml` is
-`rust-toolchain.toml`'s `channel` without the patch, and `clippy.toml`'s `msrv` matches it (the e2e
-test `msrv_matches_the_pinned_toolchain` fails when they drift). `ci/Dockerfile` and `MODULE.bazel`
+`rust-toolchain.toml`'s `channel`, with the patch because psychoscript needs 1.99.1, and
+`clippy.toml`'s `msrv` matches it (the e2e test `msrv_matches_the_pinned_toolchain` fails when they drift). `ci/Dockerfile` and `MODULE.bazel`
 name the toolchain too. Bump them together: Dependabot's `rust-toolchain` PR is the prompt to do
 that, not something to merge alone.
 

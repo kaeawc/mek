@@ -2,11 +2,11 @@
 
 use crate::{
     Answer, Boot, Call, Ending, Error, Found, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen,
-    Store, no_such_job, nothing_to_take_back, shown, verdict,
+    Store, no_such_job, nothing_to_take_back, shown, still_open, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -61,11 +61,11 @@ impl Inner {
         };
         if let Some(row) = self.runs.values().find(same) {
             let held = Held { run: row.run.id, epoch: row.epoch };
-            let mine = row.run.outcome.is_none() && held.epoch == boot.0;
+            let mine = !row.run.told && held.epoch == boot.0;
             return if mine { Opened::Mine(held) } else { Opened::Known(held.run) };
         }
         let id = self.runs.last_key_value().map_or(1, |(id, _)| id + 1);
-        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None }, epoch: boot.0, jobs: Vec::new() };
+        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None, told: false }, epoch: boot.0, jobs: Vec::new() };
         self.runs.insert(id, row);
         Opened::New(Held { run: id, epoch: boot.0 })
     }
@@ -137,24 +137,39 @@ impl Inner {
         }
     }
 
+    fn jobs(&self) -> impl Iterator<Item = (&NewRun, &Job)> {
+        self.runs.values().flat_map(|row| row.jobs.iter().map(move |e| (&row.run.about, &e.job)))
+    }
+
     fn take_back(&mut self, id: JobId) -> Result<Vec<RunId>, Error> {
-        let passed = |job: &&Job| job.id == id && job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Passed);
-        let job =
-            self.runs.values().flat_map(|row| row.jobs.iter().map(|e| &e.job)).find(passed).ok_or_else(|| nothing_to_take_back(id))?;
-        let first = job.answer_from.unwrap_or(job.id);
-        let mut runs = Vec::new();
-        for (run, row) in &mut self.runs {
-            for job in row.jobs.iter_mut().map(|e| &mut e.job).filter(|j| j.id == first || j.answer_from == Some(first)) {
-                job.taken_back = true;
-                runs.push(*run);
+        let passed = |job: &Job| job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Passed);
+        let (about, job) = self.jobs().find(|(_, job)| job.id == id && passed(job)).ok_or_else(|| nothing_to_take_back(id))?;
+        let (repository, scope, inputs) = (about.repository.id, about.scope, job.inputs);
+        let own = |from| self.jobs().any(|(about, job)| job.id == from && about.scope == scope);
+        let everyones = !job.machine || scope == Scope::Main || job.answer_from.is_some_and(|from| !own(from));
+        let same = move |about: &NewRun, job: &Job| {
+            let whose = about.repository.id == repository && (everyones || about.scope == scope);
+            whose && passed(job) && (job.id == id || (inputs.is_some() && job.inputs == inputs))
+        };
+        if !job.taken_back {
+            // The first answers, and then the copies of those that are gone.
+            for copies in [false, true] {
+                let alive = self.jobs().filter(|(_, job)| job.answer_from.is_none() && !job.taken_back).map(|(_, job)| job.id);
+                let alive: BTreeSet<JobId> = alive.collect();
+                for row in self.runs.values_mut() {
+                    for job in row.jobs.iter_mut().map(|e| &mut e.job).filter(|job| job.answer_from.is_some() == copies) {
+                        let copy_of_good = job.answer_from.is_some_and(|from| alive.contains(&from));
+                        job.taken_back |= same(&row.run.about, job) && !copy_of_good;
+                    }
+                }
             }
         }
-        runs.dedup();
-        Ok(runs)
+        let has = |row: &&Row| row.jobs.iter().any(|e| e.job.taken_back && same(&row.run.about, &e.job));
+        Ok(self.runs.values().filter(has).map(|row| row.run.id).collect())
     }
 
     fn take_over(&mut self, boot: Boot) -> Found {
-        let open = self.runs.values_mut().filter(|row| row.run.outcome.is_none() && row.epoch <= boot.0);
+        let open = self.runs.values_mut().filter(|row| !row.run.told && row.epoch <= boot.0);
         let take = |row: &mut Row| {
             row.epoch = boot.0;
             (Held { run: row.run.id, epoch: row.epoch }, row.run.clone())
@@ -192,6 +207,18 @@ impl Store for MemStore {
 
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
         ready(lock(&self.inner).end(held, ending, summary))
+    }
+
+    fn told(&self, held: Held) -> BoxFut<'_, Result<(), Error>> {
+        let mut inner = lock(&self.inner);
+        ready(match inner.held(held) {
+            Ok(_) => Err(still_open(held.run)),
+            Err(Error::Ended) => {
+                inner.runs.get_mut(&held.run).expect("held").run.told = true;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        })
     }
 
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {

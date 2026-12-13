@@ -2,7 +2,7 @@
 //! further than [`Receiver::receive`]'s first line.
 
 use crate::queue::{Job, Queue};
-use crate::settings::Repository;
+use crate::settings::{REPOSITORIES, Repository};
 use ring::hmac;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -89,7 +89,11 @@ impl Receiver {
             return Answer::Ignored;
         }
         // From here on the name is the one in mek's settings, not the one that was sent.
-        let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
+        let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else {
+            let name: String = event.repository.full_name.chars().take(200).collect();
+            tracing::warn!(repository = ?name, "ignoring a repository that isn't in {REPOSITORIES}: perhaps it has a new name");
+            return Answer::Ignored;
+        };
         let job = Job { repository: repository.clone(), number: event.number, installation: event.installation.id };
         if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
     }

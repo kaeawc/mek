@@ -6,7 +6,7 @@ use std::fmt;
 const APP_ID: &str = "MEK_GITHUB_APP_ID";
 const APP_KEY: &str = "MEK_GITHUB_APP_KEY";
 const WEBHOOK_SECRET: &str = "MEK_GITHUB_WEBHOOK_SECRET";
-const REPOSITORIES: &str = "MEK_GITHUB_REPOSITORIES";
+pub(crate) const REPOSITORIES: &str = "MEK_GITHUB_REPOSITORIES";
 const API: &str = "MEK_GITHUB_API";
 
 /// Shorter webhook secrets are refused: the endpoint is public, and one can be guessed offline from a

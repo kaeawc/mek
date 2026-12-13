@@ -61,6 +61,11 @@ pub trait Host: Send + Sync + 'static {
     /// Does what the call asks for. It is dropped when the run ends or mek stops, and then begun again by the next
     /// mek: so it must change nothing that counts twice. It has to end by itself.
     fn answer<'a>(&'a self, run: &'a Run, call: &'a Asked) -> BoxFut<'a, Answer>;
+
+    /// Tells GitHub how the run ended. It comes again after a restart that nobody had noted it before, so telling the
+    /// same twice has to change nothing. After an error it comes again later: `Ok` also if GitHub will never want to
+    /// know, as when mek was removed from the repository.
+    fn tell<'a>(&'a self, run: &'a Run) -> BoxFut<'a, Result<(), String>>;
 }
 
 pub struct Settings {
@@ -92,7 +97,7 @@ struct Inner<S> {
     /// `None` until the store answers, and when mek stops.
     running: Mutex<Option<Running>>,
     room: Semaphore,
-    /// The store has an open run that isn't running, or may have.
+    /// The store has a run that isn't done and that this mek doesn't have in hand, or may have.
     again: Notify,
 }
 
@@ -122,7 +127,7 @@ impl<S: Sleeper + 'static> Runner<S> {
         match opened? {
             Opened::Known(id) => Ok(id),
             Opened::New(held) | Opened::Mine(held) => {
-                inner.start(boot, vec![(held, Run { id: held.run(), about: run.clone(), outcome: None, summary: None })]);
+                inner.start(boot, vec![(held, Run { id: held.run(), about: run.clone(), outcome: None, summary: None, told: false })]);
                 Ok(held.run())
             }
         }
@@ -194,8 +199,6 @@ impl<S: Sleeper + 'static> Inner<S> {
                 match ended {
                     Ok(run) => tracing::info!(run = run.id, outcome = run.outcome.map(Outcome::as_str), "a run has ended"),
                     Err(Error::Lost) => tracing::info!(run, "a newer mek has the run"),
-                    // Two deliveries at once, and the run ended between them.
-                    Err(Error::Ended) => {}
                     Err(e) => {
                         tracing::warn!(run, error = %e, "a run goes on later");
                         mek.again.notify_one();
@@ -205,9 +208,18 @@ impl<S: Sleeper + 'static> Inner<S> {
         }
     }
 
-    /// One run to its end. After an error it is still open.
+    /// One run to its end, and GitHub told. After an error the rest is still to do.
     async fn one(&self, held: Held, run: Arc<Run>) -> Result<Run, Error> {
-        let ended = match self.play(held, &run).await {
+        let ended = if run.outcome.is_some() { (*run).clone() } else { self.end(held, &run).await? };
+        self.host.tell(&ended).await.map_err(|e| Error::Store(format!("GitHub doesn't know the end yet: {e}")))?;
+        self.store.told(held).await?;
+        Ok(Run { told: true, ..ended })
+    }
+
+    async fn end(&self, held: Held, run: &Arc<Run>) -> Result<Run, Error> {
+        let ended = match self.play(held, run).await {
+            // Two deliveries at once, and the other one's program has ended it. The store says how.
+            Err(Error::Ended) => Ended::new(Ending::GaveUp, ""),
             // mek's own mistake. The next try would meet it again.
             Err(e @ (Error::Refused(_) | Error::TooManyJobs)) => Ended::new(Ending::GaveUp, format!("mek failed at the run: {e}")),
             ended => ended?,
@@ -390,12 +402,7 @@ impl<S: Sync> Jobs<'_, S> {
         if end.error.is_none() && jobs.iter().all(|job| job.function == PLAN) {
             broken.push("The pipeline called for nothing, so nothing is checked.".to_owned());
         }
-        let ending = match (&end.error, broken.is_empty()) {
-            (None, true) => Ending::Done,
-            // Perhaps it failed because it expected the answer that a job doesn't have.
-            (Some(_), true) if !no_answer.is_empty() => Ending::GaveUp,
-            _ => Ending::Broken,
-        };
+        let ending = if end.error.is_none() && broken.is_empty() { Ending::Done } else { Ending::Broken };
         let mut lines = broken;
         if let Some(error) = &end.error {
             lines.insert(0, format!("The pipeline failed: {}", short(error)));

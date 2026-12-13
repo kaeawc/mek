@@ -2,8 +2,8 @@
 //! on `PgStore` too. [`replay`] is its model test: meks that crash, restart and overlap at any point.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Repository, Run,
-    RunId, Scope, Seen, Store,
+    Answer, Boot, Call, Commit, Ending, Error, Facts, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
+    Repository, Run, RunId, Scope, Seen, Store,
 };
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
@@ -26,8 +26,12 @@ fn about(name: &str, scope: Scope, files: u8) -> NewRun {
     NewRun { repository: repository(name), scope, files: commit(files), head: Some(commit(0xee)), round: 1 }
 }
 
+/// What a test's job can see besides its files: nothing.
+pub const NO_FACTS: Facts<'static> =
+    Facts { mek: "", rust: None, machine: None, commit: None, main: None, pull: None, labels: None, attributes: None, outside: &[] };
+
 fn call(function: &str, machine: bool, inputs: Option<&str>) -> Call {
-    let inputs = inputs.map(|version| Inputs::new(function, &Value::Null, [("mek", version)], []));
+    let inputs = inputs.map(|version| Inputs::new(function, &Value::Null, &Facts { mek: version, ..NO_FACTS }, []));
     Call::new(function, Value::Null, machine, inputs).expect("a call")
 }
 
@@ -59,6 +63,8 @@ pub async fn run_all(s: Arc<dyn Store>) {
         a_failed_machine_gets_one_more_attempt(&*s),
         the_jobs_decide_how_a_run_ends(&*s),
         an_answer_can_be_taken_back(&*s),
+        every_answer_for_the_inputs_is_taken_back(&*s),
+        a_good_answer_survives_a_take_back(&*s),
         a_repository_is_its_number(&*s),
         answers_go_to_whom_they_may(&*s),
         a_run_has_a_limit_of_jobs(&*s),
@@ -67,6 +73,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
     );
     // These take runs over, which takes those of any other check too.
     asking_again_changes_nothing(&*s).await;
+    an_end_that_nobody_told_is_found_again(&*s).await;
     jobs_that_are_no_longer_called_for_dont_count(&*s).await;
     the_mek_before_cant_write(&*s).await;
     only_a_later_mek_takes_over(&*s).await;
@@ -168,21 +175,21 @@ pub async fn a_failed_machine_gets_one_more_attempt(s: &dyn Store) {
 pub async fn the_jobs_decide_how_a_run_ends(s: &dyn Store) {
     use Outcome::{Cancelled, Failed, NoAnswer, Passed, Skipped};
     let mut files = 0;
-    for (outcomes, done, gave_up) in [
-        (&[][..], Failed, NoAnswer),
-        (&[Some(Passed)], Passed, NoAnswer),
-        (&[Some(Skipped)], Passed, NoAnswer),
-        (&[Some(Passed), Some(Skipped)], Passed, NoAnswer),
-        (&[Some(Passed), None], Failed, NoAnswer),
-        (&[Some(Passed), Some(Cancelled)], Failed, NoAnswer),
-        (&[Some(Failed), Some(Passed)], Failed, Failed),
-        (&[Some(NoAnswer)], NoAnswer, NoAnswer),
-        (&[Some(Passed), Some(NoAnswer)], NoAnswer, NoAnswer),
-        (&[Some(Failed), Some(NoAnswer)], Failed, Failed),
-        (&[None, Some(NoAnswer)], Failed, NoAnswer),
+    for (outcomes, done, gave_up, broken) in [
+        (&[][..], Failed, NoAnswer, Failed),
+        (&[Some(Passed)], Passed, NoAnswer, Failed),
+        (&[Some(Skipped)], Passed, NoAnswer, Failed),
+        (&[Some(Passed), Some(Skipped)], Passed, NoAnswer, Failed),
+        (&[Some(Passed), None], Failed, NoAnswer, Failed),
+        (&[Some(Passed), Some(Cancelled)], Failed, NoAnswer, Failed),
+        (&[Some(Failed), Some(Passed)], Failed, Failed, Failed),
+        (&[Some(NoAnswer)], NoAnswer, NoAnswer, NoAnswer),
+        (&[Some(Passed), Some(NoAnswer)], NoAnswer, NoAnswer, NoAnswer),
+        (&[Some(Failed), Some(NoAnswer)], Failed, Failed, Failed),
+        (&[None, Some(NoAnswer)], NoAnswer, NoAnswer, NoAnswer),
     ] {
         for (ending, expected) in
-            [(Ending::Done, done), (Ending::GaveUp, gave_up), (Ending::Broken, Failed), (Ending::Cancelled, Cancelled)]
+            [(Ending::Done, done), (Ending::GaveUp, gave_up), (Ending::Broken, broken), (Ending::Cancelled, Cancelled)]
         {
             files += 1;
             let held = opened(s, &about("conformance/verdict", Scope::Main, files)).await;
@@ -211,9 +218,13 @@ pub async fn asking_again_changes_nothing(s: &dyn Store) {
     assert_eq!(s.finish(held, job.id, 1, &answer(Outcome::Passed)).await, Ok(done));
     let ended = s.end(held, Ending::Done, "the first").await.expect("end");
     assert_eq!(ended.outcome, Some(Outcome::Passed));
-    assert_eq!(s.end(held, Ending::Broken, "the second").await, Ok(ended), "it stays as it was");
+    assert_eq!(s.end(held, Ending::Broken, "the second").await, Ok(ended.clone()), "it stays as it was");
     assert_eq!(s.call(held, &test).await, Err(Error::Ended));
-    assert_eq!(s.open(mine, &run).await, Ok(Opened::Known(held.run())), "nothing to run any more");
+    assert_eq!(s.open(mine, &run).await, Ok(Opened::Mine(held)), "somebody has to tell GitHub");
+    assert_eq!(s.told(held).await, Ok(()));
+    assert_eq!(s.told(held).await, Ok(()));
+    assert_eq!(s.open(mine, &run).await, Ok(Opened::Known(held.run())), "nothing to do any more");
+    assert_eq!(s.end(held, Ending::Broken, "the third").await, Ok(Run { told: true, ..ended }));
 
     let other = opened(s, &about("conformance/again", Scope::Main, 2)).await;
     let later = boot(s).await;
@@ -223,6 +234,28 @@ pub async fn asking_again_changes_nothing(s: &dyn Store) {
     for (held, _) in found.runs.iter().filter(|(_, run)| run.about.repository == repository("conformance/again")) {
         s.end(*held, Ending::Cancelled, "").await.expect("end");
     }
+}
+
+/// A mek that dies between the end of a run and its message to GitHub leaves that to the next one, or the check would
+/// stay pending for good.
+pub async fn an_end_that_nobody_told_is_found_again(s: &dyn Store) {
+    let about = about("conformance/told", Scope::Main, 1);
+    let find = async || {
+        let found = s.take_over(boot(s).await).await.expect("take over").runs;
+        found.into_iter().find(|(_, run)| run.about == about)
+    };
+    let old = opened(s, &about).await;
+    assert!(matches!(s.told(old).await, Err(Error::Refused(_))), "it is still open");
+    let ended = s.end(old, Ending::Broken, "why").await.expect("end");
+    let (new, run) = find().await.expect("the run that nobody told");
+    assert_eq!(run, ended);
+    assert_eq!(s.told(old).await, Err(Error::Lost), "another mek does it now");
+    assert_eq!(find().await.map(|(_, run)| run), Some(ended.clone()), "and that one can die too");
+    assert_eq!(s.told(new).await, Err(Error::Lost));
+    let (last, _) = find().await.expect("still untold");
+    assert_eq!(s.told(last).await, Ok(()));
+    assert_eq!(find().await, None);
+    assert_eq!(seen(s, last.run()).await.0, Run { told: true, ..ended });
 }
 
 /// A deploy can change how a call looks. Then the program gets new jobs, and those of before don't count: nobody
@@ -285,6 +318,67 @@ pub async fn an_answer_can_be_taken_back(s: &dyn Store) {
         s.end(last, Ending::Done, "").await.expect("end");
     }
     assert!(matches!(s.take_back(JobId::MAX).await, Err(Error::Refused(_))));
+}
+
+/// Two runs can make an answer for the same inputs at the same time. If one is wrong, so is the other.
+pub async fn every_answer_for_the_inputs_is_taken_back(s: &dyn Store) {
+    let (main, pull) = (Scope::Main, Scope::Pull);
+    // Whose answers there are, which is named, and which are then taken back.
+    for (round, machine, scopes, named, gone) in [
+        (0, false, [main, pull(5), pull(6)], 0, [true, true, true]),
+        (1, false, [pull(5), pull(5), pull(6)], 2, [true, true, true]),
+        (2, true, [main, main, pull(6)], 1, [true, true, true]),
+        (3, true, [pull(5), pull(5), pull(6)], 0, [true, true, false]),
+        (4, true, [main, pull(5), pull(5)], 2, [false, true, true]),
+    ] {
+        let test = call("test", machine, Some(&format!("same{round}")));
+        let mut held = Vec::new();
+        for (n, scope) in (0..).zip(scopes) {
+            let run = opened(s, &about("conformance/same", scope, 10 * round + n)).await;
+            held.push((run, s.call(run, &test).await.expect("call").id));
+        }
+        for (run, job) in &held {
+            s.finish(*run, *job, 1, &answer(Outcome::Passed)).await.expect("finish");
+        }
+        let elsewhere = opened(s, &about("conformance/elsewhere", main, round)).await;
+        let other = s.call(elsewhere, &test).await.expect("call").id;
+        s.finish(elsewhere, other, 1, &answer(Outcome::Passed)).await.expect("finish");
+
+        let runs: Vec<RunId> = held.iter().zip(gone).filter(|(_, gone)| *gone).map(|((run, _), _)| run.run()).collect();
+        assert_eq!(s.take_back(held[named].1).await, Ok(runs), "round {round}");
+        for ((run, _), gone) in held.iter().zip(gone) {
+            assert_eq!(seen(s, run.run()).await.1[0].taken_back, gone, "round {round}");
+        }
+        assert!(!seen(s, elsewhere.run()).await.1[0].taken_back, "another repository");
+        let next = opened(s, &about("conformance/same", scopes[named], 10 * round + 9)).await;
+        // In the last round main's is still good.
+        let left = (round == 4).then_some(held[0].1);
+        assert_eq!(s.call(next, &test).await.expect("call").answer_from, left, "round {round}");
+        for run in held.iter().map(|(run, _)| *run).chain([elsewhere, next]) {
+            s.end(run, Ending::Cancelled, "").await.expect("end");
+        }
+    }
+}
+
+/// main's answer stays good when a pull request's own is taken back, and so does a copy of it there.
+pub async fn a_good_answer_survives_a_take_back(s: &dyn Store) {
+    let test = call("test", true, Some("survives"));
+    let new = async |scope, files| opened(s, &about("conformance/survives", scope, files)).await;
+    let (own, main) = (new(Scope::Pull(5), 1).await, new(Scope::Main, 2).await);
+    let (wrong, good) = (s.call(own, &test).await.expect("call"), s.call(main, &test).await.expect("call"));
+    for (held, job) in [(own, wrong.id), (main, good.id)] {
+        s.finish(held, job, 1, &answer(Outcome::Passed)).await.expect("finish");
+    }
+    let user = new(Scope::Pull(5), 3).await;
+    let copy = s.call(user, &test).await.expect("call");
+    assert_eq!(copy.answer_from, Some(good.id));
+    assert_eq!(s.take_back(wrong.id).await, Ok(vec![own.run()]));
+    assert_eq!(seen(s, user.run()).await.1, std::slice::from_ref(&copy), "main's answer isn't the pull request's");
+    // The other way round everything goes.
+    assert_eq!(s.take_back(copy.id).await, Ok(vec![own.run(), main.run(), user.run()]));
+    for held in [own, main, user] {
+        s.end(held, Ending::Cancelled, "").await.expect("end");
+    }
 }
 
 /// A repository that was deleted and made again has its name and not its answers; one with a new name keeps them.
@@ -380,8 +474,9 @@ pub async fn the_mek_before_cant_write(s: &dyn Store) {
     assert_eq!(s.call(new, &test).await, Ok(job.clone()), "the program finds its job");
     s.finish(new, job.id, 1, &answer(Outcome::Passed)).await.expect("finish");
     s.end(new, Ending::Done, "").await.expect("end");
+    s.told(new).await.expect("told");
     let open = s.take_over(boot(s).await).await.expect("take over").runs;
-    assert!(open.iter().all(|(held, _)| held.run() != new.run()), "it has ended");
+    assert!(open.iter().all(|(held, _)| held.run() != new.run()), "it is done");
 }
 
 /// A deploy, in which both meks run for a while: what the old one opens goes to the new one at its next look, and
@@ -514,6 +609,8 @@ pub struct Reached {
     pub taken_back: usize,
     /// Runs that passed at the end next to a job of before, which nobody will finish.
     pub left_behind: usize,
+    /// Runs that had ended when a mek found them, and nobody had told.
+    pub untold: usize,
 }
 
 /// `len` steps for [`replay`].
@@ -557,7 +654,7 @@ struct Model<'a> {
 }
 
 /// Two meks on one store, each step one thing that one of them does: open a run, call, finish a job, take an answer
-/// back, end a run, look for runs, or crash and start again. A reply can be lost: then the mek asks again, or never
+/// back, end a run, tell GitHub, look for runs, or crash and start again. A reply can be lost: then the mek asks again, or never
 /// learns. After each step it looks at every run and says what is wrong, if anything is.
 ///
 /// `name` is a repository that is new to the store, and no one else may take runs over meanwhile.
@@ -592,10 +689,13 @@ impl Model<'_> {
         // Of eight replies one is lost and asked for again, and one is never seen.
         let (again, unseen) = (step.is_multiple_of(8), step % 8 == 1);
         let mek = pick(step, 3, 2);
-        let ends = pick(step, 8, 16) == 15;
+        let (ends, tells) = (pick(step, 8, 16) == 15, pick(step, 8, 16) == 13);
         let mine = || self.meks[mek].values().copied();
         // An end goes to a run with all its answers, if there is one, or hardly any would be green.
-        let ready = mine().find(|held| ends && pick(step, 20, 4) > 0 && self.all_answered(held.run()));
+        // And a message mostly to one that has ended.
+        let ready = mine().find(|held| {
+            pick(step, 20, 4) > 0 && (ends && self.all_answered(held.run()) || tells && self.runs[&held.run()].0.outcome.is_some())
+        });
         let held = ready.or_else(|| mine().nth(pick(step, 4, self.meks[mek].len().max(1))));
         let before = self.runs.clone();
         match (pick(step, 8, 16), held) {
@@ -611,21 +711,29 @@ impl Model<'_> {
             (act, Some(held)) => {
                 let wrote = match act {
                     3..=7 => self.call(step, held, again).await?,
-                    8..=13 => self.finish(step, held, again).await?,
+                    8..=12 => self.finish(step, held, again).await?,
+                    13 => self.tell(held, again).await?,
                     _ => self.end(step, held, again).await?,
                 };
                 let (mine, ended) = (self.holders.get(&held.run()) == Some(&held), before[&held.run()].0.outcome.is_some());
                 let expected = if !mine {
                     Err(Error::Lost)
-                } else if ended && act < 15 {
+                } else if ended && act < 13 {
                     Err(Error::Ended)
+                } else if !ended && act == 13 {
+                    Err(crate::still_open(held.run()))
                 } else {
                     Ok(())
                 };
                 expect("a write", &wrote, &expected)?;
                 self.reached.lost += usize::from(!mine);
                 self.refresh().await?;
-                if (!mine || ended) && self.runs != before {
+                let changed = self.runs.iter().any(|(id, (run, jobs))| {
+                    let (old, old_jobs) = &before[id];
+                    let told = act == 13 && *id == held.run() && mine;
+                    (&Run { told: run.told && !told, ..run.clone() }, jobs) != (&Run { told: old.told && !told, ..old.clone() }, old_jobs)
+                });
+                if (!mine || ended) && changed {
                     return Err("a run changed that mustn't".to_owned());
                 }
             }
@@ -645,14 +753,14 @@ impl Model<'_> {
         Ok(())
     }
 
-    /// Takes over what a mek may, and checks that it is every open run of its own or of an earlier one.
+    /// Takes over what a mek may, and checks that it is every run of its own or of an earlier one that isn't done.
     async fn look(&mut self, step: u32, mek: usize, again: bool, unseen: bool) -> Result<(), String> {
         if pick(step, 12, 2) == 0 {
             self.meks[mek].clear();
             self.boots[mek] = self.s.boot().await.map_err(text)?;
         }
         let boot = self.boots[mek];
-        let open = self.runs.values().filter(|(run, _)| run.outcome.is_none()).map(|(run, _)| run.id);
+        let open = self.runs.values().filter(|(run, _)| !run.told).map(|(run, _)| run.id);
         let may: Vec<RunId> = open.filter(|id| self.holders[id].epoch <= boot.0).collect();
         let mut found = self.s.take_over(boot).await.map_err(text)?;
         if again {
@@ -660,10 +768,12 @@ impl Model<'_> {
         }
         found.runs.retain(|(_, run)| run.about.repository == repository(self.name));
         expect("the open runs", &found.runs.iter().map(|(held, _)| held.run()).collect(), &may)?;
-        for (held, _) in found.runs {
+        for (held, run) in found.runs {
+            expect("a run that was found", &run, &self.runs[&run.id].0)?;
             if self.holders.insert(held.run(), held) != Some(held) {
                 self.called.remove(&held.run());
                 self.reached.found += 1;
+                self.reached.untold += usize::from(run.outcome.is_some());
             }
             if !unseen {
                 self.meks[mek].insert(held.run(), held);
@@ -681,12 +791,15 @@ impl Model<'_> {
         let held = match (opened, known) {
             (Opened::New(held), None) => {
                 self.holders.insert(held.run(), held);
-                self.runs.insert(held.run(), (Run { id: held.run(), about: new.clone(), outcome: None, summary: None }, Vec::new()));
+                self.runs.insert(
+                    held.run(),
+                    (Run { id: held.run(), about: new.clone(), outcome: None, summary: None, told: false }, Vec::new()),
+                );
                 Some(held)
             }
             (opened, Some(run)) => {
                 let held = self.holders[&run.id];
-                let mine = run.outcome.is_none() && held.epoch == boot.0;
+                let mine = !run.told && held.epoch == boot.0;
                 expect("a known run", &opened, &if mine { Opened::Mine(held) } else { Opened::Known(run.id) })?;
                 mine.then_some(held)
             }
@@ -728,25 +841,45 @@ impl Model<'_> {
         Ok(after.map(|after| self.reached.second_attempts += usize::from(after.attempt > job.attempt)))
     }
 
+    async fn tell(&mut self, held: Held, again: bool) -> Result<Result<(), Error>, String> {
+        let told = self.s.told(held).await;
+        if again {
+            expect("asked again", &self.s.told(held).await, &told)?;
+        }
+        Ok(told)
+    }
+
     /// Any answer that passed, of any run.
     async fn take_back(&mut self, step: u32, again: bool) -> Result<(), String> {
-        let passed = |job: &&Job| job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Passed);
-        let jobs: Vec<&Job> = self.runs.values().flat_map(|(_, jobs)| jobs).filter(passed).collect();
-        let Some(job) = jobs.get(pick(step, 12, jobs.len().max(1))) else { return Ok(()) };
-        let (id, first) = (job.id, job.answer_from.unwrap_or(job.id));
+        let passed = |job: &Job| job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Passed);
+        let all = || self.runs.values().flat_map(|(run, jobs)| jobs.iter().map(move |job| (run.about.scope, job)));
+        let jobs: Vec<(Scope, &Job)> = all().filter(|(_, job)| passed(job)).collect();
+        let Some(&(scope, job)) = jobs.get(pick(step, 12, jobs.len().max(1))) else { return Ok(()) };
+        // Who may use the answer: the first one's scope says so.
+        let first = job.answer_from.unwrap_or(job.id);
+        let (whose, _) = all().find(|(_, job)| job.id == first).ok_or("a copy of nothing")?;
+        let everyones = !job.machine || whose == Scope::Main;
+        let same = |whose: Scope, other: &Job| {
+            let inputs = other.id == job.id || (job.inputs.is_some() && other.inputs == job.inputs);
+            passed(other) && inputs && (everyones || whose == scope)
+        };
+        let firsts = all().filter(|(whose, other)| same(*whose, other) && other.answer_from.is_none());
+        let firsts: BTreeSet<JobId> = firsts.map(|(_, other)| other.id).collect();
         let mut expected = self.runs.clone();
-        let mut with = Vec::new();
+        let (mut with, mut copies) = (Vec::new(), 0);
         for (run, jobs) in expected.values_mut() {
-            for job in jobs.iter_mut().filter(|j| j.id == first || j.answer_from == Some(first)) {
-                job.taken_back = true;
-                with.push(run.id);
+            for other in jobs.iter_mut().filter(|other| same(run.about.scope, other)) {
+                // Asked again later, a newer answer stays.
+                other.taken_back |= !job.taken_back && firsts.contains(&other.answer_from.unwrap_or(other.id));
+                copies += usize::from(other.taken_back && other.answer_from.is_some());
+                with.extend(other.taken_back.then_some(run.id));
             }
         }
-        self.reached.taken_back += usize::from(with.len() > 1);
         with.dedup();
         for _ in 0..=u8::from(again) {
-            expect("the runs with the answer", &self.s.take_back(id).await.map_err(text)?, &with)?;
+            expect("the runs with the answer", &self.s.take_back(job.id).await.map_err(text)?, &with)?;
         }
+        self.reached.taken_back += usize::from(copies > 0);
         self.refresh().await?;
         expect("what was taken back", &self.runs, &expected)
     }
@@ -776,15 +909,15 @@ impl Model<'_> {
         let jobs: Vec<&Job> = jobs.iter().filter(|job| called.is_some_and(|c| c.contains(&job.id))).collect();
         let outcome = |job: &Job| job.answer.as_ref().map(|a| a.outcome);
         let good = |job: &&Job| outcome(job).is_some_and(Outcome::is_fine) && !job.taken_back;
-        let open = jobs.iter().any(|job| outcome(job).is_none());
         let code_failed = jobs.iter().any(|job| outcome(job) == Some(Outcome::Failed));
         match ending {
             Ending::Cancelled => Outcome::Cancelled,
             Ending::Done if !jobs.is_empty() && jobs.iter().all(good) => Outcome::Passed,
-            Ending::Broken => Outcome::Failed,
-            Ending::Done if open || jobs.is_empty() || code_failed => Outcome::Failed,
-            Ending::GaveUp if code_failed => Outcome::Failed,
-            Ending::Done | Ending::GaveUp => Outcome::NoAnswer,
+            _ if code_failed => Outcome::Failed,
+            Ending::GaveUp => Outcome::NoAnswer,
+            // What is wrong can come from the answer that isn't there.
+            _ if jobs.iter().any(|job| outcome(job) == Some(Outcome::NoAnswer) || job.taken_back) => Outcome::NoAnswer,
+            Ending::Done | Ending::Broken => Outcome::Failed,
         }
     }
 
@@ -795,22 +928,33 @@ impl Model<'_> {
             if run.about.repository != repository(self.name) {
                 continue;
             }
+            if run.outcome.is_some() {
+                self.s.told(held).await.map_err(text)?;
+                continue;
+            }
             let job = self.s.call(held, &call("another", false, None)).await.map_err(text)?;
             self.s.finish(held, job.id, 1, &answer(Outcome::Passed)).await.map_err(text)?;
             let run = self.s.end(held, Ending::Done, "").await.map_err(text)?;
             expect("a program that starts again", &run.outcome, &Some(Outcome::Passed))?;
+            self.s.told(held).await.map_err(text)?;
             let (_, jobs) = seen(self.s, held.run()).await;
             self.reached.left_behind +=
                 usize::from(jobs.iter().any(|j| j.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Cancelled)));
         }
-        Ok(())
+        self.refresh().await?;
+        let untold: Vec<RunId> = self.runs.values().filter(|(run, _)| !run.told).map(|(run, _)| run.id).collect();
+        expect("runs that stay pending on GitHub", &untold, &Vec::new())
     }
 }
 
 /// What no run may ever show, given how all of them were one step before.
 fn wrong(run: &Run, jobs: &[Job], (run_before, jobs_before): &Seen, before: &All) -> Option<String> {
     let outcome = |job: &Job| job.answer.as_ref().map(|a| a.outcome);
-    if run_before.outcome.is_some() && (run != run_before || jobs.len() != jobs_before.len()) {
+    if (run_before.told && !run.told) || (run.told && run.outcome.is_none()) {
+        return Some(format!("run {}: what was told doesn't fit", run.id));
+    }
+    let untold = |run: &Run| Run { told: false, ..run.clone() };
+    if run_before.outcome.is_some() && (untold(run) != untold(run_before) || jobs.len() != jobs_before.len()) {
         return Some(format!("run {} changed after its end", run.id));
     }
     for (n, job) in jobs.iter().enumerate() {
@@ -879,6 +1023,7 @@ mod tests {
                     ("an open run found at start", reached.found),
                     ("an answer taken back with a copy", reached.taken_back),
                     ("a job left behind", reached.left_behind),
+                    ("an end that nobody told", reached.untold),
                 ] {
                     if times > 0 {
                         cx.collect(what);
@@ -892,6 +1037,7 @@ mod tests {
             .cover("an open run found at start", 10.0)
             .cover("an answer taken back with a copy", 1.0)
             .cover("a job left behind", 10.0)
+            .cover("an end that nobody told", 5.0)
             .check();
         }
     }

@@ -59,7 +59,7 @@ mod pg {
         pub async fn create(base: &str) -> Result<Self, PgError> {
             let name = super::unique_name();
             let admin = pool(base, 1)?;
-            let c = admin.get().await.map_err(|e| PgError::Pool(e.to_string()))?;
+            let c = admin.get().await.map_err(|e| PgError::Pool(crate::pg::said(&e)))?;
             c.batch_execute(&format!("CREATE DATABASE {name}")).await?;
             // Nobody needs the data after a crash of the server, and a commit that waits for the disk takes longer
             // than the rest of a test.
@@ -79,7 +79,7 @@ mod pg {
 
         async fn drop_database(base: &str, name: &str) -> Result<(), PgError> {
             let admin = pool(base, 1)?;
-            let c = admin.get().await.map_err(|e| PgError::Pool(e.to_string()))?;
+            let c = admin.get().await.map_err(|e| PgError::Pool(crate::pg::said(&e)))?;
             c.batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)")).await?;
             Ok(())
         }

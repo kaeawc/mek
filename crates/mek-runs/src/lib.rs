@@ -113,18 +113,20 @@ pub enum Ending {
 
 /// The verdict on a run, the same for both stores: from the jobs that its program called for, each with its outcome
 /// and whether that was taken back.
+///
+/// Red needs a mistake in the code that the machine's can't explain: with an answer missing, also a program that
+/// broke may have done so because of it.
 fn verdict(ending: Ending, jobs: &[(Option<Outcome>, bool)]) -> Outcome {
-    let any = |outcome| jobs.iter().any(|(o, _)| *o == outcome);
-    let nobody_knows = any(Some(Outcome::NoAnswer)) || jobs.iter().any(|(_, taken_back)| *taken_back);
+    let good = |(outcome, taken_back): &(Option<Outcome>, bool)| outcome.is_some_and(Outcome::is_fine) && !taken_back;
+    let nobody_knows = jobs.iter().any(|(outcome, taken_back)| *taken_back || *outcome == Some(Outcome::NoAnswer));
     match ending {
         Ending::Cancelled => Outcome::Cancelled,
-        Ending::Broken => Outcome::Failed,
-        _ if any(Some(Outcome::Failed)) => Outcome::Failed,
+        Ending::Done if !jobs.is_empty() && jobs.iter().all(good) => Outcome::Passed,
+        _ if jobs.iter().any(|(outcome, _)| *outcome == Some(Outcome::Failed)) => Outcome::Failed,
+        _ if nobody_knows => Outcome::NoAnswer,
         Ending::GaveUp => Outcome::NoAnswer,
-        // A program that calls for nothing, or didn't wait for something.
-        Ending::Done if jobs.is_empty() || any(None) || any(Some(Outcome::Cancelled)) => Outcome::Failed,
-        Ending::Done if nobody_knows => Outcome::NoAnswer,
-        Ending::Done => Outcome::Passed,
+        // A program that is wrong, calls for nothing, or didn't wait for something.
+        Ending::Done | Ending::Broken => Outcome::Failed,
     }
 }
 
@@ -233,17 +235,18 @@ impl Held {
 pub enum Opened {
     /// The caller runs the program.
     New(Held),
-    /// There was such a run already, it is open, and this start of mek has it. Either a delivery came twice, or the
-    /// reply to the first call was lost: then the caller doesn't run the program yet, and has to.
+    /// There was such a run already, this start of mek has it, and it isn't done: it is open, or nobody was told how
+    /// it ended. Either a delivery came twice, or the reply to the first call was lost: then the caller doesn't run
+    /// the program yet, and has to.
     Mine(Held),
-    /// There was such a run already. It has ended, or another start of mek has it.
+    /// There was such a run already. It is done, or another start of mek has it.
     Known(RunId),
 }
 
 /// What [`Store::take_over`] found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
-    /// The caller's, in the order they were opened.
+    /// The caller's, in the order they were opened. One with an outcome has ended, and only has to be told.
     pub runs: Vec<(Held, Run)>,
     /// Runs that this version of mek can't read, each with the reason: a newer one wrote them before a rollback.
     /// They wait for a mek that can.
@@ -295,32 +298,77 @@ pub struct File<'a> {
     pub id: &'a str,
 }
 
+impl<'a> File<'a> {
+    fn parts(self) -> [&'a str; 3] {
+        [self.path, self.kind.mode(), self.id]
+    }
+}
+
+/// What a job's answer depends on, besides the call and its files. There is no default on purpose: whoever adds a job
+/// decides each one. **`None` says that the job can't see it**, not that it doesn't matter.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts<'a> {
+    /// mek's version, which fixes that of its tools.
+    pub mek: &'a str,
+    /// The version of Rust.
+    pub rust: Option<&'a str>,
+    /// The kind of machine, if one does the work.
+    pub machine: Option<&'a str>,
+    /// The commit, for a job that can read its id or the history.
+    pub commit: Option<&'a str>,
+    /// main's newest commit, for a job that compares with it.
+    pub main: Option<&'a str>,
+    /// The pull request's number.
+    pub pull: Option<u64>,
+    /// The pull request's labels, in any order.
+    pub labels: Option<&'a [&'a str]>,
+    /// Every `.gitattributes` of the repository, for a job that gets a checkout: they change the bytes that it finds in
+    /// the other files. Without them it gets the bytes that Git has.
+    pub attributes: Option<&'a [File<'a>]>,
+    /// What is outside the repository and changes by itself, by name and in any order, such as the day's list of
+    /// advisories or the newest release of a crate. A job that can't name it has no [`Inputs`] at all, and its answer
+    /// isn't reused.
+    pub outside: &'a [(&'a str, &'a str)],
+}
+
+impl Facts<'_> {
+    /// Each with its name, and lists with their length, so that none can pass for another.
+    fn parts(&self) -> Vec<String> {
+        let mut parts = vec!["mek".to_owned(), self.mek.to_owned()];
+        let (pull, rust, machine, commit, main) = (self.pull.map(|n| n.to_string()), self.rust, self.machine, self.commit, self.main);
+        for (name, value) in [("rust", rust), ("machine", machine), ("commit", commit), ("main", main), ("pull", pull.as_deref())] {
+            parts.extend(value.map(|value| [name.to_owned(), value.to_owned()]).into_iter().flatten());
+        }
+        let mut list = |name: &str, mut items: Vec<Vec<&str>>| {
+            items.sort_unstable();
+            parts.extend([name.to_owned(), items.len().to_string()]);
+            parts.extend(items.into_iter().flatten().map(str::to_owned));
+        };
+        if let Some(labels) = self.labels {
+            list("labels", labels.iter().map(|label| vec![*label]).collect());
+        }
+        if let Some(files) = self.attributes {
+            list("attributes", files.iter().map(|f| f.parts().to_vec()).collect());
+        }
+        list("outside", self.outside.iter().map(|(name, value)| vec![*name, *value]).collect());
+        parts
+    }
+}
+
 /// A digest of everything a job's answer depends on: equal inputs, equal answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Inputs([u8; 32]);
 
 impl Inputs {
-    /// `files` are all that the job can see, in any order: also what a link points to, and nothing that isn't
-    /// there. `facts` is everything else that the answer depends on, by name and in any order:
-    ///
-    /// - mek's version, which fixes that of its tools, and Rust's if the job uses it
-    /// - the kind of machine, if one does the work
-    /// - the commit, for a job that can read the history, and main's newest for one that compares with it
-    /// - what is outside the repository and changes by itself, such as the day's list of advisories or the newest
-    ///   release of a crate. A job that can't name it has no inputs at all, and its answer isn't reused.
-    pub fn new<'a>(
-        function: &str,
-        arguments: &Value,
-        facts: impl IntoIterator<Item = (&'a str, &'a str)>,
-        files: impl IntoIterator<Item = File<'a>>,
-    ) -> Inputs {
-        let mut facts: Vec<(&str, &str)> = facts.into_iter().collect();
-        facts.sort_unstable();
-        let mut files: Vec<[&str; 3]> = files.into_iter().map(|f| [f.path, f.kind.mode(), f.id]).collect();
+    /// `files` are all that the job can see, in any order: also what a link points to, and nothing that isn't there.
+    /// `facts` is everything else.
+    pub fn new<'a>(function: &str, arguments: &Value, facts: &Facts<'_>, files: impl IntoIterator<Item = File<'a>>) -> Inputs {
+        let mut files: Vec<[&str; 3]> = files.into_iter().map(File::parts).collect();
         files.sort_unstable();
-        let (arguments, count) = (arguments.to_string(), facts.len().to_string());
-        let facts = facts.into_iter().flat_map(|(name, value)| [name, value]);
+        let (arguments, facts) = (arguments.to_string(), facts.parts());
+        let count = facts.len().to_string();
         // With their number, so that a fact can't pass for a file.
+        let facts = facts.iter().map(String::as_str);
         Inputs(digest([function, &arguments, &count].into_iter().chain(facts).chain(files.into_iter().flatten())))
     }
 }
@@ -433,6 +481,8 @@ pub struct Run {
     /// `None` while it is open.
     pub outcome: Option<Outcome>,
     pub summary: Option<String>,
+    /// Whether GitHub knows how it ended: see [`Store::told`].
+    pub told: bool,
 }
 
 /// A run and its jobs.
@@ -447,8 +497,9 @@ pub trait Store: Send + Sync {
     /// Starts a run, unless there is one about the same.
     fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>>;
 
-    /// Gives the caller every open run of an earlier start, and those it has already: it runs the ones that it
-    /// doesn't run yet. The mek before can still open runs until it has stopped, so once isn't enough.
+    /// Gives the caller every run of an earlier start that isn't done, and those it has already: it goes on with the
+    /// ones that it doesn't have in hand yet. A run is done when it has ended and that was told. The mek before can
+    /// still open runs until it has stopped, so once isn't enough.
     fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Found, Error>>;
 
     /// The job of this call: the one the run already has, or a new one. If it has no answer yet and an earlier
@@ -469,14 +520,21 @@ pub trait Store: Send + Sync {
     ///
     /// Only the jobs count that the program called for since the last start of mek. The run has
     /// [`Passed`](Outcome::Passed) if the program ended well, called for a job, and each one passed or was skipped.
-    /// It has [`NoAnswer`](Outcome::NoAnswer) if nothing is wrong with the code, as far as anybody knows, but a job
-    /// has no answer or one that was taken back.
+    /// It has [`Failed`](Outcome::Failed) if a job failed, or if the program is wrong and no answer is missing that could
+    /// explain it. Otherwise it has [`NoAnswer`](Outcome::NoAnswer), also if an answer was taken back.
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>>;
 
-    /// Takes an answer back that was found to be wrong, given the job that has it, the first or a copy: no job gets
-    /// it any more, and no open run passes with it. Returns the runs that have it, oldest first, also those that
-    /// ended: their outcome stays, and whether to run them again is the caller's decision. Refuses a job that hasn't
-    /// passed, because only those answers are reused.
+    /// Notes that GitHub knows how the run ended, so that no later start has to tell it. Whoever dies in between leaves
+    /// it to the next: so telling the same twice has to change nothing. Refuses a run that is open.
+    fn told(&self, held: Held) -> BoxFut<'_, Result<(), Error>>;
+
+    /// Takes back what was found to be wrong, given one job that has it: every answer that passed with the same
+    /// inputs in that repository, because another one for them would be just as wrong. If only the job's own pull
+    /// request may use the answer, then only that pull request's, because its own code made it.
+    ///
+    /// No job gets such an answer any more, and no open run passes with it. One that is made later counts again.
+    /// Returns the runs that have one, oldest first, also those that ended: their outcome stays, and whether to run
+    /// them again is the caller's decision. Refuses a job that hasn't passed, because only those answers are reused.
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>>;
 
     /// The run and its jobs, in the order of their calls.
@@ -485,6 +543,10 @@ pub trait Store: Send + Sync {
 
 fn no_such_job(job: JobId) -> Error {
     Error::Refused(format!("the run has no job {job}"))
+}
+
+fn still_open(run: RunId) -> Error {
+    Error::Refused(format!("run {run} is open: there is nothing to tell yet"))
 }
 
 fn nothing_to_take_back(job: JobId) -> Error {
@@ -515,32 +577,44 @@ mod tests {
     fn other_inputs_are_another_digest() {
         let file = |path, kind, id| File { path, kind, id };
         let (a, b) = (file("a", Kind::File, "1"), file("b", Kind::File, "2"));
-        let (none, mek) = (json!({}), [("mek", "1")]);
+        let (none, mek) = (json!({}), Facts { mek: "1", ..conformance::NO_FACTS });
+        let test = |facts: Facts<'_>| Inputs::new("test", &none, &facts, [a, b]);
         let digests = [
-            Inputs::new("test", &none, mek, [a, b]),
-            Inputs::new("lint", &none, mek, [a, b]),
-            Inputs::new("test", &json!([]), mek, [a, b]),
-            Inputs::new("test", &none, [("mek", "2")], [a, b]),
-            Inputs::new("test", &none, [("rust", "1")], [a, b]),
-            Inputs::new("test", &none, [("mek", "1"), ("rust", "1")], [a, b]),
-            Inputs::new("test", &none, mek, [a, file("b", Kind::File, "3")]),
+            test(mek),
+            Inputs::new("lint", &none, &mek, [a, b]),
+            Inputs::new("test", &json!([]), &mek, [a, b]),
+            Inputs::new("test", &none, &mek, [a, file("b", Kind::File, "3")]),
             // The same content under another path, and as another kind of thing.
-            Inputs::new("test", &none, mek, [a, file("c", Kind::File, "2")]),
-            Inputs::new("test", &none, mek, [a, file("b", Kind::Executable, "2")]),
-            Inputs::new("test", &none, mek, [a, file("b", Kind::Link, "2")]),
-            Inputs::new("test", &none, mek, [a, file("b", Kind::Submodule, "2")]),
-            Inputs::new("test", &none, mek, [a]),
-            Inputs::new("test", &none, mek, []),
-            Inputs::new("test", &none, [], []),
-            // What is a fact here is a part of a file there.
-            Inputs::new("test", &none, [("a", "100644"), ("1", "x")], []),
-            Inputs::new("test", &none, [("a", "100644")], [file("1", Kind::File, "x")]),
+            Inputs::new("test", &none, &mek, [a, file("c", Kind::File, "2")]),
+            Inputs::new("test", &none, &mek, [a, file("b", Kind::Executable, "2")]),
+            Inputs::new("test", &none, &mek, [a, file("b", Kind::Link, "2")]),
+            Inputs::new("test", &none, &mek, [a, file("b", Kind::Submodule, "2")]),
+            Inputs::new("test", &none, &mek, [a]),
+            Inputs::new("test", &none, &mek, []),
+            test(Facts { mek: "2", ..mek }),
+            test(Facts { rust: Some("2"), ..mek }),
+            test(Facts { machine: Some("2"), ..mek }),
+            test(Facts { commit: Some("2"), ..mek }),
+            test(Facts { main: Some("2"), ..mek }),
+            test(Facts { pull: Some(2), ..mek }),
+            // A job that can see the labels, and there are none.
+            test(Facts { labels: Some(&[]), ..mek }),
+            test(Facts { labels: Some(&["2"]), ..mek }),
+            test(Facts { labels: Some(&["2", "3"]), ..mek }),
+            test(Facts { attributes: Some(&[]), ..mek }),
+            test(Facts { attributes: Some(&[a]), ..mek }),
+            test(Facts { outside: &[("rust", "2")], ..mek }),
+            test(Facts { outside: &[("2", "rust")], ..mek }),
+            // What is a fact here is a file there.
+            Inputs::new("test", &none, &Facts { attributes: Some(&[a, b]), ..mek }, []),
         ];
         for (i, a) in digests.iter().enumerate() {
             assert!(digests[..i].iter().all(|b| a != b), "{i}");
         }
-        assert_eq!(digests[0], Inputs::new("test", &none, mek, [b, a]), "the order of files says nothing");
-        assert_eq!(digests[5], Inputs::new("test", &none, [("rust", "1"), ("mek", "1")], [a, b]), "nor that of facts");
+        assert_eq!(digests[0], Inputs::new("test", &none, &mek, [b, a]), "the order of files says nothing");
+        assert_eq!(digests[18], test(Facts { labels: Some(&["3", "2"]), ..mek }), "nor that of labels");
+        let outside = |outside| test(Facts { outside, ..mek });
+        assert_eq!(outside(&[("a", "1"), ("b", "2")]), outside(&[("b", "2"), ("a", "1")]), "nor that of other facts");
     }
 
     #[test]

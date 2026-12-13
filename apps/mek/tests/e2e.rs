@@ -525,6 +525,30 @@ async fn runs_survive_crashes_on_test_backend() {
     }
 }
 
+/// What Postgres says is in the error, and not what only the one who runs mek may know.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_says_what_is_wrong() {
+    use mek_runs::{PgStore, Store};
+
+    // Nothing is there to ask, and the reason is.
+    let dead = PgStore::new(mek_db::pg::pool("postgres://u:hunter2@127.0.0.1:1/db?sslmode=disable", 1).expect("pool"));
+    let said = dead.boot().await.expect_err("no server").to_string();
+    assert!(said.contains("connection refused"), "{said}");
+    assert!(!said.contains("hunter2") && !said.contains("127.0.0.1"), "{said}");
+
+    let Some(db) = test_database().await else { return };
+    // A database that ran an earlier form of the migration, or none.
+    let said = PgStore::new(mek_db::pg::pool(db.url(), 1).expect("pool")).boot().await.expect_err("no tables").to_string();
+    assert!(said.contains("\"mek_run_boot\" does not exist (SQLSTATE 42P01)"), "{said}");
+
+    let wrong = db.url().replacen(":mek@", ":hunter2@", 1);
+    assert_ne!(wrong, db.url(), "the test's database has the password `mek`");
+    let said = mek_db::pg::ping(&mek_db::pg::pool(&wrong, 1).expect("pool")).await.expect_err("the wrong password").to_string();
+    assert!(said.contains("it refused the sign-in (SQLSTATE 28P01)"), "{said}");
+    assert!(!said.contains("hunter2") && !said.contains("\"mek\""), "{said}");
+}
+
 /// What only another program can leave in the tables: a run of a newer mek, after a rollback, and a copy whose
 /// source was deleted.
 #[cfg(feature = "postgres")]
@@ -556,7 +580,8 @@ async fn postgres_runs_stand_what_mek_didnt_write() {
     assert!(*id == unknown.run() && why.contains("branch/new"), "{why}");
 
     let nothing = serde_json::Value::Null;
-    let test = Call::new("test", nothing.clone(), false, Some(Inputs::new("test", &nothing, [], []))).expect("a call");
+    let test = Call::new("test", nothing.clone(), false, Some(Inputs::new("test", &nothing, &mek_runs::conformance::NO_FACTS, [])))
+        .expect("a call");
     let (source, copy, other) = (found.runs[0].0, found.runs[1].0, open(4).await);
     let made = store.call(source, &test).await.expect("call");
     store.finish(source, made.id, 1, &Answer::new(Outcome::Passed, nothing, "").expect("an answer")).await.expect("finish");
@@ -660,8 +685,8 @@ fn tool_pins_have_their_checksums() {
     }
 }
 
-/// MSRV policy (docs/development.md#msrv): `rust-version` is the pinned toolchain's minor version,
-/// and clippy's `msrv` says the same, so a toolchain bump moves all three together.
+/// MSRV policy (docs/development.md#msrv): `rust-version` is the pinned toolchain, and clippy's `msrv`
+/// says the same, so a toolchain bump moves all three together.
 #[test]
 fn msrv_matches_the_pinned_toolchain() {
     fn quoted_value(file: &str, key: &str) -> String {
@@ -670,10 +695,9 @@ fn msrv_matches_the_pinned_toolchain() {
         line.split('"').nth(1).unwrap_or_else(|| panic!("{file}: {key} is not quoted")).to_string()
     }
     let channel = quoted_value("rust-toolchain.toml", "channel");
-    let minor: String = channel.split('.').take(2).collect::<Vec<_>>().join(".");
     let rust_version = quoted_value("Cargo.toml", "rust-version");
     let clippy_msrv = quoted_value("clippy.toml", "msrv");
-    assert_eq!(rust_version, minor, "Cargo.toml rust-version vs rust-toolchain.toml channel {channel}");
+    assert_eq!(rust_version, channel, "Cargo.toml rust-version vs rust-toolchain.toml channel");
     assert_eq!(clippy_msrv, rust_version, "clippy.toml msrv vs Cargo.toml rust-version");
 }
 

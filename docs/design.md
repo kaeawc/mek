@@ -303,9 +303,11 @@ In a started run `ci.yml` skips its job `semver`, and `ci` is green without it. 
 for the job. A read that nobody declared then fails on the pull request, instead of serving an old answer
 later. In 17 of 40 changes to rust-build, inputs taken from the crates alone missed a file that a test
 reads ([K7](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)). A script that calls `git`
-declares everything, and the commit. A file's mode and kind count too. What changes outside the repository has to be
-an input as well: the day's advisories for `dependencyPolicy`, the crate's newest release for `publicApi`. Some
-inputs stay hidden: time, chance, the machine, and a test that skips itself when a file is missing.
+declares everything, and the commit. A file's mode and kind count too, and so does every `.gitattributes`
+when the job gets a checkout, because it changes the bytes there. The pull request's number and labels are
+inputs, or the job can't see them. What changes outside the repository has to be an input as well: the day's
+advisories for `dependencyPolicy`, the crate's newest release for `publicApi`. Some inputs stay hidden: time,
+chance, the machine, and a test that skips itself when a file is missing.
 
 **Network.** mek's program on the machine keeps it, for the code, the crates and the reports. Each job runs
 as another user, not root, in a Linux network namespace with only localhost. Fly's API on the machine is a
@@ -418,14 +420,23 @@ downloaded.
 | --- | --- |
 | Source | 64 KiB |
 | Steps | 1,000,000, the same on any machine |
-| Computing between two waits | 1 s |
+| Computing between two waits | 0.5 s |
 | Memory | 16 MiB |
 | Log | 64 KiB |
 | Whole run, with its waits | 1 hour |
 | Jobs | 40, counted by mek |
+| Calls | 200, counted by mek |
+| Arguments of a call | 64 KiB, before mek reads them |
+| Its process | 1 s of computing, 128 MiB, no file, no socket, kept by Linux |
+| Programs at once | 4. A fifth waits, and its hour hasn't begun |
 
-A test runs the example under these. One gap: psychoscript can't interrupt a regular expression that
-backtracks, so each program gets a thread of its own.
+A test runs the example under these, and 27 hostile programs next to it.
+
+**Each program is a process, not a thread.** The interpreter's own limits don't hold a hostile program:
+`'a'.repeat(1e6).replaceAll('a', 'b'.repeat(1e6))` took 3 GB in 0.7 s on an Apple M3 Max, and a regular
+expression or `indexOf` in a long array ran for over 15 s. mek's server has 1 GB, and nothing can stop a
+thread. So mek starts itself again with the hidden command `pipeline-program`, without its environment, and
+Linux keeps the limits. The two talk in lines of JSON. The process can only ask.
 
 ## What each tool must offer
 
@@ -448,7 +459,7 @@ logic of the first four is already separate and pure. Read at each `main` on 202
 ## What psychoscript costs
 
 mek uses version 0.9.0 without its locale tables. It brings 43 crates, 15 of them its JavaScript
-parser. Today it is only a test's dependency, so the server doesn't carry it yet.
+parser.
 
 | In the server | Without | With |
 | --- | --- | --- |
@@ -462,9 +473,9 @@ Medians of 3 runs on an Apple M3 Max, busy with other builds, 2026-12-13, in a c
 Against this repository's rules:
 
 - Licenses and advisories pass, and nothing pulls in aws-lc.
-- "One version of every crate" fails once it leaves the tests: its parser uses `phf` 0.14 and
-  tokio-postgres 0.13. `deny.toml` then needs an exception for `phf` and `phf_shared`.
-- It needs Rust 1.99.1. That is our toolchain, but `rust-version` says 1.99, so that has to rise.
+- "One version of every crate" has an exception in `deny.toml` for `phf` and `phf_shared`: its parser
+  uses 0.14 and tokio-postgres 0.13.
+- It needs Rust 1.99.1, so `rust-version` says that too.
 
 ## What Rune costs
 

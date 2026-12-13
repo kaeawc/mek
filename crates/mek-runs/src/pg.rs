@@ -3,7 +3,7 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
-    Repository, Run, RunId, Scope, Seen, Store, no_such_job, nothing_to_take_back, shown, verdict,
+    Repository, Run, RunId, Scope, Seen, Store, no_such_job, nothing_to_take_back, shown, still_open, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -14,11 +14,12 @@ pub struct PgStore {
     pool: Pool,
 }
 
-const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary";
+const RUN: &str =
+    "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary, r.told_at IS NOT NULL AS told";
 const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.taken_back_at IS NOT NULL AS taken_back";
 
-fn err(e: impl std::fmt::Display) -> Error {
-    Error::Store(e.to_string())
+fn err(e: impl std::error::Error + 'static) -> Error {
+    Error::Store(mek_db::pg::said(&e))
 }
 
 /// A value that this version of mek doesn't know: a newer one wrote it before a rollback.
@@ -42,7 +43,7 @@ fn run(row: &Row) -> Result<Run, Error> {
         head: row.get::<_, Option<&str>>("head").map(commit).transpose()?,
         round: row.get("round"),
     };
-    Ok(Run { id: row.get("id"), about, outcome: outcome(row)?, summary: row.get("summary") })
+    Ok(Run { id: row.get("id"), about, outcome: outcome(row)?, summary: row.get("summary"), told: row.get("told") })
 }
 
 fn job(row: &Row) -> Result<Job, Error> {
@@ -117,7 +118,7 @@ impl PgStore {
         if let Some(row) = row {
             return Ok(Opened::New(Held { run: row.get(0), epoch: boot.0 }));
         }
-        let known = "SELECT id, ended_at IS NULL AND epoch = $5 FROM mek_run
+        let known = "SELECT id, told_at IS NULL AND epoch = $5 FROM mek_run
                      WHERE repository = $1 AND scope = $2 AND files = $3 AND round = $4";
         let row = c.query_one(known, &[same[0], same[1], same[2], same[3], &boot.0]).await.map_err(err)?;
         let run = row.get(0);
@@ -220,18 +221,33 @@ impl PgStore {
         Ok(run)
     }
 
-    async fn take_back_answer(&self, job: JobId) -> Result<Vec<RunId>, Error> {
+    async fn take_back_answer(&self, id: JobId) -> Result<Vec<RunId>, Error> {
         let mut c = self.client().await?;
         let tx = c.transaction().await.map_err(err)?;
-        let first = "SELECT coalesce(answer_from, id) FROM mek_run_job WHERE id = $1 AND outcome = 'passed'";
-        let first: JobId = tx.query_opt(first, &[&job]).await.map_err(err)?.ok_or_else(|| nothing_to_take_back(job))?.get(0);
-        // The first answer alone, and before the copies: this waits for a copy that is being made, so that the next
-        // statement sees it.
-        let set = "UPDATE mek_run_job SET taken_back_at = coalesce(taken_back_at, now())";
-        tx.execute(&format!("{set} WHERE id = $1"), &[&first]).await.map_err(err)?;
-        tx.execute(&format!("{set} WHERE answer_from = $1"), &[&first]).await.map_err(err)?;
-        let runs = "SELECT DISTINCT run_id FROM mek_run_job WHERE id = $1 OR answer_from = $1 ORDER BY run_id";
-        let runs = tx.query(runs, &[&first]).await.map_err(err)?;
+        // Whether everyone may use it. A copy whose first answer isn't its own scope's came from main, or from a run
+        // that was deleted: then nobody knows, and it counts as everyone's.
+        let named = "SELECT r.repository, r.scope, j.inputs, j.taken_back_at IS NOT NULL,
+                         NOT j.machine OR r.scope = 'main' OR j.answer_from IS NOT NULL AND NOT EXISTS (
+                             SELECT FROM mek_run_job f JOIN mek_run fr ON fr.id = f.run_id WHERE f.id = j.answer_from AND fr.scope = r.scope)
+                     FROM mek_run_job j JOIN mek_run r ON r.id = j.run_id WHERE j.id = $1 AND j.outcome = 'passed'";
+        let row = tx.query_opt(named, &[&id]).await.map_err(err)?.ok_or_else(|| nothing_to_take_back(id))?;
+        let (repository, scope, inputs): (i64, &str, Option<&[u8]>) = (row.get(0), row.get(1), row.get(2));
+        let (taken_back, everyones): (bool, bool) = (row.get(3), row.get(4));
+        let same =
+            "r.id = j.run_id AND j.outcome = 'passed' AND r.repository = $2 AND (j.id = $1 OR j.inputs = $3) AND ($4 OR r.scope = $5)";
+        let named: [&(dyn ToSql + Sync); 5] = [&id, &repository, &inputs, &everyones, &scope];
+        if !taken_back {
+            let set = format!("UPDATE mek_run_job j SET taken_back_at = now() FROM mek_run r WHERE {same} AND j.taken_back_at IS NULL");
+            // The first answers alone, and before the copies: this waits for a copy that is being made, so that the
+            // next statement sees it.
+            tx.execute(&format!("{set} AND j.answer_from IS NULL"), &named).await.map_err(err)?;
+            // Not the copies of a good one: that is main's, or was made after the statement before.
+            let good = "SELECT FROM mek_run_job f WHERE f.id = j.answer_from AND f.taken_back_at IS NULL";
+            tx.execute(&format!("{set} AND j.answer_from IS NOT NULL AND NOT EXISTS ({good})"), &named).await.map_err(err)?;
+        }
+        let runs =
+            format!("SELECT DISTINCT r.id FROM mek_run_job j JOIN mek_run r ON {same} AND j.taken_back_at IS NOT NULL ORDER BY r.id");
+        let runs = tx.query(&runs, &named).await.map_err(err)?;
         tx.commit().await.map_err(err)?;
         Ok(runs.iter().map(|row| row.get(0)).collect())
     }
@@ -252,7 +268,7 @@ impl Store for PgStore {
     fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Found, Error>> {
         Box::pin(async move {
             let c = self.client().await?;
-            let open = format!("UPDATE mek_run r SET epoch = $1 WHERE r.ended_at IS NULL AND r.epoch <= $1 RETURNING {RUN}");
+            let open = format!("UPDATE mek_run r SET epoch = $1 WHERE r.told_at IS NULL AND r.epoch <= $1 RETURNING {RUN}");
             let mut found = Found::default();
             for row in c.query(&open, &[&boot.0]).await.map_err(err)? {
                 let id = row.get("id");
@@ -277,6 +293,18 @@ impl Store for PgStore {
 
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
         Box::pin(self.end_run(held, ending, summary))
+    }
+
+    fn told(&self, held: Held) -> BoxFut<'_, Result<(), Error>> {
+        Box::pin(async move {
+            let c = self.client().await?;
+            let told = "UPDATE mek_run SET told_at = coalesce(told_at, now()) WHERE id = $1 AND epoch = $2 AND ended_at IS NOT NULL";
+            if c.execute(told, &[&held.run, &held.epoch]).await.map_err(err)? > 0 {
+                return Ok(());
+            }
+            let mine = c.query_opt("SELECT FROM mek_run WHERE id = $1 AND epoch = $2", &[&held.run, &held.epoch]).await;
+            Err(if mine.map_err(err)?.is_some() { still_open(held.run) } else { Error::Lost })
+        })
     }
 
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {

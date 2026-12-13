@@ -5,13 +5,15 @@ mod hostile;
 mod shaky;
 
 use mek_core::cache::BoxFut;
+use mek_core::clock::lock;
 use mek_core::retry::Sleeper;
 use mek_pipeline::{Asked, Ended, Host, Program, Runner, Settings};
 use mek_runs::{Answer, Commit, Ending, Error, Inputs, Job, MemStore, NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Store};
 use serde_json::{Map, Value, json};
 use shaky::Shaky;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -29,6 +31,10 @@ struct Desk {
     /// Which of the plan's checks the change needs.
     needed: Vec<&'static str>,
     jobs: watch::Sender<BTreeMap<String, Work>>,
+    /// What GitHub was told, each time.
+    told: Mutex<Vec<(RunId, Outcome)>>,
+    /// How often GitHub doesn't answer before it does.
+    silent: AtomicUsize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,7 +55,14 @@ impl Desk {
     }
 
     fn with(code: Vec<String>, needed: &[&'static str]) -> Arc<Desk> {
-        Arc::new(Desk { code, labels: Vec::new(), needed: needed.to_vec(), jobs: watch::Sender::default() })
+        Arc::new(Desk {
+            code,
+            labels: Vec::new(),
+            needed: needed.to_vec(),
+            jobs: watch::Sender::default(),
+            told: Mutex::default(),
+            silent: AtomicUsize::new(0),
+        })
     }
 
     fn end(&self, outcome: Outcome, pick: impl Fn(&str) -> bool) {
@@ -102,6 +115,14 @@ impl Host for Desk {
             let value = if outcome == Outcome::NoAnswer { Value::Null } else { json!({ "ok": outcome == Outcome::Passed }) };
             Answer::new(outcome, value, "").expect("an answer")
         })
+    }
+
+    fn tell<'a>(&'a self, run: &'a Run) -> BoxFut<'a, Result<(), String>> {
+        let silent = self.silent.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        if !silent {
+            lock(&self.told).push((run.id, run.outcome.expect("it has ended")));
+        }
+        Box::pin(std::future::ready(if silent { Err("GitHub doesn't answer".to_owned()) } else { Ok(()) }))
     }
 }
 
@@ -180,7 +201,7 @@ impl Mek {
     }
 
     async fn ended(&self, run: RunId) -> (Outcome, String, Vec<Job>) {
-        let (run, jobs) = self.until(run, "it has ended", |run, _| run.outcome.is_some()).await;
+        let (run, jobs) = self.until(run, "it has ended and GitHub knows", |run, _| run.told).await;
         (run.outcome.expect("ended"), run.summary.unwrap_or_default(), jobs)
     }
 
@@ -209,14 +230,13 @@ async fn played(code: &str, ends: Outcome) -> (Outcome, String, Vec<Job>) {
     let desk = Desk::new(code, &["rust"]);
     let mek = Mek::start(mem(), desk.clone(), settings());
     let run = mek.open(1).await;
+    let mut jobs = desk.jobs.subscribe();
     let ended = tokio::select! {
         ended = mek.ended(run) => ended,
         () = async {
-            let mut jobs = desk.jobs.subscribe();
-            while jobs.changed().await.is_ok() {
-                if jobs.borrow_and_update().values().any(|work| work.ends.is_none()) {
-                    desk.end(ends, |_| true);
-                }
+            // Also one that was begun before this looks.
+            while jobs.wait_for(|jobs| jobs.values().any(|work| work.ends.is_none())).await.is_ok() {
+                desk.end(ends, |_| true);
             }
         } => unreachable!("the desk stays"),
     };
@@ -329,8 +349,33 @@ async fn any_reply_of_the_store_can_be_lost() {
         }
         replies += 1;
     }
-    // A boot, an open, a look, two jobs with a call and an answer each, the end.
-    assert!(replies >= 8, "{replies}");
+    // A boot, an open, a look, two jobs with a call and an answer each, the end, and that it was told.
+    assert!(replies >= 9, "{replies}");
+}
+
+/// mek dies, or GitHub is down, after the end of a run: the check on GitHub must not stay pending.
+#[tokio::test]
+async fn github_learns_the_end_also_after_a_restart() {
+    let (store, desk) = (mem(), Desk::new("await script('at-once.sh')", &[]));
+    desk.silent.store(usize::MAX, Ordering::SeqCst);
+    let mek = Mek::start(store.clone(), desk.clone(), settings());
+    let run = mek.open(1).await;
+    mek.until(run, "it has ended", |run, _| run.outcome.is_some()).await;
+    mek.stop().await;
+    assert!(!store.look(run).await.expect("look").expect("the run").0.told);
+
+    // The next one meets a GitHub that comes back later. It tells it once and runs nothing again.
+    desk.silent.store(1, Ordering::SeqCst);
+    let mek = Mek::start(store, desk.clone(), settings());
+    let ended = async { mek.ended(run).await };
+    let (outcome, _, _) = tokio::select! {
+        ended = ended => ended,
+        () = async { loop { mek.gate.0.notify_one(); tokio::time::sleep(Duration::from_millis(1)).await } } => unreachable!(),
+    };
+    assert_eq!(outcome, Outcome::Passed);
+    assert_eq!(*lock(&desk.told), [(run, Outcome::Passed)]);
+    assert_eq!(desk.jobs.borrow().values().map(|work| work.begun).sum::<u32>(), 1);
+    mek.stop().await;
 }
 
 /// During a deploy the old mek can open a run after the new one has looked. Nobody would run it.
@@ -385,7 +430,7 @@ async fn what_is_green_red_and_neither() {
         ("await test(); try { await lint({ version: '1.0' }) } catch {}", Passed, Failed, "no option `version`"),
         ("lint({ version: '1.0' }); await test()", Passed, Failed, "no option `version`"),
         ("const needs = await plan({ check: { rust: {} } }); await test({ when: needs.web })", Passed, Failed, "`when` has no value"),
-        ("await test({ features: () => 1 })", Passed, Failed, "test: "),
+        ("await test({ features: () => 1 })", Passed, Failed, "contains a function"),
         ("await script({ run: 'curl' })", Passed, Failed, "name a file of the repository"),
         ("await __call(1, 'steal', [])", Passed, Failed, "by their names"),
         // It is a program after all.
@@ -394,12 +439,30 @@ async fn what_is_green_red_and_neither() {
         // Nobody knows, so neither: also if the program then trips over the answer that isn't there.
         ("await test()", NoAnswer, NoAnswer, "isn't the code's fault: test"),
         ("const { ok } = await test()", NoAnswer, NoAnswer, "isn't the code's fault: test"),
-        ("await test({ version: '1.0' }).catch(() => {}); await test()", NoAnswer, Failed, "no option `version`"),
+        ("await test({ version: '1.0' }).catch(() => {}); await test()", NoAnswer, NoAnswer, "no option `version`"),
+        // But a job that failed says enough.
+        ("await test(); throw new Error('no')", Failed, Failed, "Failed: test"),
     ] {
         let (found, summary, _) = played(code, ends).await;
         assert_eq!(found, outcome, "{code}: {summary}");
         assert!(summary.contains(why), "{code}: {summary}");
     }
+}
+
+/// The same call is the same job also while it runs. `test()` and `test({})` are two calls: mek doesn't know that they
+/// mean the same.
+#[tokio::test]
+async fn the_same_call_twice_is_done_once() {
+    let desk = Desk::new("await Promise.all([test(), test(), test({})])", &[]);
+    let mek = Mek::start(mem(), desk.clone(), settings());
+    let run = mek.open(1).await;
+    let begun = |jobs: &BTreeMap<String, Work>| jobs.values().map(|work| work.begun).sum::<u32>();
+    desk.until("both are begun", |jobs| begun(jobs) >= 2).await;
+    desk.end(Outcome::Passed, |_| true);
+    let (outcome, summary, jobs) = mek.ended(run).await;
+    assert_eq!((outcome, jobs.len()), (Outcome::Passed, 2), "{summary}");
+    assert_eq!(begun(&desk.jobs.borrow()), 2);
+    mek.stop().await;
 }
 
 /// A run ends, whatever the program waits for.
@@ -429,6 +492,9 @@ async fn a_run_without_a_program_ends() {
         fn answer<'a>(&'a self, _: &'a Run, _: &'a Asked) -> BoxFut<'a, Answer> {
             unreachable!("there is no program")
         }
+        fn tell<'a>(&'a self, _: &'a Run) -> BoxFut<'a, Result<(), String>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
     }
     for (ending, outcome) in [(Ending::Broken, Outcome::Failed), (Ending::GaveUp, Outcome::NoAnswer)] {
         let store = mem();
@@ -437,7 +503,7 @@ async fn a_run_without_a_program_ends() {
             loop {
                 if let Ok(id) = runner.open(&about(1)).await
                     && let Ok(Some((run, _))) = store.look(id).await
-                    && run.outcome.is_some()
+                    && run.told
                 {
                     return run;
                 }

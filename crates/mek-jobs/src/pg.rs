@@ -15,8 +15,8 @@ pub struct PgStore {
     _listener: Option<tokio::task::JoinHandle<()>>,
 }
 
-fn err(e: impl std::fmt::Display) -> JobError {
-    JobError::Store(e.to_string())
+fn err(e: impl std::error::Error + 'static) -> JobError {
+    JobError::Store(mek_db::pg::said(&e))
 }
 
 const INSERT: &str = "INSERT INTO mek_job (kind, queue, args, priority, max_attempts, scheduled_at, unique_key, unique_keep)

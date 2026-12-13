@@ -202,6 +202,9 @@ fly secrets unset --app mek MEK_GITHUB_APP_ID MEK_GITHUB_APP_KEY MEK_GITHUB_WEBH
 - **mek is down or restarts:** GitHub doesn't send a delivery again by itself, and mek keeps the waiting
   ones in memory. On a normal stop it finishes them, for up to 10 seconds. After that, push again, or
   on the App's page, "Advanced", redeliver.
+- **A repository gets a new name or owner:** mek knows it by its name in `MEK_GITHUB_REPOSITORIES` and ignores it
+  under the new one: no check comes, and the log says "ignoring a repository". Change the name in `fly.toml`
+  and deploy. Then redeliver what was missed, or push again.
 - **A delivery comes twice, late or from someone who recorded it:** nothing changes. mek asks GitHub how
   the pull request is now, and doesn't post a check that is already there. Two meks at the same moment can
   both post one; each looks again afterwards, so the newest check is the right one.

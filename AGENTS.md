@@ -11,8 +11,9 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 1. One check, no machine: a webhook whose signature is checked before its body is parsed, the two
    versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
    by the GitHub App. No pipeline and no database. Built: `crates/mek-github`.
-2. Pipelines in psychoscript, with the functions that need no machine. Their tables and store are
-   built, `crates/mek-runs`, and nothing uses them yet. The job queue must stop polling Postgres when
+2. Pipelines in psychoscript, with the functions that need no machine. Their store and runner are
+   built, `crates/mek-runs` and `crates/mek-pipeline`, and `mek serve` uses neither yet: what the
+   functions do (`Host`) is missing. The job queue must stop polling Postgres when
    idle before mek uses it (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.

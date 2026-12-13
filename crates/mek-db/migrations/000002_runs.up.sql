@@ -29,11 +29,14 @@ CREATE TABLE mek_run (
     summary     text,
     created_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
+    -- When GitHub knew how it ended. Until then a restart has something left to do.
+    told_at     timestamptz,
     CONSTRAINT mek_run_ended CHECK ((outcome IS NULL) = (ended_at IS NULL)),
+    CONSTRAINT mek_run_told CHECK (told_at IS NULL OR ended_at IS NOT NULL),
     CONSTRAINT mek_run_once UNIQUE (repository, scope, files, round)
 );
 
-CREATE INDEX mek_run_open ON mek_run (id) WHERE ended_at IS NULL;
+CREATE INDEX mek_run_to_do ON mek_run (id) WHERE told_at IS NULL;
 
 -- One call of one of mek's functions. The same call in the same run is the same job.
 CREATE TABLE mek_run_job (
@@ -69,4 +72,4 @@ CREATE TABLE mek_run_job (
 CREATE INDEX mek_run_job_answers ON mek_run_job (inputs)
     WHERE outcome = 'passed' AND answer_from IS NULL AND taken_back_at IS NULL;
 -- To take an answer back, with all its copies.
-CREATE INDEX mek_run_job_copies ON mek_run_job (answer_from) WHERE answer_from IS NOT NULL;
+CREATE INDEX mek_run_job_copies ON mek_run_job (inputs) WHERE outcome = 'passed' AND answer_from IS NOT NULL;

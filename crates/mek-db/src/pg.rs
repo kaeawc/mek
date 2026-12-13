@@ -24,8 +24,25 @@ pub enum PgError {
     Tls(#[from] mek_tls::Error),
     #[error("pool: {0}")]
     Pool(String),
-    #[error("postgres: {0}")]
+    #[error("postgres: {}", said(.0))]
     Pg(#[from] tokio_postgres::Error),
+}
+
+/// What went wrong, for a log: Postgres's own message, which the errors themselves leave out, or why there was none.
+/// Never the address or the password, nor the user's name, which Postgres puts into what it says about a sign-in, nor
+/// the values of a row, which are in its details.
+pub fn said(error: &(dyn std::error::Error + 'static)) -> String {
+    for e in std::iter::successors(Some(error), |e| e.source()) {
+        if let Some(db) = e.downcast_ref::<tokio_postgres::error::DbError>() {
+            let code = db.code().code();
+            let message = if code.starts_with("28") { "it refused the sign-in" } else { db.message() };
+            return format!("{message} (SQLSTATE {code})");
+        }
+        if let Some(io) = e.downcast_ref::<io::Error>() {
+            return format!("{error}: {}", io.kind());
+        }
+    }
+    error.to_string()
 }
 
 /// `MakeTlsConnect` over a rustls `ClientConfig`.
@@ -147,7 +164,7 @@ pub async fn connect(
 }
 
 pub async fn ping(pool: &Pool) -> Result<(), PgError> {
-    let c = pool.get().await.map_err(|e| PgError::Pool(e.to_string()))?;
+    let c = pool.get().await.map_err(|e| PgError::Pool(said(&e)))?;
     c.simple_query("SELECT 1").await?;
     Ok(())
 }
@@ -177,7 +194,7 @@ impl PgMigrator {
     }
 
     async fn client(&self) -> Result<PooledClient, MigrateError> {
-        let c = self.pool.get().await.map_err(|e| MigrateError::Db(e.to_string()))?;
+        let c = self.pool.get().await.map_err(|e| MigrateError::Db(said(&e)))?;
         c.batch_execute("CREATE TABLE IF NOT EXISTS schema_migrations (version bigint NOT NULL PRIMARY KEY, dirty boolean NOT NULL)")
             .await
             .map_err(db)?;
@@ -230,13 +247,13 @@ impl PgMigrator {
 
     async fn run(c: &mut PooledClient, m: Migration, sql: &str, target: Option<i64>) -> Result<(), MigrateError> {
         Self::write(c, target, true).await?;
-        c.batch_execute(sql).await.map_err(|e| MigrateError::Failed { version: m.version, name: m.name, message: e.to_string() })?;
+        c.batch_execute(sql).await.map_err(|e| MigrateError::Failed { version: m.version, name: m.name, message: said(&e) })?;
         Self::write(c, target, false).await
     }
 }
 
 fn db(e: tokio_postgres::Error) -> MigrateError {
-    MigrateError::Db(e.to_string())
+    MigrateError::Db(said(&e))
 }
 
 impl Migrator for PgMigrator {
