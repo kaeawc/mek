@@ -1,7 +1,7 @@
 //! In-memory [`Store`], for tests: the same rules as Postgres, and nothing left after a restart.
 
 use crate::{
-    Answer, Call, Error, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Store, no_such_job,
+    Answer, Call, Error, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store, no_such_job,
     run_outcome, shown,
 };
 use mek_core::cache::BoxFut;
@@ -156,7 +156,7 @@ impl Store for MemStore {
         ready(lock(&self.inner).end(held, outcome, summary))
     }
 
-    fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<(Run, Vec<Job>)>, Error>> {
+    fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>> {
         let inner = lock(&self.inner);
         ready(Ok(inner.runs.get(&run).map(|row| (row.run.clone(), row.jobs.iter().map(|(_, job)| job.clone()).collect()))))
     }

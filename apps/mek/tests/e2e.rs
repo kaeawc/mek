@@ -516,8 +516,8 @@ async fn runs_survive_crashes_on_test_backend() {
         Some(db) => match *db {},
     };
     run_all(store.clone()).await;
-    for seed in 0..40 {
-        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, 60)).await;
+    for seed in 0..12 {
+        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, 120)).await;
         assert!(reached.is_ok(), "seed {seed}: {reached:?}");
     }
 }

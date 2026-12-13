@@ -2,7 +2,7 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Call, Commit, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Store,
+    Answer, Call, Commit, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
     no_such_job, run_outcome, shown,
 };
 use mek_core::cache::BoxFut;
@@ -124,24 +124,20 @@ impl PgStore {
         let known = format!("SELECT {JOB} FROM mek_run_job j WHERE j.run_id = $1 AND j.call = $2");
         let key = call.key.as_slice();
         let inputs = call.inputs.as_ref().map(|i| i.0.as_slice());
-        let id: JobId = match tx.query_opt(&known, &[&held.run, &key]).await.map_err(err)? {
-            Some(row) => {
-                let job = job(&row)?;
-                if job.answer.is_some() || job.machine {
-                    return Ok(job);
-                }
-                job.id
+        let id: JobId = if let Some(row) = tx.query_opt(&known, &[&held.run, &key]).await.map_err(err)? {
+            let job = job(&row)?;
+            if job.answer.is_some() || job.machine {
+                return Ok(job);
             }
-            None => {
-                let count = tx.query_one("SELECT count(*) FROM mek_run_job WHERE run_id = $1", &[&held.run]).await.map_err(err)?;
-                if usize::try_from(count.get::<_, i64>(0)).map_err(err)? >= MAX_JOBS {
-                    return Err(Error::TooManyJobs);
-                }
-                let insert =
-                    "INSERT INTO mek_run_job (run_id, function, arguments, call, machine) VALUES ($1, $2, $3, $4, $5) RETURNING id";
-                let row = tx.query_one(insert, &[&held.run, &call.function, &call.arguments, &key, &call.machine]).await;
-                row.map_err(err)?.get(0)
+            job.id
+        } else {
+            let count = tx.query_one("SELECT count(*) FROM mek_run_job WHERE run_id = $1", &[&held.run]).await.map_err(err)?;
+            if usize::try_from(count.get::<_, i64>(0)).map_err(err)? >= MAX_JOBS {
+                return Err(Error::TooManyJobs);
             }
+            let insert = "INSERT INTO mek_run_job (run_id, function, arguments, call, machine) VALUES ($1, $2, $3, $4, $5) RETURNING id";
+            let row = tx.query_one(insert, &[&held.run, &call.function, &call.arguments, &key, &call.machine]).await;
+            row.map_err(err)?.get(0)
         };
         let from = match inputs {
             Some(inputs) => earlier(&tx, held.run, inputs).await?,
@@ -242,7 +238,7 @@ impl Store for PgStore {
         Box::pin(self.end_run(held, outcome, summary))
     }
 
-    fn look(&self, id: RunId) -> BoxFut<'_, Result<Option<(Run, Vec<Job>)>, Error>> {
+    fn look(&self, id: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>> {
         Box::pin(async move {
             let mut c = self.client().await?;
             // One moment for both tables.

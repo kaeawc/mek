@@ -1,7 +1,9 @@
 //! The [`Store`] contract as a suite that any store runs: here on [`MemStore`](crate::MemStore), in the e2e suite
 //! on `PgStore` too. [`replay`] is its model test: meks that crash, restart and overlap at any point.
 
-use crate::{Answer, Call, Commit, Error, Held, Inputs, Job, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Store};
+use crate::{
+    Answer, Call, Commit, Error, Held, Inputs, Job, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store,
+};
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -31,7 +33,7 @@ async fn opened(s: &dyn Store, run: &NewRun) -> Held {
     }
 }
 
-async fn seen(s: &dyn Store, run: RunId) -> (Run, Vec<Job>) {
+async fn seen(s: &dyn Store, run: RunId) -> Seen {
     s.look(run).await.expect("look").expect("the run")
 }
 
@@ -191,8 +193,8 @@ pub async fn answers_go_to_whom_they_may(s: &dyn Store) {
         let user = opened(s, &about(repository, to, files + 1)).await;
         let got = s.call(user, &test).await.expect("call");
         assert_eq!((got.answer.is_some(), got.answer_from), (shared, shared.then_some(made.id)), "{case}");
-        let other = call("test", machine, Some("another version"));
-        assert_eq!(s.call(user, &other).await.expect("call").answer_from, None, "{case}: the same call is the same job");
+        let other = call("lint", machine, Some(&version.to_string()));
+        assert_eq!(s.call(user, &other).await.expect("call").answer_from, None, "{case}: another function has other inputs");
         s.end(source, Outcome::Passed, "").await.expect("end");
         s.end(user, Outcome::Failed, "").await.expect("end");
     }
@@ -318,7 +320,7 @@ fn pick(step: u32, bit: u32, of: usize) -> usize {
     usize::try_from(step >> bit).expect("32 bits") % of
 }
 
-type Seen = BTreeMap<RunId, (Run, Vec<Job>)>;
+type All = BTreeMap<RunId, Seen>;
 
 /// Two meks on one store, each step one thing that one of them does: open a run, call, finish a job, end a run, or
 /// crash and start again. A reply can be lost, as when mek stops between the write and the answer. After
@@ -326,17 +328,18 @@ type Seen = BTreeMap<RunId, (Run, Vec<Job>)>;
 ///
 /// `repository` has to be new to the store, and no one else may take runs over meanwhile.
 pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Reached, String> {
-    let runs = [(Scope::Main, 1), (Scope::Main, 2), (Scope::Pull(5), 3), (Scope::Pull(5), 4), (Scope::Pull(6), 5)];
+    let scopes = [Scope::Main, Scope::Pull(5), Scope::Pull(6)];
     let mut meks: [BTreeMap<RunId, Held>; 2] = Default::default();
     let mut holders: BTreeMap<RunId, Held> = BTreeMap::new();
-    let (mut before, mut reached) = (Seen::new(), Reached::default());
+    let (mut before, mut reached) = (All::new(), Reached::default());
     for (n, &step) in steps.iter().enumerate() {
         let fail = |what: String| Err(format!("step {n}, {step:#010x}: {what}"));
         let lost_reply = step.is_multiple_of(8);
         let mek = pick(step, 3, 2);
         let held = meks[mek].values().nth(pick(step, 4, meks[mek].len().max(1))).copied();
         let current = held.is_some_and(|h| holders.get(&h.run()) == Some(&h) && before[&h.run()].0.outcome.is_none());
-        let what = match (pick(step, 8, 16), held) {
+        let act = pick(step, 8, 16);
+        let what = match (act, held) {
             (0, _) => {
                 meks[mek].clear();
                 let mut found = s.take_over().await.map_err(|e| e.to_string())?;
@@ -352,9 +355,9 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 }
                 Ok(())
             }
-            (1..=3, _) | (_, None) => {
-                let (scope, files) = runs[pick(step, 12, runs.len())];
-                let run = about(repository, scope, files);
+            (1..=2, _) | (_, None) => {
+                let which = pick(step, 12, 12);
+                let run = about(repository, scopes[which % 3], u8::try_from(which).expect("below 12"));
                 let known = before.values().find(|(r, _)| r.about == run).map(|(r, _)| r.id);
                 match (s.open(&run).await.map_err(|e| e.to_string())?, known) {
                     (Opened::New(held), None) => {
@@ -369,31 +372,39 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 }
                 Ok(())
             }
-            (4..=9, Some(held)) => {
+            (3..=7, Some(held)) => {
                 let (function, machine) = [("plan", false), ("test", true), ("lint", true)][pick(step, 12, 3)];
                 let version = ["1", "2"][pick(step, 16, 2)];
                 let call = call(function, machine, (pick(step, 18, 8) > 0).then_some(version));
                 s.call(held, &call).await.map(|job| reached.reused += usize::from(job.answer_from.is_some()))
             }
-            (10..=13, Some(held)) => {
+            (8..=14, Some(held)) => {
                 let jobs = &before[&held.run()].1;
                 let Some(job) = jobs.get(pick(step, 12, jobs.len().max(1))) else { continue };
                 // Sometimes the machine of the attempt before.
                 let attempt = if pick(step, 16, 4) == 0 { 1 } else { job.attempt };
-                let outcome = [Outcome::Passed, Outcome::Passed, Outcome::Failed, Outcome::NoAnswer, Outcome::NoAnswer][pick(step, 18, 5)];
+                let outcome = [
+                    Outcome::Passed,
+                    Outcome::Passed,
+                    Outcome::Passed,
+                    Outcome::Passed,
+                    Outcome::NoAnswer,
+                    Outcome::NoAnswer,
+                    Outcome::Failed,
+                ][pick(step, 18, 7)];
                 s.finish(held, job.id, attempt, &answer(outcome)).await.map(|after| {
                     reached.second_attempts += usize::from(after.attempt > job.attempt);
                 })
             }
             (_, Some(held)) => {
-                let outcome = [Outcome::Passed, Outcome::Passed, Outcome::Failed, Outcome::Cancelled][pick(step, 12, 4)];
+                let outcome = [Outcome::Passed, Outcome::Passed, Outcome::Passed, Outcome::Failed, Outcome::Cancelled][pick(step, 12, 5)];
                 match s.end(held, outcome, "the end").await {
                     Err(Error::NotPassed) if outcome == Outcome::Passed => Ok(()),
                     ended => ended.map(|()| reached.passed += usize::from(outcome == Outcome::Passed)),
                 }
             }
         };
-        let mut now = Seen::new();
+        let mut now = All::new();
         for id in before.keys() {
             now.insert(*id, s.look(*id).await.map_err(|e| e.to_string())?.ok_or(format!("step {n}: run {id} is gone"))?);
         }
@@ -405,6 +416,7 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
                 }
             }
             Err(e) => return fail(format!("{e}, and it had the run: {current}")),
+            Ok(()) if act > 2 && held.is_some() && !current => return fail("a mek that lost the run could write to it".to_owned()),
             Ok(()) => {}
         }
         if let Some(what) = now.values().find_map(|(run, jobs)| wrong(run, jobs, &before[&run.id], &now)) {
@@ -417,7 +429,7 @@ pub async fn replay(s: &dyn Store, repository: &str, steps: &[u32]) -> Result<Re
 }
 
 /// What no run may ever show, given how it was one step before and all others.
-fn wrong(run: &Run, jobs: &[Job], (run_before, jobs_before): &(Run, Vec<Job>), all: &Seen) -> Option<String> {
+fn wrong(run: &Run, jobs: &[Job], (run_before, jobs_before): &Seen, all: &All) -> Option<String> {
     let outcome = |job: &Job| job.answer.as_ref().map(|a| a.outcome);
     if run_before.outcome.is_some() && (run, jobs) != (run_before, jobs_before.as_slice()) {
         return Some(format!("run {} changed after its end", run.id));
@@ -491,7 +503,7 @@ mod tests {
         #[test]
         fn no_crash_loses_doubles_or_misplaces_an_answer() {
             let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
-            property(gens::vec(gens::u32_range(0..=u32::MAX), 0..=80), move |cx, steps: Vec<u32>| {
+            property(gens::vec(gens::u32_range(0..=u32::MAX), 20..=160), move |cx, steps: Vec<u32>| {
                 let reached = runtime.block_on(replay(&MemStore::default(), "model/model", &steps));
                 prop_assert!(reached.is_ok(), "{reached:?}");
                 let reached = reached.unwrap_or_default();

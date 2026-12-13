@@ -307,6 +307,9 @@ pub struct Run {
     pub summary: Option<String>,
 }
 
+/// A run and its jobs.
+pub type Seen = (Run, Vec<Job>);
+
 /// Where runs and jobs are. Each method happens whole or not at all, and can be called again when its reply
 /// was lost.
 pub trait Store: Send + Sync {
@@ -336,7 +339,7 @@ pub trait Store: Send + Sync {
     fn end<'a>(&'a self, held: Held, outcome: Outcome, summary: &'a str) -> BoxFut<'a, Result<(), Error>>;
 
     /// The run and its jobs, in the order of their calls.
-    fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<(Run, Vec<Job>)>, Error>>;
+    fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>>;
 }
 
 /// The outcomes a run can't have.
