@@ -499,6 +499,76 @@ async fn postgres_job_store_meets_the_store_contract() {
     drop(c);
 }
 
+/// Runs and their jobs: the store contract, then meks that crash, restart and overlap (`mek_runs::conformance`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_survive_crashes_on_test_backend() {
+    use mek_runs::conformance::{replay, run_all, steps};
+
+    let db = test_database().await;
+    let store: Arc<dyn mek_runs::Store> = match &db {
+        None => Arc::new(mek_runs::MemStore::default()),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            test_migrator(Some(db)).up_all().await.expect("migrate");
+            Arc::new(mek_runs::PgStore::new(mek_db::pg::pool(db.url(), 8).expect("pool")))
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(db) => match *db {},
+    };
+    run_all(store.clone()).await;
+    // Each step looks at every run, which takes time on Postgres. CI sets this on main.
+    let long = std::env::var("MEK_TEST_LONG").is_ok_and(|v| !v.is_empty());
+    let (seeds, length) = if long { (12, 120) } else { (1, 60) };
+    for seed in 0..seeds {
+        let reached = replay(&*store, &format!("model/{seed}"), &steps(seed, length)).await;
+        assert!(reached.is_ok(), "seed {seed}: {reached:?}");
+    }
+}
+
+/// What only another program can leave in the tables: a run of a newer mek, after a rollback, and a copy whose
+/// source was deleted.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_runs_stand_what_mek_didnt_write() {
+    use mek_runs::{Answer, Call, Commit, Ending, Inputs, NewRun, Opened, Outcome, PgStore, Repository, Scope, Store};
+
+    let Some(db) = test_database().await else { return };
+    test_migrator(Some(&db)).up_all().await.expect("migrate");
+    let pool = mek_db::pg::pool(db.url(), 2).expect("pool");
+    let store = PgStore::new(pool.clone());
+    let boot = store.boot().await.expect("boot");
+    let repository = Repository { id: 1, name: "a/b".to_owned() };
+    let open = async |n: u8| {
+        let files = Commit::new(&format!("{n:02x}").repeat(20)).expect("a commit");
+        let run = NewRun { repository: repository.clone(), scope: Scope::Main, files, head: None, round: 1 };
+        match store.open(boot, &run).await.expect("open") {
+            Opened::New(held) => held,
+            known => panic!("{known:?}"),
+        }
+    };
+    let sql = async |text: &str, id: i64| pool.get().await.expect("a connection").execute(text, &[&id]).await.expect("sql");
+
+    let (one, unknown, two) = (open(1).await, open(2).await, open(3).await);
+    sql("UPDATE mek_run SET scope = 'branch/new' WHERE id = $1", unknown.run()).await;
+    let found = store.take_over(store.boot().await.expect("boot")).await.expect("the others go on");
+    assert_eq!(found.runs.iter().map(|(held, _)| held.run()).collect::<Vec<_>>(), [one.run(), two.run()]);
+    let [(id, why)] = &found.unknown[..] else { panic!("{found:?}") };
+    assert!(*id == unknown.run() && why.contains("branch/new"), "{why}");
+
+    let nothing = serde_json::Value::Null;
+    let test = Call::new("test", nothing.clone(), false, Some(Inputs::new("test", &nothing, [], []))).expect("a call");
+    let (source, copy, other) = (found.runs[0].0, found.runs[1].0, open(4).await);
+    let made = store.call(source, &test).await.expect("call");
+    store.finish(source, made.id, 1, &Answer::new(Outcome::Passed, nothing, "").expect("an answer")).await.expect("finish");
+    store.end(source, Ending::Done, "").await.expect("end");
+    let copied = store.call(copy, &test).await.expect("call");
+    assert_eq!(copied.answer_from, Some(made.id));
+    sql("DELETE FROM mek_run WHERE id = $1", source.run()).await;
+    assert_eq!(store.call(other, &test).await.expect("call").answer, None, "a copy is nobody's source");
+    assert_eq!(store.take_back(copied.id).await, Ok(vec![copy.run()]), "and can still be taken back");
+    assert_eq!(store.end(copy, Ending::Done, "").await.expect("end").outcome, Some(Outcome::NoAnswer));
+}
+
 #[cfg(feature = "valkey")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn valkey_cache_get_set_incr() {

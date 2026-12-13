@@ -28,6 +28,7 @@ mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
 mek-github = { path = "crates/mek-github", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
+mek-runs = { path = "crates/mek-runs", version = "=0.1.0" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "matched-path"] }

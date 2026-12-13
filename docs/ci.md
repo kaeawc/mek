@@ -17,7 +17,8 @@ only a push to main writes a cache.
 A pull request runs only the steps its files can affect: `scripts/ci/changes.sh` decides as the
 first step, so a docs-only change still reports green. `mek-classify` holds the same
 rules in Rust, and its tests fail when the two disagree or when a test reads a file whose change
-would skip that test. Main runs everything. Pushes to main coalesce: while a run goes, the newest
+would skip that test. Main runs everything, and the crash model of the runs (`mek-runs`) on Postgres for
+twelve seeds instead of one, which takes about 12 seconds more (`MEK_TEST_LONG`). Pushes to main coalesce: while a run goes, the newest
 push waits and replaces an older waiting one.
 
 ## What was cut

@@ -43,7 +43,7 @@ and Bazel runs beside it.
 
 ## What it covers
 
-Every workspace crate with its default features (plus `conformance` in `mek-jobs`): libraries, the
+Every workspace crate with its default features (plus `conformance` in `mek-jobs` and `mek-runs`): libraries, the
 `mek` binary, unit tests, clippy and the e2e suite. Cargo is still the only one that covers:
 
 - the license e2e test, which needs a git checkout;

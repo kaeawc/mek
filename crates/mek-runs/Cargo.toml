@@ -1,0 +1,38 @@
+[package]
+name = "mek-runs"
+description = "Runs of pipelines and the jobs they call for: which call is which job, who may use whose answer, and what a restart finds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+postgres = ["mek-db/postgres"]
+# `mek_runs::conformance`: the Store contract suite and its model, for running against other stores (e2e).
+conformance = []
+
+[dependencies]
+mek-core.workspace = true
+mek-db.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tear-pbt.workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
