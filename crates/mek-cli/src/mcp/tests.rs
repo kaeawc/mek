@@ -379,7 +379,7 @@ async fn ask_without_reading(times: usize, lines: impl Fn(usize) -> String + Sen
 
 /// Lets all others do what they can without this one.
 async fn pause() {
-    for _ in 0..1_000 {
+    for _ in 0..100 {
         tokio::task::yield_now().await;
     }
 }
@@ -442,14 +442,19 @@ async fn the_server_ends_though_nobody_reads() {
     }
 }
 
-/// Each sleep ends once the client has read some more, however long that takes.
-struct Read(Arc<Semaphore>);
+/// Each sleep ends once the client has read two more parts, so one whole part since it began.
+struct Read(watch::Receiver<()>);
 
 impl crate::Sleep for Read {
     fn sleep_for(&self, _: Duration) -> BoxFut<'_, ()> {
         Box::pin(async {
-            self.0.acquire().await.expect("open").forget();
-            pause().await;
+            let mut parts = self.0.clone();
+            parts.mark_unchanged();
+            for _ in 0..2 {
+                if parts.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
         })
     }
 }
@@ -457,8 +462,8 @@ impl crate::Sleep for Read {
 /// Before and after it has closed its side.
 #[tokio::test]
 async fn a_slow_reader_gets_every_answer() {
-    let read = Arc::new(Semaphore::new(0));
-    let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Read(read.clone())), nowhere());
+    let (read, parts) = watch::channel(());
+    let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Read(parts)), nowhere());
     let (mut input, theirs) = tokio::io::duplex(1 << 20);
     let (mut output, ours) = tokio::io::duplex(1 << 10);
     for id in 0..200 {
@@ -466,7 +471,7 @@ async fn a_slow_reader_gets_every_answer() {
     }
     drop(input);
     let served = tokio::spawn(server.serve(theirs, ours));
-    let (mut all, mut part) = (Vec::new(), vec![0; 4 << 10]);
+    let (mut all, mut part) = (Vec::new(), vec![0; 16 << 10]);
     loop {
         let mut got = 0;
         // A read gives what the pipe holds, and that is less.
@@ -477,7 +482,7 @@ async fn a_slow_reader_gets_every_answer() {
             }
         }
         all.extend_from_slice(&part[..got]);
-        read.add_permits(1);
+        read.send_replace(());
         if got < part.len() {
             break;
         }
