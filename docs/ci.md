@@ -51,7 +51,25 @@ then fix forward on a branch. A red main deploys nothing.
 
 ## Caches
 
-`rust-cache` and the toolchain are saved only from pushes to main, never from a failed run.
+`check` starts with [ci-setup](https://github.com/kaeawc/ci-setup), which fetches the code, the toolchain and
+the dependencies at the same time. If a cache fails, it warns and the job goes on without it.
+
+Only a push to main saves, after everything passed, and only what ci-setup didn't find:
+
+- **The toolchain**, keyed on `rust-toolchain.toml`.
+- **The dependencies**, keyed on `rust-toolchain.toml`, `Cargo.lock`, every `Cargo.toml` and
+  `.cargo/config.toml`. When one of them changes, but not the toolchain, a run starts from the nearest entry,
+  and main saves a new one. mek's own crates are cleaned out first: they change with every merge.
+
+A new entry keeps the crates that the last one had, so it grows until the toolchain changes
+([ci-setup#17](https://github.com/kaeawc/ci-setup/issues/17)). To start over, delete the entries:
+
+```bash
+gh cache list --key deps- --json id --jq '.[].id' | xargs -n1 gh cache delete
+```
+
+Dependabot doesn't propose ci-setup's updates: a release's tag still runs the release before it. Pin the
+commit after it by hand.
 
 ## A broken target dir
 

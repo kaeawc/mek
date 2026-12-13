@@ -98,7 +98,7 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && steps.changes.outputs.loom == 'true'
         run: scripts/verify.sh --require loom
 
-  # Nothing here compiles this repository.
+  # Nothing here compiles the workspace.
   policy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
