@@ -91,9 +91,10 @@ and may change, JSON fields and these exit codes may not:
 It names what is missing. If the token or the server can't tell, the answer says "green, as far as mek can
 see" and why. What could be read still holds.
 
-With code 8, `waiting` in the JSON says whether asking again later can help: `helps` while something runs,
-`useless` if a run waits for a person's approval or a required check was skipped, and `unclear` if nothing
-runs that mek can see, though another service may still post a check.
+With code 8, `waiting` in the JSON says whether asking again later can help: `helps` while something is
+queued or runs; `useless` if nothing does and what is left needs a person, such as an approval or a required
+check that was skipped; `unclear` otherwise, such as for a deployment's timer, or a check that another
+service may still post.
 
 ## Before the push
 
@@ -325,4 +326,4 @@ Found while fixing:
   the branch requires none, `pr checks` is green too early.
 - A required status is matched by its name, not by the app that has to post it: GitHub doesn't say who
   posted a status.
-- Workflows that a ruleset requires are noticed once their run exists, not before.
+- A ruleset's rules about workflows, deployments and code scanning aren't judged. The answer says so.
