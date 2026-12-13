@@ -39,6 +39,7 @@ pub trait Backend: Send + Sync {
         unsupported(self.host(), self.lacks(), "show a job's log")
     }
 
+    /// The checks on a pull request's newest commit, and what is still to come.
     fn checks<'a>(&'a self, _repo: &'a Repository, _pull: u64) -> BoxFut<'a, Result<Checks, Error>> {
         unsupported(self.host(), self.lacks(), "list a pull request's checks")
     }

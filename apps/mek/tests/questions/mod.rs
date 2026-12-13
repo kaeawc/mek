@@ -41,8 +41,10 @@ fn checkout(address: &str) -> Scratch {
     super::git(&dir, &["init", "-q"]);
     super::git(&dir, &["remote", "add", "origin", &format!("http://{address}/o/r.git")]);
     // As the real one, it prefers a variable to what it stored, whatever host it is asked about.
+    // And as it does for `x.github.com`, it gives a token for a host that nobody signed in to.
     let gh = format!(
-        "#!/bin/sh\n[ \"$*\" = 'auth token --hostname {address}' ] || exit 1\nexec printf '%s\\n' \"${{GH_ENTERPRISE_TOKEN:-{STORED}}}\"\n"
+        "#!/bin/sh\n[ \"$*\" = 'config get user --host {address}' ] && exec echo someone\n\
+         [ \"$1 $2\" = 'auth token' ] && exec printf '%s\\n' \"${{GH_ENTERPRISE_TOKEN:-{STORED}}}\"\nexit 1\n"
     );
     let path = dir.join("gh");
     std::fs::write(&path, gh).expect("write gh");
@@ -97,6 +99,21 @@ async fn a_person_asks_in_a_checkout() {
     assert_eq!(text(&log.stdout), "error: it broke\n##[error]Process completed with exit code 1.\n");
 }
 
+/// `mek run wait 7 | true` still says that the run is red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_has_gone_doesnt_make_a_red_run_green() {
+    let server = FakeServer::start(github).await;
+    let dir = checkout(&server.address);
+    for (id, code) in [("7", 1), ("8", 0)] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let mut command = mek(&dir, &["run", "wait", id], &[]);
+        let out = tokio::task::spawn_blocking(move || command.stdin(Stdio::null()).stdout(writer).stderr(Stdio::piped()).output());
+        let out = out.await.expect("join").expect("run mek");
+        assert_eq!((out.status.code(), text(&out.stderr).as_str()), (Some(code), ""), "{id}");
+    }
+}
+
 /// The checkout chooses the host, so a token in a variable isn't for it unless `GH_HOST` says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_token_is_the_one_for_the_host() {
@@ -122,6 +139,7 @@ async fn each_failure_has_its_exit_code_and_shows_no_token() {
         (&["run", "view"][..], 2, "required"),
         (&["run", "list", "--commit", "abc"], 2, "not a full commit id"),
         (&["run", "view", "1", "--host", "other.example"], 4, "mek: not signed in to other.example"),
+        (&["run", "view", "1", "--host", "foo.github.com"], 2, "mek: --host isn't a host name"),
         (&["run", "view", "404"], 5, "mek: reading the run: not found on 127.0.0.1"),
         (&["run", "list", "--host", "mek"], 7, "mek: mek can't list runs: it has no API for reading yet"),
     ] {

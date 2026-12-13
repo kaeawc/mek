@@ -10,7 +10,7 @@ pub trait Surroundings: Send + Sync {
     fn var(&self, name: &str) -> Option<String>;
     /// The current checkout's remotes: their names and URLs.
     fn remotes(&self) -> Vec<(String, String)>;
-    /// The token `gh` has stored for this host.
+    /// The token `gh` has stored for exactly this host.
     fn gh_token(&self, host: &str) -> Option<String>;
 }
 
@@ -28,6 +28,11 @@ impl Surroundings for Machine {
     }
 
     fn gh_token(&self, host: &str) -> Option<String> {
+        // Asked for `x.github.com`, gh gives github.com's token, and for `x.acme.ghe.com` acme's. Only its
+        // configuration takes a host's name as it is, and has a user for each host signed in to.
+        if host != "github.com" {
+            run("gh", &["config", "get", "user", "--host", host])?;
+        }
         run("gh", &["auth", "token", "--hostname", host])
     }
 }
@@ -86,6 +91,8 @@ impl Host {
         Some(match host {
             "mek" => github("mek", Kind::Mek),
             "github.com" | "www.github.com" | "api.github.com" | "ssh.github.com" => github("github.com", Kind::GitHub),
+            // Any other is no server of GitHub's for repositories, and no Enterprise Server either.
+            _ if host.ends_with(".github.com") => return None,
             _ => match host.strip_prefix("api.").unwrap_or(host).strip_suffix(".ghe.com") {
                 Some(subdomain) if !subdomain.contains('.') => github(&format!("{subdomain}.ghe.com"), Kind::Residency),
                 Some(_) => return None,
@@ -251,7 +258,22 @@ mod tests {
             let host = Host::parse(name).expect(name);
             assert_eq!((host.to_string().as_str(), host.api().as_str()), (shown, api));
         }
-        for bad in ["", "-x", "--hostname", "a b", "a/b", "a@b", "a..b", "x:y", "x:99999", "a.b.ghe.com", "https://github.com", "é.com"] {
+        for bad in [
+            "",
+            "-x",
+            "--hostname",
+            "a b",
+            "a/b",
+            "a@b",
+            "a..b",
+            "x:y",
+            "x:99999",
+            "a.b.ghe.com",
+            "foo.github.com",
+            "a.b.GitHub.com:443",
+            "https://github.com",
+            "é.com",
+        ] {
             assert_eq!(Host::parse(bad), None, "{bad:?}");
         }
     }
@@ -270,9 +292,17 @@ mod tests {
             let (h, r) = from_url(url).expect(url);
             assert_eq!((h.to_string().as_str(), r.to_string().as_str()), (host, repo), "{url}");
         }
-        for bad in
-            ["", "/srv/git/r.git", "../r", "https://github.com/o", "https://github.com/o/r/x", "https://github.com/o/..", "file:///o/r"]
-        {
+        for bad in [
+            "",
+            "https://foo.github.com/o/r",
+            "git@foo.github.com:o/r",
+            "/srv/git/r.git",
+            "../r",
+            "https://github.com/o",
+            "https://github.com/o/r/x",
+            "https://github.com/o/..",
+            "file:///o/r",
+        ] {
             assert_eq!(from_url(bad), None, "{bad:?}");
         }
         let listed = "origin\tgit@github.com:o/r.git (fetch)\norigin\tgit@github.com:o/r.git (push)\n";

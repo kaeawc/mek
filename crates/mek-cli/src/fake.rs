@@ -49,6 +49,13 @@ impl Reply {
         Reply::status(302).with("location", to)
     }
 
+    /// The same with another status.
+    #[must_use]
+    pub fn code(mut self, status: u16) -> Reply {
+        self.status = status;
+        self
+    }
+
     #[must_use]
     pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Reply {
         self.headers.push((name, value.into()));
@@ -189,6 +196,8 @@ pub(crate) mod script {
         pub(crate) jobs: Vec<Job>,
         pub(crate) log: Option<Result<String, Error>>,
         pub(crate) checks: Vec<State>,
+        pub(crate) unfinished: Option<Result<Vec<Text>, Error>>,
+        pub(crate) missing: Option<Result<Vec<Text>, Error>>,
         pub(crate) quota: Option<Quota>,
         pub(crate) filters: Mutex<Vec<(String, Filter)>>,
     }
@@ -264,7 +273,10 @@ pub(crate) mod script {
                 url: None,
             };
             let checks = self.checks.iter().enumerate().map(check).collect();
-            Box::pin(std::future::ready(Ok(Checks { commit: Text::line(&"b".repeat(40)), title: Text::line("A title"), checks })))
+            let or_none = |names: &Option<Result<Vec<Text>, Error>>| names.clone().unwrap_or_else(|| Ok(Vec::new()));
+            let (commit, title) = (Text::line(&"b".repeat(40)), Text::line("A title"));
+            let (unfinished, missing) = (or_none(&self.unfinished), or_none(&self.missing));
+            Box::pin(std::future::ready(Ok(Checks { commit, title, checks, unfinished, missing })))
         }
 
         fn quota(&self) -> Option<Quota> {

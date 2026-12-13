@@ -22,11 +22,16 @@ use std::time::Duration;
 const MAX_ANSWER: usize = 16 << 20;
 const MAX_LOG: usize = 64 << 20;
 
+const SECOND_LIMIT: &[u8] = b"secondary rate limit";
+
 /// The most entries one request gets, and the most requests for one list.
 const PAGE: usize = 100;
 const MAX_PAGES: usize = 10;
 
 const MAX_REDIRECTS: usize = 3;
+
+/// How many logs are read at once. One of [`MAX_LOG`] needs some 200 MB until it is clean.
+const LOGS_AT_ONCE: usize = 2;
 
 /// A server with GitHub's API.
 pub struct GitHub {
@@ -41,6 +46,7 @@ pub struct GitHub {
     quota: Mutex<Option<Quota>>,
     /// The last run read, with its URL and `ETag`: asking again costs nothing if it hasn't changed.
     last_run: Mutex<Option<(String, HeaderValue, Run)>>,
+    logs: tokio::sync::Semaphore,
 }
 
 impl GitHub {
@@ -67,6 +73,7 @@ impl GitHub {
             clock,
             quota: Mutex::default(),
             last_run: Mutex::default(),
+            logs: tokio::sync::Semaphore::new(LOGS_AT_ONCE),
         })
     }
 
@@ -127,9 +134,11 @@ impl GitHub {
                 let spent = quota(&answer.headers).filter(|q| q.remaining == 0).map(|q| q.resets);
                 // The second limit, on many requests at once, only says how long to wait.
                 let pause = header("retry-after").and_then(|s| s.parse::<u64>().ok()).map(|s| now.saturating_add(s));
+                // Which can come as a 403 that says so only in its text.
+                let second = || answer.body.windows(SECOND_LIMIT.len()).any(|text| text == SECOND_LIMIT);
                 match pause.or(spent) {
                     Some(at) => Error::RateLimited { host, resets: Some((at, now)) },
-                    None if status == StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { host, resets: None },
+                    None if status == StatusCode::TOO_MANY_REQUESTS || second() => Error::RateLimited { host, resets: None },
                     None if header("x-github-sso").is_some_and(|v| v.starts_with("required")) => {
                         Error::Forbidden { host, needs: Some("to be authorized for the organization's single sign-on".to_owned()) }
                     }
@@ -188,6 +197,41 @@ impl GitHub {
     }
 }
 
+impl GitHub {
+    /// The checks that `branch` requires: by its rulesets, and by the older branch protection. A token
+    /// that can read the repository can read both.
+    async fn required(&self, repo: &Repository, branch: &str) -> Result<Vec<Required>, Error> {
+        let what = "reading what the branch requires";
+        let branch = encode(branch);
+        let rules = self.whole(what, &format!("/repos/{repo}/rules/branches/{branch}"), |rules: Vec<RuleAnswer>| rules).await?;
+        let path = format!("/repos/{repo}/branches/{branch}");
+        let old: BranchAnswer = self.read(what, &self.get(what, &path, None).await?)?;
+        let old = match old.protection {
+            Some(protection) => protection.required_status_checks.map(|r| r.contexts).unwrap_or_default(),
+            None if old.protected => return Err(Error::Answer { what, host: self.host.clone() }),
+            None => Vec::new(),
+        };
+        let rules = rules.into_iter().filter(|rule| rule.kind == "required_status_checks").filter_map(|rule| rule.parameters);
+        let mut all: Vec<Required> = rules.flat_map(|p| p.required_status_checks).collect();
+        all.extend(old.into_iter().map(|context| Required { context, app: None }));
+        all.sort();
+        all.dedup_by(|a, b| a.context == b.context && a.app == b.app);
+        Ok(all)
+    }
+}
+
+/// What this token may not see, or this server doesn't have, is unknown. Any other failure is one of the
+/// whole question: it goes away.
+fn or_unknown<T>(found: Result<T, Error>) -> Result<Result<T, Error>, Error> {
+    match found {
+        Err(e @ (Error::Forbidden { .. } | Error::NotFound { .. } | Error::Gone { .. } | Error::Answer { .. } | Error::TooMuch { .. })) => {
+            Ok(Err(e))
+        }
+        Err(e) => Err(e),
+        Ok(found) => Ok(Ok(found)),
+    }
+}
+
 impl Backend for GitHub {
     fn host(&self) -> &str {
         &self.host
@@ -239,6 +283,8 @@ impl Backend for GitHub {
     fn log<'a>(&'a self, repo: &'a Repository, job: u64) -> BoxFut<'a, Result<Text, Error>> {
         Box::pin(async move {
             let what = "reading the job's log";
+            // It is never closed, so this is never an error.
+            let _turn = self.logs.acquire().await;
             let job = format!("/repos/{repo}/actions/jobs/{job}");
             let answer = match self.get(what, &format!("{job}/logs"), None).await {
                 // Which can also mean that the job runs, or that its log was deleted.
@@ -258,17 +304,36 @@ impl Backend for GitHub {
         Box::pin(async move {
             let what = "reading the pull request";
             let pull: PullAnswer = self.read(what, &self.get(what, &format!("/repos/{repo}/pulls/{pull}"), None).await?)?;
-            let commit = pull.head.sha;
+            let (commit, base) = (pull.head.sha, pull.base.name);
             if !is_commit(&commit) {
                 return Err(Error::Answer { what, host: self.host.clone() });
             }
+            // First the runs, then the checks: what a run posts before it ends is there when it has ended.
+            let path = format!("/repos/{repo}/actions/runs?head_sha={commit}");
+            let going = self.whole("listing the commit's runs", &path, |page: RunPage| page.workflow_runs).await;
+            let unfinished = or_unknown(going.map(|runs| {
+                let going = runs.into_iter().map(Run::from).filter(|run| run.state.verdict() == Verdict::Pending);
+                going.map(|run| run.workflow).collect()
+            }))?;
+            let required = or_unknown(self.required(repo, &base).await)?;
             let at = format!("/repos/{repo}/commits/{commit}");
             let runs = self.whole("listing the checks", &format!("{at}/check-runs"), |page: CheckPage| page.check_runs).await?;
             // What CI services posted before there were checks, and some still do.
             let statuses = self.whole("listing the commit's statuses", &format!("{at}/status"), |page: StatusPage| page.statuses).await?;
+            let missing = required.map(|all| {
+                let posted = |required: &Required| {
+                    let same = |name: &str, app: Option<u64>| name == required.context && required.app.is_none_or(|of| app == Some(of));
+                    runs.iter().any(|r| same(&r.name, r.app.as_ref().and_then(|app| app.id)) && r.conclusion.as_deref() != Some("skipped"))
+                        // A status doesn't say which app posted it.
+                        || statuses.iter().any(|s| s.context == required.context)
+                };
+                all.iter().filter(|required| !posted(required)).map(|required| Text::line(&required.context)).collect()
+            });
             Ok(Checks {
                 commit: Text::line(&commit),
                 title: Text::line(&pull.title),
+                unfinished,
+                missing,
                 checks: runs.into_iter().map(Check::from).chain(statuses.into_iter().map(Check::from)).collect(),
             })
         })
@@ -445,6 +510,52 @@ struct PullAnswer {
     #[serde(default)]
     title: String,
     head: CommitAnswer,
+    base: BaseAnswer,
+}
+
+#[derive(Deserialize)]
+struct BaseAnswer {
+    #[serde(rename = "ref")]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RuleAnswer {
+    #[serde(rename = "type")]
+    kind: String,
+    parameters: Option<RuleParameters>,
+}
+
+#[derive(Deserialize)]
+struct RuleParameters {
+    #[serde(default)]
+    required_status_checks: Vec<Required>,
+}
+
+/// A check that has to pass before a merge, and the app that has to post it, if that matters.
+#[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Required {
+    context: String,
+    #[serde(rename = "integration_id")]
+    app: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct BranchAnswer {
+    #[serde(default)]
+    protected: bool,
+    protection: Option<ProtectionAnswer>,
+}
+
+#[derive(Deserialize)]
+struct ProtectionAnswer {
+    required_status_checks: Option<ContextsAnswer>,
+}
+
+#[derive(Deserialize)]
+struct ContextsAnswer {
+    #[serde(default)]
+    contexts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -469,6 +580,7 @@ struct CheckAnswer {
 
 #[derive(Deserialize)]
 struct AppAnswer {
+    id: Option<u64>,
     name: Option<String>,
 }
 

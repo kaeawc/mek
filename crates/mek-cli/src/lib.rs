@@ -186,7 +186,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Ask(question) => ask(question, &Machine).await,
         Command::Mcp(asked) => {
             let connect = move || connect(&asked, &Machine, Limits::TOOL, |_| ());
-            let server = mcp::Server::new(OPERATIONS, Box::new(connect));
+            let server = mcp::Server::new(OPERATIONS, Box::new(connect), Box::new(mek_client::TokioSleeper));
             let served = server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await;
             Ok(served.map_or_else(|e| print_failed(&e), |()| 0))
         }
@@ -209,12 +209,13 @@ async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error>
     }
     let mut out = std::io::stdout().lock();
     Ok(match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => answer.exit(),
-        Err(e) => print_failed(&e),
+        // Nobody reads it, but `mek run wait 7 | head` still asks whether the run is green.
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => print_failed(&e),
+        _ => answer.exit(),
     })
 }
 
-/// A reader that has seen enough, such as `head`, isn't a failure.
+/// A reader that has gone isn't a failure.
 fn print_failed(error: &std::io::Error) -> u8 {
     if error.kind() == std::io::ErrorKind::BrokenPipe {
         return 0;

@@ -124,11 +124,14 @@ fn skip_string(chars: &mut Chars<'_>) {
     }
 }
 
-/// Characters a reader can't see, or that make text read in another order than it is written.
+/// Characters a reader can't see, or that make text read in another order than it is written: those that
+/// Unicode calls "default ignorable", and the separators and marks beside them.
 fn is_hidden(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 #[cfg(test)]
@@ -148,6 +151,7 @@ mod tests {
             ("a\x08\x00\x07\x7fb\tc", "ab\tc"),
             ("user\u{202e}txt.exe", "usertxt.exe"),
             ("see\u{e0049}\u{e0067} this\u{200b}", "see this"),
+            ("a\u{3164}b\u{115f}c\u{34f}d\u{ffa0}\u{1160}", "abcd"),
             ("", ""),
             ("\x1b", ""),
             ("\x1b[31", ""),

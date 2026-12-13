@@ -1,6 +1,7 @@
 use super::*;
 use crate::fake::script::{Script, context, job};
 use crate::model::{Quota, State};
+use crate::text::Text;
 use mek_core::clock::lock;
 use std::collections::BTreeSet;
 
@@ -100,8 +101,10 @@ async fn a_wait_looks_until_the_run_is_finished() {
     let (ctx, sleeps) = context(script, Limits::TERMINAL);
     let answer = find("run_wait").call(&ctx, params(json!({"run": 7}))).await.expect("a run");
     assert_eq!((answer.exit(), lock(&sleeps).clone()), (1, vec![10, 10, 10]));
-    let passed = call("run_wait", json!({"run": 7}), looks(vec![Ok(State::Running), Ok(State::Skipped)])).await.expect("a run");
+    let passed = call("run_wait", json!({"run": 7}), looks(vec![Ok(State::Running), Ok(State::Passed)])).await.expect("a run");
     assert_eq!(passed.exit(), 0);
+    let skipped = call("run_wait", json!({"run": 7}), looks(vec![Ok(State::Skipped)])).await.expect("a run");
+    assert_eq!(skipped.exit(), 8, "what didn't run hasn't passed");
     let unknown = call("run_wait", json!({"run": 7}), looks(vec![Ok(State::Unknown)])).await.expect("a run");
     assert_eq!(unknown.exit(), 1, "what mek doesn't know isn't green");
     let viewed = call("run_view", json!({"run": 7}), looks(vec![Ok(State::Failed)])).await.expect("a run");
@@ -137,6 +140,13 @@ async fn a_wait_spends_little_of_a_small_limit_and_sleeps_through_a_spent_one() 
     assert_eq!(lock(&sleeps).clone(), [10], "a limit that should be over doesn't make mek ask at once");
     let error = call("run_wait", json!({"run": 7}), looks(vec![spent(3_000)])).await.expect_err("later than the timeout");
     assert_eq!(error.exit(), 6);
+
+    let unsaid = || Err(Error::RateLimited { host: "github.com".into(), resets: None });
+    let (ctx, sleeps) = context(looks(vec![unsaid(), unsaid(), Ok(State::Passed)]), Limits::TERMINAL);
+    let answer = find("run_wait").call(&ctx, params(json!({"run": 7}))).await.expect("a run");
+    assert_eq!((answer.exit(), lock(&sleeps).clone()), (0, vec![60, 120]), "a limit that names no time ends no wait");
+    let error = call("run_wait", json!({"run": 7}), looks(vec![unsaid()])).await.expect_err("always");
+    assert_eq!(error.exit(), 6);
 }
 
 #[tokio::test]
@@ -167,7 +177,15 @@ async fn the_first_error_is_the_first_jobs_to_fail() {
     let error = failed.first_error.expect("an error");
     assert_eq!((error.job_id, error.log.as_str(), error.step), (4, "error: in job 4", Some(crate::Text::line("Tests"))));
 
+    let at = Some("2026-12-13T14:03:00Z");
+    let together = vec![job(1, State::Cancelled, at), job(2, State::Failed, at), job(3, State::Cancelled, Some("2026-12-13T14:02:00Z"))];
+    let failed = view(Script { jobs: together, ..looks(vec![Ok(State::Failed)]) }).await;
+    assert_eq!(failed.first_error.map(|e| e.job_id), Some(2), "the others were cancelled because of it");
+
     let gone = Error::Gone { what: "reading the job's log", host: "github.com".into() };
+    let stopped = Script { jobs: vec![job(1, State::Cancelled, at)], log: Some(Err(gone.clone())), ..looks(vec![Ok(State::Cancelled)]) };
+    let note = view(stopped).await.note;
+    assert_eq!(note.as_deref(), Some("no job failed, job 1 was cancelled; reading the job's log: gone from github.com"));
     let expired = view(Script { jobs, log: Some(Err(gone)), ..looks(vec![Ok(State::Failed)]) }).await;
     assert_eq!((expired.first_error, expired.note.as_deref()), (None, Some("no first error: reading the job's log: gone from github.com")));
     assert_eq!(expired.jobs.len(), 4, "the rest is there");
@@ -218,6 +236,7 @@ async fn a_tool_gets_less_and_what_it_gets_is_what_matters() {
 async fn checks_have_one_verdict() {
     for (checks, exit, start) in [
         (vec![State::Passed, State::Skipped], 0, "green: #3 A title, at bbbbbbb\n\nSTATE"),
+        (vec![State::Skipped], 8, "none: #3 A title, at bbbbbbb\n\nSTATE"),
         (vec![State::Passed, State::Failed, State::Running], 1, "red: "),
         (vec![State::Running], 8, "pending: "),
         (vec![], 8, "none: #3 A title, at bbbbbbb\n\nNo check has been posted on this commit.\n"),
@@ -225,6 +244,41 @@ async fn checks_have_one_verdict() {
         let answer = call("pr_checks", json!({"number": 3}), Script { checks, ..Default::default() }).await.expect("checks");
         assert_eq!(answer.exit(), exit, "{start}");
         assert!(answer.text(0).starts_with(start), "{}", answer.text(0));
+    }
+}
+
+/// A job has no check before its turn comes, such as the one that needs all others. Until then it isn't
+/// green, and what mek can't find out stands in the answer.
+#[tokio::test]
+async fn checks_that_are_still_to_come_are_waited_for() {
+    let names = |names: &[&str]| Some(Ok(names.iter().map(|name| Text::line(name)).collect()));
+    let unseen = |what| Some(Err(Error::Forbidden { host: what, needs: None }));
+    let green = || Script { checks: vec![State::Passed], ..Default::default() };
+    for (script, exit, start) in [
+        (
+            Script { unfinished: names(&["CI", "Deploy"]), ..green() },
+            8,
+            "pending: #3 A title, at bbbbbbb\n  Not finished: CI, Deploy\n\nSTATE",
+        ),
+        (Script { missing: names(&["ci"]), ..green() }, 8, "pending: #3 A title, at bbbbbbb\n  Required, and not passed: ci\n\nSTATE"),
+        (
+            Script { missing: names(&["ci"]), ..Default::default() },
+            8,
+            "pending: #3 A title, at bbbbbbb\n  Required, and not passed: ci\n\nNo check",
+        ),
+        (Script { missing: names(&["ci"]), checks: vec![State::Failed], ..Default::default() }, 1, "red: "),
+        (
+            Script { missing: unseen("git.example.com".into()), ..green() },
+            0,
+            "green, as far as mek can see: #3 A title, at bbbbbbb\n  mek can't tell which checks are required: git.example.com doesn't let this token do that\n",
+        ),
+        (Script { unfinished: unseen("x".into()), missing: names(&["ci"]), ..green() }, 8, "pending, as far as mek can see: "),
+    ] {
+        let answer = call("pr_checks", json!({"number": 3}), script).await.expect("checks");
+        assert_eq!(answer.exit(), exit, "{start}");
+        assert!(answer.text(0).starts_with(start), "{}", answer.text(0));
+        let json = serde_json::to_value(&answer).expect("json");
+        assert_eq!(json["note"].is_string(), start.contains("as far as"), "{json}");
     }
 }
 

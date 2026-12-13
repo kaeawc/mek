@@ -8,7 +8,8 @@ use crate::error::Error;
 use crate::github::is_commit;
 use crate::host::Repository;
 use crate::log::{FirstError, first_error};
-use crate::model::{Filter, Job, Run, Verdict};
+use crate::model::{Filter, Job, Run, State, Verdict};
+use crate::text::Text;
 use crate::wait::{Sleep, finished};
 use mek_core::clock::SharedClock;
 use serde_json::{Map, Value, json};
@@ -192,10 +193,10 @@ pub static OPERATIONS: &[Operation] = &[
     },
     Operation {
         command: ("pr", "checks"),
-        help: "List the checks on a pull request's newest commit, and whether they are green.",
+        help: "List the checks on a pull request's newest commit, and whether all that have to come are there and green.",
         safety: Safety::ReadOnly,
         params: &[Param { name: "number", kind: Kind::Number, required: true, help: "The pull request's number." }],
-        fields: &["checks", "commit", "number", "omitted", "title", "verdict"],
+        fields: &["checks", "commit", "missing", "note", "number", "omitted", "title", "unfinished", "verdict"],
         handler: pr_checks,
     },
 ];
@@ -339,12 +340,14 @@ fn run_wait(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
 async fn view(ctx: &Context, repo: &Repository, run: Run) -> Result<RunView, Error> {
     let jobs = ctx.backend.jobs(repo, run.id).await?;
     let red = jobs.iter().filter(|job| job.state.verdict() == Verdict::Red);
-    // GitHub's timestamps sort as text. A job that never started has none.
-    let first = red.min_by_key(|job| job.completed_at.as_ref().map_or("~", |at| at.as_str())).cloned();
+    // A job that failed, rather than one cancelled because of it. GitHub's timestamps sort as text; a job
+    // that never started has none.
+    let first = red.min_by_key(|job| (job.state == State::Cancelled, job.completed_at.as_ref().map_or("~", |at| at.as_str()))).cloned();
     let (error, note) = match first {
         Some(job) => match explain(ctx, repo, &job).await {
             Ok(error) => (Some(error), None),
             // The run is there all the same.
+            Err(e) if job.state == State::Cancelled => (None, Some(format!("no job failed, {} was cancelled; {e}", job.name.as_str()))),
             Err(e) => (None, Some(format!("no first error: {e}"))),
         },
         None if run.state.verdict() == Verdict::Red => (
@@ -389,9 +392,24 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(async move {
         let number = p.number("number").unwrap_or_default();
         let found = ctx.backend.checks(&p.repo(ctx)?, number).await?;
-        let verdict = Verdict::of(found.checks.iter().map(|check| check.state));
+        let seen = Verdict::of(found.checks.iter().map(|check| check.state));
         let (checks, omitted) = most_important(found.checks, ctx.limits.entries, |check| check.state.verdict());
-        Ok(Answer::Checks(ChecksView { number, title: found.title, commit: found.commit, verdict, checks, omitted }))
+        let mut unknown = Vec::new();
+        let mut known = |what: &str, names: Result<Vec<Text>, Error>| {
+            let mut names = names.unwrap_or_else(|e| {
+                unknown.push(format!("{what}: {e}"));
+                Vec::new()
+            });
+            names.truncate(ctx.limits.entries);
+            names
+        };
+        let unfinished = known("whether a run has yet to post a check", found.unfinished);
+        let missing = known("which checks are required", found.missing);
+        let more = !unfinished.is_empty() || !missing.is_empty();
+        let verdict = if more && seen != Verdict::Red { Verdict::Pending } else { seen };
+        let note = (!unknown.is_empty()).then(|| format!("mek can't tell {}", unknown.join("; nor ")));
+        let (title, commit) = (found.title, found.commit);
+        Ok(Answer::Checks(ChecksView { number, title, commit, verdict, checks, omitted, unfinished, missing, note }))
     })
 }
 

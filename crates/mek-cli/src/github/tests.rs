@@ -194,6 +194,8 @@ async fn a_spent_limit_says_when_it_resets() {
     }
     let pause = fails(Reply::status(403).with("retry-after", "60").with("x-ratelimit-remaining", "7").with("x-ratelimit-reset", "9")).await;
     assert_eq!(pause, Error::RateLimited { host: "github.com".into(), resets: Some((NOW + 60, NOW)) });
+    let second = r#"{"message":"You have exceeded a secondary rate limit. Please wait"}"#;
+    assert_eq!(fails(Reply::text(second).code(403)).await, Error::RateLimited { host: "github.com".into(), resets: None });
     let unsaid = fails(Reply::status(429)).await;
     assert_eq!(unsaid.to_string(), "github.com allows no more requests for now; it doesn't say for how long");
 }
@@ -265,7 +267,10 @@ async fn checks_are_those_of_the_newest_commit_with_the_old_kind_too() {
     let server = FakeServer::start(|request, _| {
         let at = format!("/repos/o/r/commits/{}", "c".repeat(40));
         match path(request) {
-            "/repos/o/r/pulls/3" => Reply::json(&json!({"title": "T", "head": {"sha": "c".repeat(40)}})),
+            "/repos/o/r/pulls/3" => Reply::json(&json!({"title": "T", "head": {"sha": "c".repeat(40)}, "base": {"ref": "release/1"}})),
+            "/repos/o/r/actions/runs" => Reply::json(&json!({"workflow_runs": []})),
+            "/repos/o/r/rules/branches/release%2F1" => Reply::json(&json!([{"type": "deletion"}])),
+            "/repos/o/r/branches/release%2F1" => Reply::json(&json!({"protected": false})),
             p if p == format!("{at}/check-runs") => Reply::json(&json!({"check_runs": [
                 {"name": "ci", "status": "completed", "conclusion": "success", "app": {"name": "GitHub Actions"},
                  "output": {"title": null}, "html_url": "https://x"},
@@ -283,6 +288,73 @@ async fn checks_are_those_of_the_newest_commit_with_the_old_kind_too() {
     assert_eq!(seen, [("ci", State::Passed), ("slow", State::Blocked), ("old", State::Failed)]);
     assert_eq!(found.checks[2].title, Some(Text::line("broke")));
     assert_eq!(found.commit.as_str(), "c".repeat(40));
+    assert_eq!((found.unfinished, found.missing), (Ok(vec![]), Ok(vec![])));
+    let paths = server.paths();
+    let at = |part: &str| paths.iter().position(|p| p.contains(part)).expect(part);
+    assert!(at(&format!("/actions/runs?head_sha={}&", "c".repeat(40))) < at("/check-runs"), "a run that ends in between has posted all");
+}
+
+/// As GitHub answers while rust-build's `ci`, which needs every other job, has no check yet.
+#[tokio::test]
+async fn what_is_required_or_still_runs_is_known_before_it_has_a_check() {
+    let missing = async |checks: Value, rules: Reply, branch: Reply, runs: Reply| {
+        let server = FakeServer::start(move |request, _| match path(request) {
+            "/repos/o/r/pulls/3" => Reply::json(&json!({"title": "T", "head": {"sha": "c".repeat(40)}, "base": {"ref": "main"}})),
+            "/repos/o/r/actions/runs" => runs.clone(),
+            "/repos/o/r/rules/branches/main" => rules.clone(),
+            "/repos/o/r/branches/main" => branch.clone(),
+            p if p.ends_with("/check-runs") => Reply::json(&json!({"check_runs": checks})),
+            p if p.ends_with("/status") => Reply::json(&json!({"statuses": [{"context": "old", "state": "success"}]})),
+            _ => Reply::status(500),
+        })
+        .await;
+        dotcom(&server).checks(&repo(), 3).await
+    };
+    let check =
+        |name: &str, conclusion: &str, app: u64| json!({"name": name, "status": "completed", "conclusion": conclusion, "app": {"id": app}});
+    let rules = || {
+        let checks = json!([{"context": "ci", "integration_id": 15368}, {"context": "lint"}, {"context": "old", "integration_id": 1}]);
+        Reply::json(&json!([{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]))
+    };
+    let branch = |contexts: Value| {
+        Reply::json(&json!({"protected": true, "protection": {"enabled": true, "required_status_checks": {"contexts": contexts}}}))
+    };
+    let runs = |states: &[(&str, &str, Value)]| {
+        let runs = states.iter().map(|(name, status, conclusion)| {
+            let mut run = run(1);
+            (run["name"], run["status"], run["conclusion"]) = (json!(name), json!(status), conclusion.clone());
+            run
+        });
+        Reply::json(&json!({"workflow_runs": runs.collect::<Vec<_>>()}))
+    };
+    let done = || runs(&[("CI", "completed", json!("success"))]);
+    let names = |names: &[&str]| Ok(names.iter().map(|name| Text::line(name)).collect::<Vec<_>>());
+
+    let going = runs(&[
+        ("CI", "in_progress", Value::Null),
+        ("Docs", "completed", json!("success")),
+        ("Fork", "completed", json!("action_required")),
+    ]);
+    let found = missing(json!([check("lint", "success", 2)]), rules(), branch(json!(["classic", "lint"])), going).await.expect("checks");
+    assert_eq!((found.unfinished, found.missing), (names(&["CI", "Fork"]), names(&["ci", "classic"])));
+
+    let all = json!([check("ci", "success", 15368), check("lint", "failure", 2)]);
+    let found = missing(all, rules(), branch(json!([])), done()).await.expect("checks");
+    assert_eq!((found.unfinished, found.missing), (names(&[]), names(&[])));
+    for other in [check("ci", "success", 666), check("ci", "skipped", 15368)] {
+        let found = missing(json!([other, check("lint", "success", 2)]), rules(), branch(json!([])), done()).await.expect("checks");
+        assert_eq!(found.missing, names(&["ci"]), "another app's check, or one that was skipped, isn't it");
+    }
+
+    // An older Enterprise Server has no rulesets, and a token can lack a permission.
+    let found = missing(json!([]), Reply::status(404), branch(json!([])), Reply::status(403)).await.expect("checks");
+    assert!(matches!((&found.unfinished, &found.missing), (Err(Error::Forbidden { .. }), Err(Error::NotFound { .. }))), "{found:?}");
+    let found = missing(json!([]), rules(), Reply::json(&json!({"protected": true})), done()).await.expect("checks");
+    assert!(found.missing.is_err(), "protected, but it doesn't say how");
+    assert!(
+        missing(json!([]), Reply::status(502), branch(json!([])), done()).await.is_err(),
+        "a failure that goes away is one of the question"
+    );
 }
 
 /// A commit id goes into a URL, so it has to be one. And a list that mek can't read whole is an error:

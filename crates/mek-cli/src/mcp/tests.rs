@@ -6,7 +6,7 @@ use crate::{Answer, BoxFut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn server(script: impl Fn() -> Script + Send + Sync + 'static) -> Server {
-    Server::new(OPERATIONS, Box::new(move || Ok(context(script(), Limits::TOOL).0)))
+    Server::new(OPERATIONS, Box::new(move || Ok(context(script(), Limits::TOOL).0)), Box::new(Forever))
 }
 
 /// What the server answers to these lines, by id.
@@ -25,6 +25,15 @@ fn call(id: u64, name: &str, arguments: Value) -> String {
     ask(id, "tools/call", json!({"name": name, "arguments": arguments}))
 }
 
+/// The client's line stays open as long as anything runs.
+struct Forever;
+
+impl crate::Sleep for Forever {
+    fn sleep_for(&self, _: std::time::Duration) -> BoxFut<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
 /// A tool's answer: whether it failed, and its text.
 fn said(reply: &Value) -> (bool, String) {
     let result = &reply["result"];
@@ -34,7 +43,7 @@ fn said(reply: &Value) -> (bool, String) {
 
 #[tokio::test]
 async fn a_client_is_greeted_in_its_revision_or_the_newest() {
-    for (asked, agreed) in [("2025-03-26", "2025-03-26"), ("1999-01-01", PROTOCOL_VERSIONS[0])] {
+    for (asked, agreed) in [("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-11-25"), ("1999-01-01", "2025-11-25")] {
         let replies = talk(
             server(Script::default),
             &[
@@ -78,8 +87,11 @@ async fn an_operation_that_writes_is_not_a_tool() {
         handler: never,
     }];
     let connect = || Ok(context(Script::default(), Limits::TOOL).0);
-    let replies =
-        talk(Server::new(TABLE, Box::new(connect)), &[ask(1, "tools/list", Value::Null), call(2, "run_cancel", json!({"run": 1}))]).await;
+    let replies = talk(
+        Server::new(TABLE, Box::new(connect), Box::new(Forever)),
+        &[ask(1, "tools/list", Value::Null), call(2, "run_cancel", json!({"run": 1}))],
+    )
+    .await;
     assert_eq!(replies[0]["result"]["tools"], json!([]));
     assert_eq!(replies[1]["error"]["message"], "unknown tool");
     assert_eq!(tool(&TABLE[0])["annotations"]["readOnlyHint"], false);
@@ -138,7 +150,7 @@ async fn signing_in_helps_without_a_restart() {
         }
         Ok(context(Script::default(), Limits::TOOL).0)
     };
-    let server = Arc::new(Server::new(OPERATIONS, Box::new(connect)));
+    let server = Arc::new(Server::new(OPERATIONS, Box::new(connect), Box::new(Forever)));
     let list = || server.call(&OPERATIONS[0], Map::new());
     assert_eq!(list().await["content"][0]["text"], "not_signed_in: not signed in to github.com: run `gh auth login`");
     assert_eq!(list().await["isError"], false);
@@ -153,29 +165,46 @@ async fn a_refused_token_is_read_again() {
         let look = if counted.fetch_add(1, Ordering::Relaxed) == 0 { refused } else { Ok(State::Passed) };
         Ok(context(Script { looks: Mutex::new([look].into()), ..Default::default() }, Limits::TOOL).0)
     };
-    let server = Server::new(OPERATIONS, Box::new(connect));
+    let server = Server::new(OPERATIONS, Box::new(connect), Box::new(Forever));
     let view = || server.call(&OPERATIONS[1], json!({"run": 1}).as_object().cloned().unwrap_or_default());
     let failed = [view().await, view().await, view().await].map(|answer| answer["isError"].clone());
     assert_eq!((failed, tries.load(Ordering::Relaxed)), ([json!(true), json!(false), json!(false)], 2));
 }
 
-/// A wait that never ends by itself: the next question is answered, and cancelling ends the wait.
+/// A run that never ends, so that a wait for it doesn't either.
+fn endless() -> Context {
+    let script = Script { looks: Mutex::new([Ok(State::Running)].into()), ..Default::default() };
+    let (mut ctx, _) = context(script, Limits::TOOL);
+    ctx.sleeper = Box::new(Forever);
+    ctx
+}
+
+/// However many wait: the next question is answered, and cancelling ends a wait.
 #[tokio::test]
-async fn a_wait_blocks_nobody_and_can_be_cancelled() {
-    struct Forever;
-    impl crate::Sleep for Forever {
-        fn sleep_for(&self, _: std::time::Duration) -> BoxFut<'_, ()> {
-            Box::pin(std::future::pending())
+async fn waits_block_nobody_and_can_be_cancelled() {
+    let cancel = |id: u64| json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}).to_string();
+    let wait = |id| call(id, "run_wait", json!({"run": 7}));
+    let full = MAX_CALLS as u64;
+    let mut lines: Vec<String> = (1..=full + 1).map(wait).collect();
+    lines.push(ask(100, "ping", json!({})));
+    lines.extend((1..=full).map(cancel));
+    let replies = talk(Server::new(OPERATIONS, Box::new(|| Ok(endless())), Box::new(Forever)), &lines).await;
+    assert_eq!(replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), [json!(full + 1), json!(100)]);
+    assert_eq!(said(&replies[0]), (true, "too_many_calls: 32 others are running; ask again when one has ended".to_owned()));
+}
+
+/// A client that has gone doesn't cancel what it asked for.
+#[tokio::test]
+async fn the_server_ends_with_its_input() {
+    struct Once(Arc<Mutex<Vec<u64>>>);
+    impl crate::Sleep for Once {
+        fn sleep_for(&self, time: std::time::Duration) -> BoxFut<'_, ()> {
+            mek_core::clock::lock(&self.0).push(time.as_secs());
+            Box::pin(std::future::ready(()))
         }
     }
-    let connect = || {
-        let script = Script { looks: Mutex::new([Ok(State::Running)].into()), ..Default::default() };
-        let (mut ctx, _) = context(script, Limits::TOOL);
-        ctx.sleeper = Box::new(Forever);
-        Ok(ctx)
-    };
-    let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}).to_string();
-    let lines = [call(1, "run_wait", json!({"run": 7})), ask(2, "ping", json!({})), cancel];
-    let replies = talk(Server::new(OPERATIONS, Box::new(connect)), &lines).await;
-    assert_eq!(replies.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(), [json!(2)]);
+    let slept = Arc::new(Mutex::new(Vec::new()));
+    let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Box::new(Once(slept.clone())));
+    assert_eq!(talk(server, &[call(1, "run_wait", json!({"run": 7}))]).await, Vec::<Value>::new());
+    assert_eq!(*mek_core::clock::lock(&slept), [2]);
 }

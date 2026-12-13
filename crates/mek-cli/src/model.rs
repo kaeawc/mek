@@ -1,5 +1,6 @@
 //! CI in mek's words, the same for every backend.
 
+use crate::error::Error;
 use crate::text::Text;
 use serde::Serialize;
 
@@ -24,7 +25,8 @@ pub enum State {
 impl State {
     pub fn verdict(self) -> Verdict {
         match self {
-            State::Passed | State::Neutral | State::Skipped => Verdict::Green,
+            State::Passed | State::Neutral => Verdict::Green,
+            State::Skipped => Verdict::None,
             State::Queued | State::Running | State::Blocked => Verdict::Pending,
             State::Failed | State::Cancelled | State::Unknown => Verdict::Red,
         }
@@ -52,7 +54,8 @@ pub enum Verdict {
     Green,
     Red,
     Pending,
-    /// Nothing has run, so there is nothing to judge.
+    /// Nothing has run, so there is nothing to judge. What was skipped hasn't passed, though GitHub counts
+    /// it so.
     None,
 }
 
@@ -62,6 +65,7 @@ impl Verdict {
         states.into_iter().map(State::verdict).fold(Verdict::None, |all, one| match (all, one) {
             (Verdict::Red, _) | (_, Verdict::Red) => Verdict::Red,
             (Verdict::Pending, _) | (_, Verdict::Pending) => Verdict::Pending,
+            (all, Verdict::None) => all,
             (_, one) => one,
         })
     }
@@ -148,6 +152,11 @@ pub struct Checks {
     pub commit: Text,
     pub title: Text,
     pub checks: Vec<Check>,
+    /// The runs on the commit that go on: a job gets its check only when it is its turn. An error: the
+    /// host doesn't say.
+    pub unfinished: Result<Vec<Text>, Error>,
+    /// The required checks that nobody has posted, or that were skipped. An error: the host doesn't say.
+    pub missing: Result<Vec<Text>, Error>,
 }
 
 /// How much of the host's limit on requests is left. It is one limit for everything that uses the same

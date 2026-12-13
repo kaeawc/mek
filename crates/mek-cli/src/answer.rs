@@ -77,6 +77,12 @@ pub struct ChecksView {
     pub checks: Vec<Check>,
     /// How many checks are left out of `checks`.
     pub omitted: usize,
+    /// Runs on the commit that go on, so they can still post checks.
+    pub unfinished: Vec<Text>,
+    /// Required checks that nobody has posted yet, or that were skipped.
+    pub missing: Vec<Text>,
+    /// What mek couldn't find out, so that the verdict is only about the checks it saw.
+    pub note: Option<String>,
 }
 
 impl Answer {
@@ -175,7 +181,17 @@ impl RunView {
 
 impl ChecksView {
     fn text(&self) -> String {
-        let mut out = format!("{}: #{} {}, at {}\n", self.verdict.word(), self.number, self.title.as_str(), short_commit(&self.commit));
+        let far = if self.note.is_some() { ", as far as mek can see" } else { "" };
+        let commit = short_commit(&self.commit);
+        let mut out = format!("{}{far}: #{} {}, at {commit}\n", self.verdict.word(), self.number, self.title.as_str());
+        for (what, names) in [("Not finished", &self.unfinished), ("Required, and not passed", &self.missing)] {
+            if !names.is_empty() {
+                out.push_str(&format!("  {what}: {}\n", names.iter().map(Text::as_str).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        if let Some(note) = &self.note {
+            out.push_str(&format!("  {note}\n"));
+        }
         if self.checks.is_empty() {
             return out + "\nNo check has been posted on this commit.\n";
         }

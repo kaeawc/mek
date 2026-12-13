@@ -48,6 +48,13 @@ pub(crate) async fn finished(ctx: &Context, repo: &crate::host::Repository, id: 
                 (ctx.progress)(&format!("no more requests allowed; looking again in {}", crate::time::span(pause.as_secs())));
                 pause
             }
+            // GitHub asks for at least a minute then, and longer each time.
+            Err(Error::RateLimited { resets: None, .. }) if failures < FAILURES && !left.is_zero() => {
+                let pause = Duration::from_mins(1 << failures);
+                failures += 1;
+                (ctx.progress)(&format!("too many requests; looking again in {}", crate::time::span(pause.as_secs())));
+                pause
+            }
             Err(e) if e.is_transient() && failures < FAILURES && !left.is_zero() => {
                 failures += 1;
                 interval(waited, ctx.backend.quota(), now)
