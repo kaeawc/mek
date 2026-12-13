@@ -2,7 +2,7 @@
 # Multi-stage build with BuildKit cache mounts: the cargo registry, git checkouts and target dir
 # persist between builds, so a source-only change recompiles just the workspace crates.
 
-FROM rust:1.99.1-slim-bookworm AS build
+FROM rust:1.100.1-slim-bookworm AS build
 # `dist` (thin LTO, 1 CGU) is the smallest; `--build-arg PROFILE=release` builds faster.
 # fly.toml sets both of these for the deployed image.
 ARG PROFILE=dist

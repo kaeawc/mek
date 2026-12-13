@@ -270,7 +270,7 @@ impl GitHub {
         let what = "reading the branch's protection";
         let branch: BranchAnswer = self.read(what, &self.get(what, path, None).await?)?;
         let contexts = match branch.protection {
-            Some(protection) => protection.required_status_checks.map(|r| r.contexts).unwrap_or_default(),
+            Some(protection) => protection.required_status_checks.map_or_default(|r| r.contexts),
             None if branch.protected => return Err(Error::Answer { what, host: self.host.clone() }),
             None => Vec::new(),
         };
