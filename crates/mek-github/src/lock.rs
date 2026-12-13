@@ -1,7 +1,7 @@
 //! What mek says about a change to the `Cargo.lock` at a repository's root.
 //!
 //! Both versions can be written by anyone who can open a pull request. So there are limits on their
-//! size, on the length of a line and on the time to judge them, what the judge says is shown as plain text, and whatever can't
+//! size and on the time to judge them, only what Cargo could have written is read at all, what the judge says is shown as plain text, and whatever can't
 //! be judged is red.
 
 use crate::api::{Error, File};
@@ -89,12 +89,47 @@ fn compare(old: &str, new: &str) -> Result<Report, String> {
     Ok(Report { changes: report.changes, warnings: report.warnings, problems: report.problems })
 }
 
-/// Whether no line is long and no text spans lines, so that no name is long either. Cargo writes it so.
+/// The first line that Cargo wouldn't write, if there is one. Every line of a lockfile of version 3 or 4 has
+/// one of nine simple shapes, and nothing else gets to the TOML parser, for two reasons:
 ///
-/// A finding repeats the names of other packages, so a long one costs far more than the file's size: with one
-/// of 100 KB in 512 KB, lock-rules made 438 MB of text (2026-12-13).
-fn has_short_lines(text: &str) -> bool {
-    text.lines().all(|line| line.len() <= MAX_LINE) && !text.contains(r#"""""#) && !text.contains("'''")
+/// - **Nesting.** The parser works through nested values with recursion, and 6.5 KB of them used up its
+///   thread's stack. That ends the process, and can't be caught. In these lines nothing is inside anything but
+///   a text inside one list. The other way was a child process for each lockfile, with limits and a protocol
+///   of its own, to survive a crash instead of ruling it out.
+/// - **Long names.** A finding repeats the names of other packages, so a long one costs far more than the
+///   file's size: with one of 100 KB in 512 KB, lock-rules made 438 MB of text (2026-12-13).
+///
+/// What the lines mean together is for lock-rules to say. The lockfiles of 17 projects pass, among them
+/// rust-lang/rust, servo, deno, zed, uv and solana (2026-12-13).
+fn not_cargos(text: &str) -> Option<usize> {
+    let quoted = |s: &str| {
+        let inside = s.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+        inside.is_some_and(|s| !s.contains(|c: char| c.is_control() || c == '"' || c == '\\'))
+    };
+    let mut in_list = false;
+    let is_cargos = |line: &str| {
+        if line.len() > MAX_LINE {
+            return false;
+        }
+        if in_list {
+            in_list = line != "]";
+            return !in_list || line.strip_prefix(' ').and_then(|l| l.strip_suffix(',')).is_some_and(quoted);
+        }
+        in_list = line == "dependencies = [";
+        in_list
+            || line.is_empty()
+            || line == "[[package]]"
+            || line == "[[patch.unused]]"
+            || (line.starts_with('#') && !line.contains(char::is_control))
+            || line.split_once(" = ").is_some_and(|(key, value)| match key {
+                "version" => quoted(value) || (value.len() <= 3 && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())),
+                "name" | "source" | "checksum" | "replace" => quoted(value),
+                _ => false,
+            })
+    };
+    let bad = text.lines().map(is_cargos).position(|good| !good);
+    // A list that never ends is the last line's fault.
+    bad.map(|n| n.saturating_add(1)).or_else(|| in_list.then(|| text.lines().count()))
 }
 
 type Compare = dyn Fn(&str, &str) -> Result<Report, String> + Send + Sync;
@@ -143,9 +178,14 @@ impl Judge {
         let (Ok(old), Ok(new)) = (String::from_utf8(old.into()), String::from_utf8(new.into())) else {
             return cannot("Not a lockfile", "The root `Cargo.lock` isn't UTF-8 text.");
         };
-        if !has_short_lines(&old) || !has_short_lines(&new) {
-            let why = format!("The root `Cargo.lock` has a line over {MAX_LINE} bytes or a text of several lines. Cargo writes neither.");
-            return cannot("Not a lockfile", &why);
+        for (text, when) in [(&old, "before"), (&new, "after")] {
+            if let Some(line) = not_cargos(text) {
+                let why = format!(
+                    "Line {line} of the root `Cargo.lock` {when} this change isn't one that Cargo writes in version 3 or 4, so mek \
+                     doesn't read the file."
+                );
+                return cannot("Not a lockfile", &why);
+            }
         }
 
         let running = tokio::time::timeout(self.limit, self.running.clone().acquire_owned()).await;
@@ -250,7 +290,7 @@ mod tests {
 
     /// A lockfile with our own `z`, which needs each of `packages`: name, version and checksum.
     fn lockfile(packages: &[(&str, &str, &str)]) -> String {
-        let needs: Vec<String> = packages.iter().map(|(name, version, _)| format!("\"{name} {version}\",\n")).collect();
+        let needs: Vec<String> = packages.iter().map(|(name, version, _)| format!(" \"{name} {version}\",\n")).collect();
         let mut out = format!("version = 4\n\n[[package]]\nname = \"z\"\nversion = \"0.1.0\"\ndependencies = [\n{}]\n", needs.concat());
         for (name, version, checksum) in packages {
             out.push_str(&format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n"));
@@ -276,7 +316,8 @@ mod tests {
                 "a: now compiled in 2 versions",
             ),
             (lockfile(&[("a", "1.0.0", "bb")]), Conclusion::Failure, "1 problem", "the checksum changed but the version didn't"),
-            ("version = 4\n[[package".to_owned(), Conclusion::Failure, "Could not be judged", "TOML parse error"),
+            ("version = 4\nversion = 4\n".to_owned(), Conclusion::Failure, "Could not be judged", "TOML parse error"),
+            ("version = 4\n[[package]\n".to_owned(), Conclusion::Failure, "Not a lockfile", "Line 2 of the root `Cargo.lock` after"),
             ("version = 2\n".to_owned(), Conclusion::Failure, "Could not be judged", "version 2 isn't supported"),
         ] {
             let verdict = judged(&judge, old(), text(&new)).await;
@@ -284,6 +325,21 @@ mod tests {
             assert!(verdict.summary.contains(has), "{}", verdict.summary);
         }
         assert_eq!(judged(&judge, File::Missing, File::Missing).await.conclusion, Conclusion::Neutral);
+    }
+
+    /// A TOML parser works through nested values with recursion. In 6.5 KB, this used up the judge thread's
+    /// stack, which ends the process: no panic, nothing to catch.
+    fn nested(keys: usize, depth: usize) -> String {
+        let open = format!("{{\n{}a = ", "a.".repeat(keys.saturating_sub(1)));
+        format!("version = 4\nx = {}1{}\n", open.repeat(depth), "}".repeat(depth))
+    }
+
+    #[tokio::test]
+    async fn deeply_nested_toml_doesnt_end_the_process() {
+        for (keys, depth) in [(40, 78), (1, 10_000), (200, 79)] {
+            let verdict = judged(&Judge::new(), text(&lockfile(&[])), text(&nested(keys, depth))).await;
+            assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Not a lockfile"));
+        }
     }
 
     /// Strangers choose the names. A long one is repeated for each package below it, so the limit on the file
@@ -297,7 +353,46 @@ mod tests {
             assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Not a lockfile"));
             assert!(!verdict.summary.contains("bbb"), "{}", verdict.summary);
         }
-        assert!(has_short_lines(include_str!("../../../Cargo.lock")), "a real one passes");
+    }
+
+    #[test]
+    fn what_cargo_writes_passes_and_nothing_else() {
+        let odd = "# By Cargo.\nversion = 3\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0+x\"\nsource = \"git+https://x/a?rev=1#1\"\n\
+                   replace = \"b 1.0.0\"\ndependencies = [\n \"b 1.0.0 (registry+x)\",\n]\n\n[[patch.unused]]\nname = \"c\"\nversion = \"1.0.0\"\n";
+        for good in [include_str!("../../../Cargo.lock"), odd, &odd.replace('\n', "\r\n"), ""] {
+            assert_eq!(not_cargos(good), None);
+        }
+        for bad in [
+            "x = {}",
+            "version = { a = 1 }",
+            "version = [1]",
+            "version = 99999",
+            "version = ",
+            "a.version = 4",
+            "version = \"a\\u0062\"",
+            "name = 'a'",
+            "name = \"\"\"a\"\"\"",
+            "name = \"a\" # b",
+            "name = \"a\", b = \"c\"",
+            "name=\"a\"",
+            " name = \"a\"",
+            "[package]",
+            "[[a.b]]",
+            "[[package]] ",
+            "dependencies = [\"a\"]",
+            "dependencies = [\n\"a\",\n]",
+            "dependencies = [\n \"a\", \"b\",\n]",
+            "dependencies = [\n\n]",
+            "dependencies = [\ndependencies = [\n]\n]",
+            "dependencies = [\n \"a\",",
+            "]",
+            "# \u{7f}",
+            "\u{feff}version = 4",
+            "<<<<<<< HEAD",
+        ] {
+            assert!(not_cargos(bad).is_some(), "{bad}");
+        }
+        assert_eq!(not_cargos("version = 4\n\nx = 1\n"), Some(3));
     }
 
     #[tokio::test]
@@ -315,13 +410,13 @@ mod tests {
             assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, title));
         }
         let judge = Judge::with(|_, _| Err("line 3: @someone".to_owned()), LONG);
-        let verdict = judged(&judge, text("a"), text("b")).await;
+        let verdict = judged(&judge, text("# a"), text("# b")).await;
         assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Could not be judged"));
         assert_eq!(verdict.summary, "**Why**\n\n```\nline 3: @someone\n```\n\n");
         let judge = Judge::with(|_, _| panic!("on purpose"), LONG);
-        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Failure);
+        assert_eq!(judged(&judge, text("# a"), text("# b")).await.conclusion, Conclusion::Failure);
         // It let go of the CPU, so the next one is judged.
-        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Failure);
+        assert_eq!(judged(&judge, text("# a"), text("# b")).await.conclusion, Conclusion::Failure);
     }
 
     /// A comparison that takes too long is red, and until it ends no second one starts beside it.
@@ -330,18 +425,18 @@ mod tests {
         let (release, released) = mpsc::channel::<()>();
         let released = Mutex::new(released);
         let compare = move |_: &str, new: &str| {
-            if new == "slow" {
+            if new == "# slow" {
                 let _ = released.lock().expect("one at a time").recv();
             }
             Ok(Report::default())
         };
         let mut judge = Judge::with(compare, Duration::from_millis(20));
-        let verdict = judged(&judge, text("a"), text("slow")).await;
+        let verdict = judged(&judge, text("# a"), text("# slow")).await;
         assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Too slow to judge"));
-        assert!(matches!(judge.judge(text("a"), text("b")).await, Err(Error::Busy)));
+        assert!(matches!(judge.judge(text("# a"), text("# b")).await, Err(Error::Busy)));
         release.send(()).expect("it still waits");
         judge.limit = LONG;
-        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Success);
+        assert_eq!(judged(&judge, text("# a"), text("# b")).await.conclusion, Conclusion::Success);
     }
 
     /// The text outside code blocks, after checking that the blocks are closed.
@@ -395,6 +490,66 @@ mod tests {
         use super::*;
         use tear_pbt::prelude::*;
         use tear_pbt::property;
+
+        /// What TOML nests with, what Cargo writes, and what ends either.
+        const PIECES: &[&str] = &[
+            "x = {\n",
+            "{\na.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a = ",
+            "a.",
+            "[",
+            "[[",
+            "]",
+            "}",
+            "=",
+            "\"",
+            "\"\"\"",
+            "'",
+            "\\",
+            "\n",
+            "\r",
+            "\0",
+            "#",
+            " \"a\",\n",
+            "dependencies = [\n",
+            "name = \"b\"\n",
+            "[[package]]\n",
+            "[[patch.unused]]\n",
+            "version = 3\n",
+        ];
+
+        /// Changes `text` as `n` says: puts a piece in somewhere, up to 90 times, cuts some characters out, or
+        /// repeats a part.
+        fn mutate(text: &str, n: u64) -> String {
+            let part = |shift: u32, of: usize| {
+                let picked = n.wrapping_shr(shift).checked_rem(u64::try_from(of).unwrap_or(0));
+                picked.and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+            };
+            let chars: Vec<char> = text.chars().collect();
+            let (before, after) = chars.split_at(part(0, chars.len()));
+            let some = part(20, 200).min(after.len());
+            let middle = match part(30, 4) {
+                0 => String::new(),
+                1 => after[..some].iter().collect::<String>().repeat(3),
+                _ => PIECES[part(32, PIECES.len())].repeat(part(40, 90).saturating_add(1)),
+            };
+            let rest = if part(30, 4) == 0 { &after[some..] } else { after };
+            before.iter().chain(middle.chars().collect::<Vec<_>>().iter()).chain(rest).collect()
+        }
+
+        /// Property: a verdict comes of whatever a stranger sends, and the process lives. A stack that runs out
+        /// can't be caught: it would end this test's process, as it would end mek.
+        #[test]
+        fn any_toml_gets_a_verdict() {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("a runtime");
+            let start = lockfile(&[("a", "1.0.0", "aa"), ("b", "2.0.0", "bb")]);
+            property(gens::vec(gens::u64_range(0..=u64::MAX), 0..=8), move |_cx, changes: Vec<u64>| {
+                let nest = changes.first().filter(|n| *n % 4 == 0).map(|n| nested(usize::try_from(n / 4 % 60).unwrap_or(1), 79));
+                let new = changes.iter().fold(nest.unwrap_or_else(|| start.clone()), |text, n| mutate(&text, *n));
+                let verdict = runtime.block_on(Judge::new().judge(text(&start), text(&new)));
+                prop_assert!(verdict.is_ok_and(|v| !v.summary.is_empty() && v.title != "Too slow to judge"), "{new}");
+            })
+            .check();
+        }
 
         #[test]
         fn no_finding_leaves_its_block() {

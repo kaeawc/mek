@@ -137,8 +137,11 @@ It is about the `Cargo.lock` at the repository's root only, and
 [lock-rules](https://github.com/kaeawc/lock-rules) judges it. The check lists what changed. It is red when a
 crate's checksum changed and its version didn't. A crate that is now compiled in more versions, or comes from
 a new source, is a warning: cargo-deny judges those by the repository's own rules. It is also red when the
-file can't be judged: over 512 KiB, a line over 1,000 bytes, not a lockfile of version 3 or 4, added,
-removed, over 10 seconds of work, or GitHub didn't give mek what it needs.
+file can't be judged: over 512 KiB, a line that Cargo wouldn't write in version 3 or 4, added, removed, over
+10 seconds of work, or GitHub didn't give mek what it needs.
+
+It doesn't warn when a git dependency moves to another commit. The list shows that only as the same version
+twice, `~ b 1.0.0 -> 1.0.0`, and lock-rules doesn't report the commits yet.
 
 A check sits on a commit, and one commit can be in several pull requests with different targets. So mek
 compares with the default branch only, and a pull request for another branch has no check until it is
