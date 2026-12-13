@@ -39,6 +39,7 @@ async fn the_fields_are_those_of_the_answer() {
     for (tool, arguments) in [
         ("run_list", json!({"limit": 1})),
         ("run_view", json!({"run": 1})),
+        ("run_why", json!({"run": 1})),
         ("run_wait", json!({"run": 1})),
         ("run_log", json!({"job": 1})),
         ("pr_checks", json!({"number": 1})),
@@ -52,7 +53,7 @@ async fn the_fields_are_those_of_the_answer() {
         let picked = if tool == "run_list" { &picked[0] } else { &picked };
         assert_eq!(picked.as_object().map(Map::len), Some(1), "{tool}");
     }
-    assert_eq!(OPERATIONS.len(), 5, "add the new one above");
+    assert_eq!(OPERATIONS.len(), 6, "add the new one above");
 }
 
 #[tokio::test]
@@ -178,6 +179,28 @@ async fn the_first_error_is_the_first_jobs_to_fail() {
 }
 
 #[tokio::test]
+async fn why_a_run_is_red_fits_in_10_kb() {
+    let why = async |script: Script| match call("run_why", json!({"run": 7}), script).await {
+        Ok(answer @ Answer::Why(_)) => (serde_json::to_value(&answer).expect("json"), answer.text(0)),
+        other => panic!("not an explanation: {other:?}"),
+    };
+    let mut jobs: Vec<Job> = (1..=300).map(|id| job(id, State::Failed, Some("2026-12-13T14:01:00Z"))).collect();
+    for job in &mut jobs {
+        job.name = crate::Text::line(&"😀".repeat(500));
+        job.failed_step = Some(job.name.clone());
+    }
+    let log = Some(Ok(format!("error: {}", "\"".repeat(1 << 20))));
+    let (json, _) = why(Script { jobs, log, ..looks(vec![Ok(State::Failed)]) }).await;
+    assert_eq!((&json["failedJobs"], &json["firstError"]["jobId"]), (&json!(300), &json!(1)));
+    assert!(json.to_string().len() <= 9_500, "{} bytes, and MCP adds its label", json.to_string().len());
+
+    let (_, text) = why(Script { jobs: vec![job(1, State::Failed, None)], ..looks(vec![Ok(State::Failed)]) }).await;
+    assert_eq!(text, "First error, in job 1, step Tests:\n  error: in job 1\nThe whole log: mek run log 1\n");
+    let (json, text) = why(looks(vec![Ok(State::Running)])).await;
+    assert_eq!((json["state"].as_str(), text.as_str()), (Some("running"), "no job is red: the run is running\n"));
+}
+
+#[tokio::test]
 async fn a_tool_gets_less_and_what_it_gets_is_what_matters() {
     let jobs: Vec<Job> = (1..=60).map(|id| job(id, if id == 60 { State::Failed } else { State::Passed }, None)).collect();
     let (ctx, _) = context(Script { jobs, log: Some(Ok("x\n".repeat(40_000))), ..Default::default() }, Limits::TOOL);
@@ -212,6 +235,7 @@ async fn mek_itself_says_that_it_cant_answer_yet() {
     for (tool, arguments, what) in [
         ("run_list", json!({}), "list runs"),
         ("run_view", json!({"run": 1}), "show a run"),
+        ("run_why", json!({"run": 1}), "show a run"),
         ("run_wait", json!({"run": 1}), "show a run"),
         ("run_log", json!({"job": 1}), "show a job's log"),
         ("pr_checks", json!({"number": 1}), "list a pull request's checks"),

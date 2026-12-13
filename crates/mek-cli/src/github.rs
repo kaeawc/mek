@@ -391,7 +391,7 @@ impl From<RunAnswer> for Run {
             title: Text::line(&a.display_title),
             event: Text::line(&a.event),
             branch: optional(a.head_branch),
-            commit: Text::line(&a.head_sha),
+            commit: Some(Text::line(&a.head_sha)),
             attempt: a.run_attempt.unwrap_or(1),
             created_at: optional(a.created_at),
             updated_at: optional(a.updated_at),

@@ -45,7 +45,7 @@ the token `gh` has; they only read ([crates/mek-cli](crates/mek-cli/README.md)).
 
 | Command | |
 | --- | --- |
-| `mek run list\|view\|wait\|log` | runs on GitHub, one run with its first error, waiting for one, a job's log |
+| `mek run list\|view\|why\|wait\|log` | runs on GitHub, one run, why it is red, waiting for it, a job's log |
 | `mek pr checks` | a pull request's checks, and whether they are green |
 | `mek mcp` | the same questions as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`) |

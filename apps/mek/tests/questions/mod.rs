@@ -164,7 +164,7 @@ async fn an_agent_asks_over_stdio() {
     .expect("join");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mek");
     let names: Vec<_> = replies[1]["result"]["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
-    assert_eq!(names, ["run_list", "run_view", "run_wait", "run_log", "pr_checks"]);
+    assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "pr_checks"]);
     let answer: Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON");
     assert_eq!((&answer["title"], &answer["firstError"]["step"]), (&json!("Fix it"), &json!("Tests")));
     assert!(answer["_untrusted"].is_string());

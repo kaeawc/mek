@@ -2,7 +2,7 @@
 //! (`lib.rs`) and the MCP server (`mcp.rs`) are both made from this table, so an operation added here
 //! is a command and a tool at once, with the same name, help and parameters.
 
-use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView};
+use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, WhyView};
 use crate::backend::{Backend, BoxFut};
 use crate::error::Error;
 use crate::github::is_commit;
@@ -149,6 +149,14 @@ pub static OPERATIONS: &[Operation] = &[
         params: &[RUN],
         fields: RUN_FIELDS,
         handler: run_view,
+    },
+    Operation {
+        command: ("run", "why"),
+        help: "Say why a run is red, in at most 10 KB: the first job and step that failed, and its first error.",
+        safety: Safety::ReadOnly,
+        params: &[RUN],
+        fields: &["failedJobs", "firstError", "note", "run", "state", "url"],
+        handler: run_why,
     },
     Operation {
         command: ("run", "wait"),
@@ -304,6 +312,19 @@ fn run_view(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
     })
 }
 
+fn run_why(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let repo = p.repo(ctx)?;
+        let run = ctx.backend.run(&repo, p.number("run").unwrap_or_default()).await?;
+        let (id, state, url) = (run.id, run.state, run.url.clone());
+        let view = view(ctx, &repo, run).await?;
+        let failed_jobs = view.jobs.iter().filter(|job| job.state.verdict() == Verdict::Red).count();
+        let nothing = || format!("no job is red: the run is {}", state.word());
+        let note = view.note.or_else(|| view.first_error.is_none().then(nothing));
+        Ok(Answer::Why(WhyView { run: id, state, url, failed_jobs, first_error: view.first_error, note }))
+    })
+}
+
 fn run_wait(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(async move {
         let repo = p.repo(ctx)?;
@@ -337,8 +358,7 @@ async fn view(ctx: &Context, repo: &Repository, run: Run) -> Result<RunView, Err
 }
 
 async fn explain(ctx: &Context, repo: &Repository, job: &Job) -> Result<FirstError, Error> {
-    let log = ctx.backend.log(repo, job.id).await?;
-    let (log, _) = first_error(&log).tail(None, ctx.limits.log_bytes);
+    let log = first_error(&ctx.backend.log(repo, job.id).await?);
     Ok(FirstError { job_id: job.id, job: job.name.clone(), step: job.failed_step.clone(), log })
 }
 

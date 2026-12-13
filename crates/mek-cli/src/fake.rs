@@ -202,7 +202,7 @@ pub(crate) mod script {
             title: Text::line("Fix \x1b[31mit"),
             event: Text::line("push"),
             branch: Some(Text::line("main")),
-            commit: Text::line(&"a".repeat(40)),
+            commit: Some(Text::line(&"a".repeat(40))),
             attempt: 1,
             created_at: Some(Text::line("2026-12-13T14:00:00Z")),
             updated_at: None,

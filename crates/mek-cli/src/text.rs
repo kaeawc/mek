@@ -33,6 +33,19 @@ impl Text {
         &self.0
     }
 
+    /// The start, at most `bytes` long.
+    #[must_use]
+    pub fn head(&self, bytes: usize) -> Text {
+        if self.0.len() <= bytes {
+            return self.clone();
+        }
+        let mut to = bytes;
+        while !self.0.is_char_boundary(to) {
+            to = to.saturating_sub(1);
+        }
+        Text(format!("{}…", &self.0[..to]))
+    }
+
     /// The last lines, at most `lines` of them and at most `bytes` long, and whether something is
     /// missing. One line longer than `bytes` loses its start.
     pub fn tail(&self, lines: Option<usize>, bytes: usize) -> (Text, bool) {
@@ -171,6 +184,12 @@ mod tests {
         assert_eq!(tail(None, 8), ("three".into(), true));
         assert_eq!(tail(None, 3), ("ree".into(), true));
         assert_eq!(Text::block("ééé").tail(None, 3).0.as_str(), "é", "never half a character");
+    }
+
+    #[test]
+    fn a_head_is_whole_or_says_that_it_is_cut() {
+        let text = Text::block("aéb");
+        assert_eq!((text.head(4).as_str(), text.head(2).as_str(), text.head(0).as_str()), ("aéb", "a…", "…"));
     }
 
     mod props {

@@ -76,7 +76,8 @@ impl Verdict {
     }
 }
 
-/// One run of a pipeline (on GitHub, of a workflow).
+/// One run of a pipeline (on GitHub, of a workflow), for a set of files: mostly a commit's, but not
+/// always.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -88,7 +89,8 @@ pub struct Run {
     pub title: Text,
     pub event: Text,
     pub branch: Option<Text>,
-    pub commit: Text,
+    /// `None` for files that aren't committed.
+    pub commit: Option<Text>,
     pub attempt: u64,
     pub created_at: Option<Text>,
     pub updated_at: Option<Text>,

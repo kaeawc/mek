@@ -6,6 +6,9 @@ use serde::Serialize;
 /// The most lines shown of an error.
 const LINES: usize = 12;
 
+/// And the most bytes: one line can be a whole minified file. The start has the error.
+const BYTES: usize = 3 << 10;
+
 /// The first thing that went wrong in a run: the end of a search, so that nobody has to read the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +38,7 @@ pub(crate) fn first_error(log: &Text) -> Text {
     let from = step.iter().position(|line| looks_like_an_error(line)).unwrap_or(step.len().saturating_sub(LINES));
     let to = step.len().min(from.saturating_add(LINES));
     let shown: Vec<&str> = step[from..to].iter().map(|line| line.strip_prefix("##[error]").unwrap_or(line).trim_end()).collect();
-    Text::block(shown.join("\n").trim_matches('\n'))
+    Text::block(shown.join("\n").trim_matches('\n')).head(BYTES)
 }
 
 fn looks_like_an_error(line: &str) -> bool {
@@ -109,6 +112,8 @@ mod tests {
         assert_eq!((lines.len(), lines[0], lines[11]), (12, "line 19", "Process completed with exit code 2."));
         assert_eq!(first("just\nthis\n"), "just\nthis");
         assert_eq!(first(""), "");
+        let long = first(&format!("error: {}", "x".repeat(100_000)));
+        assert!(long.starts_with("error: x") && long.len() <= BYTES + '…'.len_utf8());
     }
 
     #[test]

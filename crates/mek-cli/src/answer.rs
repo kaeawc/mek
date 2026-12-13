@@ -1,7 +1,7 @@
 //! What an operation answers: as JSON, as text for a terminal, and as an exit code.
 
 use crate::log::FirstError;
-use crate::model::{Check, Job, Run, Runs, Verdict};
+use crate::model::{Check, Job, Run, Runs, State, Verdict};
 use crate::text::Text;
 use crate::time;
 use serde::Serialize;
@@ -18,6 +18,7 @@ pub enum Answer {
         #[serde(skip)]
         judged: bool,
     },
+    Why(WhyView),
     Log(LogView),
     Checks(ChecksView),
 }
@@ -42,6 +43,20 @@ pub struct RunView {
     pub omitted: usize,
     pub first_error: Option<FirstError>,
     /// Why a failed run has no first error here.
+    pub note: Option<String>,
+}
+
+/// Why a run is red. Its size has a limit by its parts: an error of 3 KB and a few names.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhyView {
+    pub run: u64,
+    pub state: State,
+    pub url: Text,
+    /// How many jobs are red, the first one included.
+    pub failed_jobs: usize,
+    pub first_error: Option<FirstError>,
+    /// Why there is no error here.
     pub note: Option<String>,
 }
 
@@ -71,7 +86,7 @@ impl Answer {
         let verdict = match self {
             Answer::Run { view, judged: true } => view.run.state.verdict(),
             Answer::Checks(checks) => checks.verdict,
-            Answer::Run { .. } | Answer::Runs(_) | Answer::Log(_) => Verdict::Green,
+            Answer::Run { .. } | Answer::Runs(_) | Answer::Why(_) | Answer::Log(_) => Verdict::Green,
         };
         match verdict {
             Verdict::Green => 0,
@@ -98,6 +113,7 @@ impl Answer {
         match self {
             Answer::Runs(view) => view.text(now),
             Answer::Run { view, .. } => view.text(now),
+            Answer::Why(view) => explained(view.first_error.as_ref(), view.note.as_deref()).trim_start().to_owned(),
             Answer::Log(view) if view.log.as_str().is_empty() => String::new(),
             Answer::Log(view) => format!("{}\n", view.log.as_str()),
             Answer::Checks(view) => view.text(),
@@ -133,7 +149,8 @@ impl RunView {
             out.push_str(&format!("  the host's word for it: {}\n", detail.as_str()));
         }
         let branch = run.branch.as_ref().map_or(String::new(), |b| format!(" on {}", b.as_str()));
-        out.push_str(&format!("  {}, {}{branch} at {}, ", run.workflow.as_str(), run.event.as_str(), short_commit(&run.commit)));
+        let commit = run.commit.as_ref().map_or("files not committed", short_commit);
+        out.push_str(&format!("  {}, {}{branch} at {commit}, ", run.workflow.as_str(), run.event.as_str()));
         if run.attempt > 1 {
             out.push_str(&format!("attempt {}, ", run.attempt));
         }
@@ -151,15 +168,7 @@ impl RunView {
         if self.omitted > 0 {
             out.push_str(&format!("and {} more\n", self.omitted));
         }
-        if let Some(error) = &self.first_error {
-            let step = error.step.as_ref().map_or(String::new(), |step| format!(", step {}", step.as_str()));
-            out.push_str(&format!("\nFirst error, in {}{step}:\n", error.job.as_str()));
-            out.extend(error.log.as_str().lines().map(|line| format!("{}\n", format!("  {line}").trim_end())));
-            out.push_str(&format!("The whole log: mek run log {}\n", error.job_id));
-        }
-        if let Some(note) = &self.note {
-            out.push_str(&format!("\n{note}\n"));
-        }
+        out.push_str(&explained(self.first_error.as_ref(), self.note.as_deref()));
         out
     }
 }
@@ -181,6 +190,21 @@ impl ChecksView {
         }
         out
     }
+}
+
+/// The first error, or why there is none.
+fn explained(error: Option<&FirstError>, note: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(error) = error {
+        let step = error.step.as_ref().map_or(String::new(), |step| format!(", step {}", step.as_str()));
+        out.push_str(&format!("\nFirst error, in {}{step}:\n", error.job.as_str()));
+        out.extend(error.log.as_str().lines().map(|line| format!("{}\n", format!("  {line}").trim_end())));
+        out.push_str(&format!("The whole log: mek run log {}\n", error.job_id));
+    }
+    if let Some(note) = note {
+        out.push_str(&format!("\n{note}\n"));
+    }
+    out
 }
 
 fn age(at: Option<&Text>, now: u64) -> String {
