@@ -220,37 +220,41 @@ impl GitHub {
 }
 
 impl GitHub {
-    /// The checks that `branch` requires: by its rulesets, and by the older branch protection. A token
-    /// that can read the repository can read both.
-    async fn required(&self, repo: &Repository, branch: &str) -> Result<Vec<Required>, Error> {
-        let what = "reading what the branch requires";
+    /// The checks that `branch` requires by its rulesets, and those by the older branch protection. A token
+    /// that can read the repository can read both. Where one can't be read, the other still holds.
+    async fn required(&self, repo: &Repository, branch: &str) -> [(&'static str, Result<Vec<Required>, Error>); 2] {
         let branch = encode(branch);
-        let rules = self.whole(what, &format!("/repos/{repo}/rules/branches/{branch}"), |rules: Vec<RuleAnswer>| rules).await?;
-        let path = format!("/repos/{repo}/branches/{branch}");
-        let old: BranchAnswer = self.read(what, &self.get(what, &path, None).await?)?;
-        let old = match old.protection {
+        let what = "reading the branch's rulesets";
+        let rules = self.whole(what, &format!("/repos/{repo}/rules/branches/{branch}"), |rules: Vec<RuleAnswer>| rules).await;
+        let rules = rules.map(|rules| {
+            let rules = rules.into_iter().filter(|rule| rule.kind == "required_status_checks").filter_map(|rule| rule.parameters);
+            rules.flat_map(|parameters| parameters.required_status_checks).collect()
+        });
+        let old = self.protected(&format!("/repos/{repo}/branches/{branch}")).await;
+        [("which checks the branch's rulesets require", rules), ("which checks the branch's protection requires", old)]
+    }
+
+    async fn protected(&self, path: &str) -> Result<Vec<Required>, Error> {
+        let what = "reading the branch's protection";
+        let branch: BranchAnswer = self.read(what, &self.get(what, path, None).await?)?;
+        let contexts = match branch.protection {
             Some(protection) => protection.required_status_checks.map(|r| r.contexts).unwrap_or_default(),
-            None if old.protected => return Err(Error::Answer { what, host: self.host.clone() }),
+            None if branch.protected => return Err(Error::Answer { what, host: self.host.clone() }),
             None => Vec::new(),
         };
-        let rules = rules.into_iter().filter(|rule| rule.kind == "required_status_checks").filter_map(|rule| rule.parameters);
-        let mut all: Vec<Required> = rules.flat_map(|p| p.required_status_checks).collect();
-        all.extend(old.into_iter().map(|context| Required { context, app: None }));
-        all.sort();
-        all.dedup_by(|a, b| a.context == b.context && a.app == b.app);
-        Ok(all)
+        Ok(contexts.into_iter().map(|context| Required { context, app: None }).collect())
     }
 }
 
-/// What this token may not see, or this server doesn't have, is unknown. Any other failure is one of the
-/// whole question: it goes away.
-fn or_unknown<T>(found: Result<T, Error>) -> Result<Result<T, Error>, Error> {
+/// What was found. What this token may not see, or this server doesn't have, goes to `unknown` under the
+/// name `what`. Any other failure is one of the whole question: it goes away.
+fn or_unknown<T>(what: &'static str, found: Result<Vec<T>, Error>, unknown: &mut Vec<(&'static str, Error)>) -> Result<Vec<T>, Error> {
     match found {
         Err(e @ (Error::Forbidden { .. } | Error::NotFound { .. } | Error::Gone { .. } | Error::Answer { .. } | Error::TooMuch { .. })) => {
-            Ok(Err(e))
+            unknown.push((what, e));
+            Ok(Vec::new())
         }
-        Err(e) => Err(e),
-        Ok(found) => Ok(Ok(found)),
+        other => other,
     }
 }
 
@@ -333,29 +337,43 @@ impl Backend for GitHub {
             // First the runs, then the checks: what a run posts before it ends is there when it has ended.
             let path = format!("/repos/{repo}/actions/runs?head_sha={commit}");
             let going = self.whole("listing the commit's runs", &path, |page: RunPage| page.workflow_runs).await;
-            let unfinished = or_unknown(going.map(|runs| {
-                let going = runs.into_iter().map(Run::from).filter(|run| run.state.verdict() == Verdict::Pending);
-                going.map(|run| run.workflow).collect()
-            }))?;
-            let required = or_unknown(self.required(repo, &base).await)?;
+            let mut unknown = Vec::new();
+            let going = or_unknown("whether a run has yet to post a check", going, &mut unknown)?;
+            let going = going.into_iter().map(Run::from).filter(|run| run.state.verdict() == Verdict::Pending);
+            let (blocked, unfinished): (Vec<Run>, Vec<Run>) = going.partition(|run| run.state == State::Blocked);
+            let mut required = Vec::new();
+            for (what, found) in self.required(repo, &base).await {
+                required.extend(or_unknown(what, found, &mut unknown)?);
+            }
+            required.sort();
+            required.dedup();
             let at = format!("/repos/{repo}/commits/{commit}");
             let runs = self.whole("listing the checks", &format!("{at}/check-runs"), |page: CheckPage| page.check_runs).await?;
             // What CI services posted before there were checks, and some still do.
             let statuses = self.whole("listing the commit's statuses", &format!("{at}/status"), |page: StatusPage| page.statuses).await?;
-            let missing = required.map(|all| {
-                let posted = |required: &Required| {
-                    let same = |name: &str, app: Option<u64>| name == required.context && required.app.is_none_or(|of| app == Some(of));
-                    runs.iter().any(|r| same(&r.name, r.app.as_ref().and_then(|app| app.id)) && r.conclusion.as_deref() != Some("skipped"))
-                        // A status doesn't say which app posted it.
-                        || statuses.iter().any(|s| s.context == required.context)
+            let (mut missing, mut skipped) = (Vec::new(), Vec::new());
+            for required in required {
+                let same = |r: &&CheckAnswer| {
+                    r.name == required.context && required.app.is_none_or(|of| r.app.as_ref().and_then(|app| app.id) == Some(of))
                 };
-                all.iter().filter(|required| !posted(required)).map(|required| Text::line(&required.context)).collect()
-            });
+                let mut posted = runs.iter().filter(same).peekable();
+                // A status doesn't say which app posted it.
+                let status = statuses.iter().any(|s| s.context == required.context);
+                if posted.peek().is_none() && !status {
+                    missing.push(Text::line(&required.context));
+                } else if !status && posted.all(|r| r.conclusion.as_deref() == Some("skipped")) {
+                    skipped.push(Text::line(&required.context));
+                }
+            }
+            let names = |runs: Vec<Run>| runs.into_iter().map(|run| run.workflow).collect();
             Ok(Checks {
                 commit: Text::line(&commit),
                 title: Text::line(&pull.title),
-                unfinished,
+                unfinished: names(unfinished),
+                blocked: names(blocked),
                 missing,
+                skipped,
+                unknown,
                 checks: runs.into_iter().map(Check::from).chain(statuses.into_iter().map(Check::from)).collect(),
             })
         })

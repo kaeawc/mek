@@ -2,14 +2,14 @@
 //! (`lib.rs`) and the MCP server (`mcp.rs`) are both made from this table, so an operation added here
 //! is a command and a tool at once, with the same name, help and parameters.
 
-use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, WhyView};
+use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 use crate::backend::{Backend, BoxFut};
 use crate::change::{Wish, Writes, change};
 use crate::error::Error;
 use crate::github::is_commit;
 use crate::host::Repository;
 use crate::log::{FirstError, first_error};
-use crate::model::{Filter, Job, Run, State, Verdict};
+use crate::model::{Check, Checks, Filter, Job, Run, State, Verdict};
 use crate::text::Text;
 use crate::wait::{Sleep, finished};
 use mek_core::clock::SharedClock;
@@ -232,7 +232,20 @@ pub static OPERATIONS: &[Operation] = &[
         help: "List the checks on a pull request's newest commit, and whether all that have to come are there and green.",
         safety: Safety::ReadOnly,
         params: &[Param { name: "number", kind: Kind::Number, required: true, help: "The pull request's number." }],
-        fields: &["checks", "commit", "missing", "note", "number", "omitted", "title", "unfinished", "verdict"],
+        fields: &[
+            "blocked",
+            "checks",
+            "commit",
+            "missing",
+            "note",
+            "number",
+            "omitted",
+            "skipped",
+            "title",
+            "unfinished",
+            "verdict",
+            "waiting",
+        ],
         handler: pr_checks,
     },
 ];
@@ -388,6 +401,9 @@ async fn view(ctx: &Context, repo: &Repository, run: Run) -> Result<RunView, Err
             Err(e) if job.state == State::Cancelled => (None, Some(format!("no job failed, {} was cancelled; {e}", job.name.as_str()))),
             Err(e) => (None, Some(format!("no first error: {e}"))),
         },
+        None if run.state == State::Blocked => {
+            (None, Some("it waits for a person to approve it: waiting alone won't finish it".to_owned()))
+        }
         None if run.state.verdict() == Verdict::Red => (
             None,
             Some("no job failed: the run itself did, as with a pipeline file that has a mistake. The page at `url` says more".to_owned()),
@@ -446,23 +462,27 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
         let number = p.number("number").unwrap_or_default();
         let found = ctx.backend.checks(&p.repo(ctx)?, number).await?;
         let seen = Verdict::of(found.checks.iter().map(|check| check.state));
+        let going = found.checks.iter().any(|check| matches!(check.state, State::Queued | State::Running));
+        let of_person = |check: &Check| (check.state == State::Blocked).then(|| check.name.clone());
+        let blocked = found.checks.iter().filter_map(of_person).collect::<Vec<_>>().into_iter();
         let (checks, omitted) = most_important(found.checks, ctx.limits.entries, |check| check.state.verdict());
-        let mut unknown = Vec::new();
-        let mut known = |what: &str, names: Result<Vec<Text>, Error>| {
-            let mut names = names.unwrap_or_else(|e| {
-                unknown.push(format!("{what}: {e}"));
-                Vec::new()
-            });
-            names.truncate(ctx.limits.entries);
-            names
+        let Checks { commit, title, unfinished, missing, skipped, .. } = found;
+        let blocked: Vec<Text> = blocked.chain(found.blocked).collect();
+        let short = [&unfinished, &blocked, &missing, &skipped].iter().any(|names| !names.is_empty());
+        let verdict = if short && seen != Verdict::Red { Verdict::Pending } else { seen };
+        let waiting = match verdict {
+            Verdict::Green | Verdict::Red => None,
+            _ if !blocked.is_empty() => Some(Waiting::Useless),
+            _ if !unfinished.is_empty() || going => Some(Waiting::Helps),
+            _ if !skipped.is_empty() => Some(Waiting::Useless),
+            _ => Some(Waiting::Unclear),
         };
-        let unfinished = known("whether a run has yet to post a check", found.unfinished);
-        let missing = known("which checks are required", found.missing);
-        let more = !unfinished.is_empty() || !missing.is_empty();
-        let verdict = if more && seen != Verdict::Red { Verdict::Pending } else { seen };
+        let unknown: Vec<String> = found.unknown.iter().map(|(what, why)| format!("{what}: {why}")).collect();
         let note = (!unknown.is_empty()).then(|| format!("mek can't tell {}", unknown.join("; nor ")));
-        let (title, commit) = (found.title, found.commit);
-        Ok(Answer::Checks(ChecksView { number, title, commit, verdict, checks, omitted, unfinished, missing, note }))
+        let cut = |names: Vec<Text>| names.into_iter().take(ctx.limits.entries).collect();
+        let (unfinished, blocked, missing, skipped) = (cut(unfinished), cut(blocked), cut(missing), cut(skipped));
+        let view = ChecksView { number, title, commit, verdict, checks, omitted, unfinished, blocked, missing, skipped, waiting, note };
+        Ok(Answer::Checks(view))
     })
 }
 

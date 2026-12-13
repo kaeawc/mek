@@ -28,7 +28,7 @@ mod time;
 mod token;
 mod wait;
 
-pub use answer::{Answer, ChangeView, ChecksView, LogView, RunView, RunsView, WhyView};
+pub use answer::{Answer, ChangeView, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 pub use backend::{Backend, BoxFut, Mek};
 pub use change::Writes;
 pub use error::Error;
