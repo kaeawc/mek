@@ -131,8 +131,10 @@ mek can post one check, `mek / Cargo.lock`, on the pull requests of the reposito
 starts as before and `/github/webhook` is a 404. With only some of them it doesn't start, so that
 deploy fails and the old version stays.
 
-Until [lock-rules](https://github.com/kaeawc/lock-rules) can be linked, a stand-in judges the file: the
+Until [lock-rules](https://github.com/kaeawc/lock-rules) 0.4 is released, a stand-in judges the file: the
 check is green if `Cargo.lock` is unchanged, and grey ("not judged") if it changed. Don't require it.
+It is red when the file can't be judged: over 512 KiB, not text, added, removed, or over 10 seconds of
+work.
 
 The App has these permissions and one event, `Pull request`:
 

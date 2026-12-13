@@ -3,7 +3,7 @@
 
 use crate::PERMISSIONS;
 use crate::credentials::{AppKey, Secret};
-use crate::lock::Verdict;
+use crate::lock::{MAX_LOCK, Verdict};
 use crate::settings::Repository;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode, header};
@@ -18,8 +18,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The longest answer mek reads, a `Cargo.lock` included. One with 600 crates is some 150 KB.
-pub(crate) const MAX_ANSWER: usize = 5 << 20;
+/// The longest answer mek reads. A pull request with a long description is some 300 KB.
+pub(crate) const MAX_ANSWER: usize = 2 << 20;
 
 /// The name of the check on a commit.
 pub(crate) const CHECK: &str = "mek / Cargo.lock";
@@ -65,6 +65,8 @@ pub enum Error {
     Answer { what: &'static str },
     #[error("the App's key can't sign")]
     Key,
+    #[error("an earlier Cargo.lock is still being judged")]
+    Busy,
 }
 
 impl Error {
@@ -73,6 +75,7 @@ impl Error {
         match self {
             Error::Transport { source, .. } => !matches!(source, mek_client::Error::TooLarge(_)),
             Error::Status { status, .. } => status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS,
+            Error::Busy => true,
             Error::Answer { .. } | Error::Key => false,
         }
     }
@@ -100,6 +103,14 @@ pub(crate) struct Pull {
     pub(crate) open: bool,
     pub(crate) head: Sha,
     pub(crate) base: Sha,
+}
+
+/// A file at a commit.
+pub(crate) enum File {
+    Missing,
+    /// Longer than [`MAX_LOCK`].
+    TooLarge,
+    Bytes(Bytes),
 }
 
 /// GitHub, for the App itself.
@@ -198,16 +209,17 @@ impl InstallationApi<'_> {
         Sha::parse(answer.merge_base_commit.sha, what)
     }
 
-    /// The file at the commit, or `None` if there is none. A fork's commit is read through this
-    /// repository too, which has it as the pull request's.
-    pub(crate) async fn file(&self, path: &'static str, at: &Sha) -> Result<Option<Bytes>, Error> {
+    /// `Cargo.lock` at the commit. A fork's commit is read through this repository too, which has it
+    /// as the pull request's.
+    pub(crate) async fn lockfile(&self, at: &Sha) -> Result<File, Error> {
         let what = "reading Cargo.lock";
-        let path = format!("/repos/{}/contents/{path}?ref={at}", self.repository);
-        let answer = self.github.call(what, Method::GET, &path, &self.token, true, None).await?;
-        match answer.status {
-            StatusCode::OK => Ok(Some(answer.body)),
-            StatusCode::NOT_FOUND => Ok(None),
-            status => Err(Error::Status { what, status }),
+        let path = format!("/repos/{}/contents/Cargo.lock?ref={at}", self.repository);
+        match self.github.call(what, Method::GET, &path, &self.token, true, None).await {
+            Ok(answer) if answer.status == StatusCode::NOT_FOUND => Ok(File::Missing),
+            Ok(answer) if answer.body.len() > MAX_LOCK => Ok(File::TooLarge),
+            Ok(answer) => success(what, &answer).map(|()| File::Bytes(answer.body)),
+            Err(Error::Transport { source: mek_client::Error::TooLarge(_), .. }) => Ok(File::TooLarge),
+            Err(e) => Err(e),
         }
     }
 

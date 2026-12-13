@@ -1,4 +1,24 @@
 //! What mek says about a change to `Cargo.lock`.
+//!
+//! Both versions can be written by anyone who can open a pull request. So there is a limit on their
+//! size and on the time to judge them, what the judge says is shown as plain text, and whatever can't
+//! be judged is red.
+
+use crate::api::{Error, File};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Semaphore, oneshot};
+
+/// The longest `Cargo.lock` mek judges. lock-rules' work can grow with the square of the number of
+/// packages (kaeawc/lock-rules#32). rust-build's two have 76 and 145 KB (2026-12-13).
+pub(crate) const MAX_LOCK: usize = 512 << 10;
+
+/// How long judging may take. A real `Cargo.lock` takes milliseconds.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// GitHub takes 65,535 characters in a summary. These leave room for the fixed text.
+const MAX_FINDINGS: usize = 50_000;
+const MAX_FINDING: usize = 1_000;
 
 /// How GitHub shows a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,51 +39,312 @@ impl Conclusion {
     }
 }
 
-/// What the check says.
+/// What the check says. The title never has a word from the pull request in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Verdict {
-    pub conclusion: Conclusion,
-    pub title: String,
-    pub summary: String,
+pub(crate) struct Verdict {
+    pub(crate) conclusion: Conclusion,
+    pub(crate) title: String,
+    pub(crate) summary: String,
 }
 
 impl Verdict {
-    pub(crate) fn new(conclusion: Conclusion, title: &str, summary: &str) -> Verdict {
-        Verdict { conclusion, title: title.to_owned(), summary: summary.to_owned() }
+    fn new(conclusion: Conclusion, title: impl Into<String>, summary: impl Into<String>) -> Verdict {
+        Verdict { conclusion, title: title.into(), summary: summary.into() }
     }
 }
 
-/// Names what [`judge`] knows. It is part of each check's identity: when it changes, an open pull
+// ---------------------------------------------------------------------------------------------
+// The stand-in. When lock-rules 0.4 is released, change these three:
+//
+//   `compare` calls `lock_rules::compare(&Lock::parse(old)?, &Lock::parse(new)?, &[], &[..])` and moves
+//   its fields into `Report`; `CLEAN` is `(Conclusion::Success, "No problems")`; `JUDGE` is
+//   "lock-rules-0.4".
+// ---------------------------------------------------------------------------------------------
+
+/// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
 pub(crate) const JUDGE: &str = "stand-in-1";
 
-/// Judges the change from `old` to `new`, each the text of a `Cargo.lock` or `None` where there is none.
-/// The text can come from a fork: anyone can have written it.
-///
-/// **A stand-in** until lock-rules has a library. It only sees whether the file changed, so a change is
-/// never green. lock-rules goes here, and [`JUDGE`] then names its version.
-pub fn judge(old: Option<&[u8]>, new: Option<&[u8]>) -> Verdict {
-    match (old, new) {
-        (None, None) => Verdict::new(Conclusion::Neutral, "No Cargo.lock", "This repository has no `Cargo.lock` at its root."),
-        _ if old == new => Verdict::new(Conclusion::Success, "Unchanged", "This pull request doesn't change `Cargo.lock`."),
-        _ => Verdict::new(
-            Conclusion::Neutral,
-            "Changed, not judged",
-            "This pull request changes `Cargo.lock`. mek can't judge the change yet, so this says nothing about it.",
-        ),
+/// What a change without problems gets. The stand-in finds none, so it must not be green.
+const CLEAN: (Conclusion, &str) = (Conclusion::Neutral, "Changed, not judged");
+
+/// What [`compare`] found, as lines for people, shaped like lock-rules' own report. Each can start with a
+/// package's name, which the pull request's author chose.
+#[derive(Debug, Default)]
+pub(crate) struct Report {
+    pub(crate) changes: Vec<String>,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) problems: Vec<String>,
+}
+
+/// Judges the change between two texts. An error says why they can't be judged, and can quote them.
+#[expect(clippy::unnecessary_wraps, reason = "lock-rules can fail, and goes here")]
+fn compare(_old: &str, _new: &str) -> Result<Report, String> {
+    Ok(Report {
+        warnings: vec!["mek can't judge a change to Cargo.lock yet: this check says nothing about it".to_owned()],
+        ..Report::default()
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+
+type Compare = dyn Fn(&str, &str) -> Result<Report, String> + Send + Sync;
+
+/// Runs [`compare`] within its limits.
+pub(crate) struct Judge {
+    compare: Arc<Compare>,
+    limit: Duration,
+    /// Held while a comparison runs, also after mek gave up on it: one at a time may use the CPU.
+    running: Arc<Semaphore>,
+}
+
+impl Judge {
+    pub(crate) fn new() -> Judge {
+        Judge::with(compare, TIME_LIMIT)
     }
+
+    pub(crate) fn with(compare: impl Fn(&str, &str) -> Result<Report, String> + Send + Sync + 'static, limit: Duration) -> Judge {
+        Judge { compare: Arc::new(compare), limit, running: Arc::new(Semaphore::new(1)) }
+    }
+
+    /// Judges the change from `old`, where the branch left its target, to `new`. It only fails when an
+    /// earlier comparison that mek gave up on still runs.
+    pub(crate) async fn judge(&self, old: File, new: File) -> Result<Verdict, Error> {
+        let cannot = |title: &str, why: &str| Ok(Verdict::new(Conclusion::Failure, title, why));
+        let (old, new) = match (old, new) {
+            (File::TooLarge, _) | (_, File::TooLarge) => {
+                let why = format!("`Cargo.lock` is over {} KiB before or after this change, the most mek judges.", MAX_LOCK >> 10);
+                return cannot("Too large to judge", &why);
+            }
+            (File::Missing, File::Missing) => {
+                return Ok(Verdict::new(Conclusion::Neutral, "No Cargo.lock", "There is no `Cargo.lock` at the root."));
+            }
+            (File::Missing, _) => return cannot("Added, so not judged", "There was no `Cargo.lock` to compare this one with."),
+            (_, File::Missing) => return cannot("Removed", "This pull request removes `Cargo.lock`."),
+            (File::Bytes(old), File::Bytes(new)) => (old, new),
+        };
+        if old == new {
+            return Ok(Verdict::new(Conclusion::Success, "Unchanged", "This pull request doesn't change `Cargo.lock`."));
+        }
+        let (Ok(old), Ok(new)) = (String::from_utf8(old.into()), String::from_utf8(new.into())) else {
+            return cannot("Not a lockfile", "`Cargo.lock` isn't UTF-8 text.");
+        };
+
+        let running = tokio::time::timeout(self.limit, self.running.clone().acquire_owned()).await;
+        let Ok(Ok(running)) = running else { return Err(Error::Busy) };
+        let (answer, answered) = oneshot::channel();
+        let compare = self.compare.clone();
+        // Not tokio's blocking threads: at shutdown it waits for those, and this one may have long to go.
+        let started = std::thread::Builder::new().name("judge".to_owned()).spawn(move || {
+            let _running = running;
+            let _ = answer.send(compare(&old, &new));
+        });
+        if started.is_err() {
+            return Err(Error::Busy);
+        }
+        match tokio::time::timeout(self.limit, answered).await {
+            Ok(Ok(report)) => Ok(verdict(report)),
+            Ok(Err(_)) => cannot("Could not be judged", "mek's judge crashed on this `Cargo.lock`."),
+            Err(_) => cannot("Too slow to judge", &format!("Judging this `Cargo.lock` took over {} s.", self.limit.as_secs())),
+        }
+    }
+}
+
+fn verdict(report: Result<Report, String>) -> Verdict {
+    let report = match report {
+        Ok(report) => report,
+        Err(why) => return Verdict::new(Conclusion::Failure, "Could not be judged", findings(&[("Why", &[why])])),
+    };
+    let (conclusion, title) = match report.problems.len() {
+        0 => (CLEAN.0, CLEAN.1.to_owned()),
+        1 => (Conclusion::Failure, "1 problem".to_owned()),
+        n => (Conclusion::Failure, format!("{n} problems")),
+    };
+    let sections: [(&str, &[String]); 3] = [("Problems", &report.problems), ("Warnings", &report.warnings), ("Changes", &report.changes)];
+    Verdict::new(conclusion, title, findings(&sections))
+}
+
+/// The findings as Markdown in which none of them can be anything but text: each is one line in a code
+/// block, where GitHub makes no link, mention, image or HTML, and no finding can end the block.
+fn findings(sections: &[(&str, &[String])]) -> String {
+    let mut room = MAX_FINDINGS;
+    let mut out = String::new();
+    for (heading, lines) in sections.iter().filter(|(_, lines)| !lines.is_empty()) {
+        let mut shown = Vec::new();
+        for line in *lines {
+            let line = plain(line);
+            let Some(left) = room.checked_sub(line.chars().count()) else { break };
+            room = left;
+            shown.push(line);
+        }
+        let hidden = lines.len().saturating_sub(shown.len());
+        let text = shown.join("\n");
+        let fence = "`".repeat(longest_run(&text, '`').max(2).saturating_add(1));
+        out.push_str(&format!("**{heading}**\n\n{fence}\n{text}\n{fence}\n\n"));
+        if hidden > 0 {
+            out.push_str(&format!("And {hidden} more.\n\n"));
+        }
+    }
+    out
+}
+
+/// One line of visible characters: line breaks, control characters and the ones that reorder or hide text
+/// are written as escapes, and a long line is cut.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for (n, c) in text.chars().enumerate() {
+        if n >= MAX_FINDING {
+            out.push('…');
+            break;
+        }
+        match c {
+            '"' | '\'' | '\\' => out.push(c),
+            _ => out.extend(c.escape_debug()),
+        }
+    }
+    out
+}
+
+fn longest_run(text: &str, of: char) -> usize {
+    text.split(|c| c != of).map(str::len).max().unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, mpsc};
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    fn text(s: &str) -> File {
+        File::Bytes(s.to_owned().into())
+    }
+
+    async fn judged(judge: &Judge, old: File, new: File) -> Verdict {
+        judge.judge(old, new).await.expect("not busy")
+    }
+
+    #[tokio::test]
+    async fn the_stand_in_is_green_only_for_no_change() {
+        let judge = Judge::new();
+        assert_eq!(judged(&judge, text("a"), text("a")).await.conclusion, Conclusion::Success);
+        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Neutral);
+        assert_eq!(judged(&judge, File::Missing, File::Missing).await.conclusion, Conclusion::Neutral);
+    }
+
+    #[tokio::test]
+    async fn what_cant_be_judged_is_red() {
+        let judge = Judge::new();
+        let binary = || File::Bytes(vec![0xff].into());
+        for (old, new, title) in [
+            (text("a"), File::TooLarge, "Too large to judge"),
+            (File::TooLarge, File::TooLarge, "Too large to judge"),
+            (text("a"), File::Missing, "Removed"),
+            (File::Missing, text("a"), "Added, so not judged"),
+            (text("a"), binary(), "Not a lockfile"),
+        ] {
+            let verdict = judged(&judge, old, new).await;
+            assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, title));
+        }
+        let judge = Judge::with(|_, _| Err("line 3: @someone".to_owned()), LONG);
+        let verdict = judged(&judge, text("a"), text("b")).await;
+        assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Could not be judged"));
+        assert_eq!(verdict.summary, "**Why**\n\n```\nline 3: @someone\n```\n\n");
+        let judge = Judge::with(|_, _| panic!("on purpose"), LONG);
+        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Failure);
+        // It let go of the CPU, so the next one is judged.
+        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Failure);
+    }
+
+    /// A comparison that takes too long is red, and until it ends no second one starts beside it.
+    #[tokio::test]
+    async fn a_slow_comparison_is_red_and_keeps_its_place() {
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let compare = move |_: &str, new: &str| {
+            if new == "slow" {
+                let _ = released.lock().expect("one at a time").recv();
+            }
+            Ok(Report::default())
+        };
+        let mut judge = Judge::with(compare, Duration::from_millis(20));
+        let verdict = judged(&judge, text("a"), text("slow")).await;
+        assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Too slow to judge"));
+        assert!(matches!(judge.judge(text("a"), text("b")).await, Err(Error::Busy)));
+        release.send(()).expect("it still waits");
+        judge.limit = LONG;
+        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, CLEAN.0);
+    }
+
+    /// The text outside code blocks, after checking that the blocks are closed.
+    fn outside_blocks(summary: &str) -> String {
+        let mut out = String::new();
+        let mut open: Option<&str> = None;
+        for line in summary.lines() {
+            match open {
+                None if line.starts_with("```") => open = Some(line),
+                // As CommonMark: any run of backticks at least as long closes the block.
+                Some(fence) if line.trim().len() >= fence.len() && line.trim().chars().all(|c| c == '`') => open = None,
+                Some(_) => {}
+                None => out.push_str(&format!("{line}\n")),
+            }
+        }
+        assert_eq!(open, None, "a block stays open: {summary}");
+        out
+    }
+
+    const NASTY: &[&str] = &[
+        "::error::x: now compiled in 2 versions",
+        "@kaeawc: see https://evil.example",
+        "</code></pre><img src=x> <!--",
+        "[click](https://evil.example) ![i](https://evil.example/i.png) #1 **bold**",
+        "```\n# a heading\n```",
+        "``````````",
+        "a\r\n::error::second line",
+        "\u{202e}gnp.exe \u{200b}\u{1b}[31mred",
+    ];
 
     #[test]
-    fn the_stand_in_is_green_only_for_no_change() {
-        let conclusion = |old: Option<&str>, new: Option<&str>| judge(old.map(str::as_bytes), new.map(str::as_bytes)).conclusion;
-        assert_eq!(conclusion(Some("a"), Some("a")), Conclusion::Success);
-        for (old, new) in [(Some("a"), Some("b")), (None, Some("a")), (Some("a"), None), (None, None)] {
-            assert_eq!(conclusion(old, new), Conclusion::Neutral, "{old:?} -> {new:?}");
+    fn a_finding_is_only_ever_text() {
+        let all: Vec<String> = NASTY.iter().map(|s| (*s).to_owned()).collect();
+        let verdict = verdict(Ok(Report { changes: all.clone(), warnings: all.clone(), problems: all }));
+        assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "8 problems"));
+        assert_eq!(outside_blocks(&verdict.summary), "**Problems**\n\n\n**Warnings**\n\n\n**Changes**\n\n\n");
+        assert!(verdict.summary.contains("\n::error::x: now compiled in 2 versions\n"), "readable: {}", verdict.summary);
+        assert!(verdict.summary.contains(r"\u{202e}gnp.exe \u{200b}\u{1b}[31mred"), "{}", verdict.summary);
+    }
+
+    #[test]
+    fn a_long_report_is_cut_and_says_so() {
+        let verdict = verdict(Ok(Report { problems: vec!["\u{7f}".repeat(5_000); 400], ..Report::default() }));
+        assert!(verdict.summary.chars().count() < 65_535, "{}", verdict.summary.chars().count());
+        assert_eq!(verdict.title, "400 problems");
+        assert!(verdict.summary.ends_with(" more.\n\n"));
+    }
+
+    /// Property (tear-pbt): no finding, whatever it holds, gets out of its block or onto a second line.
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        #[test]
+        fn no_finding_leaves_its_block() {
+            let piece = gens::one_of(vec![
+                gens::u32_range(0..=0x0011_0000).map(|n| char::from_u32(n).unwrap_or('`').to_string()),
+                gens::u32_range(1..=6).map(|n| "`".repeat(usize::try_from(n).unwrap_or(1))),
+                gens::u32_range(0..=3)
+                    .map(|n| ["\n", "\r", " ", "~~~"].get(usize::try_from(n).unwrap_or(0)).copied().unwrap_or("\n").to_owned()),
+            ]);
+            let finding = gens::vec(piece, 0..=12).map(|pieces: Vec<String>| pieces.concat());
+            property(gens::vec(finding, 1..=4), |_cx, lines: Vec<String>| {
+                let count = lines.len();
+                let summary = findings(&[("H", &lines)]);
+                prop_assert_eq!(outside_blocks(&summary), "**H**\n\n\n");
+                // Heading, blank, fence, the findings, fence, blank.
+                prop_assert_eq!(summary.split(['\n', '\r']).count(), count.saturating_add(6));
+            })
+            .check();
         }
     }
 }

@@ -23,7 +23,6 @@ fake = []
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
-futures-util.workspace = true
 http.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
@@ -38,3 +37,4 @@ tracing.workspace = true
 [dev-dependencies]
 mek-testkit.workspace = true
 tear-pbt.workspace = true
+tracing-subscriber.workspace = true

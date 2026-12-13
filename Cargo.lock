@@ -1214,7 +1214,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
- "futures-util",
  "http",
  "mek-client",
  "mek-core",
@@ -1227,6 +1226,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

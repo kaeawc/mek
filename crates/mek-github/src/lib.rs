@@ -4,7 +4,7 @@
 //! - [`Receiver`] takes a delivery. It checks the signature before it parses anything, ignores all but
 //!   pull requests of the allowed repositories, and queues the rest.
 //! - [`Worker`] takes them from the queue, one at a time.
-//! - [`judge`] is the one place that decides: a stand-in until lock-rules can be linked.
+//! - `lock.rs` decides, within limits of size and time: a stand-in until lock-rules can be linked.
 //!
 //! **A delivery is only a hint.** The worker uses its repository, number and installation, and asks
 //! GitHub for everything else as it is now. So a delivery that comes twice, late or out of order can't
@@ -25,7 +25,7 @@ mod webhook;
 mod worker;
 
 pub use api::{Error, Http, http_client};
-pub use lock::{Conclusion, Verdict, judge};
+pub use lock::Conclusion;
 pub use settings::{Repository, Settings, SettingsError};
 pub use webhook::{Answer, MAX_DELIVERY, Receiver, Signature};
 pub use worker::{Worker, start};

@@ -1,20 +1,16 @@
 //! Looks at the waiting pull requests, one at a time.
 
 use crate::api::{Error, Github, Http};
-use crate::lock::{Conclusion, JUDGE, Verdict, judge};
+use crate::lock::{Conclusion, JUDGE, Judge};
 use crate::queue::{Job, Queue};
 use crate::settings::Settings;
 use crate::webhook::Receiver;
-use futures_util::FutureExt as _;
 use mek_core::clock::SharedClock;
 use mek_core::retry::{Executor, Policy, Sleeper, Verdict as Retry};
 use ring::hmac;
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
-
-type Judge = fn(Option<&[u8]>, Option<&[u8]>) -> Verdict;
 
 /// The two halves of the App: what takes deliveries, and what acts on them.
 pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedClock, sleeper: S) -> (Receiver, Worker<S>) {
@@ -26,7 +22,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
     };
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
     let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock };
-    (receiver, Worker { queue, github, retry: Executor::new(policy, sleeper), judge })
+    (receiver, Worker { queue, github, retry: Executor::new(policy, sleeper), judge: Judge::new() })
 }
 
 /// Takes pull requests from the queue and posts their checks.
@@ -64,15 +60,14 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
-    /// Looks at one pull request and logs what came of it. Nothing in it stops the worker, a panic
-    /// neither: the next pull request may be fine.
+    /// Looks at one pull request and logs what came of it. The log has nothing the pull request's author
+    /// wrote: what was found is in the check only.
     async fn look(&self, job: &Job) {
         let attempts = self.retry.run(|_| self.check(job), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop });
         let (repository, number) = (&job.repository, job.number);
-        match AssertUnwindSafe(attempts).catch_unwind().await {
-            Ok(Ok(outcome)) => tracing::info!(%repository, number, ?outcome, "looked at a pull request"),
-            Ok(Err(error)) => tracing::error!(%repository, number, %error, "could not check a pull request"),
-            Err(_) => tracing::error!(%repository, number, "checking a pull request panicked"),
+        match attempts.await {
+            Ok(outcome) => tracing::info!(%repository, number, ?outcome, "looked at a pull request"),
+            Err(error) => tracing::error!(%repository, number, %error, "could not check a pull request"),
         }
     }
 
@@ -89,14 +84,7 @@ impl<S: Sleeper> Worker<S> {
         if github.has_check(&pull.head, &id).await? {
             return Ok(Outcome::AlreadyPosted);
         }
-        let verdict = match (github.file("Cargo.lock", &base).await, github.file("Cargo.lock", &pull.head).await) {
-            (Ok(old), Ok(new)) => (self.judge)(old.as_deref(), new.as_deref()),
-            (Err(Error::Transport { source: mek_client::Error::TooLarge(_), .. }), _)
-            | (_, Err(Error::Transport { source: mek_client::Error::TooLarge(_), .. })) => {
-                Verdict::new(Conclusion::Failure, "Too large", "`Cargo.lock` is larger than mek reads (5 MiB), so it wasn't judged.")
-            }
-            (Err(e), _) | (_, Err(e)) => return Err(e),
-        };
+        let verdict = self.judge.judge(github.lockfile(&base).await?, github.lockfile(&pull.head).await?).await?;
         github.post_check(&pull.head, &id, &verdict).await?;
         Ok(Outcome::Posted(verdict.conclusion))
     }
@@ -105,7 +93,9 @@ impl<S: Sleeper> Worker<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::MAX_ANSWER;
     use crate::fake::{FakeGithub, Trouble, delivery, sha, sign};
+    use crate::lock::{MAX_LOCK, Report};
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::Fake;
     use mek_core::retry::Instant;
@@ -224,28 +214,60 @@ mod tests {
         }
     }
 
-    /// The text comes from a pull request, so whatever it does to the judge stays in that check.
+    /// Keeps what is logged on this thread.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            mek_core::clock::lock(&self.0).extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A finding starts with a name the pull request's author chose. It is in the check, as text, and not
+    /// in the log at all.
     #[tokio::test]
-    async fn a_judge_that_panics_costs_one_check() {
-        let mut app = app();
-        app.worker.judge = |_, _| panic!("on purpose");
-        app.deliver("opened");
-        app.work().await;
-        assert_eq!(app.checks().len(), 0);
-        app.worker.judge = |_, _| Verdict::new(Conclusion::Failure, "No", "A problem.");
-        app.deliver("opened");
-        app.work().await;
-        assert_eq!(app.checks(), [expected(2, "failure", 1)]);
+    async fn findings_go_to_the_check_and_never_to_the_log() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || writer.clone()).finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let limit = Duration::from_secs(30);
+        let finding = || "::error::x @someone".to_owned();
+        let judges = [
+            Judge::with(move |_, _| Ok(Report { problems: vec![finding()], ..Report::default() }), limit),
+            Judge::with(move |_, _| Err(finding()), limit),
+        ];
+        for judge in judges {
+            let mut app = app();
+            app.worker.judge = judge;
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.checks(), [expected(2, "failure", 1)]);
+            let summary = app.github.checks()[0]["output"]["summary"].as_str().expect("a summary").to_owned();
+            assert!(summary.contains("```\n::error::x @someone\n```"), "{summary}");
+        }
+        let log = String::from_utf8(mek_core::clock::lock(&log.0).clone()).expect("text");
+        assert_eq!(log.matches("looked at a pull request").count(), 2, "{log}");
+        assert!(!log.contains("error::") && !log.contains("someone"), "{log}");
     }
 
     #[tokio::test]
     async fn a_lockfile_over_the_limit_is_red() {
-        let app = app();
-        app.github.lock_at(&sha(2), &"x".repeat((5 << 20) + 1));
-        app.deliver("opened");
-        app.work().await;
-        assert_eq!(app.checks(), [expected(2, "failure", 1)]);
-        assert_eq!(app.worker.retry.sleeper().recorded().len(), 0, "asking again gives the same");
+        // Just over mek's limit, and over what it reads of any answer.
+        for length in [MAX_LOCK + 1, MAX_ANSWER + 1] {
+            let app = app();
+            app.github.lock_at(&sha(2), &"x".repeat(length));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.checks(), [expected(2, "failure", 1)]);
+            assert_eq!(app.github.checks()[0]["output"]["title"], "Too large to judge");
+            assert_eq!(app.worker.retry.sleeper().recorded().len(), 0, "asking again gives the same");
+        }
     }
 
     /// Stopping finishes what waits, then takes no more: GitHub shows those deliveries as failed.
