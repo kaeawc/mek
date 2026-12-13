@@ -1,0 +1,129 @@
+# Hosting
+
+mek runs as one container on [Fly](https://fly.io), with its database on [Neon](https://neon.tech).
+
+| What | Where |
+| --- | --- |
+| App | Fly app `mek`, <https://mek.fly.dev>, one `shared-cpu-1x` machine with 1 GB in `iad`, always running ([fly.toml](../fly.toml)) |
+| Image | [ci/Dockerfile](../ci/Dockerfile) with the `postgres` and `web` features, built on Fly's builder |
+| Database | Neon Postgres in AWS us-east-1, next to `iad`. Nothing is stored on Fly: no volume, no Fly Postgres |
+| Health | Fly asks `/healthz` every 15 s, which pings the database |
+| Deploys | [deploy.yml](../.github/workflows/deploy.yml), after CI passes on a push to main |
+
+## How it starts
+
+`mek serve` reads these from its environment. `fly.toml` sets the first two; the rest are Fly
+secrets.
+
+| Variable | What | If unset |
+| --- | --- | --- |
+| `MEK_ADDR` | address to listen on | `127.0.0.1:8080` |
+| `MEK_MIGRATE_ON_BOOT` | apply pending migrations before listening | no migrations |
+| `DATABASE_URL` | the app's queries: Neon's **pooled** URL | data in memory |
+| `DATABASE_URL_DIRECT` | migrations and the job queue's `LISTEN`: Neon's **direct** URL | `DATABASE_URL` |
+| `MEK_TOKEN_SECRET` | signs `/api/token` tokens | a default that anyone can read in the source |
+
+- **Without `DATABASE_URL`** it logs a warning, keeps a few sample users in memory and answers the
+  health check, so the first deploy can come before the database.
+- **With it**, it applies pending migrations, then listens. A failed migration or an unreachable
+  database stops the boot: the machine never becomes healthy, so the deploy fails.
+- Migrations hold a session lock, which Neon's pooler doesn't keep. That is why they need the
+  direct URL.
+
+## One-time setup
+
+Once `kaeawc/mek` is on GitHub, run these in order, signed in to `gh` and `fly`. None of them
+prints a secret.
+
+1. Create the Fly app. The name is global, so this fails if someone else has it; then change it in
+   `fly.toml`, `deploy.yml` and here.
+
+   ```bash
+   fly apps create mek
+   ```
+
+2. Create the `production` environment, which only main may use. On a private repository,
+   environments need a paid GitHub plan (Pro or Team).
+
+   ```bash
+   printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/kaeawc/mek/environments/production --input - --silent
+   ```
+
+   ```bash
+   gh api -X POST repos/kaeawc/mek/environments/production/deployment-branch-policies -f name=main --silent
+   ```
+
+3. Create a deploy token that can only touch this app, straight into the environment. It lasts a
+   year.
+
+   ```bash
+   fly tokens create deploy --app mek --expiry 8760h | gh secret set FLY_API_TOKEN --env production -R kaeawc/mek
+   ```
+
+4. Set the token-signing secret. `--stage` keeps it for the next deploy.
+
+   ```bash
+   openssl rand -hex 32 | sed 's/^/MEK_TOKEN_SECRET=/' | fly secrets import --app mek --stage
+   ```
+
+5. Deploy. The next merge to main does it; or re-run the last Deploy run, which had no token:
+
+   ```bash
+   gh run rerun -R kaeawc/mek "$(gh run list -R kaeawc/mek -w deploy.yml -L 1 --json databaseId -q '.[0].databaseId')"
+   ```
+
+   When it has finished:
+
+   ```bash
+   curl -fsS https://mek.fly.dev/healthz
+   ```
+
+6. Create a Neon project in AWS us-east-1. In its "Connect" dialog turn connection pooling **off**,
+   copy the URL, and run this. `pbpaste` reads the macOS clipboard.
+
+   ```bash
+   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL_DIRECT=/' | fly secrets import --app mek --stage
+   ```
+
+   Turn connection pooling **on**, copy the URL again, and run this. It restarts the machine with
+   both URLs.
+
+   ```bash
+   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL=/' | fly secrets import --app mek
+   ```
+
+   Then empty the clipboard:
+
+   ```bash
+   pbcopy </dev/null
+   ```
+
+   Neon's copied URL ends in `channel_binding=require`, which mek's Postgres client can't do: with
+   it, every connection fails. Without it the connection still uses TLS and checks the certificate.
+
+7. Check that it migrated: the log says `migrations applied` and `postgres=true`.
+
+   ```bash
+   fly logs --app mek --no-tail
+   ```
+
+On GitHub, also require the `ci` check on main. If Actions are limited to chosen ones, allow
+`superfly/flyctl-actions`, `Swatinem/rust-cache` and `taiki-e/install-action`.
+
+## Deploys
+
+A push to main runs CI; when it passes, `deploy.yml` deploys that commit, waits for Fly's health
+check, then asks the public address. It never runs for a pull request or a fork. Without
+`FLY_API_TOKEN` it says it deployed nothing and passes.
+
+To roll back, re-run the Deploy run of the last good commit: it deploys that commit again. The
+next merge to main deploys forward. Migrations are not rolled back, so a migration must leave the
+previous version working.
+
+## Before you share the address
+
+- **The sample API is public.** What the template came with, such as `POST /api/users`,
+  `/api/admin/traffic`, `/metrics` and `/ws`, has no authentication: anyone who finds the address
+  can use it.
+- **The database never sleeps.** The health check's ping keeps Neon's compute awake all month,
+  which can use up a free plan's hours.

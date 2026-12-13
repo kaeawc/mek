@@ -14,6 +14,10 @@ pub(crate) struct DbArgs {
     /// Postgres URL, e.g. <postgres://user:pass@localhost:5432/app?sslmode=disable> (feature `postgres`).
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: Option<String>,
+    /// Postgres URL that bypasses a connection pooler, for migrations (a session lock) and the job
+    /// queue's LISTEN, which a transaction pooler such as Neon's breaks. Default: the database URL.
+    #[arg(long, env = "DATABASE_URL_DIRECT", hide_env_values = true)]
+    pub database_url_direct: Option<String>,
     /// Valkey URL, e.g. <redis://localhost:6379> or rediss://… (feature `valkey`).
     #[arg(long, env = "VALKEY_URL", hide_env_values = true)]
     pub valkey_url: Option<String>,
@@ -22,13 +26,20 @@ pub(crate) struct DbArgs {
     pub db_pool_size: usize,
 }
 
+impl DbArgs {
+    /// The URL for work that needs its own Postgres session: the direct one, else the app's.
+    pub(crate) fn session_url(&self) -> Option<&str> {
+        self.database_url_direct.as_deref().or(self.database_url.as_deref())
+    }
+}
+
 #[cfg(feature = "postgres")]
 pub(crate) fn pool(a: &DbArgs) -> anyhow::Result<Option<mek_db::pg::Pool>> {
     a.database_url.as_deref().map(|url| mek_db::pg::pool(url, a.db_pool_size).context("postgres pool")).transpose()
 }
 
 fn require_postgres(a: &DbArgs) -> anyhow::Result<()> {
-    if a.database_url.is_some() && !cfg!(feature = "postgres") {
+    if a.session_url().is_some() && !cfg!(feature = "postgres") {
         bail!("DATABASE_URL is set but this build lacks the `postgres` feature (cargo build -p mek --features postgres)");
     }
     Ok(())
@@ -64,7 +75,7 @@ pub(crate) fn user_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::UserS
 pub(crate) async fn job_store(a: &DbArgs, clock: SharedClock) -> anyhow::Result<Arc<dyn Store>> {
     require_postgres(a)?;
     #[cfg(feature = "postgres")]
-    if let (Some(p), Some(url)) = (pool(a)?, a.database_url.as_deref()) {
+    if let (Some(p), Some(url)) = (pool(a)?, a.session_url()) {
         return Ok(Arc::new(mek_jobs::PgStore::new(p, Some(url)).await.context("job store")?));
     }
     Ok(Arc::new(MemStore::new(clock)))
@@ -76,8 +87,25 @@ pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrato
     }
     require_postgres(a)?;
     #[cfg(feature = "postgres")]
-    if let Some(p) = pool(a)? {
-        return Ok(Box::new(mek_db::pg::PgMigrator::new(p)));
+    if let Some(url) = a.session_url() {
+        // One connection at a time: the migrator holds its lock on it.
+        return Ok(Box::new(mek_db::pg::PgMigrator::new(mek_db::pg::pool(url, 2).context("postgres pool")?)));
     }
     bail!("set --database-url / DATABASE_URL (or pass --fake)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_use_the_direct_url_when_there_is_one() {
+        let url = |pooled: Option<&str>, direct: Option<&str>| {
+            let a = DbArgs { database_url: pooled.map(str::to_owned), database_url_direct: direct.map(str::to_owned), ..DbArgs::default() };
+            a.session_url().map(str::to_owned)
+        };
+        assert_eq!(url(None, None), None);
+        assert_eq!(url(Some("pooled"), None).as_deref(), Some("pooled"));
+        assert_eq!(url(Some("pooled"), Some("direct")).as_deref(), Some("direct"));
+    }
 }

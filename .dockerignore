@@ -2,10 +2,10 @@ target
 .git
 certs
 .env
-# strip:web begin
+.env.*
+user.bazelrc
 web/node_modules
 web/dist
 web/coverage
 web/test-results
 web/playwright-report
-# strip:web end

@@ -14,7 +14,7 @@ pub(crate) struct Args {
     /// Grace period for in-flight requests on shutdown.
     #[arg(long, value_parser = super::duration, default_value = "10s")]
     shutdown_timeout: Duration,
-    /// Apply pending migrations before serving (needs --database-url).
+    /// Apply pending migrations before serving. Without a database it warns and serves from memory.
     #[arg(long, env = "MEK_MIGRATE_ON_BOOT")]
     migrate: bool,
     /// Run background job workers in this process (Postgres-backed with --database-url).
@@ -30,7 +30,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
-    if a.migrate {
+    // A hosted service is deployed before its database exists, and has to pass its health check then.
+    if a.db.database_url.is_none() {
+        tracing::warn!("DATABASE_URL is not set: data is in memory and lost on restart");
+    } else if a.migrate {
         let applied = crate::backend::migrator(&a.db, false)?.up_all().await?;
         tracing::info!(?applied, "migrations applied");
     }
@@ -51,9 +54,9 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         metrics,
         ..Default::default()
     });
-    #[cfg(feature = "web")] // strip:web
-    let app = mek_server::router_with_fallback(state.clone(), mek_web::router()); // strip:web
-    #[cfg(not(feature = "web"))] // strip:web
+    #[cfg(feature = "web")]
+    let app = mek_server::router_with_fallback(state.clone(), mek_web::router());
+    #[cfg(not(feature = "web"))]
     let app = mek_server::router(state.clone());
     let listener = tokio::net::TcpListener::bind(&a.addr).await?;
     let scheme = if tls.is_some() { "https" } else { "http" };

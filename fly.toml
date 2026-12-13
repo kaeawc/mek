@@ -1,0 +1,42 @@
+# Fly.io configuration of mek. How it is hosted and the owner's one-time steps: docs/hosting.md.
+# The database is Neon's, so there is no Fly Postgres and no volume here.
+app = "mek"
+primary_region = "iad"
+# `mek serve` fails readiness on SIGTERM, then drains requests for up to 10 s.
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+dockerfile = "ci/Dockerfile"
+
+[build.args]
+FEATURES = "postgres,web"
+# Not the Dockerfile's default `dist`: thin LTO takes longer, and the deploy job waits for it.
+PROFILE = "release"
+
+# Secrets, never here: DATABASE_URL, DATABASE_URL_DIRECT, MEK_TOKEN_SECRET (docs/hosting.md).
+[env]
+MEK_ADDR = "0.0.0.0:8080"
+# Applies pending migrations before it listens. Without DATABASE_URL it warns and starts anyway.
+MEK_MIGRATE_ON_BOOT = "true"
+
+[http_service]
+internal_port = 8080
+force_https = true
+# One machine, always running: GitHub gives up on a webhook after 10 s.
+auto_stop_machines = "off"
+auto_start_machines = true
+min_machines_running = 1
+
+[[http_service.checks]]
+# Liveness with a database ping, cached for 5 s.
+path = "/healthz"
+method = "GET"
+protocol = "http"
+interval = "15s"
+timeout = "2s"
+grace_period = "30s"
+
+[[vm]]
+size = "shared-cpu-1x"
+memory = "1gb"
