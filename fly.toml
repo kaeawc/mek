@@ -24,7 +24,7 @@ MEK_INTERNAL_ADDR = "[::]:9091"
 MEK_MIGRATE_ON_BOOT = "true"
 
 # Which repositories' pull requests mek acts on, once the GitHub App's secrets are set (docs/hosting.md).
-MEK_GITHUB_REPOSITORIES = "kaeawc/rust-build"
+MEK_GITHUB_REPOSITORIES = "tinkworks/mek"
 
 [http_service]
 internal_port = 8080

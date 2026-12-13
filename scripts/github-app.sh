@@ -48,7 +48,7 @@ done
 url="https://$app.fly.dev/github/webhook"
 for _ in {1..20}; do
   status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url") || true
-  [[ "$status" != 401 ]] || { echo "mek has the App. Now install it: https://github.com/settings/apps"; exit 0; }
+  [[ "$status" != 401 ]] || { echo "mek has the App. Now install it: https://github.com/organizations/tinkworks/settings/apps"; exit 0; }
   sleep 3
 done
 echo "Fly has the secrets, but $url answers ${status:-nothing}, not 401. The reason is in the log, at" >&2
