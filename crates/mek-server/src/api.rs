@@ -2,11 +2,13 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use axum::Json;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
+use mek_github::{Answer, Signature};
 use serde::Serialize;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
@@ -22,13 +24,17 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///
 /// - `GET /` is a static page that says what mek is
 /// - `GET /healthz` says the process is up, and nothing else
+/// - `POST /github/webhook` takes what GitHub signed, only when the App's secrets are set
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Anything else is a JSON 404.
 pub fn router(state: AppState) -> Router {
     let ids = Ids(state.clone());
     let timeout = state.0.request_timeout;
-    let app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(|| async { ApiError::not_found() });
+    let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(|| async { ApiError::not_found() });
+    if state.0.github.is_some() {
+        app = app.route("/github/webhook", post(github_webhook));
+    }
     app.layer(
         ServiceBuilder::new()
             .layer(SetRequestIdLayer::new(REQUEST_ID, ids))
@@ -123,6 +129,35 @@ struct HealthStatus {
 /// seconds, and a query would keep Neon's compute from ever suspending.
 async fn healthz() -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(HealthStatus { status: "ok" })).into_response()
+}
+
+/// Body of `/github/webhook`'s good answers.
+#[derive(Serialize)]
+struct DeliveryStatus {
+    /// `queued` or `ignored`.
+    status: &'static str,
+}
+
+/// A delivery from GitHub, or from someone who says so. The body is read only if there is a signature,
+/// and parsed only if it is right. The work is done later: GitHub waits ten seconds for an answer.
+async fn github_webhook(State(s): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    let refuse = |status, code, message: &str| ApiError::new(status, code, message).into_response();
+    let unsigned = || refuse(StatusCode::UNAUTHORIZED, "unsigned", "the signature is missing or wrong");
+    let busy = || refuse(StatusCode::SERVICE_UNAVAILABLE, "busy", "try again later");
+    let header = |name| headers.get(name).map(HeaderValue::as_bytes);
+    let Some(receiver) = &s.0.github else { return ApiError::not_found().into_response() };
+    let Some(signature) = header("x-hub-signature-256").and_then(Signature::parse) else { return unsigned() };
+    let Ok(_reading) = s.0.webhook_bodies.try_acquire() else { return busy() };
+    let Ok(body) = axum::body::to_bytes(body, mek_github::MAX_DELIVERY).await else {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the body is over 1 MiB, or was cut short");
+    };
+    match receiver.receive(&signature, header("x-github-event"), &body) {
+        Answer::Queued => (StatusCode::ACCEPTED, Json(DeliveryStatus { status: "queued" })).into_response(),
+        Answer::Ignored => Json(DeliveryStatus { status: "ignored" }).into_response(),
+        Answer::Unsigned => unsigned(),
+        Answer::Malformed => refuse(StatusCode::BAD_REQUEST, "malformed", "not the event it says it is"),
+        Answer::Busy => busy(),
+    }
 }
 
 /// Body of `/readyz`.

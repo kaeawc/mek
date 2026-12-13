@@ -1,0 +1,151 @@
+//! The GitHub App end to end: the built `mek serve`, deliveries over HTTP, and a fake GitHub that it
+//! reaches over HTTP too. The App's key is made for each test.
+
+use super::{client, logged_url, repo_file, serve_command, serve_with};
+use axum::body::Body;
+use axum::extract::Request;
+use http::{HeaderName, HeaderValue, Method, StatusCode};
+use mek_client::ClientOptions;
+use mek_core::clock::System;
+use mek_core::wait::{Budget, until};
+use mek_github::fake::{FakeGithub, SECRET, Trouble, delivery, sha, sign};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Serves `github` on this machine and returns its address.
+async fn listen(github: Arc<FakeGithub>) -> String {
+    let answer = move |request: Request| {
+        let github = github.clone();
+        async move {
+            let (head, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 20).await.expect("a body");
+            let path = head.uri.path_and_query().expect("a path").as_str();
+            let (status, body) = github.answer(&head.method, path, &head.headers, &body).expect("the fake always answers here");
+            (status, Body::from(body))
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(mek_server::serve(
+        listener,
+        axum::Router::new().fallback(answer),
+        mek_server::ServeOptions::default(),
+        std::future::pending(),
+    ));
+    url
+}
+
+/// With every log mek can write turned on, from a failed call to a posted check, nothing that could be
+/// used to act as the App is in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
+    let pem = mek_testkit::rsa_key();
+    let github = Arc::new(FakeGithub::new(&pem, Arc::new(System)));
+    github.lock_at(&sha(1), "one");
+    github.lock_at(&sha(2), "two");
+    github.pull(5, &sha(2), &sha(1), &sha(1));
+    // The first token arrives in a form mek doesn't expect: an error message must not quote it.
+    github.trouble(Trouble::TokenAsText);
+    let api = listen(github.clone()).await;
+
+    let files = mek_testkit::Scratch::new("github-log");
+    let log = files.join("log");
+    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+    let mut command = serve_command();
+    command.env("RUST_LOG", "trace").envs(FakeGithub::env(&pem, &api)).stderr(std::fs::File::create(&log).expect("a log"));
+    let _mek = mek_testkit::spawn_group(&mut command).expect("spawn mek serve");
+    let wait = |what: &'static str, text: &'static str| {
+        until(&System, &mek_client::TokioSleeper, what, Budget::TEST, move || read_log().contains(text).then_some(()))
+    };
+    wait("mek to listen", "listening on ").await.expect("mek serve listens");
+    let url = logged_url(&read_log(), "listening on ").expect("an address") + "/github/webhook";
+
+    let http = client(ClientOptions::default());
+    let post = async |signature: Option<String>, event: &'static str, body: Vec<u8>| {
+        let mut headers = vec![(HeaderName::from_static("x-github-event"), HeaderValue::from_static(event))];
+        headers.extend(signature.map(|s| (HeaderName::from_static("x-hub-signature-256"), s.parse().expect("a header"))));
+        let answer = http.send(Method::POST, &url, &headers, Some(body.into())).await.expect("an answer");
+        (answer.status, answer.json::<Value>().expect("JSON"))
+    };
+    let body = delivery("opened", 5);
+    let wrong = Some(sign(b"another body"));
+    for (signature, body) in [(None, body.clone()), (wrong, body.clone()), (Some("sha256=x".to_owned()), b"{".to_vec())] {
+        let (status, answer) = post(signature, "pull_request", body).await;
+        assert_eq!((status, &answer["error"]["code"]), (StatusCode::UNAUTHORIZED, &json!("unsigned")));
+    }
+    let long = vec![b' '; mek_github::MAX_DELIVERY + 1];
+    assert_eq!(post(Some(sign(&long)), "pull_request", long).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(post(Some(sign(b"{}")), "pull_request", b"{}".to_vec()).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(post(Some(sign(b"{}")), "ping", b"{}".to_vec()).await, (StatusCode::OK, json!({"status": "ignored"})));
+    assert_eq!(http.get(&url).await.expect("an answer").status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(github.credentials().len(), 0, "none of these made mek ask GitHub anything");
+
+    assert_eq!(post(Some(sign(&body)), "pull_request", body.clone()).await, (StatusCode::ACCEPTED, json!({"status": "queued"})));
+    wait("the first attempt to fail", "could not check a pull request").await.expect("an error in the log");
+    assert_eq!(post(Some(sign(&body)), "pull_request", body).await.0, StatusCode::ACCEPTED);
+    wait("the check", "looked at a pull request").await.expect("a line in the log");
+    let checks = github.checks();
+    assert_eq!((checks.len(), &checks[0]["head_sha"], &checks[0]["conclusion"]), (1, &json!(sha(2)), &json!("neutral")));
+
+    let log = read_log();
+    let key = FakeGithub::env(&pem, &api).into_iter().find(|(name, _)| *name == "MEK_GITHUB_APP_KEY").expect("the key").1;
+    let mut secrets = github.credentials();
+    assert!(secrets.len() > 8 && log.contains("hyper"), "{} credentials, and the HTTP library logs too", secrets.len());
+    secrets.extend([SECRET.to_owned(), key[..40].to_owned()]);
+    secrets.extend(pem.lines().filter(|l| !l.starts_with('-')).map(str::to_owned));
+    for secret in secrets {
+        assert!(!log.contains(&secret), "the log has {}…", &secret[..10.min(secret.len())]);
+    }
+}
+
+/// A setup with one secret missing or wrong doesn't look like a working one.
+#[test]
+fn half_a_github_app_stops_the_boot() {
+    let pem = mek_testkit::rsa_key();
+    let env = FakeGithub::env(&pem, "https://api.github.com");
+    for name in ["MEK_GITHUB_APP_ID", "MEK_GITHUB_APP_KEY", "MEK_GITHUB_WEBHOOK_SECRET", "MEK_GITHUB_REPOSITORIES"] {
+        let rest: Vec<(&str, &str)> = env.iter().filter(|(n, _)| *n != name).map(|(n, v)| (*n, v.as_str())).collect();
+        let (child, log) = serve_with(&rest);
+        assert!(!log.contains("listening on ") && log.contains(&format!("{name} is not set")), "{log}");
+        assert!(!log.contains(SECRET), "{log}");
+        assert!(!child.wait_with_output().expect("mek serve exits").status.success());
+    }
+}
+
+/// ci/github-app.html creates the App on GitHub: it asks for what mek uses in this step and no more.
+#[test]
+fn the_app_form_asks_for_what_mek_uses() {
+    let page = repo_file("ci/github-app.html");
+    let manifest = page.split("name=\"manifest\" value='").nth(1).and_then(|r| r.split('\'').next()).expect("a manifest");
+    let manifest: Value = serde_json::from_str(manifest).expect("the manifest is JSON");
+    let permissions: serde_json::Map<String, Value> =
+        mek_github::PERMISSIONS.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
+    assert_eq!(manifest["default_permissions"], Value::Object(permissions.clone()));
+    assert_eq!(manifest["default_events"], json!(mek_github::EVENTS));
+    assert_eq!(manifest["public"], json!(false), "only its owner can install it");
+    let hook = manifest["hook_attributes"]["url"].as_str().expect("a URL");
+    assert_eq!(hook, "https://mek.fly.dev/github/webhook");
+    assert!(repo_file("crates/mek-server/src/api.rs").contains(".route(\"/github/webhook\""));
+
+    let hosting = repo_file("docs/hosting.md");
+    for name in ["MEK_GITHUB_APP_ID", "MEK_GITHUB_APP_KEY", "MEK_GITHUB_WEBHOOK_SECRET"] {
+        assert!(hosting.contains(&format!("\"{name}=\\(")), "docs/hosting.md has no command that sets {name}");
+        assert!(!repo_file("fly.toml").contains(&format!("{name} =")), "{name} is a Fly secret");
+    }
+    for name in permissions.keys() {
+        let shown = name.replace('_', " ");
+        assert!(hosting.to_lowercase().contains(&format!("| {shown} |")), "docs/hosting.md doesn't explain {shown}");
+    }
+}
+
+/// Every answer has a limit: GitHub's API can send a file as long as a pull request makes it.
+#[tokio::test]
+async fn the_http_client_stops_at_its_limit() {
+    let github = Arc::new(FakeGithub::new(&mek_testkit::rsa_key(), Arc::new(System)));
+    let url = listen(github).await;
+    let with = |max_body| client(ClientOptions { max_body, ..ClientOptions::default() });
+    let length = with(None).get(&url).await.expect("no limit").body.len();
+    assert_eq!(with(Some(length)).get(&url).await.expect("just fits").body.len(), length);
+    let error = with(Some(length - 1)).get(&url).await.expect_err("one byte too many");
+    assert!(matches!(error, mek_client::Error::TooLarge(_)), "{error}");
+}

@@ -41,6 +41,7 @@ http.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
 mek-db.workspace = true
+mek-github.workspace = true
 mek-jobs.workspace = true
 mek-server.workspace = true
 mek-tls.workspace = true
@@ -52,6 +53,8 @@ tracing.workspace = true
 [dev-dependencies]
 # The e2e suite serves the public and the internal router through one helper.
 axum.workspace = true
+# A GitHub in memory.
+mek-github = { workspace = true, features = ["fake"] }
 # The Store contract suite, run against PgStore where a test database is set.
 mek-jobs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").

@@ -1,8 +1,8 @@
 # Design
 
 mek answers one question for every push: may this merge? It reuses what it already knows, and runs
-the rest on machines it starts. Nothing here is built yet, except that the pipeline below really
-runs, against stand-ins, in mek's tests. [Reference](#reference), the second half, is for looking
+the rest on machines it starts. Only step 1 of the [order](#order) is built, and the pipeline below
+really runs, against stand-ins, in mek's tests. [Reference](#reference), the second half, is for looking
 things up.
 
 **Decided** by the owner:

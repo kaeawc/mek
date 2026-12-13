@@ -8,8 +8,10 @@
 //! [`spawn_group`], so stopping it stops them too.
 
 mod group;
+mod key;
 
 pub use group::{GroupChild, spawn_group};
+pub use key::rsa_key;
 
 use std::io::ErrorKind;
 use std::ops::Deref;

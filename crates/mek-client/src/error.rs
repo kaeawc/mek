@@ -10,6 +10,8 @@ pub enum Error {
     Request(#[from] hyper_util::client::legacy::Error),
     #[error("reading body: {0}")]
     Body(#[from] hyper::Error),
+    #[error("the response is longer than {0} bytes")]
+    TooLarge(usize),
     #[error("building request: {0}")]
     Http(#[from] http::Error),
     #[error("timed out after {0:?}")]

@@ -29,6 +29,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
+mek-github.workspace = true
 mek-telemetry.workspace = true
 mek-tls.workspace = true
 serde.workspace = true

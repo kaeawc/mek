@@ -1,0 +1,253 @@
+//! The few calls mek makes to GitHub's API. An answer has a size limit, is read field by field, and is
+//! never quoted in an error: it can hold a token or what a stranger wrote.
+
+use crate::PERMISSIONS;
+use crate::credentials::{AppKey, Secret};
+use crate::lock::Verdict;
+use crate::settings::Repository;
+use bytes::Bytes;
+use http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use mek_client::{ClientOptions, HttpClient, Response};
+use mek_core::clock::SharedClock;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The longest answer mek reads, a `Cargo.lock` included. One with 600 crates is some 150 KB.
+pub(crate) const MAX_ANSWER: usize = 5 << 20;
+
+/// The name of the check on a commit.
+pub(crate) const CHECK: &str = "mek / Cargo.lock";
+
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Sends a request: [`HttpClient`], or the tests' fake GitHub.
+pub trait Http: Send + Sync + 'static {
+    fn send<'a>(
+        &'a self,
+        method: Method,
+        url: &'a str,
+        headers: &'a [(HeaderName, HeaderValue)],
+        body: Option<Bytes>,
+    ) -> BoxFut<'a, Result<Response, mek_client::Error>>;
+}
+
+impl Http for HttpClient {
+    fn send<'a>(
+        &'a self,
+        method: Method,
+        url: &'a str,
+        headers: &'a [(HeaderName, HeaderValue)],
+        body: Option<Bytes>,
+    ) -> BoxFut<'a, Result<Response, mek_client::Error>> {
+        Box::pin(HttpClient::send(self, method, url, headers, body))
+    }
+}
+
+/// The client for GitHub's API, with its limits.
+pub fn http_client() -> Result<HttpClient, mek_client::Error> {
+    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_ANSWER), ..ClientOptions::default() })
+}
+
+/// Why a call failed. `what` says which.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{what}: {source}")]
+    Transport { what: &'static str, source: mek_client::Error },
+    #[error("{what}: GitHub answered {status}")]
+    Status { what: &'static str, status: StatusCode },
+    #[error("{what}: GitHub's answer isn't what it documents")]
+    Answer { what: &'static str },
+    #[error("the App's key can't sign")]
+    Key,
+}
+
+impl Error {
+    /// Whether the same call may work a moment later.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Error::Transport { source, .. } => !matches!(source, mek_client::Error::TooLarge(_)),
+            Error::Status { status, .. } => status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS,
+            Error::Answer { .. } | Error::Key => false,
+        }
+    }
+}
+
+/// A commit's id: 40 hex digits, or 64 in a SHA-256 repository. So it is safe in a URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sha(String);
+
+impl Sha {
+    fn parse(text: String, what: &'static str) -> Result<Sha, Error> {
+        let ok = matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit());
+        if ok { Ok(Sha(text)) } else { Err(Error::Answer { what }) }
+    }
+}
+
+impl fmt::Display for Sha {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A pull request as it is now.
+pub(crate) struct Pull {
+    pub(crate) open: bool,
+    pub(crate) head: Sha,
+    pub(crate) base: Sha,
+}
+
+/// GitHub, for the App itself.
+pub(crate) struct Github {
+    pub(crate) http: Arc<dyn Http>,
+    pub(crate) api: String,
+    pub(crate) app_id: u64,
+    pub(crate) key: AppKey,
+    pub(crate) clock: SharedClock,
+}
+
+impl Github {
+    async fn call(
+        &self,
+        what: &'static str,
+        method: Method,
+        path: &str,
+        token: &Secret,
+        raw: bool,
+        body: Option<serde_json::Value>,
+    ) -> Result<Response, Error> {
+        let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.0)).map_err(|_| Error::Answer { what })?;
+        // Keeps it out of every `Debug`, so out of hyper's and h2's trace logs too.
+        authorization.set_sensitive(true);
+        let accept = if raw { "application/vnd.github.raw+json" } else { "application/vnd.github+json" };
+        let headers = [
+            (header::AUTHORIZATION, authorization),
+            (header::ACCEPT, HeaderValue::from_static(accept)),
+            (header::USER_AGENT, HeaderValue::from_static("mek")),
+            (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
+        ];
+        let body = body.map(|b| Bytes::from(b.to_string()));
+        self.http.send(method, &format!("{}{path}", self.api), &headers, body).await.map_err(|source| Error::Transport { what, source })
+    }
+
+    /// Asks for a token for `repository` alone, with [`PERMISSIONS`] alone, also when the App may do
+    /// more. It lasts an hour; mek uses it for one look at one pull request.
+    pub(crate) async fn installation<'a>(&'a self, id: u64, repository: &'a Repository) -> Result<InstallationApi<'a>, Error> {
+        #[derive(Deserialize)]
+        struct Token {
+            token: String,
+        }
+        let what = "asking for a token";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        let permissions: serde_json::Map<_, _> = PERMISSIONS.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
+        let body = json!({"repositories": [repository.name()], "permissions": permissions});
+        let answer = self.call(what, Method::POST, &format!("/app/installations/{id}/access_tokens"), &app, false, Some(body)).await?;
+        let token: Token = read(what, &answer)?;
+        Ok(InstallationApi { github: self, repository, token: Secret(token.token) })
+    }
+}
+
+/// GitHub, for one repository.
+pub(crate) struct InstallationApi<'a> {
+    github: &'a Github,
+    repository: &'a Repository,
+    token: Secret,
+}
+
+impl InstallationApi<'_> {
+    async fn get<T: DeserializeOwned>(&self, what: &'static str, path: &str) -> Result<T, Error> {
+        let path = format!("/repos/{}{path}", self.repository);
+        read(what, &self.github.call(what, Method::GET, &path, &self.token, false, None).await?)
+    }
+
+    pub(crate) async fn pull(&self, number: u64) -> Result<Pull, Error> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            state: String,
+            head: Commit,
+            base: Commit,
+        }
+        let what = "reading the pull request";
+        let answer: Answer = self.get(what, &format!("/pulls/{number}")).await?;
+        Ok(Pull { open: answer.state == "open", head: Sha::parse(answer.head.sha, what)?, base: Sha::parse(answer.base.sha, what)? })
+    }
+
+    /// The commit where `head` left `base`: comparing with it shows what the pull request changes, and
+    /// not what has changed on the target branch since.
+    pub(crate) async fn merge_base(&self, base: &Sha, head: &Sha) -> Result<Sha, Error> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            merge_base_commit: Commit,
+        }
+        let what = "comparing the pull request with its target";
+        // Only the first page lists the changed files with their diffs, which mek doesn't need.
+        let answer: Answer = self.get(what, &format!("/compare/{base}...{head}?per_page=1&page=2")).await?;
+        Sha::parse(answer.merge_base_commit.sha, what)
+    }
+
+    /// The file at the commit, or `None` if there is none. A fork's commit is read through this
+    /// repository too, which has it as the pull request's.
+    pub(crate) async fn file(&self, path: &'static str, at: &Sha) -> Result<Option<Bytes>, Error> {
+        let what = "reading Cargo.lock";
+        let path = format!("/repos/{}/contents/{path}?ref={at}", self.repository);
+        let answer = self.github.call(what, Method::GET, &path, &self.token, true, None).await?;
+        match answer.status {
+            StatusCode::OK => Ok(Some(answer.body)),
+            StatusCode::NOT_FOUND => Ok(None),
+            status => Err(Error::Status { what, status }),
+        }
+    }
+
+    /// Whether this App already posted the check `id` on the commit, and nothing newer.
+    pub(crate) async fn has_check(&self, at: &Sha, id: &str) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        struct Run {
+            name: String,
+            external_id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            check_runs: Vec<Run>,
+        }
+        let path = format!("/commits/{at}/check-runs?app_id={}&filter=latest&per_page=100", self.github.app_id);
+        let answer: Answer = self.get("listing the commit's checks", &path).await?;
+        Ok(answer.check_runs.iter().any(|run| run.name == CHECK && run.external_id.as_deref() == Some(id)))
+    }
+
+    pub(crate) async fn post_check(&self, at: &Sha, id: &str, verdict: &Verdict) -> Result<(), Error> {
+        let what = "posting the check";
+        let body = json!({
+            "name": CHECK,
+            "head_sha": at.to_string(),
+            "external_id": id,
+            "status": "completed",
+            "conclusion": verdict.conclusion.as_str(),
+            "output": {"title": verdict.title, "summary": verdict.summary},
+        });
+        let path = format!("/repos/{}/check-runs", self.repository);
+        success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
+    }
+}
+
+fn success(what: &'static str, answer: &Response) -> Result<(), Error> {
+    if answer.status.is_success() { Ok(()) } else { Err(Error::Status { what, status: answer.status }) }
+}
+
+/// Reads an answer. serde's own message is dropped: it can quote the value it didn't expect.
+fn read<T: DeserializeOwned>(what: &'static str, answer: &Response) -> Result<T, Error> {
+    success(what, answer)?;
+    serde_json::from_slice(&answer.body).map_err(|_| Error::Answer { what })
+}

@@ -1,8 +1,8 @@
 # mek
 
 A self-hosted CI service: a GitHub App backend that decides which checks a change needs, reuses
-earlier results and runs the rest on machines it starts. Only the deployable skeleton exists, from
-the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
+earlier results and runs the rest on machines it starts. Only step 1 below and the deployable skeleton
+exist, from the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
 
 ## Next
 
@@ -10,7 +10,8 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 
 1. One check, no machine: a webhook whose signature is checked before its body is parsed, the two
    versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
-   by the GitHub App. No pipeline and no database.
+   by the GitHub App. No pipeline and no database. Built, but `mek_github::judge` is a stand-in: put
+   lock-rules there when it has a library.
 2. Pipelines in psychoscript, with the functions that need no machine. Runs and jobs are in Postgres;
    first the job queue must stop polling it when idle (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
@@ -106,6 +107,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
+- `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a fake GitHub for tests.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.

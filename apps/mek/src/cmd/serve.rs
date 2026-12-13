@@ -32,6 +32,8 @@ pub(crate) struct Args {
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+    // First, so a wrong setting stops the boot before anything is changed.
+    let github = mek_github::Settings::from_env(|name| std::env::var(name).ok())?;
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
     // A hosted service is deployed before its database exists, and has to pass its health check then.
@@ -41,12 +43,23 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         let applied = crate::backend::migrator(&a.db, false)?.up_all().await?;
         tracing::info!(?applied, "migrations applied");
     }
+    let (github, github_worker) = match github {
+        Some(settings) => {
+            let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
+            tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
+            let http = Arc::new(mek_github::http_client()?);
+            let (receiver, worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
+            (Some(receiver), Some(worker))
+        }
+        None => (None, None),
+    };
     let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
         // A suspended Neon compute takes a moment to wake.
         probe_timeout: Duration::from_secs(10),
+        github,
         metrics: metrics.clone(),
         ..Default::default()
     });
@@ -84,6 +97,14 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         None => None,
     };
 
+    // Stopped after the listener, so that what the last requests queued is still done.
+    let (github_stop, github_stopped) = tokio::sync::oneshot::channel::<()>();
+    let github_worker = github_worker.map(|w| {
+        tokio::spawn(w.run(async {
+            let _ = github_stopped.await;
+        }))
+    });
+
     let scheme = if tls.is_some() { "https" } else { "http" };
     tracing::info!(
         addr = %listener.local_addr()?,
@@ -93,14 +114,21 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         listener.local_addr()?,
         if tls.is_some() { "" } else { "c" }
     );
+    let draining = state.clone();
     let shutdown = async move {
         mek_server::shutdown_signal().await;
         tracing::info!("shutdown requested; failing readiness and draining");
-        state.set_shutting_down();
+        draining.set_shutting_down();
         let _ = stop_tx.send(true);
     };
     let opts = mek_server::ServeOptions { tls, shutdown_timeout: a.shutdown_timeout, ..Default::default() };
     mek_server::serve(listener, app, opts, shutdown).await?;
+    let _ = github_stop.send(());
+    if let Some(w) = github_worker
+        && tokio::time::timeout(a.shutdown_timeout, w).await.is_err()
+    {
+        tracing::warn!(waiting = state.github_waiting(), "stopping with pull requests not looked at");
+    }
     if let Some(w) = worker {
         let _ = w.await;
     }
