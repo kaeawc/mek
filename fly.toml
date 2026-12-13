@@ -14,13 +14,17 @@ FEATURES = "postgres"
 # Not the Dockerfile's default `dist`: thin LTO takes longer, and the deploy job waits for it.
 PROFILE = "release"
 
-# Secrets, never here: DATABASE_URL, DATABASE_URL_DIRECT (docs/hosting.md).
+# Secrets, never here: DATABASE_URL, DATABASE_URL_DIRECT, MEK_GITHUB_APP_ID, MEK_GITHUB_APP_KEY,
+# MEK_GITHUB_WEBHOOK_SECRET (docs/hosting.md).
 [env]
 MEK_ADDR = "0.0.0.0:8080"
 # Metrics and readiness. No service below names this port, so only Fly's private network reaches it.
 MEK_INTERNAL_ADDR = "[::]:9091"
 # Applies pending migrations before it listens. Without DATABASE_URL it warns and starts anyway.
 MEK_MIGRATE_ON_BOOT = "true"
+
+# Which repositories' pull requests mek acts on, once the GitHub App's secrets are set (docs/hosting.md).
+MEK_GITHUB_REPOSITORIES = "kaeawc/rust-build"
 
 [http_service]
 internal_port = 8080

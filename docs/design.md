@@ -1,8 +1,8 @@
 # Design
 
 mek answers one question for every push: may this merge? It reuses what it already knows, and runs
-the rest on machines it starts. Nothing here is built yet, except that the pipeline below really
-runs, against stand-ins, in mek's tests. [Reference](#reference), the second half, is for looking
+the rest on machines it starts. Only step 1 of the [order](#order) is built, and the pipeline below
+really runs, against stand-ins, in mek's tests. [Reference](#reference), the second half, is for looking
 things up.
 
 **Decided** by the owner:
@@ -57,8 +57,8 @@ commit and main's newest. The checks go on the branch's commit, where GitHub loo
   keeps its answer, without a machine. If one changed, `mek` is pending again and that job runs, after the
   jobs of new pushes. Two merges within seconds can still break main together; main's own run shows it.
   What these runs cost is summed apart, to see whether they are worth it.
-- **Merged:** if main hadn't moved, its files are the ones already tested, and main's run has every answer
-  that [may be shared](#who-may-write-the-cache).
+- **Merged:** main runs the jobs that need a machine itself, once, also if its files are the ones already
+  tested. An answer from a pull request's machine [isn't shared](#who-may-write-the-cache).
 
 Only pull requests into the default branch are judged. A check sits on a commit, so with two targets one
 commit would have two answers under one name.
@@ -191,12 +191,12 @@ The bullets are proposals, with what to measure to know whether each was worth i
    - *Say what changed.* A job that runs names the input that made its earlier answer useless. Measure:
      the five files that cause the most runs.
    - *Join.* A job that another run has already started is waited for, not started again. Measure: how many.
-   - *Check the reuse.* Once a day main runs everything. Measure: answers that were wrong; pull requests
-     that were green and broke main; main's runs that needed no machine.
+   - *Check the reuse.* Once a day main runs everything, from an empty cache. Measure: answers that were wrong; pull requests
+     that were green and broke main; jobs of a pull request that had main's answer.
 4. **Machines,** with the $25 limit from the first one, and with `repoRules` and `format`.
    - *[Undeclared files](#what-a-job-can-touch) aren't there.* Measure: how many reads that finds.
    - *[Main's cache](#who-may-write-the-cache) is read-only* for pull requests. Measure: a test that tries
-     to write it; the time it costs them, and the runs it costs main.
+     to write it; the time it costs them, and what main's run after each merge costs.
    - *[Prepared machines](#machines-prepared-ahead),* and a size chosen by run time. Measure first, before
      writing a cache: create and start with the real image; the same jobs on 2, 4 and 8 CPUs.
    - *[Intention first](#no-machine-lost-or-doubled).* Measure: each day, the machines Fly has and mek
@@ -318,16 +318,18 @@ A machine runs dependencies that nobody here wrote, and they could leave a bad f
 
 - **Compiled files:** only a run of main writes main's level. A pull request reads that, and writes a level
   of its own that nobody else reads and that goes when it closes. The key has the level from the start.
-- **Answers:** one is kept under the job's inputs, but a pull request's own level isn't among them. A bad
-  dependency could leave a file there, the next push removes the dependency, and the job passes because of
-  that file. So an answer from a run that read that level is for that pull request only. Main and the
-  others get answers only from runs that read nothing but main's level.
+- **Answers from a machine:** only main's are shared. One from a pull request's machine is for that pull
+  request only.
 
-That costs time or a run. A pull request's first push reads only main's level, so its answers can be shared.
-Later pushes are quicker with their own level, but then main runs the jobs that compile once more after the
-merge. And the forged answer still counts in its own pull request: only that run of main shows it. Measure
-both, how much quicker the own level is and how many runs of main it costs; if it isn't worth it, there is no
-own level, and every answer can be shared.
+That is because a job's inputs don't tell everything that its answer came from. All jobs of a run use one
+machine, so a bad dependency of one can leave a file that the next one uses, and that one's inputs don't name
+the dependency. A pull request's own level carries such a file to its next run too. A copy of main's level for
+each job would close the first way, but not a process left behind, a shared directory or the second way.
+This rule needs none of that to be right. What mek answers itself, without a machine, is shared by everyone.
+
+It costs one run of main for each merge. At about 30 seconds on 8 CPUs that is 0.3 cents, an estimate from
+Fly's price until it is measured. Other pull requests get main's answers once that run is done, not before. And
+a forged answer still counts in its own pull request: that run of main is what shows it.
 
 ## Machines prepared ahead
 
@@ -364,10 +366,10 @@ warm, and all its jobs 11.4 ([L13, C21](https://github.com/kaeawc/rust-build/blo
 The answer has to exist before the push.
 
 So the command line sends the change as a patch to a commit GitHub has. mek merges it into main and runs the
-same pipeline; the push that follows has the same files and finds the answers. mek ran them itself, so it
-trusts nobody's laptop. Only the owner can send one. It lists the files git ignores or doesn't track, because
-if the push differs nothing is reused. It costs extra only for work that is never pushed, and no machine
-waits for the next change.
+same pipeline; the push that follows has the same files and finds the answers, which are for that branch
+only. mek ran them itself, so it trusts nobody's laptop. Only the owner can send one. It lists the files git
+ignores or doesn't track, because if the push differs nothing is reused. It costs extra only for work that
+is never pushed, and no machine waits for the next change.
 
 ## What Fly bills
 
