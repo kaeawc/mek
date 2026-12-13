@@ -1,16 +1,19 @@
 //! The GitHub App end to end: the built `mek serve`, deliveries over HTTP, and a fake GitHub that it
 //! reaches over HTTP too. The App's key is made for each test.
 
-use super::{client, logged_url, repo_file, serve_command, serve_with};
+use super::{Server, client, logged_url, repo_file, serve_command, serve_with};
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mek_client::ClientOptions;
 use mek_core::clock::System;
 use mek_core::wait::{Budget, until};
 use mek_github::fake::{FakeGithub, SECRET, Trouble, delivery, sha, sign};
+use mek_server::{AppState, Config};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 /// Serves `github` on this machine and returns its address.
 async fn listen(github: Arc<FakeGithub>) -> String {
@@ -105,6 +108,62 @@ async fn a_signed_delivery_becomes_a_check_and_no_credential_is_logged() {
     for secret in secrets {
         assert!(!log.contains(&secret), "the log has {}…", &secret[..10.min(secret.len())]);
     }
+}
+
+/// Strangers and GitHub can share a connection, for a proxy reuses its own: a delivery sent right after a
+/// refused request, whose body mek doesn't read, arrives all the same. HTTP/2 needs one connection for all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_request_never_costs_the_next_one_its_connection() {
+    let pem = mek_testkit::rsa_key();
+    let github = Arc::new(FakeGithub::new(&pem, Arc::new(System)));
+    let settings = FakeGithub::settings(&pem, "https://api.github.com");
+    let (receiver, _worker) = mek_github::start(settings, github, Arc::new(System), mek_core::retry::Instant::default());
+    let state = AppState::new(Config { github: Some(receiver), ..Config::default() });
+    let peers = Arc::new(Mutex::new(BTreeSet::new()));
+    let seen = peers.clone();
+    let app = mek_server::router(state.clone()).layer(axum::middleware::map_request(move |request: Request| {
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().expect("a peer").0;
+        seen.lock().expect("not poisoned").insert(peer);
+        std::future::ready(request)
+    }));
+    let srv = Server::start_app(app, state, None).await;
+    let url = srv.url("http", "/github/webhook");
+    let headers = |signature: String| {
+        let pairs = [
+            ("content-type", "application/json".to_owned()),
+            ("x-github-delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958".to_owned()),
+            ("x-github-event", "ping".to_owned()),
+            ("x-hub-signature-256", signature),
+        ];
+        pairs.map(|(name, value)| (HeaderName::from_static(name), value.parse::<HeaderValue>().expect("a header")))
+    };
+    for h2c in [false, true] {
+        let http = client(ClientOptions { h2c, ..ClientOptions::default() });
+        peers.lock().expect("not poisoned").clear();
+        // Several senders at once keep the machine busy, so that a connection's end is often seen too late.
+        let mut senders = tokio::task::JoinSet::new();
+        for sender in 0..16_usize {
+            let (http, url, made_up, signed) = (http.clone(), url.clone(), headers("made up".to_owned()), headers(sign(b"{}")));
+            senders.spawn(async move {
+                let mut lost = Vec::new();
+                for round in 0..100_usize {
+                    let body = vec![b' '; ((sender + round) % 20) * 8 * 1024 + 1];
+                    for (headers, body, status) in [(&made_up, body, StatusCode::UNAUTHORIZED), (&signed, b"{}".to_vec(), StatusCode::OK)] {
+                        match http.send(Method::POST, &url, headers, Some(body.into())).await {
+                            Ok(answer) => assert_eq!(answer.status, status),
+                            Err(error) => lost.push(format!("wanted {status}: {error:?}")),
+                        }
+                    }
+                }
+                lost
+            });
+        }
+        let lost = senders.join_all().await.concat();
+        assert!(lost.is_empty(), "h2c {h2c}: {} of 3200 answers lost: {:#?}", lost.len(), BTreeSet::from_iter(&lost));
+        let connections = peers.lock().expect("not poisoned").len();
+        assert!(!h2c || connections == 1, "{connections} connections");
+    }
+    srv.shutdown().await;
 }
 
 /// A missing or malformed setting of the App costs the checks, not the server: it starts and is healthy, the

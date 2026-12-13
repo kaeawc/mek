@@ -6,6 +6,7 @@
 
 use crate::api::{Error, File};
 use lock_rules::{Kind, Lock};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
@@ -67,7 +68,7 @@ impl Verdict {
 
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "lock-rules-0.4";
+pub(crate) const JUDGE: &str = "lock-rules-0.4 and git";
 
 /// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
 /// request's author chose.
@@ -76,6 +77,23 @@ pub(crate) struct Report {
     pub(crate) changes: Vec<String>,
     pub(crate) warnings: Vec<String>,
     pub(crate) problems: Vec<String>,
+    /// The packages that come from git and, in the old file, didn't come from that commit. lock-rules doesn't
+    /// compare commits: it lists such a package as `~ b 1.0.0 -> 1.0.0` at most.
+    pub(crate) commits: Vec<String>,
+    /// Whether any package comes from git.
+    pub(crate) git: bool,
+}
+
+/// The packages that come from git, each with its repository and commit. The text has the lines Cargo writes
+/// ([`not_cargos`]), so each package's are together and a value is all there is after the `=`.
+fn from_git(text: &str) -> BTreeSet<String> {
+    let value = |package: &str, key: &str| {
+        let mut values = package.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"').map(str::to_owned));
+        values.next()
+    };
+    let source = |package: &str| value(package, "source").filter(|s| s.starts_with("git+"));
+    let name = |package: &str| value(package, "name").unwrap_or_default();
+    text.split("\n[[").filter_map(|package| Some(format!("{} {}", name(package), source(package)?))).collect()
 }
 
 /// Judges the change between two texts. An error says why they can't be judged, and can quote them.
@@ -84,9 +102,16 @@ pub(crate) struct Report {
 /// repository's own rules.
 fn compare(old: &str, new: &str) -> Result<Report, String> {
     let why = |e: lock_rules::Error| e.to_string();
+    let (old_git, new_git) = (from_git(old), from_git(new));
     let (old, new) = (Lock::parse(old).map_err(why)?, Lock::parse(new).map_err(why)?);
     let report = lock_rules::compare(&old, &new, &[], &[Kind::Duplicate, Kind::Source]).map_err(why)?;
-    Ok(Report { changes: report.changes, warnings: report.warnings, problems: report.problems })
+    Ok(Report {
+        changes: report.changes,
+        warnings: report.warnings,
+        problems: report.problems,
+        commits: new_git.difference(&old_git).cloned().collect(),
+        git: !new_git.is_empty(),
+    })
 }
 
 /// The first line that Cargo wouldn't write, if there is one. Every line of a lockfile of version 3 or 4 has
@@ -219,12 +244,22 @@ fn verdict(report: Result<Report, String>) -> Verdict {
         n => format!(", {}", count(n, "warning")),
     };
     let (conclusion, problems) = match report.problems.len() {
+        0 if !report.commits.is_empty() => (Conclusion::Neutral, "A git dependency changed, not judged".to_owned()),
         0 => (Conclusion::Success, "No problems".to_owned()),
         n => (Conclusion::Failure, count(n, "problem")),
     };
-    let sections: [(&str, &[String]); 3] = [("Problems", &report.problems), ("Warnings", &report.warnings), ("Changes", &report.changes)];
+    let sections: [(&str, &[String]); 4] = [
+        ("Problems", &report.problems),
+        ("Warnings", &report.warnings),
+        ("Git dependencies at another commit or new", &report.commits),
+        ("Changes", &report.changes),
+    ];
     let found = findings(&sections);
-    let summary = if found.is_empty() { "The root `Cargo.lock` changed, but no package in it did.".to_owned() } else { found };
+    let mut summary = if found.is_empty() { "The root `Cargo.lock` changed, but no package in it did.\n\n".to_owned() } else { found };
+    if report.git {
+        summary
+            .push_str("This `Cargo.lock` has git dependencies. mek doesn't judge what changed between two commits of one: look there.\n");
+    }
     Verdict::new(conclusion, format!("{problems}{warnings}"), summary)
 }
 
@@ -325,6 +360,40 @@ mod tests {
             assert!(verdict.summary.contains(has), "{}", verdict.summary);
         }
         assert_eq!(judged(&judge, File::Missing, File::Missing).await.conclusion, Conclusion::Neutral);
+    }
+
+    /// lock-rules says nothing of a git dependency that moved to another commit, so the check says that itself.
+    #[tokio::test]
+    async fn a_git_dependency_that_moved_is_not_called_no_problem() {
+        let judge = Judge::new();
+        let with = |name: &str, query: &str, commit: &str, extra: &[(&str, &str, &str)]| {
+            let git =
+                format!("\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nsource = \"git+https://x.example/b{query}#{commit}\"\n");
+            lockfile(extra).replace("dependencies = [\n", &format!("dependencies = [\n \"{name}\",\n")) + &git
+        };
+        let old = with("b", "", "aaa", &[]);
+        let (neutral, moved) = (Conclusion::Neutral, "A git dependency changed, not judged");
+        for (new, conclusion, title) in [
+            (with("b", "", "bbb", &[]), neutral, moved),
+            (with("b", "?rev=bbb", "bbb", &[]), neutral, moved),
+            (with("c", "", "aaa", &[]), neutral, moved),
+            (with("b", "", "bbb", &[]).replace('\n', "\r\n"), neutral, moved),
+            (with("b", "", "aaa", &[("a", "1.0.0", "aa")]), Conclusion::Success, "No problems"),
+        ] {
+            let verdict = judged(&judge, text(&old), text(&new)).await;
+            assert!(verdict.conclusion == conclusion && verdict.title.starts_with(title), "{verdict:?}");
+            assert!(verdict.summary.contains("has git dependencies"), "{}", verdict.summary);
+            assert_eq!(
+                verdict.summary.contains("b git+https://x.example/b"),
+                title == moved && !new.contains("\"c\""),
+                "{}",
+                verdict.summary
+            );
+        }
+        let gone = judged(&judge, text(&old), text(&lockfile(&[("a", "1.0.0", "aa")]))).await;
+        assert!(gone.title.starts_with("No problems") && !gone.summary.contains("git dependencies"), "{gone:?}");
+        let worse = verdict(Ok(Report { problems: vec!["p".into()], commits: vec!["b".into()], ..Report::default() }));
+        assert_eq!((worse.conclusion, worse.title.as_str()), (Conclusion::Failure, "1 problem"));
     }
 
     /// A TOML parser works through nested values with recursion. In 6.5 KB, this used up the judge thread's
@@ -470,9 +539,12 @@ mod tests {
     #[test]
     fn a_finding_is_only_ever_text() {
         let all: Vec<String> = NASTY.iter().map(|s| (*s).to_owned()).collect();
-        let verdict = verdict(Ok(Report { changes: all.clone(), warnings: all.clone(), problems: all }));
+        let verdict = verdict(Ok(Report { changes: all.clone(), warnings: all.clone(), problems: all.clone(), commits: all, git: false }));
         assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "8 problems, 8 warnings"));
-        assert_eq!(outside_blocks(&verdict.summary), "**Problems**\n\n\n**Warnings**\n\n\n**Changes**\n\n\n");
+        assert_eq!(
+            outside_blocks(&verdict.summary),
+            "**Problems**\n\n\n**Warnings**\n\n\n**Git dependencies at another commit or new**\n\n\n**Changes**\n\n\n"
+        );
         assert!(verdict.summary.contains("\n::error::x: now compiled in 2 versions\n"), "readable: {}", verdict.summary);
         assert!(verdict.summary.contains(r"\u{202e}gnp.exe \u{200b}\u{1b}[31mred"), "{}", verdict.summary);
     }

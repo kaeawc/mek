@@ -27,10 +27,12 @@ Everything else is a **proposal**.
 
 1. GitHub sends a webhook. mek checks its signature before it parses the body, stores the delivery
    once and answers.
-2. mek reads the pipeline file and runs it. Each call of one of mek's functions is a job.
-3. A job with the same inputs as one that passed before gets that answer. Its inputs are the files it
-   can read, its arguments, mek's version, which fixes the version of every tool, and for a job that
-   uses Rust the version of that.
+2. mek takes the files as they would be on main after the merge ([below](#which-files-are-tested)),
+   reads the pipeline file in them and runs it. Each call of one of mek's functions is a job.
+3. A job with the same inputs as one that passed before gets that answer. If it needs a machine, only an
+   answer from [the same pull request or from main](#who-may-write-the-cache) counts. Its inputs are the
+   files it can read, its arguments, mek's version, which fixes the version of every tool, and for a job
+   that uses Rust the version of that ([a new one](#a-new-rust-version)).
 4. Some jobs need only paths and a few files from GitHub's API, and mek answers them itself. For the
    others it starts one machine for the whole run.
 5. Each job gets a check on the commit. The required one, `mek`, is mek's own verdict.
@@ -38,6 +40,29 @@ Everything else is a **proposal**.
 **The program can't make a run green.** mek does, when the program ended well, no call was refused,
 and every job it called for passed. A program that ignores a failure, forgets an `await` or calls for
 nothing is red.
+
+## Which files are tested
+
+The pull request merged into main, the same everywhere: for the pipeline file, for each job's inputs, on
+the machine, and in `ci.yml`, also at the limit. Two changes can each be right and break main together;
+the branch alone wouldn't show it.
+
+GitHub [makes that commit](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) when mek asks
+for the pull request, and `ci.yml` gets the same kind. mek takes it only if its parents are the branch's
+commit and main's newest. The checks go on the branch's commit, where GitHub looks for a required one.
+
+- **Not made yet:** `mek` is pending and asks again. After a minute it is red, "not judged".
+- **Conflict:** there is no such commit. `mek` is red and says so, and nothing runs. GitHub doesn't start
+  `ci.yml` then either. The push that solves the conflict starts a run.
+- **main moves:** mek asks for the new merge of every open pull request. A job whose inputs are the same
+  keeps its answer, without a machine. If one changed, `mek` is pending again and that job runs, after the
+  jobs of new pushes. Two merges within seconds can still break main together; main's own run shows it.
+  What these runs cost is summed apart, to see whether they are worth it.
+- **Merged:** main runs the jobs that need a machine itself, once, also if its files are the ones already
+  tested. An answer from a pull request's machine [isn't shared](#who-may-write-the-cache).
+
+Only pull requests into the default branch are judged. A check sits on a commit, so with two targets one
+commit would have two answers under one name.
 
 ## A pipeline
 
@@ -94,7 +119,7 @@ the report they upload.
 
 The file is `mek/pull-request.js`.
 
-- **Branch in the repository:** the file at the pull request's commit, so a change to it is tried out
+- **Branch in the repository:** the file as the pull request leaves it, so a change to it is tried out
   by itself. Only people with write access can push there, and the review shows the change.
 - **Fork:** the file at the target branch. The one in the fork isn't read. mek asks GitHub who may
   write; it doesn't believe the webhook about that.
@@ -108,27 +133,9 @@ A machine still runs code nobody here wrote, in the dependencies. So:
 
 - No pipeline and no machine has a secret. A machine gets one token, which reads that commit and
   reports that run's jobs.
+- A job has no network. That is closed [inside the machine](#what-a-job-can-touch), not by Fly.
 - Machines live in a Fly app with a private network of its own, so they can't reach mek's internal
   port, and they never get the database's URL.
-
-## A new Rust version
-
-Dependabot, or anyone, changes `rust-toolchain.toml` in a pull request. mek needs no release for it:
-
-- **Reused results:** none for the jobs that use Rust, because the version is one of their inputs.
-  `lockRules`, `textLint` and the others without Rust keep theirs.
-- **Cache:** what was compiled belongs to one Rust version, so the first run compiles everything, and
-  its entry is for the new version. The old entry stays, and other pull requests keep using it. The
-  downloaded crates are the same for every version.
-- **Machine image:** unchanged. It has mek's tools and no Rust. A version that a machine meets for
-  the first time is downloaded from static.rust-lang.org (134 MB for x86_64 Linux: 1.99.1 with the
-  standard library, clippy and rustfmt, 2026-12-13), checked against its SHA-256 and cached under
-  that version.
-
-The version must be exact, as `1.99.1` or `nightly-2026-12-01`: `stable` changes without a commit, so
-mek refuses it. And one of mek's tools can be too old for a new Rust: cargo-semver-checks reads a
-format of rustdoc's that changes between versions. Then `publicApi` is red, says so, and needs a
-release of mek after all.
 
 ## When mek restarts
 
@@ -144,53 +151,20 @@ psychoscript cancels a program's jobs when its run is dropped. mek must not let 
 
 The month starts with the price of mek's own server booked. Before it starts a machine, mek books the
 most that machine can cost, its price times its time limit, in the same transaction that adds up the
-month. When the machine stops, the booking becomes what it did cost. A machine ends itself at its time
-limit, also when mek is down.
+month. When the machine is gone, the booking becomes what it did cost. What is cheap but doesn't stop
+[counts too](#what-fly-bills): the disks of stopped machines, volumes, and traffic.
 
-If the sum would pass $25, no machine starts. mek starts `ci.yml` on the branch, and the jobs that
-need a machine take its answer. GitHub's API takes a branch, not a commit: mek counts the run only if it
-is for the commit it asked about.
+**Fly has no time limit for a machine.** mek's program on it ends it in time, but one that hangs would go
+on costing. So mek also asks Fly which machines there are, and removes each that has no owner in Postgres.
+The owner is an open run, or the [stock of prepared machines](#machines-prepared-ahead).
+Only when that program hangs and mek is down as well does a machine cost more than its booking.
 
-Fly lists mek's server (`shared-cpu-1x`, 1 GB, `iad`) at $6.70 for 30 days and a machine with 2 CPUs
-and 4 GB (`performance-2x`) at $66, read on 2026-12-13. The server leaves $18.30. That buys about 200
-hours of such a machine, at 9 cents an hour. If 8 CPUs cost four times as much, it buys about 50.
+If the sum would pass $25, no machine starts. mek starts [`ci.yml`](#what-ciyml-still-does) instead, and
+the jobs that need a machine take its answer. The exact commit goes in that file's `ref` input, and GitHub
+[returns the run's id](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
+mek follows the id: the run's own commit is the branch's, whatever it tests.
 
-## What `ci.yml` still does
-
-It keeps `pull_request` for forks, but that also starts it for every pull request from a branch. There
-its work would be a duplicate: of mek's, or at the limit of the run that mek starts. So it runs for a
-fork's pull request, for a push to main and when it is started (`workflow_dispatch`), by mek or by hand.
-For a branch's pull request each of its jobs is skipped:
-
-```yaml
-if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-```
-
-**A skipped job passes a required check.** GitHub reports it as a success, so with `ci` required this
-condition alone would let every branch merge unchecked. That is why `mek` becomes the required check
-first, and the order is fixed, for each repository:
-
-1. `ci.yml` runs everything, `ci` is required, and `mek` is posted beside it until both always agree.
-2. The ruleset requires `mek` too, with mek's App as the only source, so that no workflow can post one.
-3. `ci` stops being required. It still runs everything.
-4. Only then does `ci.yml` get the condition.
-
-From then on `mek` is red or missing until mek has an answer, and both block the merge. It takes the
-answer of `ci` only from a run for that commit, for a fork or one that mek started, in which `ci` ran and
-passed: skipped, cancelled or missing isn't passed.
-
-**Going back** isn't just the opposite order. Commits pushed in the meantime have a skipped `ci`, which
-GitHub counts as passed: without `mek` as the required check, a pull request that `mek` refused could
-merge. So `mek` stops being required last:
-
-1. Take the condition out of `ci.yml`, and require `ci` beside `mek`.
-2. Run `ci` again on every open pull request: close and reopen it, or push. "Re-run" isn't enough, because
-   it [uses the old commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
-   and so the old `ci.yml`. A pull request with a conflict gets no run: it stays closed until that is solved.
-3. When the newest `ci` of each open one has run and wasn't skipped, stop requiring `mek`.
-
-When mek is down, `mek` is missing and nothing merges by accident. The owner can start `ci.yml` by hand,
-read its result and merge past the rule.
+The server's $6.70 leaves $18.30 a month. That buys about 200 hours with 2 CPUs or 50 with 8.
 
 ## The interface
 
@@ -205,18 +179,52 @@ posts on GitHub: each job's check and its reason.
 
 ## Order
 
+The bullets are proposals, with what to measure to know whether each was worth it.
+
 1. **One check, no machine.** A signed webhook for a pull request to rust-build, two versions of
    `Cargo.lock` from GitHub's API, lock-rules as a crate, one check posted. No pipeline and no
-   database. It already saves rust-build a download.
+   database. It already saves rust-build a download. It compares the branch with the commit where it left
+   main; the merged files come with step 2.
 2. **Pipelines,** with the functions that need no machine: runs and jobs in Postgres, and a job queue
-   that sleeps when idle ([hosting.md](hosting.md#how-often-it-asks-the-database)).
+   that sleeps when idle ([hosting.md](hosting.md#how-often-it-asks-the-database)). A run belongs to a set
+   of files, not to a pull request, because step 5 runs files that aren't in one.
 3. **Reusing results.**
+   - *Say what changed.* A job that runs names the input that made its earlier answer useless. Measure:
+     the five files that cause the most runs.
+   - *Join.* A job that a run of the same pull request or of main has already started is waited for, not
+     started again. Another pull request's is [never joined](#who-may-write-the-cache). Measure: how many.
+   - *Check the reuse.* Once a day main runs everything, from an empty cache. Measure: answers that were wrong; pull requests
+     that were green and broke main; jobs of a pull request that had main's answer.
 4. **Machines,** with the $25 limit from the first one, and with `repoRules` and `format`.
+   - *[Undeclared files](#what-a-job-can-touch) aren't there.* Measure: how many reads that finds.
+   - *[Main's cache](#who-may-write-the-cache) is read-only* for pull requests. Measure: a test that tries
+     to write it; the time it costs them, and what main's run after each merge costs.
+   - *[Prepared machines](#machines-prepared-ahead),* and a size chosen by run time. Measure first, before
+     writing a cache: create and start with the real image; the same jobs on 2, 4 and 8 CPUs.
+   - *[Intention first](#no-machine-lost-or-doubled).* Measure: each day, the machines Fly has and mek
+     doesn't know; each month, Fly's bill against mek's sum.
+   - *A third outcome.* Out of memory or disk, gone, or never started is the machine's fault, not the
+     code's. mek tries once more on a new one, the check says so, and nothing is stored for reuse. `mek`
+     isn't green without an answer. Measure: how often, and how often the second try passes.
 5. **The other functions,** posted beside rust-build's `ci.yml` until both always agree. Only then is
    `mek` the required check, and only after that does `ci.yml` [skip branches](#what-ciyml-still-does).
+   - *[Check work before it is pushed](#work-that-isnt-pushed),* the only way to about one second for
+     changed code. Measure: pushes that find every answer ready, and their time to a green `mek`.
 6. **The interface.**
 
+Measure first, then decide: whether mek's own server should sleep when nothing happens.
+
 # Reference
+
+## Not confirmed
+
+- That Fly's kernel lets a program make a network namespace. Without it, jobs need another way to lose
+  their network before step 4 is done.
+- How long Fly takes to create or start a machine with an image as large as mek's. Fly says about 300 ms
+  in general, under 2 seconds for tiny images, and much slower for large ones.
+- How long GitHub takes to deliver a webhook. It is part of every "one second".
+- Whether a machine that is created but not started already has its image, so that its first start is quick.
+- That Actions can check out GitHub's merge commit by its id after main has moved on.
 
 ## What a pipeline can call
 
@@ -244,8 +252,163 @@ own image, so it has the same tools as the server. ci-setup gets the code, the t
 ready.
 one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
 
-A `script` is the repository's code, as its tests are, and could download a tool. So a machine's
-network closes once the code and the crates are there.
+A `script` is the repository's code, as its tests are, and could download a tool. That is one reason why
+[jobs have no network](#what-a-job-can-touch).
+
+## What `ci.yml` still does
+
+It keeps `pull_request` for forks, but that also starts it for every pull request from a branch. There
+its work would be a duplicate: of mek's, or at the limit of the run that mek starts. So it runs for a
+fork's pull request, for a push to main and when it is started (`workflow_dispatch`), by mek or by hand.
+For a branch's pull request each of its jobs is skipped:
+
+```yaml
+if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+```
+
+**A skipped job passes a required check.** GitHub reports it as a success, so with `ci` required this
+condition alone would let every branch merge unchecked. That is why `mek` becomes the required check
+first, and the order is fixed, for each repository:
+
+1. `ci.yml` runs everything, `ci` is required, and `mek` is posted beside it until both always agree.
+2. The ruleset requires `mek` too, with mek's App as the only source, so that no workflow can post one.
+3. `ci` stops being required. It still runs everything.
+4. Only then does `ci.yml` get the condition.
+
+From then on `mek` is red or missing until mek has an answer, and both block the merge. It takes the
+answer of `ci` only from a fork's own run for that commit, or from the run that mek started for this pull
+request, and only if `ci` ran and passed: skipped, cancelled or missing isn't passed. When main moves, a
+fork's answer stays until its next push: mek doesn't start a run with a fork's code.
+
+**Going back** isn't just the opposite order. Commits pushed in the meantime have a skipped `ci`, which
+GitHub counts as passed: without `mek` as the required check, a pull request that `mek` refused could
+merge. So `mek` stops being required last:
+
+1. Take the condition out of `ci.yml`, and require `ci` beside `mek`.
+2. Run `ci` again on every open pull request: close and reopen it, or push. "Re-run" isn't enough, because
+   it [uses the old commit](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+   and so the old `ci.yml`. A pull request with a conflict gets no run: it stays closed until that is solved.
+3. When the newest `ci` of each open one has run and wasn't skipped, stop requiring `mek`.
+
+When mek is down, `mek` is missing and nothing merges by accident. The owner can start `ci.yml` by hand,
+read its result and merge past the rule.
+
+In a started run `ci.yml` skips its job `semver`, and `ci` is green without it. That has to change, or
+`publicApi` has no answer at the limit.
+
+## What a job can touch
+
+**Files.** One list does two things: it is the job's inputs, and only the files on it are put on the disk
+for the job. A read that nobody declared then fails on the pull request, instead of serving an old answer
+later. In 17 of 40 changes to rust-build, inputs taken from the crates alone missed a file that a test
+reads ([K7](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)). A script that calls `git`
+declares everything. Some inputs stay hidden: time, chance, the machine, and a test that skips itself when a
+file is missing.
+
+**Network.** mek's program on the machine keeps it, for the code, the crates and the reports. Each job runs
+as another user, not root, in a Linux network namespace with only localhost. Fly's API on the machine is a
+socket file, `/.fly/api`, which that doesn't cover: the job's user must not be able to open it. At first mek
+just records what all this would refuse. A test job tries the internet, Fly's private network and that file,
+and must reach none.
+
+Fly's [network policies](https://docs.fly.io/machines/guides-examples/network-policies.md) can't do this: a
+changed one works only after a restart, which resets the disk, and they choose ports, not addresses.
+
+## Who may write the cache
+
+A machine runs dependencies that nobody here wrote, and they could leave a bad file in a cache.
+
+- **Files,** compiled or downloaded: only a run of main writes main's level. A pull request reads that,
+  and writes a level of its own that nobody else reads and that goes when it closes. The key has the level
+  from the start.
+- **Answers from a machine:** only main's are shared. One from a pull request's machine is for that pull
+  request only, whether the job has ended or another run waits for it.
+
+That is because a job's inputs don't tell everything that its answer came from. All jobs of a run use one
+machine, so a bad dependency of one can leave a file that the next one uses, and that one's inputs don't name
+the dependency. A pull request's own level carries such a file to its next run too. A copy of main's level for
+each job would close the first way, but not a process left behind, a shared directory or the second way.
+This rule needs none of that to be right. What mek answers itself, without a machine, is shared by everyone.
+
+It costs one run of main for each merge. At about 30 seconds on 8 CPUs that is 0.3 cents, an estimate from
+Fly's price until it is measured. Other pull requests get main's answers once that run is done, not before. And
+a forged answer still counts in its own pull request: that run of main is what shows it.
+
+## Machines prepared ahead
+
+A disk does at most [64 MiB/s](https://docs.fly.io/volumes/overview.md) with 2 or 4 CPUs and 128 with 8, so
+downloading Rust and unpacking a cache while someone waits is slow. mek keeps one or two stopped machines and
+starts one for a push. Fly resets the disk to the image at each start: every run begins clean, and what is
+prepared has to be in the image. That is the toolchain, the crates and main's compiled dependencies, so a
+new image is needed when those change, not after every merge.
+
+The stock owns them: each has a row in Postgres with its image and the price of its disk. A run that takes one
+becomes its owner in the same transaction that books the money, before the machine starts. It serves one run
+and is then removed, and mek prepares another. One with an old image loses its row, and so is removed too.
+
+A CPU costs the same in every size, by the second. A job that spreads over 8 CPUs costs what it costs on 2
+and ends sooner, so its run time chooses the size. Two stopped machines with 5 GB each cost $1.50 a month.
+
+## No machine lost or doubled
+
+mek can stop between "Fly made it" and "mek knows it". So it writes the intention to Postgres first: the
+owner, the machine and the money booked. Then it creates the machine, with that intention's id in its
+metadata, `auto_destroy` on and `restart` set to `no`, because Fly starts a failed one again otherwise. Then
+it writes down Fly's id.
+
+After a restart, and before it tries again, mek asks Fly for machines with that id. Names don't help: Fly's
+[documentation](https://docs.fly.io/machines/api/machines-resource) calls a machine's name unique, its
+[API file](https://docs.fly.io/api/machines/openapi.json) says it needn't be, and mek relies on neither. A
+request that timed out can still make a machine later. So trying again is a new intention, the old one owns
+nothing from then on, and the sweep removes what it made. A model test stops mek at every point.
+
+## Work that isn't pushed
+
+No machine judges changed Rust code in a second: rust-build's tests alone take about 4 on one that is always
+warm, and all its jobs 11.4 ([L13, C21](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)).
+The answer has to exist before the push.
+
+So the command line sends the change as a patch to a commit GitHub has. mek merges it into main and runs the
+same pipeline; the push that follows has the same files and finds the answers, which are for that branch
+only. mek ran them itself, so it trusts nobody's laptop. Only the owner can send one. It lists the files git
+ignores or doesn't track, because if the push differs nothing is reused. It costs extra only for work that
+is never pushed, and no machine waits for the next change.
+
+## What Fly bills
+
+From its [price list](https://fly.io/pricing.md) and, for the server, its
+[documentation](https://docs.fly.io/about/pricing), 2026-12-13, `iad`, for 30 days:
+
+| What | Price |
+| --- | --- |
+| mek's server, `shared-cpu-1x` with 1 GB | $6.70 |
+| `performance-2x`, 2 CPUs and 4 GB | $66.00, or 9 cents an hour |
+| `performance-8x`, 8 CPUs and 16 GB | $264.01, or 37 cents an hour |
+| A stopped machine's disk | $0.15 per GB |
+| A volume; mek has none | $0.15 per GB |
+| Traffic out, North America and Europe | $0.02 per GB, once |
+
+## A new Rust version
+
+Dependabot, or anyone, changes `rust-toolchain.toml` in a pull request. mek needs no release for it:
+
+- **Reused results:** none for the jobs that use Rust, because the version is one of their inputs.
+  `lockRules`, `textLint` and the others without Rust keep theirs.
+- **Cache:** what was compiled belongs to one Rust version, so the first run compiles everything, and
+  its entry is for the new version, in that pull request's level. Main's stays, and the others use it. The
+  downloaded crates are the same for every version.
+- **Machine image:** unchanged. It has mek's tools and no Rust. A version that a machine meets for
+  the first time is downloaded from static.rust-lang.org (134 MB for x86_64 Linux: 1.99.1 with the
+  standard library, clippy and rustfmt, 2026-12-13), checked against its SHA-256 and cached under
+  that version, in the level of the run that met it.
+
+The version must be exact, as `1.99.1` or `nightly-2026-12-01`: `stable` changes without a commit, so
+mek refuses it. And one of mek's tools can be too old for a new Rust: cargo-semver-checks reads a
+format of rustdoc's that changes between versions. Then `publicApi` is red, says so, and needs a
+release of mek after all.
+
+Prepared machines change the last point: their image has main's Rust, and only another version is
+downloaded.
 
 ## Limits
 
