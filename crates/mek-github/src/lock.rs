@@ -1,17 +1,22 @@
 //! What mek says about a change to the `Cargo.lock` at a repository's root.
 //!
-//! Both versions can be written by anyone who can open a pull request. So there is a limit on their
-//! size and on the time to judge them, what the judge says is shown as plain text, and whatever can't
+//! Both versions can be written by anyone who can open a pull request. So there are limits on their
+//! size, on the length of a line and on the time to judge them, what the judge says is shown as plain text, and whatever can't
 //! be judged is red.
 
 use crate::api::{Error, File};
+use lock_rules::{Kind, Lock};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 
 /// The longest `Cargo.lock` mek judges. lock-rules' work can grow with the square of the number of
-/// packages (kaeawc/lock-rules#32). rust-build's two have 76 and 145 KB (2026-12-13).
+/// packages (kaeawc/lock-rules#32): the worst of this size took 1.7 s on an Apple M3 Max, and one of 1.2 MB
+/// 5 s. rust-build's two have 76 and 145 KB (2026-12-13).
 pub(crate) const MAX_LOCK: usize = 512 << 10;
+
+/// The longest line. rust-build's longest has 134 bytes.
+const MAX_LINE: usize = 1_000;
 
 /// How long judging may take. A real `Cargo.lock` takes milliseconds.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -60,23 +65,12 @@ impl Verdict {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The stand-in. When lock-rules 0.4 is released, change these three:
-//
-//   `compare` calls `lock_rules::compare(&Lock::parse(old)?, &Lock::parse(new)?, &[], &[..])` and moves
-//   its fields into `Report`; `CLEAN` is `(Conclusion::Success, "No problems")`; `JUDGE` is
-//   "lock-rules-0.4".
-// ---------------------------------------------------------------------------------------------
-
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "stand-in-1";
+pub(crate) const JUDGE: &str = "lock-rules-0.4";
 
-/// What a change without problems gets. The stand-in finds none, so it must not be green.
-const CLEAN: (Conclusion, &str) = (Conclusion::Neutral, "Changed, not judged");
-
-/// What [`compare`] found, as lines for people, shaped like lock-rules' own report. Each can start with a
-/// package's name, which the pull request's author chose.
+/// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
+/// request's author chose.
 #[derive(Debug, Default)]
 pub(crate) struct Report {
     pub(crate) changes: Vec<String>,
@@ -85,15 +79,23 @@ pub(crate) struct Report {
 }
 
 /// Judges the change between two texts. An error says why they can't be judged, and can quote them.
-#[expect(clippy::unnecessary_wraps, reason = "lock-rules can fail, and goes here")]
-fn compare(_old: &str, _new: &str) -> Result<Report, String> {
-    Ok(Report {
-        warnings: vec!["mek can't judge a change to the root Cargo.lock yet: this check says nothing about it".to_owned()],
-        ..Report::default()
-    })
+///
+/// A new duplicate or a new source is a warning, as in rust-build: cargo-deny judges those by each
+/// repository's own rules.
+fn compare(old: &str, new: &str) -> Result<Report, String> {
+    let why = |e: lock_rules::Error| e.to_string();
+    let (old, new) = (Lock::parse(old).map_err(why)?, Lock::parse(new).map_err(why)?);
+    let report = lock_rules::compare(&old, &new, &[], &[Kind::Duplicate, Kind::Source]).map_err(why)?;
+    Ok(Report { changes: report.changes, warnings: report.warnings, problems: report.problems })
 }
 
-// ---------------------------------------------------------------------------------------------
+/// Whether no line is long and no text spans lines, so that no name is long either. Cargo writes it so.
+///
+/// A finding repeats the names of other packages, so a long one costs far more than the file's size: with one
+/// of 100 KB in 512 KB, lock-rules made 438 MB of text (2026-12-13).
+fn has_short_lines(text: &str) -> bool {
+    text.lines().all(|line| line.len() <= MAX_LINE) && !text.contains(r#"""""#) && !text.contains("'''")
+}
 
 type Compare = dyn Fn(&str, &str) -> Result<Report, String> + Send + Sync;
 
@@ -141,6 +143,10 @@ impl Judge {
         let (Ok(old), Ok(new)) = (String::from_utf8(old.into()), String::from_utf8(new.into())) else {
             return cannot("Not a lockfile", "The root `Cargo.lock` isn't UTF-8 text.");
         };
+        if !has_short_lines(&old) || !has_short_lines(&new) {
+            let why = format!("The root `Cargo.lock` has a line over {MAX_LINE} bytes or a text of several lines. Cargo writes neither.");
+            return cannot("Not a lockfile", &why);
+        }
 
         let running = tokio::time::timeout(self.limit, self.running.clone().acquire_owned()).await;
         let Ok(Ok(running)) = running else { return Err(Error::Busy) };
@@ -167,13 +173,19 @@ fn verdict(report: Result<Report, String>) -> Verdict {
         Ok(report) => report,
         Err(why) => return Verdict::new(Conclusion::Failure, "Could not be judged", findings(&[("Why", &[why])])),
     };
-    let (conclusion, title) = match report.problems.len() {
-        0 => (CLEAN.0, CLEAN.1.to_owned()),
-        1 => (Conclusion::Failure, "1 problem".to_owned()),
-        n => (Conclusion::Failure, format!("{n} problems")),
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let warnings = match report.warnings.len() {
+        0 => String::new(),
+        n => format!(", {}", count(n, "warning")),
+    };
+    let (conclusion, problems) = match report.problems.len() {
+        0 => (Conclusion::Success, "No problems".to_owned()),
+        n => (Conclusion::Failure, count(n, "problem")),
     };
     let sections: [(&str, &[String]); 3] = [("Problems", &report.problems), ("Warnings", &report.warnings), ("Changes", &report.changes)];
-    Verdict::new(conclusion, title, findings(&sections))
+    let found = findings(&sections);
+    let summary = if found.is_empty() { "The root `Cargo.lock` changed, but no package in it did.".to_owned() } else { found };
+    Verdict::new(conclusion, format!("{problems}{warnings}"), summary)
 }
 
 /// The findings as Markdown in which none of them can be anything but text: each is one line in a code
@@ -236,13 +248,56 @@ mod tests {
         judge.judge(old, new).await.expect("not busy")
     }
 
+    /// A lockfile with our own `z`, which needs each of `packages`: name, version and checksum.
+    fn lockfile(packages: &[(&str, &str, &str)]) -> String {
+        let needs: Vec<String> = packages.iter().map(|(name, version, _)| format!("\"{name} {version}\",\n")).collect();
+        let mut out = format!("version = 4\n\n[[package]]\nname = \"z\"\nversion = \"0.1.0\"\ndependencies = [\n{}]\n", needs.concat());
+        for (name, version, checksum) in packages {
+            out.push_str(&format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n"));
+            out.push_str(&format!("source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"));
+        }
+        out
+    }
+
+    /// The real judge, on real text.
     #[tokio::test]
-    async fn the_stand_in_is_green_only_for_no_change() {
+    async fn lock_rules_judges_the_change() {
         let judge = Judge::new();
-        let unchanged = judged(&judge, text("a"), text("a")).await;
-        assert_eq!((unchanged.conclusion, unchanged.title.as_str()), (Conclusion::Success, "Root Cargo.lock unchanged"));
-        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Neutral);
+        let old = || text(&lockfile(&[("a", "1.0.0", "aa")]));
+        let spaced = format!("{}\n", lockfile(&[("a", "1.0.0", "aa")]));
+        for (new, conclusion, title, has) in [
+            (lockfile(&[("a", "1.0.0", "aa")]), Conclusion::Success, "Root Cargo.lock unchanged", "doesn't change"),
+            (spaced, Conclusion::Success, "No problems", "no package in it did"),
+            (lockfile(&[("a", "1.0.1", "bb")]), Conclusion::Success, "No problems", "~ a 1.0.0 -> 1.0.1"),
+            (
+                lockfile(&[("a", "1.0.0", "aa"), ("a", "2.0.0", "bb")]),
+                Conclusion::Success,
+                "No problems, 1 warning",
+                "a: now compiled in 2 versions",
+            ),
+            (lockfile(&[("a", "1.0.0", "bb")]), Conclusion::Failure, "1 problem", "the checksum changed but the version didn't"),
+            ("version = 4\n[[package".to_owned(), Conclusion::Failure, "Could not be judged", "TOML parse error"),
+            ("version = 2\n".to_owned(), Conclusion::Failure, "Could not be judged", "version 2 isn't supported"),
+        ] {
+            let verdict = judged(&judge, old(), text(&new)).await;
+            assert_eq!((verdict.conclusion, verdict.title.as_str()), (conclusion, title));
+            assert!(verdict.summary.contains(has), "{}", verdict.summary);
+        }
         assert_eq!(judged(&judge, File::Missing, File::Missing).await.conclusion, Conclusion::Neutral);
+    }
+
+    /// Strangers choose the names. A long one is repeated for each package below it, so the limit on the file
+    /// doesn't limit what is made of it. Cargo's own lines are short.
+    #[tokio::test]
+    async fn a_long_name_is_refused_before_it_is_repeated() {
+        let long = "b".repeat(100_000);
+        let split = format!("\"\"\"{}\"\"\"", "b\\\n".repeat(10_000));
+        for new in [lockfile(&[(&long, "1.0.0", "aa")]), format!("version = 4\n[[package]]\nname = {split}\nversion = \"1.0.0\"\n")] {
+            let verdict = judged(&Judge::new(), text(&lockfile(&[])), text(&new)).await;
+            assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Not a lockfile"));
+            assert!(!verdict.summary.contains("bbb"), "{}", verdict.summary);
+        }
+        assert!(has_short_lines(include_str!("../../../Cargo.lock")), "a real one passes");
     }
 
     #[tokio::test]
@@ -286,7 +341,7 @@ mod tests {
         assert!(matches!(judge.judge(text("a"), text("b")).await, Err(Error::Busy)));
         release.send(()).expect("it still waits");
         judge.limit = LONG;
-        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, CLEAN.0);
+        assert_eq!(judged(&judge, text("a"), text("b")).await.conclusion, Conclusion::Success);
     }
 
     /// The text outside code blocks, after checking that the blocks are closed.
@@ -321,7 +376,7 @@ mod tests {
     fn a_finding_is_only_ever_text() {
         let all: Vec<String> = NASTY.iter().map(|s| (*s).to_owned()).collect();
         let verdict = verdict(Ok(Report { changes: all.clone(), warnings: all.clone(), problems: all }));
-        assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "8 problems"));
+        assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "8 problems, 8 warnings"));
         assert_eq!(outside_blocks(&verdict.summary), "**Problems**\n\n\n**Warnings**\n\n\n**Changes**\n\n\n");
         assert!(verdict.summary.contains("\n::error::x: now compiled in 2 versions\n"), "readable: {}", verdict.summary);
         assert!(verdict.summary.contains(r"\u{202e}gnp.exe \u{200b}\u{1b}[31mred"), "{}", verdict.summary);

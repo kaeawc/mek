@@ -12,8 +12,8 @@ backend of a GitHub App that:
 5. posts the result as a check.
 
 **Little of that exists yet.** For a pull request, mek can post one check about `Cargo.lock`, once its
-GitHub App is [set up](docs/hosting.md#the-first-check); a stand-in judges the file until
-[lock-rules](https://github.com/kaeawc/lock-rules) can be linked. The rest is a skeleton, made from the
+GitHub App is [set up](docs/hosting.md#the-first-check);
+[lock-rules](https://github.com/kaeawc/lock-rules) judges the file. The rest is a skeleton, made from the
 [rust-build template](docs/template.md), that builds, is tested and can be deployed: an HTTP server
 with a health check and one static page, a database with migrations, and a background job queue.
 How it will work, what a pipeline looks like, and what comes first: [docs/design.md](docs/design.md).
