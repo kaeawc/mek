@@ -25,3 +25,4 @@ cargo-shear            1.14.1
 tla2tools              1.7.4     -
 kani-verifier          0.68.0    -
 repo-rules             0.3.0     -
+lock-rules             0.5.0     -
