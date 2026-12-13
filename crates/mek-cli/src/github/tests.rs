@@ -97,7 +97,7 @@ async fn the_second_look_at_a_run_is_free_if_nothing_changed() {
     assert_eq!(github.quota(), None);
     let first = github.run(&repo(), 7).await.expect("a run");
     assert_eq!(github.run(&repo(), 7).await.expect("the same"), first);
-    assert_eq!(github.quota(), Some(Quota { remaining: 41, resets: 99 }));
+    assert_eq!(github.quota(), Some(Quota { remaining: 41, limit: None, resets: 99 }));
     github.run(&repo(), 8).await.expect("another run");
     let tags: Vec<_> = server.requests().iter().map(|r| r.header("if-none-match").map(str::to_owned)).collect();
     assert_eq!(tags, [None, Some("\"one\"".to_owned()), None], "an ETag is for one URL");
@@ -260,7 +260,7 @@ async fn a_change_is_one_post_with_the_token() {
         assert_eq!(request.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
         assert_eq!(request.header("content-length"), Some("0"));
     }
-    assert_eq!((asked.len(), github.quota()), (3, Some(Quota { remaining: 41, resets: 99 })));
+    assert_eq!((asked.len(), github.quota()), (3, Some(Quota { remaining: 41, limit: None, resets: 99 })));
 }
 
 /// Nothing is sent twice: not after a failure that leaves open what happened, and not to where a

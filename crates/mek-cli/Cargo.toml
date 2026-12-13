@@ -21,11 +21,13 @@ workspace = true
 fake = []
 
 [dependencies]
+bytes.workspace = true
 clap.workspace = true
 http.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
 mek-tls.workspace = true
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

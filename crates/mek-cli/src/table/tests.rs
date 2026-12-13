@@ -134,7 +134,7 @@ async fn a_wait_ends_at_its_timeout_with_the_run_as_it_is() {
 
 #[tokio::test]
 async fn a_wait_spends_little_of_a_small_limit_and_sleeps_through_a_spent_one() {
-    let quota = Some(Quota { remaining: 40, resets: 1_700_000_000 + 1_200 });
+    let quota = Some(Quota { remaining: 40, limit: None, resets: 1_700_000_000 + 1_200 });
     let (ctx, sleeps) = context(Script { quota, ..looks(vec![Ok(State::Running), Ok(State::Passed)]) }, Limits::TERMINAL);
     find("run_wait").call(&ctx, params(json!({"run": 7}))).await.expect("a run");
     assert_eq!(lock(&sleeps).clone(), [300], "four looks in the 20 minutes left, not 120");
@@ -339,7 +339,7 @@ async fn a_run_that_waits_for_a_person_says_so() {
 #[tokio::test]
 async fn mek_itself_says_that_it_cant_answer_yet() {
     let (mut ctx, _) = context(Script::default(), Limits::TERMINAL);
-    ctx.backend = Box::new(crate::Mek);
+    ctx.backend = std::sync::Arc::new(crate::Mek);
     for (tool, arguments, what) in [
         ("run_list", json!({}), "list runs"),
         ("run_view", json!({"run": 1}), "show a run"),
@@ -372,4 +372,45 @@ async fn a_person_reads_aligned_columns() {
          STATE    JOB  TIME  NAME\nfailed   1    60s   job 1\nrunning  22   3m    job 22\n\n\
          First error, in job 1, step Tests:\n  error: in job 1\nThe whole log: mek run log 1\n"
     );
+}
+
+/// mek's own limit stops a wait for a while, not for good, and what it has seen is still its answer.
+#[tokio::test]
+async fn a_wait_fits_into_the_budget() {
+    for (states, spent_first, spent_later, state, slept) in [
+        (vec![Ok(State::Running), Ok(State::Passed)], 310, 0, "passed", vec![24, 10]),
+        (vec![Ok(State::Running), Ok(State::Passed)], 0, 400, "running", vec![10]),
+    ] {
+        let (mut ctx, sleeps) = context(looks(states), Limits::TOOL);
+        let budget = std::sync::Arc::new(Budget::new(ctx.clock.clone()));
+        let spend = |times: u32| (0..times).for_each(|_| budget.spend());
+        spend(spent_first);
+        let later = budget.clone();
+        // Other calls spend it all after the first look.
+        ctx.progress = std::sync::Arc::new(move |doing| {
+            if doing.ends_with("running") {
+                (0..spent_later).for_each(|_| later.spend());
+            }
+        });
+        ctx.budget = Some(budget);
+        let repo = Repository::parse("o/r").expect("a repository");
+        let run = finished(&ctx, &repo, 7, Duration::from_secs(50)).await.expect("a run");
+        assert_eq!((run.state.word(), mek_core::clock::lock(&sleeps).clone()), (state, slept));
+    }
+}
+
+#[tokio::test]
+async fn the_reserve_stops_a_call_before_any_request() {
+    let quota = Some(Quota { remaining: 999, limit: Some(5_000), resets: 1_700_000_000 + 1_200 });
+    let script = Script { quota, ..Default::default() };
+    let changes = script.changes.clone();
+    let (mut ctx, _) = context(script, Limits::TOOL);
+    ctx.budget = Some(std::sync::Arc::new(Budget::new(ctx.clock.clone())));
+    for tool in ["run_view", "run_wait"] {
+        let refused = find(tool).call(&ctx, json!({"run": 7}).as_object().cloned().expect("an object")).await;
+        assert_eq!(refused.expect_err("the reserve").code(), "reserved", "{tool}");
+    }
+    assert!(mek_core::clock::lock(&changes).is_empty());
+    ctx.budget = None;
+    assert!(find("run_view").call(&ctx, json!({"run": 7}).as_object().cloned().expect("an object")).await.is_ok(), "a person");
 }
