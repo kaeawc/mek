@@ -14,6 +14,7 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
+        "//crates/mek-cli",
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-db",
@@ -55,6 +56,7 @@ rust_test(
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//crates/mek-cli",
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-db",

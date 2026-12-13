@@ -2,7 +2,7 @@ use crate::Error;
 use crate::stream::{Conn, Stream, target};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version, header};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use mek_tls::rustls::ClientConfig;
@@ -24,6 +24,8 @@ pub struct ClientOptions {
     /// Only offer `http/1.1` in ALPN.
     pub http1_only: bool,
     pub timeout: Duration,
+    /// The longest response body read, in bytes; a longer one is [`Error::TooLarge`]. `None`: no limit.
+    pub max_body: Option<usize>,
     pub pool_max_idle_per_host: usize,
 }
 
@@ -35,6 +37,7 @@ impl Default for ClientOptions {
             http2_only: false,
             http1_only: false,
             timeout: Duration::from_secs(30),
+            max_body: None,
             pool_max_idle_per_host: 64,
         }
     }
@@ -93,6 +96,7 @@ impl Response {
 pub struct HttpClient {
     inner: Client<Connector, Full<Bytes>>,
     timeout: Duration,
+    max_body: usize,
 }
 
 impl HttpClient {
@@ -110,7 +114,7 @@ impl HttpClient {
             .pool_max_idle_per_host(opts.pool_max_idle_per_host)
             .http2_only(opts.h2c)
             .build(Connector { tls });
-        Ok(HttpClient { inner, timeout: opts.timeout })
+        Ok(HttpClient { inner, timeout: opts.timeout, max_body: opts.max_body.unwrap_or(usize::MAX) })
     }
 
     pub async fn send(
@@ -126,12 +130,18 @@ impl HttpClient {
             req = req.header(k, v);
         }
         let mut req = req.body(Full::new(body.unwrap_or_default()))?;
-        let span = tracing::info_span!("http_client", method = %req.method(), url = %req.uri());
+        // Without its query: in a signed URL that is the password.
+        let url = req.uri().to_string();
+        let span = tracing::info_span!("http_client", method = %req.method(), url = %url.split('?').next().unwrap_or_default());
         span.in_scope(|| mek_telemetry::propagation::inject(req.headers_mut()));
         let fut = async {
             let resp = self.inner.request(req).await?;
             let (parts, body) = resp.into_parts();
-            let body = body.collect().await?.to_bytes();
+            let body = Limited::new(body, self.max_body).collect().await.map_err(|e| match e.downcast::<hyper::Error>() {
+                Ok(e) => Error::Body(*e),
+                Err(_) => Error::TooLarge(self.max_body),
+            });
+            let body = body?.to_bytes();
             Ok::<_, Error>(Response { status: parts.status, version: parts.version, headers: parts.headers, body })
         };
         tokio::time::timeout(self.timeout, tracing::Instrument::instrument(fut, span)).await.map_err(|_| Error::Timeout(self.timeout))?

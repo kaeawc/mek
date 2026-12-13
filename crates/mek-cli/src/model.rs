@@ -1,0 +1,190 @@
+//! CI in mek's words, the same for every backend.
+
+use crate::text::Text;
+use serde::Serialize;
+
+/// Where a run, a job or a check is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Queued,
+    Running,
+    /// Waits for a person: an approval.
+    Blocked,
+    Passed,
+    /// Finished without an opinion.
+    Neutral,
+    Skipped,
+    Failed,
+    Cancelled,
+    /// Finished, in a way this version of mek doesn't know. Never green.
+    Unknown,
+}
+
+impl State {
+    pub fn verdict(self) -> Verdict {
+        match self {
+            State::Passed | State::Neutral | State::Skipped => Verdict::Green,
+            State::Queued | State::Running | State::Blocked => Verdict::Pending,
+            State::Failed | State::Cancelled | State::Unknown => Verdict::Red,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            State::Queued => "queued",
+            State::Running => "running",
+            State::Blocked => "blocked",
+            State::Passed => "passed",
+            State::Neutral => "neutral",
+            State::Skipped => "skipped",
+            State::Failed => "failed",
+            State::Cancelled => "cancelled",
+            State::Unknown => "unknown",
+        }
+    }
+}
+
+/// What a state means for a merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Green,
+    Red,
+    Pending,
+    /// Nothing has run, so there is nothing to judge.
+    None,
+}
+
+impl Verdict {
+    /// Of all of them: red if one is red, even while others run.
+    pub(crate) fn of(states: impl IntoIterator<Item = State>) -> Verdict {
+        states.into_iter().map(State::verdict).fold(Verdict::None, |all, one| match (all, one) {
+            (Verdict::Red, _) | (_, Verdict::Red) => Verdict::Red,
+            (Verdict::Pending, _) | (_, Verdict::Pending) => Verdict::Pending,
+            (_, one) => one,
+        })
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Verdict::Green => "green",
+            Verdict::Red => "red",
+            Verdict::Pending => "pending",
+            Verdict::None => "none",
+        }
+    }
+}
+
+/// One run of a pipeline (on GitHub, of a workflow).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: u64,
+    pub state: State,
+    /// The host's own word, where it says more than `state`: `timed_out`, `action_required`.
+    pub detail: Option<Text>,
+    pub workflow: Text,
+    pub title: Text,
+    pub event: Text,
+    pub branch: Option<Text>,
+    pub commit: Text,
+    pub attempt: u64,
+    pub created_at: Option<Text>,
+    pub updated_at: Option<Text>,
+    pub url: Text,
+}
+
+/// Runs, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Runs {
+    pub runs: Vec<Run>,
+    /// There are older ones.
+    pub more: bool,
+}
+
+/// Which runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub branch: Option<String>,
+    /// A full commit id.
+    pub commit: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: u64,
+    pub state: State,
+    pub detail: Option<Text>,
+    pub name: Text,
+    /// The first step that failed.
+    pub failed_step: Option<Text>,
+    pub started_at: Option<Text>,
+    pub completed_at: Option<Text>,
+    pub url: Text,
+}
+
+/// One check on a commit, whoever posted it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    pub name: Text,
+    pub state: State,
+    pub detail: Option<Text>,
+    /// The app that posted it.
+    pub app: Option<Text>,
+    /// Its one-line result, if it has one.
+    pub title: Option<Text>,
+    pub url: Option<Text>,
+}
+
+/// The checks on a pull request's newest commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checks {
+    pub commit: Text,
+    pub title: Text,
+    pub checks: Vec<Check>,
+}
+
+/// How much of the host's limit on requests is left. It is one limit for everything that uses the same
+/// account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quota {
+    pub remaining: u64,
+    /// When it starts again, in seconds since the Unix epoch.
+    pub resets: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worst_state_decides() {
+        use State::{Blocked, Cancelled, Failed, Neutral, Passed, Running, Skipped, Unknown};
+        for (states, verdict) in [
+            (vec![], Verdict::None),
+            (vec![Passed, Neutral, Skipped], Verdict::Green),
+            (vec![Passed, Running], Verdict::Pending),
+            (vec![Blocked], Verdict::Pending),
+            (vec![Running, Failed, Passed], Verdict::Red),
+            (vec![Passed, Cancelled], Verdict::Red),
+            (vec![Unknown, Passed], Verdict::Red),
+        ] {
+            assert_eq!(Verdict::of(states.clone()), verdict, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_are_the_ones_in_the_json() {
+        let json = |v: serde_json::Result<String>| v.expect("json").trim_matches('"').to_owned();
+        for s in [State::Queued, State::Running, State::Blocked, State::Passed, State::Neutral, State::Skipped, State::Failed] {
+            assert_eq!(json(serde_json::to_string(&s)), s.word());
+        }
+        for v in [Verdict::Green, Verdict::Red, Verdict::Pending, Verdict::None] {
+            assert_eq!(json(serde_json::to_string(&v)), v.word());
+        }
+    }
+}

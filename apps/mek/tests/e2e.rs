@@ -3,6 +3,7 @@
 #![expect(clippy::disallowed_methods, reason = "end-to-end tests drive the built binary and the scripts as child processes")]
 
 mod pipelines;
+mod questions;
 
 use mek_client::{ClientOptions, HttpClient};
 use mek_server::{AppState, Config, ServeOptions};

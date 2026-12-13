@@ -1,0 +1,379 @@
+//! Everything mek can be asked about CI: one [`Operation`] each, in [`OPERATIONS`]. The command line
+//! (`lib.rs`) and the MCP server (`mcp.rs`) are both made from this table, so an operation added here
+//! is a command and a tool at once, with the same name, help and parameters.
+
+use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView};
+use crate::backend::{Backend, BoxFut};
+use crate::error::Error;
+use crate::github::is_commit;
+use crate::host::Repository;
+use crate::log::{FirstError, first_error};
+use crate::model::{Filter, Job, Run, Verdict};
+use crate::wait::{Sleep, finished};
+use mek_core::clock::SharedClock;
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+
+/// Whether an operation changes anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Safety {
+    ReadOnly,
+    Write,
+}
+
+/// What a parameter takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A number from 1.
+    Number,
+    Text,
+    /// A full commit id. GitHub answers a short one with an empty list.
+    Commit,
+    /// A time: `90s` or `30m` as a flag, seconds in JSON.
+    Seconds,
+    /// `owner/name`.
+    Repository,
+}
+
+impl Kind {
+    /// Reads a flag's value.
+    pub(crate) fn read(self, text: &str) -> Result<Value, String> {
+        let value = match self {
+            Kind::Number => text.parse::<u64>().map(Value::from).map_err(|_| self.expects().to_owned())?,
+            Kind::Seconds => mek_core::stats::parse_duration(text).map(|d| d.as_secs().into()).ok_or("not a time: try 90s, 30m or 2h")?,
+            Kind::Text | Kind::Commit | Kind::Repository => Value::from(text),
+        };
+        self.check(&value).map(|()| value)
+    }
+
+    fn check(self, value: &Value) -> Result<(), String> {
+        let ok = match self {
+            Kind::Number => value.as_u64().is_some_and(|n| n > 0),
+            Kind::Seconds => value.is_u64(),
+            Kind::Text => value.as_str().is_some_and(|s| !s.is_empty()),
+            Kind::Commit => value.as_str().is_some_and(is_commit),
+            Kind::Repository => value.as_str().is_some_and(|s| Repository::parse(s).is_some()),
+        };
+        if ok { Ok(()) } else { Err(self.expects().to_owned()) }
+    }
+
+    fn expects(self) -> &'static str {
+        match self {
+            Kind::Number => "not a number from 1",
+            Kind::Seconds => "not a number of seconds",
+            Kind::Text => "not a text",
+            Kind::Commit => "not a full commit id, of 40 hex digits",
+            Kind::Repository => "not a repository, as OWNER/NAME",
+        }
+    }
+
+    fn schema(self) -> Value {
+        match self {
+            Kind::Number => json!({"type": "integer", "minimum": 1}),
+            Kind::Seconds => json!({"type": "integer", "minimum": 0}),
+            Kind::Commit => json!({"type": "string", "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"}),
+            Kind::Text | Kind::Repository => json!({"type": "string"}),
+        }
+    }
+}
+
+/// A parameter. A required one is an argument on the command line, another one a flag.
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub required: bool,
+    pub help: &'static str,
+}
+
+/// Every tool has this one. On the command line it is the flag `--repo`, which can name a host too.
+const REPO: Param = Param {
+    name: "repo",
+    kind: Kind::Repository,
+    required: false,
+    help: "The repository, as OWNER/NAME. Default: the one the server was started for.",
+};
+
+pub struct Operation {
+    /// The command's two words. The tool's name has `_` between them.
+    pub command: (&'static str, &'static str),
+    pub help: &'static str,
+    pub safety: Safety,
+    pub params: &'static [Param],
+    /// The names `--json` takes.
+    pub fields: &'static [&'static str],
+    pub(crate) handler: for<'a> fn(&'a Context, Params) -> BoxFut<'a, Result<Answer, Error>>,
+}
+
+/// The first words of the commands.
+pub(crate) const GROUPS: &[(&str, &str)] = &[("pr", "A pull request's checks"), ("run", "Runs of a repository's CI")];
+
+const RUN_FIELDS: &[&str] = &[
+    "attempt",
+    "branch",
+    "commit",
+    "createdAt",
+    "detail",
+    "event",
+    "firstError",
+    "id",
+    "jobs",
+    "note",
+    "omitted",
+    "state",
+    "title",
+    "updatedAt",
+    "url",
+    "workflow",
+];
+
+const RUN: Param = Param { name: "run", kind: Kind::Number, required: true, help: "The run's id, from `run list`." };
+
+pub static OPERATIONS: &[Operation] = &[
+    Operation {
+        command: ("run", "list"),
+        help: "List the newest runs, of one branch or commit if asked.",
+        safety: Safety::ReadOnly,
+        params: &[
+            Param { name: "branch", kind: Kind::Text, required: false, help: "Only runs for this branch." },
+            Param { name: "commit", kind: Kind::Commit, required: false, help: "Only runs for this commit, by its full id." },
+            Param { name: "limit", kind: Kind::Number, required: false, help: "How many, at most 200 (a tool: 50). Default: 20." },
+        ],
+        fields: &["attempt", "branch", "commit", "createdAt", "detail", "event", "id", "state", "title", "updatedAt", "url", "workflow"],
+        handler: run_list,
+    },
+    Operation {
+        command: ("run", "view"),
+        help: "Show a run, its jobs and, if it failed, the first error.",
+        safety: Safety::ReadOnly,
+        params: &[RUN],
+        fields: RUN_FIELDS,
+        handler: run_view,
+    },
+    Operation {
+        command: ("run", "wait"),
+        help: "Wait until a run has finished, then show it as `run view` does.",
+        safety: Safety::ReadOnly,
+        params: &[
+            RUN,
+            Param {
+                name: "timeout",
+                kind: Kind::Seconds,
+                required: false,
+                help: "Give up after this time and show the run as it is. Default: 30m (a tool: 50 seconds, at most 600; then ask again).",
+            },
+        ],
+        fields: RUN_FIELDS,
+        handler: run_wait,
+    },
+    Operation {
+        command: ("run", "log"),
+        help: "Print the log of one finished job, without its timestamps.",
+        safety: Safety::ReadOnly,
+        params: &[
+            Param { name: "job", kind: Kind::Number, required: true, help: "The job's id, from `run view`." },
+            Param {
+                name: "tail",
+                kind: Kind::Number,
+                required: false,
+                help: "Only the last lines, this many. Default: all (a tool: at most the last 32 KB).",
+            },
+        ],
+        fields: &["cut", "job", "log"],
+        handler: run_log,
+    },
+    Operation {
+        command: ("pr", "checks"),
+        help: "List the checks on a pull request's newest commit, and whether they are green.",
+        safety: Safety::ReadOnly,
+        params: &[Param { name: "number", kind: Kind::Number, required: true, help: "The pull request's number." }],
+        fields: &["checks", "commit", "number", "omitted", "title", "verdict"],
+        handler: pr_checks,
+    },
+];
+
+impl Operation {
+    /// The MCP tool's name.
+    pub fn tool(&self) -> String {
+        format!("{}_{}", self.command.0, self.command.1)
+    }
+
+    /// JSON Schema of the tool's parameters.
+    pub(crate) fn schema(&self) -> Value {
+        let properties: Map<String, Value> = self
+            .all_params()
+            .map(|p| {
+                let mut schema = p.kind.schema();
+                schema["description"] = p.help.into();
+                (p.name.to_owned(), schema)
+            })
+            .collect();
+        let required: Vec<&str> = self.params.iter().filter(|p| p.required).map(|p| p.name).collect();
+        json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+    }
+
+    fn all_params(&self) -> impl Iterator<Item = &Param> {
+        self.params.iter().chain(std::iter::once(&REPO))
+    }
+
+    /// Runs the operation. Wrong parameters are an error here, before any request.
+    pub async fn call(&self, ctx: &Context, params: Map<String, Value>) -> Result<Answer, Error> {
+        for (name, value) in &params {
+            let known = self.all_params().find(|p| p.name == name);
+            let problem = known.map_or(Err("unknown".to_owned()), |p| p.kind.check(value));
+            problem.map_err(|why| Error::Usage(format!("parameter `{}`: {why}", crate::Text::line(name).as_str())))?;
+        }
+        if let Some(missing) = self.params.iter().find(|p| p.required && !params.contains_key(p.name)) {
+            return Err(Error::Usage(format!("parameter `{}`: missing", missing.name)));
+        }
+        (self.handler)(ctx, Params(params)).await
+    }
+}
+
+/// How much an answer may hold and how long it may take: an agent reads less than a terminal, and its
+/// client gives up sooner.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub log_bytes: usize,
+    /// Runs, jobs or checks.
+    pub entries: usize,
+    /// How long `run wait` waits, by default and at most.
+    pub wait: Duration,
+    pub longest_wait: Duration,
+}
+
+impl Limits {
+    pub const TERMINAL: Limits =
+        Limits { log_bytes: usize::MAX, entries: usize::MAX, wait: Duration::from_mins(30), longest_wait: Duration::from_hours(24) };
+    /// Clients of MCP commonly give up on a call after a minute.
+    pub const TOOL: Limits =
+        Limits { log_bytes: 32 << 10, entries: 50, wait: Duration::from_secs(50), longest_wait: Duration::from_mins(10) };
+}
+
+/// What an operation runs with.
+pub struct Context {
+    pub backend: Box<dyn Backend>,
+    pub repo: Option<Repository>,
+    pub clock: SharedClock,
+    pub sleeper: Box<dyn Sleep>,
+    pub limits: Limits,
+    /// Told what a wait is doing.
+    pub progress: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+/// Parameters that [`Operation::call`] has checked.
+pub(crate) struct Params(Map<String, Value>);
+
+impl Params {
+    fn number(&self, name: &str) -> Option<u64> {
+        self.0.get(name)?.as_u64()
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        self.0.get(name)?.as_str().map(str::to_owned)
+    }
+
+    fn size(&self, name: &str) -> Option<usize> {
+        self.number(name).map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+    }
+
+    /// The repository asked about.
+    fn repo(&self, ctx: &Context) -> Result<Repository, Error> {
+        self.text(REPO.name).and_then(|text| Repository::parse(&text)).or_else(|| ctx.repo.clone()).ok_or_else(|| {
+            let host = ctx.backend.host();
+            Error::Usage(format!("which repository? Name one, as OWNER/NAME, or start mek in a checkout with a remote on {host}"))
+        })
+    }
+}
+
+fn run_list(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let repo = p.repo(ctx)?;
+        let limit = p.size("limit").unwrap_or(20).min(200).min(ctx.limits.entries);
+        let filter = Filter { branch: p.text("branch"), commit: p.text("commit"), limit };
+        let runs = ctx.backend.runs(&repo, &filter).await?;
+        Ok(Answer::Runs(RunsView { runs, repo: repo.to_string(), filtered: filter.branch.is_some() || filter.commit.is_some() }))
+    })
+}
+
+fn run_view(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let repo = p.repo(ctx)?;
+        let run = ctx.backend.run(&repo, p.number("run").unwrap_or_default()).await?;
+        Ok(Answer::Run { view: Box::new(view(ctx, &repo, run).await?), judged: false })
+    })
+}
+
+fn run_wait(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let repo = p.repo(ctx)?;
+        let timeout = p.number("timeout").map_or(ctx.limits.wait, Duration::from_secs).min(ctx.limits.longest_wait);
+        let run = finished(ctx, &repo, p.number("run").unwrap_or_default(), timeout).await?;
+        Ok(Answer::Run { view: Box::new(view(ctx, &repo, run).await?), judged: true })
+    })
+}
+
+/// A run with its jobs and, if it is red, what went wrong first. Where the first error can't be shown,
+/// the view says why.
+async fn view(ctx: &Context, repo: &Repository, run: Run) -> Result<RunView, Error> {
+    let jobs = ctx.backend.jobs(repo, run.id).await?;
+    let red = jobs.iter().filter(|job| job.state.verdict() == Verdict::Red);
+    // GitHub's timestamps sort as text. A job that never started has none.
+    let first = red.min_by_key(|job| job.completed_at.as_ref().map_or("~", |at| at.as_str())).cloned();
+    let (error, note) = match first {
+        Some(job) => match explain(ctx, repo, &job).await {
+            Ok(error) => (Some(error), None),
+            // The run is there all the same.
+            Err(e) => (None, Some(format!("no first error: {e}"))),
+        },
+        None if run.state.verdict() == Verdict::Red => (
+            None,
+            Some("no job failed: the run itself did, as with a pipeline file that has a mistake. The page at `url` says more".to_owned()),
+        ),
+        None => (None, None),
+    };
+    let (jobs, omitted) = most_important(jobs, ctx.limits.entries, |job| job.state.verdict());
+    Ok(RunView { run, jobs, omitted, first_error: error, note })
+}
+
+async fn explain(ctx: &Context, repo: &Repository, job: &Job) -> Result<FirstError, Error> {
+    let log = ctx.backend.log(repo, job.id).await?;
+    let (log, _) = first_error(&log).tail(None, ctx.limits.log_bytes);
+    Ok(FirstError { job_id: job.id, job: job.name.clone(), step: job.failed_step.clone(), log })
+}
+
+/// At most `limit` of them, the red ones first if some are left out, and how many are.
+fn most_important<T>(mut all: Vec<T>, limit: usize, verdict: impl Fn(&T) -> Verdict) -> (Vec<T>, usize) {
+    let omitted = all.len().saturating_sub(limit);
+    if omitted > 0 {
+        all.sort_by_key(|one| match verdict(one) {
+            Verdict::Red => 0,
+            Verdict::Pending => 1,
+            Verdict::Green | Verdict::None => 2,
+        });
+        all.truncate(limit);
+    }
+    (all, omitted)
+}
+
+fn run_log(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let job = p.number("job").unwrap_or_default();
+        let log = ctx.backend.log(&p.repo(ctx)?, job).await?;
+        let (log, cut) = log.tail(p.size("tail"), ctx.limits.log_bytes);
+        Ok(Answer::Log(LogView { job, log, cut }))
+    })
+}
+
+fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
+    Box::pin(async move {
+        let number = p.number("number").unwrap_or_default();
+        let found = ctx.backend.checks(&p.repo(ctx)?, number).await?;
+        let verdict = Verdict::of(found.checks.iter().map(|check| check.state));
+        let (checks, omitted) = most_important(found.checks, ctx.limits.entries, |check| check.state.verdict());
+        Ok(Answer::Checks(ChecksView { number, title: found.title, commit: found.commit, verdict, checks, omitted }))
+    })
+}
+
+#[cfg(test)]
+mod tests;

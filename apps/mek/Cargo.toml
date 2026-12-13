@@ -38,6 +38,7 @@ anyhow.workspace = true
 bytes.workspace = true
 clap.workspace = true
 http.workspace = true
+mek-cli.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
 mek-db.workspace = true
@@ -50,6 +51,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# A GitHub on localhost for the commands that ask about CI.
+mek-cli = { workspace = true, features = ["fake"] }
 # The e2e suite serves the public and the internal router through one helper.
 axum.workspace = true
 # The Store contract suite, run against PgStore where a test database is set.

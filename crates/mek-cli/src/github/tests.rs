@@ -1,0 +1,322 @@
+//! The client against a server on localhost, over real HTTP. No test reads a real token or asks GitHub.
+
+use super::*;
+use crate::fake::{FakeServer, Reply, Request};
+use mek_core::clock::Fake;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const TOKEN: &str = "ghp_not_a_real_token";
+/// The fake clock's time.
+const NOW: u64 = 1_700_000_000;
+
+fn repo() -> Repository {
+    Repository::parse("o/r").expect("a repository")
+}
+
+/// An Enterprise Server at `server`.
+fn enterprise(server: &FakeServer) -> GitHub {
+    let host = Host::parse(&server.address).expect("an address");
+    GitHub::new(&host, Token(TOKEN.into()), mek_tls::Trust::WebPki, Arc::new(Fake::at_unix(NOW))).expect("a client")
+}
+
+/// github.com, whose API has a host of its own, at `server`.
+fn dotcom(server: &FakeServer) -> GitHub {
+    let api = format!("http://{}", server.address);
+    GitHub::at("github.com", api, Token(TOKEN.into()), mek_tls::Trust::WebPki, Arc::new(Fake::at_unix(NOW))).expect("a client")
+}
+
+fn run(id: u64) -> Value {
+    json!({
+        "id": id, "name": "CI", "display_title": "Fix \u{1b}[2Jit", "event": "push", "status": "completed", "conclusion": "timed_out",
+        "head_branch": "main", "head_sha": "a".repeat(40), "run_attempt": 2, "created_at": "2026-12-13T14:00:00Z",
+        "updated_at": "2026-12-13T14:05:00Z", "html_url": "https://github.com/o/r/actions/runs/1", "something_new": [1],
+    })
+}
+
+fn query(request: &Request, name: &str) -> Option<String> {
+    let (_, query) = request.path.split_once('?')?;
+    query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(str::to_owned)
+}
+
+fn path(request: &Request) -> &str {
+    request.path.split('?').next().unwrap_or_default()
+}
+
+/// Three pages of 100 runs. A page names the next one's URL on another host, which must not matter.
+fn pages(request: &Request, _: &str) -> Reply {
+    let page: u64 = query(request, "page").and_then(|p| p.parse().ok()).expect("a page");
+    let size: u64 = query(request, "per_page").and_then(|p| p.parse().ok()).expect("a size");
+    let runs: Vec<Value> = (0..size).map(|n| run(page * 1000 + n)).collect();
+    let reply = Reply::json(&json!({"total_count": 300, "workflow_runs": runs}));
+    if page < 3 {
+        reply.with("link", "<http://evil.example/?page=2>; rel=\"next\", <http://evil.example/?page=3>; rel=\"last\"")
+    } else {
+        reply
+    }
+}
+
+#[tokio::test]
+async fn runs_come_in_pages_up_to_the_limit() {
+    let server = FakeServer::start(pages).await;
+    let github = enterprise(&server);
+    let filter = Filter { branch: Some("a b&c=é".into()), commit: Some("f".repeat(40)), limit: 150 };
+    let found = github.runs(&repo(), &filter).await.expect("runs");
+    assert_eq!((found.runs.len(), found.more, found.runs[100].id), (150, true, 2000));
+    let common = format!("/api/v3/repos/o/r/actions/runs?branch=a%20b%26c%3D%C3%A9&head_sha={}&per_page=100&page=", "f".repeat(40));
+    assert_eq!(server.paths(), [format!("{common}1"), format!("{common}2")]);
+
+    let all = github.runs(&repo(), &Filter { limit: 300, ..Default::default() }).await.expect("runs");
+    assert_eq!((all.runs.len(), all.more), (300, false));
+    let few = github.runs(&repo(), &Filter { limit: 5, ..Default::default() }).await.expect("runs");
+    assert_eq!((few.runs.len(), few.more), (5, true));
+    assert_eq!(server.paths().last().map(String::as_str), Some("/api/v3/repos/o/r/actions/runs?per_page=5&page=1"));
+}
+
+#[tokio::test]
+async fn a_run_is_told_in_meks_words_and_names_are_made_safe() {
+    let server = FakeServer::start(|_, _| Reply::json(&run(7))).await;
+    let found = enterprise(&server).run(&repo(), 7).await.expect("a run");
+    assert_eq!((found.id, found.state, found.attempt), (7, State::Failed, 2));
+    assert_eq!(found.detail, Some(Text::line("timed_out")));
+    assert_eq!(found.title.as_str(), "Fix it");
+    let asked = &server.requests()[0];
+    assert_eq!(asked.path, "/api/v3/repos/o/r/actions/runs/7");
+    assert_eq!(asked.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+    assert!(asked.header("user-agent").is_some(), "GitHub refuses a request without one");
+}
+
+#[tokio::test]
+async fn the_second_look_at_a_run_is_free_if_nothing_changed() {
+    let server = FakeServer::start(|request, _| match request.header("if-none-match") {
+        Some("\"one\"") => Reply::status(304),
+        _ => Reply::json(&run(7)).with("etag", "\"one\"").with("x-ratelimit-remaining", "41").with("x-ratelimit-reset", "99"),
+    })
+    .await;
+    let github = enterprise(&server);
+    assert_eq!(github.quota(), None);
+    let first = github.run(&repo(), 7).await.expect("a run");
+    assert_eq!(github.run(&repo(), 7).await.expect("the same"), first);
+    assert_eq!(github.quota(), Some(Quota { remaining: 41, resets: 99 }));
+    github.run(&repo(), 8).await.expect("another run");
+    let tags: Vec<_> = server.requests().iter().map(|r| r.header("if-none-match").map(str::to_owned)).collect();
+    assert_eq!(tags, [None, Some("\"one\"".to_owned()), None], "an ETag is for one URL");
+}
+
+/// GitHub sends mek to a storage host for a log. That host must not learn the token.
+#[tokio::test]
+async fn a_log_is_read_from_another_host_without_the_token() {
+    let log = "\u{feff}2026-12-13T14:05:09.1234567Z ##[group]Run tests\r\n2026-12-13T14:05:09.1234567Z \x1b[31mred\x1b[0m\x1b]0;title\x07\n\
+               not stamped: 2026\n2026-12-13T14:05:09Z kept\n";
+    let storage = FakeServer::start(move |_, _| Reply::text(log)).await;
+    let signed = format!("http://{}/logs/9.txt?sig=secret", storage.address);
+    for at in [enterprise, dotcom] {
+        let to = signed.clone();
+        let server = FakeServer::start(move |_, _| Reply::redirect(to.clone())).await;
+        let text = at(&server).log(&repo(), 9).await.expect("a log");
+        assert_eq!(text.as_str(), "##[group]Run tests\nred\nnot stamped: 2026\n2026-12-13T14:05:09Z kept\n");
+        assert!(server.requests()[0].header("authorization").is_some());
+        assert!(server.paths()[0].ends_with("/repos/o/r/actions/jobs/9/logs"));
+    }
+    let asked = storage.requests();
+    assert_eq!(asked.len(), 2);
+    for request in asked {
+        assert_eq!(request.path, "/logs/9.txt?sig=secret");
+        assert!(request.header("authorization").is_none() && !format!("{request:?}").contains(TOKEN), "{request:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_storage_host_that_fails_says_nothing_about_the_token_or_the_signed_url() {
+    let storage = FakeServer::start(|_, _| Reply::status(403).with("x-ratelimit-remaining", "0").with("x-ratelimit-reset", "5")).await;
+    let to = format!("http://{}/x?sig=secret", storage.address);
+    let server = FakeServer::start(move |_, _| Reply::redirect(to.clone())).await;
+    let github = dotcom(&server);
+    let error = github.log(&repo(), 9).await.expect_err("refused");
+    assert_eq!(error.to_string(), "reading the job's log: github.com answered 403", "its headers don't speak for GitHub");
+    assert_eq!(github.quota(), None);
+
+    let gone = format!("http://{}/x?sig=secret", FakeServer::start(|_, _| Reply::status(200)).await.address);
+    let server = FakeServer::start(move |_, _| Reply::redirect(gone.clone())).await;
+    let error = dotcom(&server).log(&repo(), 9).await.expect_err("nobody there").to_string();
+    assert!(error.starts_with("reading the job's log: github.com didn't answer") && !error.contains("sig"), "{error}");
+}
+
+#[tokio::test]
+async fn a_renamed_repository_is_followed_with_the_token() {
+    let server = FakeServer::start(|request, own| match path(request) {
+        "/repos/o/r/actions/runs/7" => Reply::redirect(format!("http://{own}/repositories/1/actions/runs/7")),
+        "/repositories/1/actions/runs/7" => Reply::redirect("/moved/again"),
+        _ => Reply::json(&run(7)),
+    })
+    .await;
+    dotcom(&server).run(&repo(), 7).await.expect("a run");
+    let asked = server.requests();
+    assert_eq!(asked.len(), 3);
+    assert!(asked.iter().all(|r| r.header("authorization").is_some()), "the same origin");
+
+    let circle = FakeServer::start(|_, _| Reply::redirect("/circle")).await;
+    assert!(matches!(dotcom(&circle).run(&repo(), 7).await, Err(Error::Answer { .. })));
+    assert_eq!(circle.requests().len(), 4);
+}
+
+#[test]
+fn only_a_safe_redirect_is_followed() {
+    let to = |from: &str, location: &str| {
+        let headers = HeaderMap::from_iter([(header::LOCATION, HeaderValue::from_str(location).expect("a header"))]);
+        next(from, &headers)
+    };
+    let api = "https://api.github.com/repos/o/r";
+    assert_eq!(to(api, "https://x.blob.example/a?sig=1").as_deref(), Some("https://x.blob.example/a?sig=1"));
+    assert_eq!(to(api, "/a?b").as_deref(), Some("https://api.github.com/a?b"));
+    for bad in ["http://api.github.com/a", "https://api.github.com@evil.example/", "//evil.example/a", "ftp://x/a", "a", ""] {
+        assert_eq!(to(api, bad), None, "{bad}");
+    }
+    assert_eq!(next(api, &HeaderMap::new()), None);
+
+    assert_eq!(origin("https://API.github.com:443/x"), origin(api));
+    for other in ["http://api.github.com", "https://api.github.com:444", "https://api.github.com.evil.example", "https://github.com"] {
+        assert_ne!(origin(other), origin(api), "{other}");
+    }
+}
+
+#[tokio::test]
+async fn a_spent_limit_says_when_it_resets() {
+    let fails = async |reply: Reply| {
+        let server = FakeServer::start(move |_, _| reply.clone()).await;
+        dotcom(&server).run(&repo(), 7).await.expect_err("an error")
+    };
+    let spent = |status| Reply::status(status).with("x-ratelimit-remaining", "0").with("x-ratelimit-reset", (NOW + 1_380).to_string());
+    for status in [403, 429] {
+        let error = fails(spent(status)).await;
+        assert_eq!(error.to_string(), "github.com allows no more requests for now; ask again at 22:36 UTC, in 23m");
+        assert_eq!((error.exit(), error.code()), (6, "rate_limited"));
+    }
+    let pause = fails(Reply::status(403).with("retry-after", "60").with("x-ratelimit-remaining", "7").with("x-ratelimit-reset", "9")).await;
+    assert_eq!(pause, Error::RateLimited { host: "github.com".into(), resets: Some((NOW + 60, NOW)) });
+    let unsaid = fails(Reply::status(429)).await;
+    assert_eq!(unsaid.to_string(), "github.com allows no more requests for now; it doesn't say for how long");
+}
+
+#[tokio::test]
+async fn each_refusal_has_its_own_error_and_none_quotes_the_host() {
+    for (reply, exit, text) in [
+        (Reply::status(401), 4, "github.com refuses the token: it is wrong, expired or revoked"),
+        (Reply::status(403), 4, "github.com doesn't let this token do that"),
+        (
+            Reply::status(403).with("x-accepted-github-permissions", "actions=read"),
+            4,
+            "github.com doesn't let this token do that: it needs the permission actions=read",
+        ),
+        (
+            Reply::status(403).with("x-github-sso", "required; url=https://github.com/orgs/o/sso?x=1"),
+            4,
+            "github.com doesn't let this token do that: it needs to be authorized for the organization's single sign-on",
+        ),
+        (Reply::status(404), 5, "reading the run: not found on github.com, or this token may not see it"),
+        (Reply::status(500), 3, "reading the run: github.com answered 500"),
+        (Reply::text("<html>"), 3, "reading the run: github.com's answer isn't what GitHub documents"),
+        (Reply::json(&json!({"id": "a string"})), 3, "reading the run: github.com's answer isn't what GitHub documents"),
+        (Reply::status(302), 3, "reading the run: github.com's answer isn't what GitHub documents"),
+    ] {
+        let server = FakeServer::start(move |_, _| reply.clone()).await;
+        let error = dotcom(&server).run(&repo(), 7).await.expect_err(text);
+        assert_eq!((error.to_string().as_str(), error.exit()), (text, exit));
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_isnt_there_says_why() {
+    let fails = async |status: &'static str, log: u16| {
+        let server = FakeServer::start(move |request, _| {
+            let job = json!({"id": 9, "name": "j", "status": status, "conclusion": "success", "html_url": null});
+            if path(request).ends_with("/logs") { Reply::status(log) } else { Reply::json(&job) }
+        })
+        .await;
+        dotcom(&server).log(&repo(), 9).await.expect_err("no log")
+    };
+    let running = fails("in_progress", 404).await;
+    assert_eq!((running.to_string().as_str(), running.exit()), ("the job isn't finished: github.com has its log when it is", 8));
+    let gone = fails("completed", 404).await;
+    assert_eq!((gone.to_string().as_str(), gone.exit()), ("reading the job's log: gone from github.com", 5));
+    assert_eq!(fails("completed", 410).await, gone);
+
+    let nothing = FakeServer::start(|_, _| Reply::status(404)).await;
+    assert!(matches!(dotcom(&nothing).log(&repo(), 9).await, Err(Error::NotFound { what: "reading the job", .. })));
+}
+
+#[tokio::test]
+async fn jobs_name_the_step_that_failed() {
+    let server = FakeServer::start(|_, _| {
+        Reply::json(&json!({"total_count": 1, "jobs": [{
+            "id": 9, "name": "check", "status": "completed", "conclusion": "failure", "started_at": "2026-12-13T14:00:00Z",
+            "completed_at": null, "html_url": "https://github.com/x",
+            "steps": [{"name": "Build", "conclusion": "success"}, {"name": "Tests", "conclusion": "failure"}, {"name": "Post", "conclusion": null}],
+        }]}))
+    })
+    .await;
+    let jobs = enterprise(&server).jobs(&repo(), 7).await.expect("jobs");
+    assert_eq!((jobs[0].state, jobs[0].failed_step.clone()), (State::Failed, Some(Text::line("Tests"))));
+    assert_eq!(server.paths(), ["/api/v3/repos/o/r/actions/runs/7/jobs?per_page=100&page=1"]);
+}
+
+#[tokio::test]
+async fn checks_are_those_of_the_newest_commit_with_the_old_kind_too() {
+    let server = FakeServer::start(|request, _| {
+        let at = format!("/repos/o/r/commits/{}", "c".repeat(40));
+        match path(request) {
+            "/repos/o/r/pulls/3" => Reply::json(&json!({"title": "T", "head": {"sha": "c".repeat(40)}})),
+            p if p == format!("{at}/check-runs") => Reply::json(&json!({"check_runs": [
+                {"name": "ci", "status": "completed", "conclusion": "success", "app": {"name": "GitHub Actions"},
+                 "output": {"title": null}, "html_url": "https://x"},
+                {"name": "slow", "status": "waiting", "conclusion": null, "app": null, "output": null, "html_url": null},
+            ]})),
+            p if p == format!("{at}/status") => {
+                Reply::json(&json!({"state": "failure", "statuses": [{"context": "old", "state": "error", "description": "broke", "target_url": null}]}))
+            }
+            _ => Reply::status(500),
+        }
+    })
+    .await;
+    let found = dotcom(&server).checks(&repo(), 3).await.expect("checks");
+    let seen: Vec<_> = found.checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
+    assert_eq!(seen, [("ci", State::Passed), ("slow", State::Blocked), ("old", State::Failed)]);
+    assert_eq!(found.checks[2].title, Some(Text::line("broke")));
+    assert_eq!(found.commit.as_str(), "c".repeat(40));
+}
+
+/// A commit id goes into a URL, so it has to be one. And a list that mek can't read whole is an error:
+/// the check it would leave out could be the red one.
+#[tokio::test]
+async fn an_odd_commit_or_an_endless_list_is_an_error() {
+    let odd = FakeServer::start(|_, _| Reply::json(&json!({"head": {"sha": "../../x"}}))).await;
+    assert!(matches!(dotcom(&odd).checks(&repo(), 3).await, Err(Error::Answer { .. })));
+    assert_eq!(odd.requests().len(), 1);
+
+    let endless = FakeServer::start(|_, _| Reply::json(&json!({"jobs": []})).with("link", "<x>; rel=\"next\"")).await;
+    let error = dotcom(&endless).jobs(&repo(), 7).await.expect_err("endless");
+    assert_eq!(error.to_string(), "listing the run's jobs: more than 1000, which mek doesn't read; open it in a browser");
+    assert_eq!(endless.requests().len(), MAX_PAGES);
+}
+
+#[test]
+fn every_word_github_has_is_a_state_and_a_new_one_isnt_green() {
+    for (status, conclusion, expected, detail) in [
+        ("queued", None, State::Queued, None),
+        ("in_progress", None, State::Running, None),
+        ("waiting", None, State::Blocked, Some("waiting")),
+        ("pending", None, State::Queued, Some("pending")),
+        ("completed", Some("success"), State::Passed, None),
+        ("completed", Some("neutral"), State::Neutral, None),
+        ("completed", Some("skipped"), State::Skipped, None),
+        ("completed", Some("cancelled"), State::Cancelled, None),
+        ("completed", Some("startup_failure"), State::Failed, Some("startup_failure")),
+        ("completed", Some("action_required"), State::Blocked, Some("action_required")),
+        ("completed", Some("stale"), State::Cancelled, Some("stale")),
+        ("completed", Some("invented"), State::Unknown, Some("invented")),
+        ("completed", None, State::Unknown, Some("completed")),
+        ("in_progress", Some("success"), State::Running, None),
+    ] {
+        assert_eq!(state(status, conclusion), (expected, detail.map(Text::line)), "{status} {conclusion:?}");
+    }
+}

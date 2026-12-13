@@ -1,0 +1,515 @@
+//! github.com, GitHub with data residency and GitHub Enterprise Server: one API at three addresses.
+//!
+//! The token goes to the API's own origin and nowhere else. GitHub answers a request for a log with a
+//! redirect to a storage host; mek follows it without the token.
+
+use crate::backend::{Backend, BoxFut};
+use crate::error::Error;
+use crate::host::{Host, Repository};
+use crate::model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
+use crate::text::Text;
+use crate::token::Token;
+use http::uri::{Authority, Scheme};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use mek_client::{ClientOptions, HttpClient, Response};
+use mek_core::clock::{SharedClock, lock};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// The longest answer of the API, and the longest log.
+const MAX_ANSWER: usize = 16 << 20;
+const MAX_LOG: usize = 64 << 20;
+
+/// The most entries one request gets, and the most requests for one list.
+const PAGE: usize = 100;
+const MAX_PAGES: usize = 10;
+
+const MAX_REDIRECTS: usize = 3;
+
+/// A server with GitHub's API.
+pub struct GitHub {
+    host: String,
+    api: String,
+    origin: (Scheme, Authority),
+    token: Token,
+    /// For the API, and for where it sends mek: that has longer answers and never gets the token.
+    http: HttpClient,
+    elsewhere: HttpClient,
+    clock: SharedClock,
+    quota: Mutex<Option<Quota>>,
+    /// The last run read, with its URL and `ETag`: asking again costs nothing if it hasn't changed.
+    last_run: Mutex<Option<(String, HeaderValue, Run)>>,
+}
+
+impl GitHub {
+    /// `host`, with its own `token`. `trust` says which certificates it may have.
+    pub fn new(host: &Host, token: Token, trust: mek_tls::Trust, clock: SharedClock) -> Result<GitHub, Error> {
+        GitHub::at(&host.to_string(), host.api(), token, trust, clock)
+    }
+
+    /// As [`GitHub::new`], with the API at another address, as the tests need for github.com.
+    pub fn at(host: &str, api: String, token: Token, trust: mek_tls::Trust, clock: SharedClock) -> Result<GitHub, Error> {
+        let failed = |why: String| Error::Unreachable { what: "connecting", host: host.to_owned(), why };
+        let client = |max_body, seconds| {
+            let tls = mek_tls::ClientOptions { trust: trust.clone(), ..Default::default() };
+            HttpClient::new(ClientOptions { tls, timeout: Duration::from_secs(seconds), max_body: Some(max_body), ..Default::default() })
+                .map_err(|e| failed(e.to_string()))
+        };
+        Ok(GitHub {
+            origin: origin(&api).ok_or_else(|| failed("its address isn't a URL".to_owned()))?,
+            http: client(MAX_ANSWER, 30)?,
+            elsewhere: client(MAX_LOG, 120)?,
+            host: host.to_owned(),
+            api,
+            token,
+            clock,
+            quota: Mutex::default(),
+            last_run: Mutex::default(),
+        })
+    }
+
+    /// Reads `path`, following redirects, and gives the answer if it is a good one.
+    async fn get(&self, what: &'static str, path: &str, etag: Option<&HeaderValue>) -> Result<Response, Error> {
+        let mut url = format!("{}{path}", self.api);
+        for _ in 0..=MAX_REDIRECTS {
+            let ours = origin(&url).is_some_and(|o| o == self.origin);
+            let client = if ours { &self.http } else { &self.elsewhere };
+            let answer = client.send(Method::GET, &url, &self.headers(ours, etag), None).await.map_err(|e| self.unreachable(what, &e))?;
+            if ours && let Some(quota) = quota(&answer.headers) {
+                *lock(&self.quota) = Some(quota);
+            }
+            if !answer.status.is_redirection() || answer.status == StatusCode::NOT_MODIFIED {
+                return self.judge(what, ours, answer);
+            }
+            url = next(&url, &answer.headers).ok_or_else(|| Error::Answer { what, host: self.host.clone() })?;
+        }
+        Err(Error::Answer { what, host: self.host.clone() })
+    }
+
+    /// `ours`: the request goes to the API's own origin. Only then does it carry the token.
+    fn headers(&self, ours: bool, etag: Option<&HeaderValue>) -> Vec<(HeaderName, HeaderValue)> {
+        let mut headers = vec![(header::USER_AGENT, HeaderValue::from_static("mek"))];
+        if ours {
+            headers.push((header::ACCEPT, HeaderValue::from_static("application/vnd.github+json")));
+            headers.push((HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")));
+            if let Ok(mut token) = HeaderValue::try_from(format!("Bearer {}", self.token.0)) {
+                // Keeps it out of every `Debug`, so out of hyper's and h2's logs too.
+                token.set_sensitive(true);
+                headers.push((header::AUTHORIZATION, token));
+            }
+            headers.extend(etag.map(|etag| (header::IF_NONE_MATCH, etag.clone())));
+        }
+        headers
+    }
+
+    fn unreachable(&self, what: &'static str, error: &mek_client::Error) -> Error {
+        let why = match error {
+            mek_client::Error::TooLarge(bytes) => return Error::TooMuch { what, limit: format!("{} MB", bytes >> 20) },
+            mek_client::Error::Timeout(after) => format!("nothing within {} s", after.as_secs()),
+            // Its own text can hold the URL, and a log's URL is a password for that log.
+            mek_client::Error::Url(..) => "not a URL".to_owned(),
+            mek_client::Error::Request(e) => std::error::Error::source(e).map_or_else(|| "no connection".to_owned(), ToString::to_string),
+            other => other.to_string(),
+        };
+        Error::Unreachable { what, host: self.host.clone(), why }
+    }
+
+    fn judge(&self, what: &'static str, ours: bool, answer: Response) -> Result<Response, Error> {
+        let host = self.host.clone();
+        let header = |name: &str| answer.headers.get(name).and_then(|v| v.to_str().ok());
+        let status = answer.status;
+        Err(match status {
+            s if s.is_success() || s == StatusCode::NOT_MODIFIED => return Ok(answer),
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS if ours => {
+                let now = self.clock.unix().as_secs();
+                let spent = quota(&answer.headers).filter(|q| q.remaining == 0).map(|q| q.resets);
+                // The second limit, on many requests at once, only says how long to wait.
+                let pause = header("retry-after").and_then(|s| s.parse::<u64>().ok()).map(|s| now.saturating_add(s));
+                match pause.or(spent) {
+                    Some(at) => Error::RateLimited { host, resets: Some((at, now)) },
+                    None if status == StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { host, resets: None },
+                    None if header("x-github-sso").is_some_and(|v| v.starts_with("required")) => {
+                        Error::Forbidden { host, needs: Some("to be authorized for the organization's single sign-on".to_owned()) }
+                    }
+                    None => Error::Forbidden {
+                        host,
+                        needs: header("x-accepted-github-permissions")
+                            .filter(|v| !v.is_empty())
+                            .map(|v| format!("the permission {}", Text::line(v).as_str())),
+                    },
+                }
+            }
+            StatusCode::UNAUTHORIZED if ours => Error::BadToken { host },
+            StatusCode::NOT_FOUND => Error::NotFound { what, host },
+            StatusCode::GONE => Error::Gone { what, host },
+            s => Error::Status { what, host, status: s.as_u16() },
+        })
+    }
+
+    fn read<T: DeserializeOwned>(&self, what: &'static str, answer: &Response) -> Result<T, Error> {
+        // serde's own message is dropped: it can quote the value it didn't expect.
+        serde_json::from_slice(&answer.body).map_err(|_| Error::Answer { what, host: self.host.clone() })
+    }
+
+    /// Reads a list that comes in pages, up to `limit` entries, and says whether there are more. The
+    /// next page's number is mek's own: a URL from an answer is never followed with the token.
+    async fn list<P: DeserializeOwned, T>(
+        &self,
+        what: &'static str,
+        path: &str,
+        limit: usize,
+        entries: impl Fn(P) -> Vec<T>,
+    ) -> Result<(Vec<T>, bool), Error> {
+        let size = limit.clamp(1, PAGE);
+        let and = if path.contains('?') { '&' } else { '?' };
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let answer = self.get(what, &format!("{path}{and}per_page={size}&page={page}"), None).await?;
+            all.extend(entries(self.read(what, &answer)?));
+            let more = has_next(&answer.headers);
+            if all.len() >= limit || !more {
+                let more = more || all.len() > limit;
+                all.truncate(limit);
+                return Ok((all, more));
+            }
+        }
+        Ok((all, true))
+    }
+
+    /// As [`GitHub::list`], for a list that is only worth something whole.
+    async fn whole<P: DeserializeOwned, T>(&self, what: &'static str, path: &str, entries: impl Fn(P) -> Vec<T>) -> Result<Vec<T>, Error> {
+        let limit = PAGE * MAX_PAGES;
+        match self.list(what, path, limit, entries).await? {
+            (all, false) => Ok(all),
+            (_, true) => Err(Error::TooMuch { what, limit: limit.to_string() }),
+        }
+    }
+}
+
+impl Backend for GitHub {
+    fn host(&self) -> &str {
+        &self.host
+    }
+
+    fn lacks(&self) -> &'static str {
+        "GitHub's API has no such request"
+    }
+
+    fn runs<'a>(&'a self, repo: &'a Repository, filter: &'a Filter) -> BoxFut<'a, Result<Runs, Error>> {
+        Box::pin(async move {
+            let mut path = format!("/repos/{repo}/actions/runs");
+            let filters = [("branch", &filter.branch), ("head_sha", &filter.commit)];
+            let mut and = '?';
+            for (name, value) in filters.into_iter().filter_map(|(name, value)| Some((name, value.as_ref()?))) {
+                path.push_str(&format!("{and}{name}={}", encode(value)));
+                and = '&';
+            }
+            let (runs, more) = self.list("listing the runs", &path, filter.limit, |page: RunPage| page.workflow_runs).await?;
+            Ok(Runs { runs: runs.into_iter().map(Run::from).collect(), more })
+        })
+    }
+
+    fn run<'a>(&'a self, repo: &'a Repository, run: u64) -> BoxFut<'a, Result<Run, Error>> {
+        Box::pin(async move {
+            let path = format!("/repos/{repo}/actions/runs/{run}");
+            let last = lock(&self.last_run).clone().filter(|(of, ..)| *of == path);
+            let what = "reading the run";
+            let answer = self.get(what, &path, last.as_ref().map(|(_, etag, _)| etag)).await?;
+            match last {
+                Some((.., run)) if answer.status == StatusCode::NOT_MODIFIED => Ok(run),
+                _ => {
+                    let run = Run::from(self.read::<RunAnswer>(what, &answer)?);
+                    *lock(&self.last_run) = answer.headers.get(header::ETAG).map(|etag| (path, etag.clone(), run.clone()));
+                    Ok(run)
+                }
+            }
+        })
+    }
+
+    fn jobs<'a>(&'a self, repo: &'a Repository, run: u64) -> BoxFut<'a, Result<Vec<Job>, Error>> {
+        Box::pin(async move {
+            let path = format!("/repos/{repo}/actions/runs/{run}/jobs");
+            let jobs = self.whole("listing the run's jobs", &path, |page: JobPage| page.jobs).await?;
+            Ok(jobs.into_iter().map(Job::from).collect())
+        })
+    }
+
+    fn log<'a>(&'a self, repo: &'a Repository, job: u64) -> BoxFut<'a, Result<Text, Error>> {
+        Box::pin(async move {
+            let what = "reading the job's log";
+            let job = format!("/repos/{repo}/actions/jobs/{job}");
+            let answer = match self.get(what, &format!("{job}/logs"), None).await {
+                // Which can also mean that the job runs, or that its log was deleted.
+                Err(Error::NotFound { .. }) => {
+                    let job: JobAnswer = self.read("reading the job", &self.get("reading the job", &job, None).await?)?;
+                    let host = self.host.clone();
+                    let unfinished = Job::from(job).state.verdict() == Verdict::Pending;
+                    return Err(if unfinished { Error::Unfinished { host } } else { Error::Gone { what, host } });
+                }
+                answer => answer?,
+            };
+            Ok(Text::block(&without_timestamps(&String::from_utf8_lossy(&answer.body))))
+        })
+    }
+
+    fn checks<'a>(&'a self, repo: &'a Repository, pull: u64) -> BoxFut<'a, Result<Checks, Error>> {
+        Box::pin(async move {
+            let what = "reading the pull request";
+            let pull: PullAnswer = self.read(what, &self.get(what, &format!("/repos/{repo}/pulls/{pull}"), None).await?)?;
+            let commit = pull.head.sha;
+            if !is_commit(&commit) {
+                return Err(Error::Answer { what, host: self.host.clone() });
+            }
+            let at = format!("/repos/{repo}/commits/{commit}");
+            let runs = self.whole("listing the checks", &format!("{at}/check-runs"), |page: CheckPage| page.check_runs).await?;
+            // What CI services posted before there were checks, and some still do.
+            let statuses = self.whole("listing the commit's statuses", &format!("{at}/status"), |page: StatusPage| page.statuses).await?;
+            Ok(Checks {
+                commit: Text::line(&commit),
+                title: Text::line(&pull.title),
+                checks: runs.into_iter().map(Check::from).chain(statuses.into_iter().map(Check::from)).collect(),
+            })
+        })
+    }
+
+    fn quota(&self) -> Option<Quota> {
+        *lock(&self.quota)
+    }
+}
+
+/// Whether `text` is a full commit id: 40 hex digits, or 64 in a SHA-256 repository.
+pub(crate) fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn quota(headers: &HeaderMap) -> Option<Quota> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.parse().ok();
+    Some(Quota { remaining: number("x-ratelimit-remaining")?, resets: number("x-ratelimit-reset")? })
+}
+
+fn has_next(headers: &HeaderMap) -> bool {
+    headers.get_all(header::LINK).iter().filter_map(|v| v.to_str().ok()).any(|v| v.contains("rel=\"next\""))
+}
+
+/// A URL's scheme and authority, with the port it implies left out.
+fn origin(url: &str) -> Option<(Scheme, Authority)> {
+    let uri: Uri = url.parse().ok()?;
+    let scheme = uri.scheme()?.clone();
+    let authority = uri.authority()?.as_str().to_ascii_lowercase();
+    let implied = if scheme == Scheme::HTTPS { ":443" } else { ":80" };
+    Some((scheme, authority.strip_suffix(implied).unwrap_or(&authority).parse().ok()?))
+}
+
+/// Where a redirect from `url` leads: to another path, or to another host in plain sight. Never from
+/// TLS to none, and never to an address with a user name in it, which can pass for another host.
+fn next(url: &str, headers: &HeaderMap) -> Option<String> {
+    let to = headers.get(header::LOCATION)?.to_str().ok()?;
+    let (scheme, authority) = origin(url)?;
+    if to.starts_with('/') && !to.starts_with("//") {
+        return Some(format!("{scheme}://{authority}{to}"));
+    }
+    let (to_scheme, to_authority) = origin(to)?;
+    let safe = to_scheme == Scheme::HTTPS || (to_scheme == Scheme::HTTP && scheme == Scheme::HTTP);
+    (safe && !to_authority.as_str().contains('@')).then(|| to.to_owned())
+}
+
+/// Percent-encodes all but what is never special in a URL.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// GitHub puts `2026-12-13T14:05:09.1234567Z ` before each line.
+fn without_timestamps(log: &str) -> String {
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00.0000000Z ";
+    let stamped = |line: &str| {
+        line.len() >= SHAPE.len() && line.bytes().zip(SHAPE).all(|(b, shape)| if *shape == b'0' { b.is_ascii_digit() } else { b == *shape })
+    };
+    let log = log.strip_prefix('\u{feff}').unwrap_or(log);
+    log.split_inclusive('\n').map(|line| if stamped(line) { &line[SHAPE.len()..] } else { line }).collect()
+}
+
+/// GitHub's two words as one state, and the word that says more than it, if one does.
+fn state(status: &str, conclusion: Option<&str>) -> (State, Option<Text>) {
+    let word = conclusion.filter(|_| status == "completed").unwrap_or(status);
+    let state = match word {
+        "success" => State::Passed,
+        "neutral" => State::Neutral,
+        "skipped" => State::Skipped,
+        "failure" | "timed_out" | "startup_failure" | "error" => State::Failed,
+        "cancelled" | "stale" => State::Cancelled,
+        "action_required" | "waiting" => State::Blocked,
+        "in_progress" => State::Running,
+        "queued" | "requested" | "pending" => State::Queued,
+        _ => State::Unknown,
+    };
+    let plain = matches!(word, "success" | "neutral" | "skipped" | "failure" | "cancelled" | "in_progress" | "queued");
+    (state, (!plain).then(|| Text::line(word)))
+}
+
+fn optional(text: Option<String>) -> Option<Text> {
+    text.filter(|t| !t.is_empty()).map(|t| Text::line(&t))
+}
+
+#[derive(Deserialize)]
+struct RunPage {
+    workflow_runs: Vec<RunAnswer>,
+}
+
+#[derive(Deserialize)]
+struct RunAnswer {
+    id: u64,
+    name: Option<String>,
+    #[serde(default)]
+    display_title: String,
+    event: String,
+    status: String,
+    conclusion: Option<String>,
+    head_branch: Option<String>,
+    head_sha: String,
+    run_attempt: Option<u64>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    html_url: String,
+}
+
+impl From<RunAnswer> for Run {
+    fn from(a: RunAnswer) -> Run {
+        let (state, detail) = state(&a.status, a.conclusion.as_deref());
+        Run {
+            id: a.id,
+            state,
+            detail,
+            workflow: Text::line(a.name.as_deref().unwrap_or_default()),
+            title: Text::line(&a.display_title),
+            event: Text::line(&a.event),
+            branch: optional(a.head_branch),
+            commit: Text::line(&a.head_sha),
+            attempt: a.run_attempt.unwrap_or(1),
+            created_at: optional(a.created_at),
+            updated_at: optional(a.updated_at),
+            url: Text::line(&a.html_url),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct JobPage {
+    jobs: Vec<JobAnswer>,
+}
+
+#[derive(Deserialize)]
+struct JobAnswer {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    html_url: Option<String>,
+    #[serde(default)]
+    steps: Vec<StepAnswer>,
+}
+
+#[derive(Deserialize)]
+struct StepAnswer {
+    name: String,
+    conclusion: Option<String>,
+}
+
+impl From<JobAnswer> for Job {
+    fn from(a: JobAnswer) -> Job {
+        let (state, detail) = state(&a.status, a.conclusion.as_deref());
+        Job {
+            id: a.id,
+            state,
+            detail,
+            name: Text::line(&a.name),
+            failed_step: a.steps.iter().find(|s| s.conclusion.as_deref() == Some("failure")).map(|s| Text::line(&s.name)),
+            started_at: optional(a.started_at),
+            completed_at: optional(a.completed_at),
+            url: Text::line(a.html_url.as_deref().unwrap_or_default()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PullAnswer {
+    #[serde(default)]
+    title: String,
+    head: CommitAnswer,
+}
+
+#[derive(Deserialize)]
+struct CommitAnswer {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct CheckPage {
+    check_runs: Vec<CheckAnswer>,
+}
+
+#[derive(Deserialize)]
+struct CheckAnswer {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    app: Option<AppAnswer>,
+    output: Option<OutputAnswer>,
+    html_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AppAnswer {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OutputAnswer {
+    title: Option<String>,
+}
+
+impl From<CheckAnswer> for Check {
+    fn from(a: CheckAnswer) -> Check {
+        let (state, detail) = state(&a.status, a.conclusion.as_deref());
+        Check {
+            name: Text::line(&a.name),
+            state,
+            detail,
+            app: optional(a.app.and_then(|app| app.name)),
+            title: optional(a.output.and_then(|o| o.title)),
+            url: optional(a.html_url),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct StatusPage {
+    statuses: Vec<StatusAnswer>,
+}
+
+#[derive(Deserialize)]
+struct StatusAnswer {
+    context: String,
+    state: String,
+    description: Option<String>,
+    target_url: Option<String>,
+}
+
+impl From<StatusAnswer> for Check {
+    fn from(a: StatusAnswer) -> Check {
+        let (state, _) = state("completed", Some(&a.state));
+        Check { name: Text::line(&a.context), state, detail: None, app: None, title: optional(a.description), url: optional(a.target_url) }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -22,6 +22,7 @@ mek-core = { path = "crates/mek-core", version = "=0.1.0" }
 mek-testkit = { path = "crates/mek-testkit", version = "=0.1.0" }
 mek-tls = { path = "crates/mek-tls", version = "=0.1.0" }
 mek-server = { path = "crates/mek-server", version = "=0.1.0" }
+mek-cli = { path = "crates/mek-cli", version = "=0.1.0" }
 mek-client = { path = "crates/mek-client", version = "=0.1.0" }
 mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
