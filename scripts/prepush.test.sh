@@ -55,7 +55,6 @@ expect_plan "deny shear test" normal deny.toml
 
 # Web and desktop only run their own steps.
 expect_plan "web" normal web/src/routes/index.tsx # strip:web
-expect_plan "fmt-desktop unsafe test desktop-clippy desktop-test" normal desktop/src/view.rs # strip:desktop
 
 # The unsafe-boundary list (AGENTS.md) and its checker plan the unsafe check.
 expect_plan "unsafe test" normal AGENTS.md

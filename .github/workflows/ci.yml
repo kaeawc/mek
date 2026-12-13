@@ -61,10 +61,6 @@ jobs:
         with:
           save: "true"
       - run: cargo fmt --all --check
-      # strip:desktop begin
-      # rustfmt directly (not `cargo fmt`) so the desktop workspace's Rune git dep isn't fetched.
-      - run: rustfmt --check --edition 2024 desktop/src/main.rs
-      # strip:desktop end
       # `unsafe` only in the boundary crates AGENTS.md lists (docs/unsafe-boundaries.md).
       - run: scripts/check-unsafe.sh
       # Written rules about this repository's own files (repo-rules.toml), with a pinned binary.

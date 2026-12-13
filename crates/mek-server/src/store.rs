@@ -1,5 +1,5 @@
 //! User storage behind a trait so handlers don't care where users live. [`MemoryStore`] backs
-//! tests, demos and the desktop app's embedded server.
+//! tests and demos.
 
 use mek_core::clock::lock;
 use serde::{Deserialize, Serialize};

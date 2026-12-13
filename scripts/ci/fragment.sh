@@ -15,7 +15,6 @@ shipped() {
     */tests/* | */benches/* | crates/mek-testkit/*) return 1 ;;
     web/test/* | web/e2e/*) return 1 ;; # strip:web
     crates/* | apps/*) return 0 ;;
-    desktop/src/*) return 0 ;; # strip:desktop
     web/src/*) return 0 ;; # strip:web
     *) return 1 ;;
   esac

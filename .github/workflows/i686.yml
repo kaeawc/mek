@@ -40,8 +40,6 @@ jobs:
           crates=(
             mek-core
             mek-tokens
-            mek-tunnel # strip:tunnel
-            mek-boundary-example # strip:boundary-example
           )
           args=()
           for c in "${crates[@]}"; do args+=(-p "$c"); done

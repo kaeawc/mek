@@ -1125,7 +1125,6 @@ dependencies = [
  "axum",
  "bytes",
  "clap",
- "futures-util",
  "http",
  "mek-client",
  "mek-core",
@@ -1136,17 +1135,12 @@ dependencies = [
  "mek-testkit",
  "mek-tls",
  "mek-tokens",
- "mek-tunnel",
  "mek-web",
  "ring",
  "serde_json",
  "tokio",
  "tracing",
 ]
-
-[[package]]
-name = "mek-boundary-example"
-version = "0.1.0"
 
 [[package]]
 name = "mek-classify"
@@ -1292,24 +1286,6 @@ dependencies = [
  "tear-pbt",
  "thiserror",
  "ts-rs",
-]
-
-[[package]]
-name = "mek-tunnel"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "mek-core",
- "mek-telemetry",
- "mek-tls",
- "tear-pbt",
- "tokio",
- "tokio-rustls",
- "tracing",
 ]
 
 [[package]]

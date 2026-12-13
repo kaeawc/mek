@@ -30,13 +30,10 @@ not_rust() {
     Cargo.toml | */Cargo.toml) return 1 ;;
     docs/* | .claude/* | .github/ISSUE_TEMPLATE/* | changelog.d/*) return 0 ;;
     web/*) return 0 ;; # strip:web
-    .github/workflows/desktop.yml) return 0 ;; # strip:desktop
-    .github/workflows/miri.yml) return 0 ;; # strip:boundary-example
     .github/workflows/strip.yml) return 0 ;;
     .github/workflows/ci-tick.yml | .github/workflows/app-broker.yml) return 0 ;;
     .github/workflows/interaction-limits.yml | .github/dependabot.yml | .github/CODEOWNERS) return 0 ;;
     .github/workflows/changelog.yml | .github/workflows/hosts.yml) return 0 ;;
-    fuzz/* | .github/workflows/fuzz.yml) return 0 ;; # strip:fuzz
     .bazel* | buildbuddy.yaml | bazel/*) return 0 ;; # strip:bazel
     scripts/template/* | .github/workflows/template.yml) return 0 ;;
     scripts/repo/*) return 0 ;;

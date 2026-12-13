@@ -19,11 +19,6 @@ Measured in a fresh worktree, each step adding to the last ([Sizes](benchmarks.m
 | `cargo t` (test binaries built) | 1.19 GB | 470 MB | [S3](benchmarks.md#sizes) |
 | `cargo build --release -p mek` | 1.71 GB | 609 MB | [S4](benchmarks.md#sizes) |
 
-The desktop workspace builds into its own `desktop/target/`: 626 MB after
-`cd desktop && cargo check --all-targets` ([S5](benchmarks.md#sizes)). A worktree that has run
-the root tests, a release build and a desktop check holds 2.33 GB of build output (S4 + S5), none
-of it shared with another worktree.
-
 The `dev` profile already keeps this down: `debug = "line-tables-only"` for our crates and no
 debuginfo for dependencies (`Cargo.toml`, `[profile.dev]`). Keep those settings when you tune the
 profile; full debuginfo would grow every worktree.
@@ -86,7 +81,7 @@ is `rust-toolchain.toml`'s `channel` without the patch, and `clippy.toml`'s `msr
 (the e2e test `msrv_matches_the_pinned_toolchain` fails when they drift). Resolver 3 picks
 dependency versions compatible with `rust-version`, so a wrong value silently changes resolution.
 
-Bump them together, with Rune's toolchain (`desktop/`). Dependabot's `rust-toolchain` PR is the
+Bump them together. Dependabot's `rust-toolchain` PR is the
 prompt to do that, not something to merge alone.
 
 A library crate meant for crates.io may declare an older `rust-version`. It then needs a CI job
@@ -131,8 +126,7 @@ Code whose correctness is a rule over every input, or over every sequence of act
 tests, in a `props` (properties) or `model` (action sequences) module:
 
 - **Properties**: parsers and codecs round-trip and never panic on garbage
-  (`mek-tunnel` `target`, `mek-core` `paginator`), a rule agrees with a naive reference
-  (`mek-tunnel` `allow`), a computation is total over its whole input range (`retry`), a token
+  (`mek-core` `paginator`), a computation is total over its whole input range (`retry`), a token
   verifies and rejects any one-byte change (`mek-tokens`).
 - **Model tests**: a generated sequence of actions and fake-clock jumps against the real type,
   checking after every step only the facts the type exposes, never a shadow re-implementation
@@ -148,9 +142,8 @@ PBT_REPLAY=tpbt2_... cargo test -p mek-core circuitbreaker::tests::model
 ```
 
 PR CI runs them at a fixed seed (`PBT_SEED` in `ci.yml`). The nightly `Properties` workflow and
-`make props` run 50,000 cases per property at a random seed. A model over real sockets (the tunnel's
-`sockets` module: an HTTP/2 tunnel and a counting echo upstream) costs tens of milliseconds a case,
-so it is named outside the `props`/`model` filter and runs at 1,000. A bug they find gets a named minimal
+`make props` run 50,000 cases per property at a random seed. A model over real sockets (a `sockets`
+module) costs tens of milliseconds a case, so it is named outside the `props`/`model` filter and runs at 1,000. A bug they find gets a named minimal
 regression test beside the fix (see `a_cancelled_probe_frees_the_slot`). Local failures are saved
 in `.tear-failures/` (ignored by git) and replayed first on the next run.
 
@@ -338,8 +331,7 @@ If a fast path is ever added, keep it from drifting from the clap definition:
 A fresh VM, container or cloud agent starts with no Rust toolchain. `scripts/cloud-env-setup.sh`
 installs everything a session needs, and the versions match CI's:
 
-- the system libraries: a C compiler for ring, `git`, `curl`, and `--desktop` adds Rune's
-  Wayland libraries;
+- the system libraries: a C compiler for ring, `git` and `curl`;
 - the toolchain from `rust-toolchain.toml`;
 - every tool in `ci/tools.txt`, the file CI's install steps read:
   - nextest, deny, llvm-cov, typos, zizmor and the rest, through `cargo binstall`;

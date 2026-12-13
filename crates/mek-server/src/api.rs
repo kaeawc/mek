@@ -131,7 +131,7 @@ fn render_metrics(m: &mek_telemetry::metrics::Metrics) -> Response {
 }
 
 /// A router that serves only `GET /metrics` from `metrics` (plus a JSON 404), for processes that
-/// aren't the API server, such as `mek tunnel --metrics-addr`.
+/// aren't the API server.
 pub fn metrics_router(metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>) -> Router {
     Router::new().route("/metrics", get(move || async move { render_metrics(&metrics) })).fallback(|| async { ApiError::not_found() })
 }

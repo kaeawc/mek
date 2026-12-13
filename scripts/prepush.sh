@@ -19,15 +19,12 @@ PREPUSH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Steps in run order: cheapest first, so the common failure (formatting) costs seconds.
 ALL_STEPS="fmt
-fmt-desktop # strip:desktop
 script-tests unsafe lint-scripts deny shear clippy clippy-all-features doc
 types # strip:web
 test
 web # strip:web
-desktop-clippy desktop-test # strip:desktop
 "
 QUICK_STEPS="fmt
-fmt-desktop # strip:desktop
 clippy test"
 # The words of a step list, without the strip markers (docs/strip.md).
 steps_of() { printf '%s\n' "$1" | sed 's/#.*//' | xargs; }
@@ -38,8 +35,6 @@ QUICK_STEPS="$(steps_of "$QUICK_STEPS")"
 step_cmd() {
   case "$1" in
     fmt) echo "cargo fmt --all --check" ;;
-    # rustfmt directly (not cargo fmt) so the desktop workspace's Rune git dep isn't fetched. # strip:desktop
-    fmt-desktop) echo "rustfmt --check --edition 2024 desktop/src/main.rs" ;; # strip:desktop
     script-tests) echo "bash scripts/prepush.test.sh" ;;
     # --all only: its findings depend on the installed tools' versions (pins: ci/tools.txt).
     lint-scripts) echo "scripts/lint.sh" ;;
@@ -57,8 +52,6 @@ step_cmd() {
         echo "cargo test --locked --profile ci"
       fi ;;
     web) echo "make web-test" ;; # strip:web
-    desktop-clippy) echo "cd desktop && cargo clippy --all-targets --profile ci -- -D warnings" ;; # strip:desktop
-    desktop-test) echo "cd desktop && cargo test --profile ci" ;; # strip:desktop
     *) echo "unknown step: $1" >&2; return 2 ;;
   esac
 }
@@ -108,7 +101,6 @@ plan_steps() {
     case "$path" in
       "") ;;
       "*") all=1 ;;
-      desktop/*) desktop=1 ;; # strip:desktop
       web/*) web=1 ;; # strip:web
       Cargo.toml | Cargo.lock) rust=1; deny=1; types=1 ;;
       # Before the DTO-crate arm, so a DTO crate's manifest still plans deny.
@@ -133,7 +125,6 @@ plan_steps() {
     case "$step" in
       test) [[ "$rust" == 1 || "$test" == 1 ]] && echo "$step" ;;
       fmt | clippy | clippy-all-features | doc) [[ "$rust" == 1 ]] && echo "$step" ;;
-      fmt-desktop) [[ "$desktop" == 1 ]] && echo "$step" ;; # strip:desktop
       script-tests) [[ "$self" == 1 ]] && echo "$step" ;;
       unsafe) [[ "$rust" == 1 || "$desktop" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
       deny) [[ "$deny" == 1 ]] && echo "$step" ;;
@@ -141,7 +132,6 @@ plan_steps() {
       shear) [[ "$rust" == 1 || "$deny" == 1 ]] && echo "$step" ;;
       types) [[ "$types" == 1 ]] && echo "$step" ;; # strip:web
       web) [[ "$web" == 1 ]] && echo "$step" ;; # strip:web
-      desktop-clippy | desktop-test) [[ "$desktop" == 1 ]] && echo "$step" ;; # strip:desktop
     esac
   done
   return 0

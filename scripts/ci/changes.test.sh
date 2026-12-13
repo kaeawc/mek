@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Table test for changes.sh: each row is one expected output line (key=value), then the changed
 # paths. The formal-check rows read the checkout: mek-core's quota.rs has loom tests.
-# mek-tunnel has Kani harnesses. strip:tunnel
 set -euo pipefail
 here=$(dirname "$0")
 fail=0
@@ -22,8 +21,6 @@ check rust=false web/src/main.tsx # strip:web
 check rust=true .github/workflows/web.yml # strip:web
 check rust=true .github/workflows/audit.yml
 check rust=false .github/ISSUE_TEMPLATE/bug.yml .github/pull_request_template.md
-check rust=false fuzz/fuzz_targets/token_verify.rs .github/workflows/fuzz.yml # strip:fuzz
-check rust=true fuzz/Cargo.toml # strip:fuzz
 check rust=true .claude/skills/new-tool/files/Cargo.toml
 check rust=false .github/workflows/hosts.yml .github/workflows/strip.yml changelog.d/x.fixed.md
 check rust=false _typos.toml .shellcheckrc
@@ -40,7 +37,6 @@ check rust=true rust-toolchain.toml
 check rust=true .cargo/config.toml
 check rust=true .github/workflows/ci.yml
 check rust=true scripts/ci/changes.sh
-check rust=true desktop/src/main.rs # strip:desktop
 check rust=true docs/ci.md crates/mek-core/src/lib.rs
 check rust=false
 check tla=true docs/verification/JobLease.cfg
@@ -49,11 +45,6 @@ check tla=false docs/ci.md crates/mek-jobs/src/mem.rs
 check loom=true crates/mek-core/src/quota.rs
 check loom=true Cargo.lock
 check loom=false crates/mek-core/src/retry.rs docs/verification/JobLease.tla
-check kani=mek-tunnel crates/mek-tunnel/src/target.rs crates/mek-tunnel/src/allow.rs crates/mek-core/src/quota.rs # strip:tunnel
-check kani= crates/mek-core/src/retry.rs crates/mek-tunnel/Cargo.toml docs/verification/JobLease.tla # strip:tunnel
-check kani=mek-tunnel ci/tools.txt # strip:tunnel
-check kani=mek-tunnel scripts/verify.sh # strip:tunnel
-check loom=false crates/mek-boundary-example/Cargo.toml # strip:boundary-example
 check loom=true crates/mek-core/Cargo.toml
 check kani=
 

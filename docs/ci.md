@@ -53,7 +53,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
    scripts/ci/dispatch.sh ci test <sha>
    ```
 
-   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `web`, `miri`, `hosts`, `template` or
+   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `web`, `hosts`, `template` or
    `strip` alone, at any branch, tag or commit, without a push. It sends a `repository_dispatch` event, which
    needs only Contents write (what a cloud agent session has); the same inputs (`jobs`, `ref`) are
    on each workflow's "Run workflow" button for `workflow_dispatch`. Dispatched runs get their own
@@ -67,7 +67,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
    before merging: `scripts/ci/dispatch.sh ci coverage <branch>`.
 
 Job ids: `ci`: `fmt`, `scripts`, `lint`, `features`, `deny`, `test`, `integration`, `coverage`,
-`build`. `web`: `web`, `e2e`. `miri`: `miri`. `hosts`: `macos`, `windows`. `template`:
+`build`. `web`: `web`, `e2e`. `hosts`: `macos`, `windows`. `template`:
 `template`. `strip`: `strip`. Several at once: `fmt,lint`; everything: `all`.
 
 The `Hosts` workflow runs the tests on macOS and Windows (CI runs them on Linux and only lints the

@@ -5,12 +5,11 @@
 # rest still run, so one unreachable host doesn't leave the machine with nothing; the summary at
 # the end names what failed.
 #
-#   scripts/cloud-env-setup.sh [--plan] [--strict] [--no-warm] [--desktop]
+#   scripts/cloud-env-setup.sh [--plan] [--strict] [--no-warm]
 #
 #   --plan     print the tools and versions it would install, change nothing
 #   --strict   exit 1 if any step failed (default: warn and exit 0, so a setup hook still boots)
 #   --no-warm  skip `cargo fetch`, `cargo check --all-targets` and `cargo nextest run --no-run`
-#   --desktop  also install the desktop app's system libraries (Rune on Linux) strip:desktop
 #
 # On a small VM (scripts/low-disk.sh: MEK_LOW_DISK=1, or under 20 GB free or 8 GB of RAM) it
 # switches on low-disk mode: it exports MEK_LOW_DISK=1 from ~/.profile and ~/.bashrc, writes the
@@ -23,13 +22,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-plan=false strict=false warm=true desktop=false
+plan=false strict=false warm=true
 for a in "$@"; do
   case "$a" in
     --plan) plan=true ;;
     --strict) strict=true ;;
     --no-warm) warm=false ;;
-    --desktop) desktop=true ;; # strip:desktop
     *) sed -n '8,13s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
   esac
 done
@@ -83,7 +81,6 @@ as_root() { if [[ $(id -u) == 0 ]]; then "$@"; else sudo "$@"; fi; }
 system_packages() {
   # A C compiler for ring, git and curl for everything else, xz and unzip for the tarballs.
   local want=(build-essential pkg-config git curl ca-certificates xz-utils unzip)
-  $desktop && want+=(libxkbcommon-dev libwayland-dev) # strip:desktop
   local missing=() p
   for p in "${want[@]}"; do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")

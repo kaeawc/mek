@@ -1,6 +1,6 @@
 # mek-tls
 
-rustls (ring) configs for servers, clients and tunnels; self-signed dev certificates.
+rustls (ring) configs for servers and clients; self-signed dev certificates.
 
 An internal crate of [mek](https://github.com/kaeawc/mek): its API follows what the
 rest of the workspace needs and may change

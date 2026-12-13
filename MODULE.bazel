@@ -21,7 +21,6 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//apps/mek:Cargo.toml",
-        "//crates/mek-boundary-example:Cargo.toml",  # strip:boundary-example
         "//crates/mek-classify:Cargo.toml",
         "//crates/mek-client:Cargo.toml",
         "//crates/mek-core:Cargo.toml",
@@ -32,7 +31,6 @@ crate.from_cargo(
         "//crates/mek-testkit:Cargo.toml",
         "//crates/mek-tls:Cargo.toml",
         "//crates/mek-tokens:Cargo.toml",
-        "//crates/mek-tunnel:Cargo.toml",  # strip:tunnel
         "//crates/mek-web:Cargo.toml",  # strip:web
     ],
 )

@@ -1,6 +1,6 @@
 [package]
 name = "mek"
-description = "mek CLI: server, HTTP/WebSocket client, load generator, TLS tunnel, certs, tokens."
+description = "mek CLI: server, HTTP/WebSocket client, load generator, certs, tokens."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -51,7 +51,6 @@ mek-server.workspace = true
 mek-tls.workspace = true
 mek-tokens.workspace = true
 mek-telemetry.workspace = true
-mek-tunnel.workspace = true # strip:tunnel
 mek-web = { workspace = true, optional = true } # strip:web
 ring.workspace = true
 serde_json.workspace = true
@@ -61,8 +60,6 @@ tracing.workspace = true
 [dev-dependencies]
 # The e2e suite mounts a stand-in fallback router (what `--features web` mounts).
 axum.workspace = true
-# The tunnel tests' concurrent requests. # strip:tunnel
-futures-util.workspace = true # strip:tunnel
 # The Store contract suite, run against PgStore in the integration job.
 mek-jobs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").

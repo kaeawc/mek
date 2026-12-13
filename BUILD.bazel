@@ -30,7 +30,6 @@ filegroup(
             "ci/**",
             "clippy.toml",
             "deny.toml",
-            "desktop/Cargo.*",  # strip:desktop
             "docker-compose.yml",
             "docs/**",
             "rust-toolchain.toml",
@@ -43,7 +42,6 @@ filegroup(
         exclude_directories = 1,
     ) + [
         "//apps/mek:repo_files",
-        "//crates/mek-boundary-example:repo_files",  # strip:boundary-example
         "//crates/mek-classify:repo_files",
         "//crates/mek-client:repo_files",
         "//crates/mek-core:repo_files",
@@ -54,7 +52,6 @@ filegroup(
         "//crates/mek-testkit:repo_files",
         "//crates/mek-tls:repo_files",
         "//crates/mek-tokens:repo_files",
-        "//crates/mek-tunnel:repo_files",  # strip:tunnel
         "//crates/mek-web:repo_files",  # strip:web
     ],
     visibility = ["//visibility:public"],

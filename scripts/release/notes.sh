@@ -31,8 +31,6 @@ gh attestation verify mek-${version}-x86_64-unknown-linux-gnu.tar.gz -R ${repo}
 gh attestation verify oci://ghcr.io/${repo}:${version} -R ${repo}
 \`\`\`
 
-The desktop app (\`mek-desktop-*\`) is ad-hoc signed on macOS: after unzipping, run
-\`xattr -dr com.apple.quarantine mek.app\`. On Linux it needs \`libxkbcommon-x11-0\`,
-\`libwayland-client0\` and a Vulkan driver. musl builds are static but use musl's slower allocator;
+musl builds are static but use musl's slower allocator;
 prefer the gnu builds for \`loadgen\` and \`serve\` under load.
 NOTES

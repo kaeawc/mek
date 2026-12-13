@@ -22,7 +22,6 @@ rust_binary(
         "//crates/mek-telemetry",
         "//crates/mek-tls",
         "//crates/mek-tokens",
-        "//crates/mek-tunnel",  # strip:tunnel
     ],
 )
 
@@ -73,7 +72,6 @@ rust_test(
         "//crates/mek-telemetry",
         "//crates/mek-tls",
         "//crates/mek-tokens",
-        "//crates/mek-tunnel",  # strip:tunnel
         "//crates/mek-testkit",
     ],
 )

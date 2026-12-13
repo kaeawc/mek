@@ -753,261 +753,6 @@ async fn migrate_fake_runs_without_a_database() {
     assert!(!bad.status.success(), "a non-numeric version is rejected");
 }
 
-// strip:tunnel begin
-/// A tunnel end running on an ephemeral port until `stop`.
-struct Running {
-    addr: SocketAddr,
-    stats: Arc<mek_tunnel::Stats>,
-    stop: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<std::io::Result<()>>,
-}
-
-impl Running {
-    async fn stop(self) {
-        let _ = self.stop.send(());
-        let r = tokio::time::timeout(Duration::from_secs(5), self.task).await;
-        assert!(matches!(r, Ok(Ok(Ok(())))), "tunnel end stopped cleanly: {r:?}");
-    }
-
-    /// Waits until no connection is open on this end, so byte and stream counts are final.
-    async fn settle(&self) {
-        for _ in 0..300 {
-            if self.stats.snapshot().active == 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-async fn tunnel_server(mut opts: mek_tunnel::ServerOptions, stats: mek_tunnel::Stats) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    let (stop, rx) = oneshot::channel::<()>();
-    let stats = Arc::new(stats);
-    opts.drain_timeout = Duration::from_millis(200);
-    let task = tokio::spawn(mek_tunnel::run_server(l, opts, stats.clone(), async {
-        let _ = rx.await;
-    }));
-    Running { addr, stats, stop, task }
-}
-
-async fn tunnel_client(mut opts: mek_tunnel::ClientOptions) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    let (stop, rx) = oneshot::channel::<()>();
-    let stats = Arc::new(mek_tunnel::Stats::default());
-    opts.drain_timeout = Duration::from_millis(200);
-    let task = tokio::spawn(mek_tunnel::run_client(l, opts, stats.clone(), async {
-        let _ = rx.await;
-    }));
-    Running { addr, stats, stop, task }
-}
-
-/// A self-signed CA-less identity, the server config (optionally requiring that same certificate
-/// from clients: mTLS) and client TLS options (presenting it when `mtls`).
-fn tunnel_tls(names: &[&str], mtls: bool) -> (Arc<mek_tls::rustls::ServerConfig>, mek_tls::ClientOptions) {
-    let ss = mek_tls::self_signed(&names.iter().map(std::string::ToString::to_string).collect::<Vec<_>>()).expect("cert");
-    let server = if mtls {
-        mek_tls::server_config_mtls(ss.identity.clone(), &ss.identity.certs, &[]).expect("cfg")
-    } else {
-        mek_tls::server_config(ss.identity.clone(), &[]).expect("cfg")
-    };
-    let identity = mtls.then(|| ss.identity.clone());
-    (server, mek_tls::ClientOptions { trust: mek_tls::Trust::Custom(ss.identity.certs), identity, ..Default::default() })
-}
-
-fn client_opts(
-    tls: &mek_tls::ClientOptions,
-    remote: SocketAddr,
-    mode: mek_tunnel::Mode,
-    target: Option<String>,
-) -> mek_tunnel::ClientOptions {
-    let mut o = mek_tunnel::ClientOptions::new(mek_tls::client_config(tls.clone()).expect("client cfg"), remote.to_string());
-    o.server_name = Some("localhost".into());
-    o.mode = mode;
-    o.target = target;
-    o
-}
-
-async fn echo_upstream() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((mut s, _)) = l.accept().await {
-            tokio::spawn(async move {
-                let (mut r, mut w) = s.split();
-                let _ = tokio::io::copy(&mut r, &mut w).await;
-            });
-        }
-    });
-    addr
-}
-
-async fn echo_through(local: SocketAddr, msg: &[u8]) -> std::io::Result<Vec<u8>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut conn = tokio::net::TcpStream::connect(local).await?;
-    conn.write_all(msg).await?;
-    let mut buf = vec![0u8; msg.len()];
-    conn.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn http_through_a_tls_tunnel_in_raw_and_multiplexed_modes_with_mtls() {
-    let srv = Server::start(None).await;
-    let (server_tls, client_tls) = tunnel_tls(&["localhost"], true);
-    let ts = tunnel_server(mek_tunnel::ServerOptions::forward(server_tls, srv.addr.to_string()), mek_tunnel::Stats::default()).await;
-
-    for (mode, target) in [(mek_tunnel::Mode::Raw, None), (mek_tunnel::Mode::H2, Some(srv.addr.to_string()))] {
-        let tc = tunnel_client(client_opts(&client_tls, ts.addr, mode, target)).await;
-        let local = tc.addr;
-        // Plain HTTP into the local end comes out of the far end at the server: several at once,
-        // each on its own TCP connection (a fresh client per request).
-        let gets = (0..8).map(|_| async move { client(ClientOptions::default()).get(&format!("http://{local}/healthz")).await });
-        for resp in futures_util::future::join_all(gets).await {
-            assert_eq!(resp.expect("through tunnel").status, 200, "{mode:?}");
-        }
-        let mut ws = mek_client::ws::connect(&format!("ws://{local}/ws"), mek_tls::ClientOptions::default()).await.expect("ws via tunnel");
-        assert_eq!(mek_client::ws::round_trip(&mut ws, "tunneled").await.expect("echo").0, "tunneled");
-        let _ = ws.close(None).await;
-        drop(ws);
-        tc.settle().await;
-        let cs = tc.stats.snapshot();
-        assert_eq!((cs.accepted, cs.failed), (9, 0), "{mode:?}: {cs:?}");
-        assert_eq!(cs.streams, if mode == mek_tunnel::Mode::H2 { 9 } else { 0 }, "{mode:?}");
-        tc.stop().await;
-    }
-    ts.settle().await;
-    let ss = ts.stats.snapshot();
-    // Raw: one TLS connection per forwarded connection. Multiplexed: one for all nine streams.
-    assert_eq!((ss.accepted, ss.streams, ss.failed), (9 + 1, 9, 0), "{ss:?}");
-
-    // mTLS holds in multiplexed mode too: no client certificate, no streams.
-    let (_, mut no_cert) = tunnel_tls(&["localhost"], true);
-    no_cert.identity = None;
-    let tc = tunnel_client(client_opts(&no_cert, ts.addr, mek_tunnel::Mode::H2, Some(srv.addr.to_string()))).await;
-    let r = client(ClientOptions::default()).get(&format!("http://{}/healthz", tc.addr)).await;
-    assert!(r.is_err(), "a client without a certificate must not get through: {r:?}");
-    tc.settle().await;
-    assert_eq!(tc.stats.snapshot().failed, 1);
-    tc.stop().await;
-
-    ts.stop().await;
-    srv.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn multiplexed_clients_fall_back_to_raw_servers_and_targets_are_allowlisted() {
-    let echo = echo_upstream().await;
-    let other = echo_upstream().await;
-    let (server_tls, client_tls) = tunnel_tls(&["localhost"], false);
-
-    // A server that doesn't multiplex: the h2 client falls back and still gets through.
-    let mut raw_only = mek_tunnel::ServerOptions::forward(server_tls.clone(), echo.to_string());
-    raw_only.multiplex = false;
-    let ts = tunnel_server(raw_only, mek_tunnel::Stats::default()).await;
-    let opts = client_opts(&client_tls, ts.addr, mek_tunnel::Mode::H2, Some(echo.to_string()));
-    let connector = opts.connector().expect("connector");
-    let tc = tunnel_client(opts).await;
-    assert_eq!(echo_through(tc.addr, b"fallback").await.expect("echo"), b"fallback");
-    assert_eq!(echo_through(tc.addr, b"again").await.expect("echo"), b"again");
-    let (_stream, multiplexed) = connector.open(Some(&echo.to_string())).await.expect("open");
-    assert!(!multiplexed);
-    assert_eq!(connector.multiplexed().await, Some(false));
-    tc.settle().await;
-    assert_eq!(tc.stats.snapshot().streams, 0);
-    tc.stop().await;
-    ts.stop().await;
-
-    // Allowlist: the upstream and `other` are allowed; any other port is refused with 403.
-    let mut opts = mek_tunnel::ServerOptions::forward(server_tls, echo.to_string());
-    opts.allow = mek_tunnel::Allowlist::parse(&[format!("127.0.0.0/8:{}", other.port())]).expect("allow");
-    let ts = tunnel_server(opts, mek_tunnel::Stats::default()).await;
-    let ok = tunnel_client(client_opts(&client_tls, ts.addr, mek_tunnel::Mode::H2, Some(format!("localhost:{}", other.port())))).await;
-    assert_eq!(echo_through(ok.addr, b"by cidr after dns").await.expect("echo"), b"by cidr after dns");
-    let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let denied_target = closed.local_addr().expect("addr").to_string();
-    let denied = tunnel_client(client_opts(&client_tls, ts.addr, mek_tunnel::Mode::H2, Some(denied_target))).await;
-    assert!(echo_through(denied.addr, b"nope").await.is_err(), "a denied target closes the local connection");
-    denied.settle().await;
-    assert_eq!(denied.stats.snapshot().failed, 1);
-    // Both counters move before the server answers, so they're final once the client has seen it.
-    assert_eq!((ts.stats.snapshot().denied, ts.stats.snapshot().streams), (1, 1));
-    ok.stop().await;
-    denied.stop().await;
-    ts.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sni_routes_pick_upstream_and_certificate_and_metrics_are_served() {
-    let srv = Server::start(None).await;
-    let echo = echo_upstream().await;
-    let ss = mek_tls::self_signed(&["api.test".into(), "echo.test".into()]).expect("cert");
-    let own = mek_tls::self_signed(&["own.test".into()]).expect("cert");
-    let default_tls = mek_tls::server_config(ss.identity.clone(), &[]).expect("cfg");
-    let mut opts = mek_tunnel::ServerOptions::forward(default_tls, "127.0.0.1:9");
-    opts.upstream = None;
-    opts.routes = vec![
-        mek_tunnel::Route { sni: "API.test".into(), upstream: Some(srv.addr.to_string()), tls: None },
-        mek_tunnel::Route { sni: "echo.test".into(), upstream: Some(echo.to_string()), tls: None },
-        mek_tunnel::Route {
-            sni: "own.test".into(),
-            upstream: Some(echo.to_string()),
-            tls: Some(mek_tls::server_config(own.identity.clone(), &[]).expect("cfg")),
-        },
-    ];
-    let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", "test"));
-    let ts = tunnel_server(opts, mek_tunnel::Stats::with_metrics(metrics.clone(), "server")).await;
-
-    let via = |name: &str, certs: &mek_tls::SelfSigned| {
-        let tls = mek_tls::ClientOptions { trust: mek_tls::Trust::Custom(certs.identity.certs.clone()), ..Default::default() };
-        let mut o = client_opts(&tls, ts.addr, mek_tunnel::Mode::Raw, None);
-        o.server_name = Some(name.to_string());
-        o
-    };
-    let api = tunnel_client(via("api.test", &ss)).await;
-    let resp = client(ClientOptions::default()).get(&format!("http://{}/healthz", api.addr)).await.expect("api via sni");
-    assert_eq!(resp.status, 200);
-    let echo_c = tunnel_client(via("echo.test", &ss)).await;
-    assert_eq!(echo_through(echo_c.addr, b"routed by sni").await.expect("echo"), b"routed by sni");
-    // own.test presents its own certificate: a client trusting only that one gets through.
-    let own_c = tunnel_client(via("own.test", &own)).await;
-    assert_eq!(echo_through(own_c.addr, b"own cert").await.expect("echo"), b"own cert");
-    // An unknown name with no default upstream is refused.
-    let lost = tunnel_client(via("unknown.test", &ss)).await;
-    assert!(echo_through(lost.addr, b"x").await.is_err());
-
-    for c in [api, echo_c, own_c, lost] {
-        c.settle().await;
-        c.stop().await;
-    }
-    ts.settle().await;
-
-    // The families `mek tunnel --metrics-addr` serves, through the same router.
-    let ml = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let maddr = ml.local_addr().expect("addr");
-    let (mstop, mrx) = oneshot::channel::<()>();
-    let mtask = tokio::spawn(mek_server::serve(ml, mek_server::metrics_router(metrics), ServeOptions::default(), async {
-        let _ = mrx.await;
-    }));
-    let text = client(ClientOptions::default()).get(&format!("http://{maddr}/metrics")).await.expect("metrics");
-    assert_eq!(text.status, 200);
-    let body = String::from_utf8(text.body.to_vec()).expect("utf8");
-    assert!(body.contains(r#"mek_tunnel_connections_total{side="server"} 4"#), "{body}");
-    assert!(body.contains(r#"mek_tunnel_failures_total{side="server"} 1"#), "{body}");
-    assert!(body.contains(r#"mek_tunnel_connections_active{side="server"} 0"#), "{body}");
-    assert!(body.contains(r#"mek_tunnel_bytes_total{side="server",direction="up"}"#), "{body}");
-    let missing = client(ClientOptions::default()).get(&format!("http://{maddr}/nope")).await.expect("404");
-    assert_eq!(missing.status, 404);
-    let _ = mstop.send(());
-    let _ = mtask.await;
-
-    ts.stop().await;
-    srv.shutdown().await;
-}
-// strip:tunnel end
-
 // ---------------------------------------------------------------------------------------------
 // Data layer. Tests named `*_on_test_backend` run on the in-memory fakes by default and, when
 // `MEK_TEST_DATABASE_URL` is set (feature `postgres`), on a throwaway database of their own
@@ -1375,7 +1120,7 @@ fn bazel_names_every_crate_and_the_pinned_toolchain() {
 fn no_compile_time_manifest_dir_outside_build_scripts() {
     let root = repo_root();
     let mut files = Vec::new();
-    for dir in ["apps", "crates", "desktop"] {
+    for dir in ["apps", "crates"] {
         rust_sources(&root.join(dir), &mut files);
     }
     assert!(files.len() > 10, "found only {files:?}");
@@ -1895,7 +1640,6 @@ fn publish_allows_ignored_files_but_stops_on_uncommitted_changes() {
 fn set_version_rewrites_the_workspace_version_and_internal_pins() {
     let dir = scratch("set-version");
     write(&dir.join("Cargo.toml"), &repo_file("Cargo.toml"));
-    write(&dir.join("desktop/Cargo.toml"), &repo_file("desktop/Cargo.toml")); // strip:desktop
     let run = |v: &str| {
         std::process::Command::new("bash").arg(script("set-version.sh")).arg(v).current_dir(&dir).output().expect("run set-version.sh")
     };
@@ -1909,10 +1653,6 @@ fn set_version_rewrites_the_workspace_version_and_internal_pins() {
     for pin in pins {
         assert!(pin.ends_with(", version = \"=1.2.3-rc.1\" }"), "pin not rewritten: {pin}");
     }
-    // strip:desktop begin
-    let desktop = std::fs::read_to_string(dir.join("desktop/Cargo.toml")).expect("read desktop/Cargo.toml");
-    assert!(desktop.contains("\nversion = \"1.2.3-rc.1\"\n"));
-    // strip:desktop end
 
     assert_eq!(run("1.2").status.code(), Some(2), "a malformed version is refused");
 }
@@ -1977,13 +1717,12 @@ fn release_script(dir: &std::path::Path, name: &str, args: &[&str], env: &[(&str
 #[cfg(unix)]
 const CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- the thing\n\n## [0.1.0] - 2026-01-01\n\n- first\n";
 
-/// A repository holding this checkout's Cargo.toml (and desktop/Cargo.toml) plus `changelog`, with
+/// A repository holding this checkout's Cargo.toml plus `changelog`, with
 /// one commit on `main`.
 #[cfg(unix)]
 fn release_repo(name: &str, changelog: &str) -> mek_testkit::Scratch {
     let dir = scratch(name);
     write(&dir.join("Cargo.toml"), &repo_file("Cargo.toml"));
-    write(&dir.join("desktop/Cargo.toml"), &repo_file("desktop/Cargo.toml")); // strip:desktop
     write(&dir.join("CHANGELOG.md"), changelog);
     git(&dir, &["init", "-q"]);
     git(&dir, &["add", "-A"]);
@@ -2347,14 +2086,6 @@ fn version_on_dispatch_is_a_dev_dry_run() {
     release_script(&dir, "set-version.sh", &["1.0.0-rc.1"], &[]);
     let (_, out, _) = dispatch();
     assert!(out.lines().any(|l| l == "prerelease=true"), "{out}");
-    // strip:desktop begin
-    // A desktop version that drifted.
-    let desktop = std::fs::read_to_string(dir.join("desktop/Cargo.toml")).expect("read desktop");
-    write(&dir.join("desktop/Cargo.toml"), &desktop.replace("1.0.0-rc.1", "1.0.0"));
-    let (code, _, err) = dispatch();
-    assert_eq!(code, Some(1));
-    assert!(err.contains("desktop/Cargo.toml version 1.0.0"), "{err}");
-    // strip:desktop end
 }
 
 #[test]
@@ -2433,7 +2164,6 @@ fn release_opens_a_pr_from_a_release_branch_and_never_tags() {
     assert_eq!(git(&origin, &["log", "-1", "--format=%s", &branch]), "Release v0.2.0");
     let toml = git(&origin, &["show", &format!("{branch}:Cargo.toml")]);
     assert!(toml.contains("[workspace.package]\nversion = \"0.2.0\"\n") && toml.contains("version = \"=0.2.0\""));
-    assert!(git(&origin, &["show", &format!("{branch}:desktop/Cargo.toml")]).contains("\nversion = \"0.2.0\"\n")); // strip:desktop
     assert!(
         git(&origin, &["show", &format!("{branch}:CHANGELOG.md")])
             .contains("## [Unreleased]\n\n## [0.2.0] - 2026-12-11\n\n### Added\n\n- a new API\n\n### Fixed\n")

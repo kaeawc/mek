@@ -37,9 +37,7 @@ const NOT_RUST: &[Pat] = &[
     Pat::Prefix(".claude/"),
     Pat::Prefix(".github/ISSUE_TEMPLATE/"),
     Pat::Prefix("changelog.d/"),
-    Pat::Prefix("web/"),                         // strip:web
-    Pat::Exact(".github/workflows/desktop.yml"), // strip:desktop
-    Pat::Exact(".github/workflows/miri.yml"),    // strip:boundary-example
+    Pat::Prefix("web/"), // strip:web
     Pat::Exact(".github/workflows/strip.yml"),
     Pat::Exact(".github/workflows/ci-tick.yml"),
     Pat::Exact(".github/workflows/app-broker.yml"),
@@ -48,11 +46,9 @@ const NOT_RUST: &[Pat] = &[
     Pat::Exact(".github/CODEOWNERS"),
     Pat::Exact(".github/workflows/changelog.yml"),
     Pat::Exact(".github/workflows/hosts.yml"),
-    Pat::Prefix("fuzz/"),                     // strip:fuzz
-    Pat::Exact(".github/workflows/fuzz.yml"), // strip:fuzz
-    Pat::Prefix(".bazel"),                    // strip:bazel
-    Pat::Exact("buildbuddy.yaml"),            // strip:bazel
-    Pat::Prefix("bazel/"),                    // strip:bazel
+    Pat::Prefix(".bazel"),         // strip:bazel
+    Pat::Exact("buildbuddy.yaml"), // strip:bazel
+    Pat::Prefix("bazel/"),         // strip:bazel
     Pat::Prefix("scripts/template/"),
     Pat::Exact(".github/workflows/template.yml"),
     Pat::Prefix("scripts/repo/"),
@@ -227,7 +223,6 @@ mod tests {
 
     /// One `changes.sh` row: the expected `key=value` line, then the changed paths. The formal
     /// rows read the checkout: mek-core's quota.rs has loom tests.
-    // mek-tunnel has Kani harnesses. strip:tunnel
     fn check(want: &str, paths: &[&str]) {
         let got = classify(&root(), paths.iter().copied()).render();
         let key = want.split_once('=').expect("key=value").0;
@@ -244,8 +239,6 @@ mod tests {
         check("rust=true", &[".github/workflows/web.yml"]); // strip:web
         check("rust=true", &[".github/workflows/audit.yml"]);
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
-        check("rust=false", &["fuzz/fuzz_targets/token_verify.rs", ".github/workflows/fuzz.yml"]); // strip:fuzz
-        check("rust=true", &["fuzz/Cargo.toml"]); // strip:fuzz
         check("rust=true", &[".claude/skills/new-tool/files/Cargo.toml"]);
         check("rust=false", &[".github/workflows/hosts.yml", ".github/workflows/strip.yml", "changelog.d/x.fixed.md"]);
         check("rust=false", &["_typos.toml", ".shellcheckrc"]);
@@ -262,7 +255,6 @@ mod tests {
         check("rust=true", &[".cargo/config.toml"]);
         check("rust=true", &[".github/workflows/ci.yml"]);
         check("rust=true", &["scripts/ci/changes.sh"]);
-        check("rust=true", &["desktop/src/main.rs"]); // strip:desktop
         check("rust=true", &["docs/ci.md", "crates/mek-core/src/lib.rs"]);
         check("rust=false", &[]);
         check("tla=true", &["docs/verification/JobLease.cfg"]);
@@ -271,13 +263,6 @@ mod tests {
         check("loom=true", &["crates/mek-core/src/quota.rs"]);
         check("loom=true", &["Cargo.lock"]);
         check("loom=false", &["crates/mek-core/src/retry.rs", "docs/verification/JobLease.tla"]);
-        // strip:tunnel begin
-        check("kani=mek-tunnel", &["crates/mek-tunnel/src/target.rs", "crates/mek-tunnel/src/allow.rs", "crates/mek-core/src/quota.rs"]);
-        check("kani=", &["crates/mek-core/src/retry.rs", "crates/mek-tunnel/Cargo.toml", "docs/verification/JobLease.tla"]);
-        check("kani=mek-tunnel", &["ci/tools.txt"]);
-        check("kani=mek-tunnel", &["scripts/verify.sh"]);
-        // strip:tunnel end
-        check("loom=false", &["crates/mek-boundary-example/Cargo.toml"]); // strip:boundary-example
         check("loom=true", &["crates/mek-core/Cargo.toml"]);
         check("kani=", &[]);
     }

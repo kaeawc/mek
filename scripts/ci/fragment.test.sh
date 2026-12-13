@@ -24,7 +24,6 @@ check 0 "" "" web/test/x.test.ts web/e2e/a.spec.ts # strip:web
 check 0 "" "" crates/mek-testkit/src/lib.rs
 check 1 "" "" crates/mek-core/src/retry.rs
 check 1 "" "" web/src/routes/index.tsx # strip:web
-check 1 "" "" desktop/src/main.rs # strip:desktop
 check 1 "" "" apps/mek/src/main.rs changelog.d/README.md
 check 0 "" "" crates/mek-core/src/retry.rs changelog.d/retry.fixed.md
 check 1 "" "" crates/mek-core/src/retry.rs changelog.d/moved-away.fixed.md docs/moved-away.md

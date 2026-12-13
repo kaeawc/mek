@@ -10,19 +10,9 @@
 #                 release build: build and smoke, publish nothing
 #   mode=skip     also any other PR (one that only touched Cargo.toml)
 # Exits 1 (no mode) on a tag that doesn't match the version.
-# Also on a desktop version that differs. # strip:desktop
 set -euo pipefail
 ws_version() { python3 -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["workspace"]["package"]["version"])'; }
 version=$(ws_version < Cargo.toml)
-# strip:desktop begin
-if [[ -f desktop/Cargo.toml ]]; then
-  desktop=$(python3 -c 'import tomllib; print(tomllib.load(open("desktop/Cargo.toml","rb"))["package"]["version"])')
-  if [[ "$desktop" != "$version" ]]; then
-    echo "::error::desktop/Cargo.toml version $desktop != workspace.package.version $version (run scripts/release/set-version.sh)" >&2
-    exit 1
-  fi
-fi
-# strip:desktop end
 tag="v$version"
 sha=$(git rev-parse HEAD)
 event="${EVENT:-}" ref_type="${REF_TYPE:-}" ref_name="${REF_NAME:-}"

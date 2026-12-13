@@ -1,7 +1,4 @@
 target
-# strip:desktop begin
-desktop
-# strip:desktop end
 .git
 certs
 .env

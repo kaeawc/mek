@@ -1,8 +1,7 @@
 # mek
 
 A Rust rewrite of [golang-build](https://github.com/kaeawc/golang-build): the same server, client
-tooling and building blocks, plus TLS everywhere, HTTP/2, a TLS tunnel, and a
-[Rune](https://github.com/anomalyco/rune) desktop app. The whole thing is set up for a fast
+tooling and building blocks, plus TLS everywhere and HTTP/2. The whole thing is set up for a fast
 edit → check → test loop, locally and in CI. After a one-line edit, `cargo c` takes 0.81 s
 ([B2](docs/benchmarks.md#build-loop)) and every test runs in 2.73 s
 ([B3](docs/benchmarks.md#build-loop)) on a 4-vCPU cloud VM. Every number in this README comes
@@ -22,11 +21,9 @@ command (`scripts/template/init.py`) and lists the settings, secrets and parts t
 | `crates/mek-db` | Storage backends behind features: Postgres (`postgres`: tokio-postgres + deadpool, TLS through rustls/ring) with golang-migrate-compatible migrations from `crates/mek-db/migrations`, and a Valkey cache (`valkey`). |
 | `crates/mek-jobs` | Background jobs (River's shape): retries with backoff, scheduling, priority, uniqueness, periodic jobs, rescue, graceful drain. Postgres (`FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wakeups, transactional enqueue) or in-memory. |
 | `crates/mek-client` | Pooled HTTP/1.1 + HTTP/2 client whose connector does TCP + rustls itself, WebSocket client (`ws://`/`wss://`), load-generation engine with live snapshots. |
-| `crates/mek-tunnel` | stunnel-style TLS tunnel: server terminates TLS → TCP upstream; client accepts TCP → TLS to the server. HTTP/2 multiplexing (one TLS connection, an extended-CONNECT stream per TCP connection) with fallback to 1:1, per-stream targets checked against an allowlist, SNI routing, idle timeouts/keepalives, mTLS in every mode, `mek_tunnel_*` metrics. <!-- strip:tunnel --> |
 | `crates/mek-web` | Serves the web UI from inside the binary (feature `web`): precompressed `.br`/`.gz`, SHA-256 ETags, immutable hashed assets, SPA fallback, CSP. <!-- strip:web --> |
 | `web/` | The web UI: TypeScript SPA (bun, Vite 8, React 19, TanStack Router + Query, Tailwind 4, shadcn/ui on Radix). Types come from the Rust DTOs via ts-rs. <!-- strip:web --> |
-| `apps/mek` | The `mek` CLI: `serve`, `get`, `ws`, `loadgen`, `tunnel server|client`, `cert`, `token issue|verify`, `env`. |
-| `desktop/` | Rune desktop control panel (its own workspace): health + HTTP version, per-route traffic, 5 s load test, WebSocket ping, embedded server. <!-- strip:desktop --> |
+| `apps/mek` | The `mek` CLI: `serve`, `get`, `ws`, `loadgen`, `cert`, `token issue|verify`, `env`. |
 
 A project that needs only some of this starts from a stripped copy:
 `scripts/template/strip.py --drop <component>,...` removes components (`--list` names them) and
@@ -58,10 +55,6 @@ cargo run -p mek -- get -k -i https://127.0.0.1:8443/api/info    # → HTTP/2.0
 cargo run -p mek -- ws -k wss://127.0.0.1:8443/ws hello
 cargo run -p mek -- loadgen -c 32 -d 10s http://127.0.0.1:8080/healthz
 cargo run -p mek -- cert --out certs                       # cert.pem + key.pem for localhost
-cargo run -p mek -- tunnel server --listen :9443 --upstream 127.0.0.1:8080 --cert certs/cert.pem --key certs/key.pem
-cargo run -p mek -- tunnel client --listen 127.0.0.1:9000 --remote 127.0.0.1:9443 --ca certs/cert.pem
-cd desktop && cargo run                                   # desktop app (starts an embedded server)
-cd desktop && cargo run -- --snap panel.png --scene demo  # render it headless
 ```
 
 ### Commands
@@ -74,7 +67,6 @@ cd desktop && cargo run -- --snap panel.png --scene demo  # render it headless
 | `mek get`, `mek ws`, `mek loadgen` | HTTP/1.1 + HTTP/2 client, WebSocket client, load generator |
 | `mek call`, `mek mcp` | the capability table from the command line, or as an MCP server over stdio |
 | `mek token`, `mek cert`, `mek env` | HS256 tokens, self-signed certificates, `.env` presets |
-| `mek tunnel server\|client` | the TLS tunnel <!-- strip:tunnel --> |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
 | `mek jobs ping\|counts\|work` | enqueue, count and run background jobs |
 | `mek admin users\|health\|traffic\|status` | inspect a running server over its API (`--url`, `--json`) |
@@ -91,33 +83,6 @@ cargo run -p mek -- admin status                           # liveness, readiness
 The [devup workflow](.github/workflows/devup.yml) starts the whole stack on a CI runner whenever
 it changes, then checks the API with `mek admin status|health|users|traffic`.
 
-<!-- strip:tunnel begin -->
-### Tunnel
-
-Each client connection is one TLS connection (raw mode) unless the client names a `--target`.
-Then one TLS + HTTP/2 connection carries every forwarded connection as its own stream (RFC 8441
-extended CONNECT, `:protocol mek-tunnel`, path `/tcp/{host}/{port}`). The server dials a target only
-if `--upstream`, the SNI route's upstream or an `--allow` rule permits it. CIDR rules are checked
-against the resolved addresses. A client whose server can't multiplex falls back to raw mode, and
-raw clients work against multiplexing servers.
-
-```bash
-# Server: default upstream, extra allowed targets, a second service by SNI with its own cert.
-mek tunnel server --listen :9443 --cert certs/cert.pem --key certs/key.pem \
-  --upstream 127.0.0.1:8080 --allow 10.0.0.0/8:5432 --allow cache.internal:6379-6380 \
-  --route admin.example=127.0.0.1:9090,cert=admin.pem,key=admin-key.pem \
-  --idle-timeout 10m --keepalive 30s --metrics-addr 127.0.0.1:9100
-# Client: several local ports over one multiplexed connection.
-mek tunnel client --remote tunnel.example:9443 --ca certs/cert.pem \
-  --listen 127.0.0.1:5432 --target 10.0.0.5:5432 --forward 127.0.0.1:6379=cache.internal:6379
-```
-
-Add `--client-ca ca.pem` on the server and `--client-cert/--client-key` on the client for mTLS.
-It applies to every mode and route. `--metrics-addr` serves `mek_tunnel_connections`,
-`_connections_active`, `_streams`, `_denied`, `_failures`, `_idle_closed` and `_bytes`.
-The server also accepts a classic HTTP/2 CONNECT whose authority is the target.
-
-<!-- strip:tunnel end -->
 <!-- strip:web begin -->
 ### Web UI
 
@@ -220,7 +185,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "..."}}`.
 cargo c        # alias: check --all-targets — no codegen, no link
 cargo t        # alias: nextest run
 cargo lint     # alias: clippy --all-targets -D warnings
-bacon          # re-check on save (t: tests, c: clippy, d: desktop)
+bacon          # re-check on save (t: tests, c: clippy)
 scripts/prepush.sh  # before pushing: CI's commands for what you changed, fastest first
 make hooks     # run scripts/prepush.sh as the pre-push hook (skip once: git push --no-verify)
 make ci        # scripts/prepush.sh --all: every step, whatever changed
@@ -239,9 +204,6 @@ slowest steps. `--quick` keeps fmt, clippy and tests; `--plan` lists the steps w
 <!-- strip:web begin -->
 It adds the ts-rs drift check when a DTO crate changed, and `make web-test` for `web/`.
 <!-- strip:web end -->
-<!-- strip:desktop begin -->
-A change in `desktop/` runs that workspace's format check, clippy and tests.
-<!-- strip:desktop end -->
 `scripts/lint.sh` (workflows, shell, spelling) runs only with `--all`. Coverage, the Postgres/Valkey
 integration tests, per-feature builds, cross-target clippy, the semver check, the formal
 checks (`scripts/verify.sh`) and the jobs of the other workflows are left to CI.
@@ -250,9 +212,6 @@ mode on a small VM.
 
 What makes it fast, and why:
 
-- **Desktop is its own workspace.** Rune is a 259 MB git dependency once fetched
-  ([S1](docs/benchmarks.md#sizes)), with a GPU stack. Excluding `desktop/` means root
-  `cargo check`/`test` never fetch it, resolve it, or feature-unify the shared crates against it.
 - **One feature set per dependency.** Every crate inherits deps from `[workspace.dependencies]`,
   so `cargo test -p mek-core` followed by a full build doesn't rebuild shared deps with different
   features. ([not yet measured](docs/benchmarks.md#not-yet-measured))
@@ -295,8 +254,7 @@ each with its own
 `features`, `integration`, `coverage` and `build` don't run on PRs. A PR's superseded runs are
 cancelled and docs- or web-only PRs skip the Rust steps; main's runs are
 coalesced (never cancelled; one run covers every merge since the last), and any job can be re-run
-alone at any commit to bisect a red main ([docs/ci.md](docs/ci.md)). The desktop workflow builds nightly on macOS, Linux and Windows, and only
-when something it depends on changed since the last successful nightly (or on demand). CI wall
+alone at any commit to bisect a red main ([docs/ci.md](docs/ci.md)). CI wall
 time and per-job times: [B4, B5](docs/benchmarks.md#build-loop).
 
 ## Mapping from golang-build
@@ -307,12 +265,12 @@ time and per-job times: [B4, B5](docs/benchmarks.md#build-loop).
 | `internal/handlers`, `internal/middleware`, `internal/httpmw` | `mek-server` routes + tower layers (request id, trace, catch-panic, timeout, gzip, secure headers, traffic) |
 | `internal/httpserver`, `internal/shutdown` | `mek_server::serve` + `shutdown_signal` (graceful drain, readiness flip) |
 | `internal/healthcheck` | `mek_server::Probe`, parallel with per-probe timeout |
-| `cmd/loadgen` | `mek loadgen` / `mek_client::loadgen`, and the desktop app's load card |
+| `cmd/loadgen` | `mek loadgen` / `mek_client::loadgen` |
 | `cmd/onboard --preset --yes` | `mek env --preset` |
-| `cmd/admin` TUI | `mek admin`, and the desktop app (traffic, health, embedded server) |
+| `cmd/admin` TUI | `mek admin` |
 | `internal/clock`, `idgen`, `random`, `retry`, `circuitbreaker`, `ratelimit`, `kv`, `eventbus`, `paginator`, `tokens` | `mek-core` modules, `mek-tokens` |
 | River jobs | `mek-jobs`, `mek jobs`, `mek serve --jobs` |
-| — | `mek-tls`, `mek-tunnel`, HTTP/2, `wss://`, mTLS |
+| — | `mek-tls`, HTTP/2, `wss://`, mTLS |
 
 Not ported (yet): the web SPA.
 
@@ -343,8 +301,7 @@ The design is in `docs/research/release-pipeline.md`.
   gets `gh release upload --clobber`, a published release is left alone, the image index is
   re-tagged, the tap commit is skipped when the formula is unchanged, and crates already on
   crates.io are skipped.
-- **Gates:** `desktop/Cargo.toml` must match `workspace.package.version`, the commit must be on
-  `main`, and the CI workflow must have passed on that SHA (it waits up to 20 minutes). A `-`
+- **Gates:** the commit must be on `main`, and the CI workflow must have passed on that SHA (it waits up to 20 minutes). A `-`
   suffix (`0.2.0-rc.1`) makes a prerelease: no `latest`, no Homebrew.
 - **CLI:** `mek` is built for 7 targets on native runners, with no caches and with
   `--locked --profile dist --features full` (web UI included):
@@ -353,7 +310,6 @@ The design is in `docs/research/release-pipeline.md`.
   - Windows MSVC (static CRT)
 
   Each target ships an archive `mek-<ver>-<target>.tar.gz|zip` and a CycloneDX SBOM.
-- **Desktop app:** a macOS `.app` (ad-hoc signed), a Linux tar.gz and a Windows zip.
 - **Checks before publishing:** one sorted `SHA256SUMS`. Each archive is unpacked and
   smoke-tested from there on a clean runner of its own OS/arch (musl inside Alpine). The image is smoke-tested per arch.
 - **Publishing:** a draft release is uploaded, gets an `actions/attest` provenance attestation
@@ -376,8 +332,7 @@ The design is in `docs/research/release-pipeline.md`.
    token for `kaeawc/homebrew-tap` with **Contents: Read and write**. It is the only secret.
    GHCR, the release and the attestations use the workflow's `GITHUB_TOKEN`. Without the secret,
    only the `homebrew` job fails; the release itself still publishes.
-3. Optional repository variables: `RELEASE_DESKTOP=false` skips the desktop app,
-   `HOMEBREW_TAP=false` skips the tap.
+3. Optional repository variable: `HOMEBREW_TAP=false` skips the tap.
 4. After the first publish, make the GHCR package public (Package settings → Change visibility).
    Then update the tap's `formula-audit.yml`, which only audits `auto-mobile` today.
 

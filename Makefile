@@ -87,18 +87,6 @@ release:          ## open the release PR for VERSION; merging it publishes (manu
 	@test -n "$(VERSION)" || { echo "usage: make release VERSION=x.y.z" >&2; exit 2; }
 	scripts/release/release.sh $(VERSION)
 
-# strip:desktop begin
-.PHONY: desktop desktop-test desktop-snap
-desktop:
-	cd desktop && cargo run
-
-desktop-test:
-	cd desktop && cargo test
-
-desktop-snap:     ## render the desktop app headless to panel.png
-	cd desktop && cargo run -- --snap ../panel.png --scene demo
-
-# strip:desktop end
 dist:             ## smallest, fastest binary (thin LTO, 1 CGU)
 	cargo build --profile dist -p mek
 

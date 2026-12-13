@@ -11,7 +11,6 @@ at = [
     { file = "rust-toolchain.toml", pattern = '^channel = "(\d+\.\d+)' },
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
-    { file = "desktop/Cargo.toml", pattern = '^rust-version = "(.+)"' }, # strip:desktop
 ]
 
 # Today: nothing.
@@ -50,7 +49,6 @@ id = "unsafe"
 why = "move the unsafe into a boundary crate, listed in AGENTS.md and in this rule's allow (docs/unsafe-boundaries.md)"
 files = ["**/*.rs"]
 pattern = '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\('
-allow = [{ files = "crates/mek-boundary-example/**", why = "the listed boundary crate" }] # strip:boundary-example
 
 # Today: e2e test internal_dependencies_are_pinned_to_the_workspace_version.
 [[agree]]
@@ -59,7 +57,6 @@ why = "pin it to the workspace version (scripts/release/set-version.sh)"
 at = [
     { file = "Cargo.toml", pattern = '^version = "(.+)"' },
     { file = "Cargo.toml", pattern = '^\S+ = \{ path = "crates/.*version = "=?([^"]+)"' },
-    { file = "desktop/Cargo.toml", pattern = '^version = "(.+)"' }, # strip:desktop
 ]
 
 # Today: the same e2e test, which also catches a pin with no version at all.
@@ -139,11 +136,3 @@ file = "Makefile"
 pattern = '^COVERAGE_FLOOR := (\d+)'
 may = "rise"
 
-# strip:desktop begin
-# Every step of the nightly's build job runs in desktop/. A wrong path shows up only at night.
-[[forbid]]
-id = "desktop-script-path"
-why = "the job runs in desktop/: call the script as ../scripts/..."
-files = [".github/workflows/desktop.yml"]
-pattern = '^\s*(- )?run: (bash )?scripts/'
-# strip:desktop end
