@@ -1,6 +1,5 @@
 //! CI in mek's words, the same for every backend.
 
-use crate::error::Error;
 use crate::text::Text;
 use serde::Serialize;
 
@@ -30,6 +29,12 @@ impl State {
             State::Queued | State::Running | State::Blocked => Verdict::Pending,
             State::Failed | State::Cancelled | State::Unknown => Verdict::Red,
         }
+    }
+
+    /// Whether it waits for a deployment's approval or for its timer, so that it may go on by itself.
+    /// `detail` is the host's word.
+    pub(crate) fn held(self, detail: Option<&Text>) -> bool {
+        self == State::Blocked && detail.is_some_and(|word| word.as_str() == "waiting")
     }
 
     pub(crate) fn word(self) -> &'static str {
@@ -156,12 +161,14 @@ pub struct Checks {
     pub unfinished: Vec<Text>,
     /// The runs that wait for a person to approve them.
     pub blocked: Vec<Text>,
+    /// The runs that wait for a deployment's approval or for its timer: GitHub has one word for both.
+    pub held: Vec<Text>,
     /// The required checks that nobody has posted.
     pub missing: Vec<Text>,
     /// The required checks that were skipped.
     pub skipped: Vec<Text>,
-    /// What the host doesn't say, and why. The lists hold what it did say.
-    pub unknown: Vec<(&'static str, Error)>,
+    /// What can't be judged, and why. The lists hold what is known all the same.
+    pub unknown: Vec<String>,
 }
 
 /// How much of the host's limit on requests is left. It is one limit for everything that uses the same

@@ -75,9 +75,9 @@ pub struct LogView {
 pub enum Waiting {
     /// Something runs.
     Helps,
-    /// Somebody has to do something first.
+    /// Nothing runs, and somebody has to do something first.
     Useless,
-    /// Nothing runs that mek can see, but another service may still post what is missing.
+    /// Nothing runs that mek can see, but it may go on by itself: a timer, or another service.
     Unclear,
 }
 
@@ -94,6 +94,8 @@ pub struct ChecksView {
     pub unfinished: Vec<Text>,
     /// Runs and checks that wait for a person.
     pub blocked: Vec<Text>,
+    /// Runs and checks that wait for a deployment's approval or for its timer.
+    pub held: Vec<Text>,
     /// Required checks that nobody has posted yet.
     pub missing: Vec<Text>,
     /// Required checks that were skipped.
@@ -220,6 +222,7 @@ impl ChecksView {
         for (what, names) in [
             ("Not finished", &self.unfinished),
             ("Waits for a person's approval", &self.blocked),
+            ("Waits for a deployment's approval or timer", &self.held),
             ("Required, and not there", &self.missing),
             ("Required, but skipped", &self.skipped),
         ] {

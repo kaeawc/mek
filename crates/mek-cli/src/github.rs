@@ -22,6 +22,9 @@ use std::time::Duration;
 const MAX_ANSWER: usize = 16 << 20;
 const MAX_LOG: usize = 64 << 20;
 
+/// Kinds of rules about what has to pass that aren't a list of checks.
+const NOT_JUDGED: &[&str] = &["code_scanning", "required_deployments", "workflows"];
+
 const SECOND_LIMIT: &[u8] = b"secondary rate limit";
 
 /// The most entries one request gets, and the most requests for one list.
@@ -222,10 +225,20 @@ impl GitHub {
 impl GitHub {
     /// The checks that `branch` requires by its rulesets, and those by the older branch protection. A token
     /// that can read the repository can read both. Where one can't be read, the other still holds.
-    async fn required(&self, repo: &Repository, branch: &str) -> [(&'static str, Result<Vec<Required>, Error>); 2] {
+    async fn required(
+        &self,
+        repo: &Repository,
+        branch: &str,
+        unknown: &mut Vec<String>,
+    ) -> [(&'static str, Result<Vec<Required>, Error>); 2] {
         let branch = encode(branch);
         let what = "reading the branch's rulesets";
         let rules = self.whole(what, &format!("/repos/{repo}/rules/branches/{branch}"), |rules: Vec<RuleAnswer>| rules).await;
+        for kind in NOT_JUDGED {
+            if rules.as_ref().is_ok_and(|rules| rules.iter().any(|rule| rule.kind == *kind)) {
+                unknown.push(format!("whether the branch's rule `{kind}` is met: it doesn't judge rules of that kind"));
+            }
+        }
         let rules = rules.map(|rules| {
             let rules = rules.into_iter().filter(|rule| rule.kind == "required_status_checks").filter_map(|rule| rule.parameters);
             rules.flat_map(|parameters| parameters.required_status_checks).collect()
@@ -248,10 +261,10 @@ impl GitHub {
 
 /// What was found. What this token may not see, or this server doesn't have, goes to `unknown` under the
 /// name `what`. Any other failure is one of the whole question: it goes away.
-fn or_unknown<T>(what: &'static str, found: Result<Vec<T>, Error>, unknown: &mut Vec<(&'static str, Error)>) -> Result<Vec<T>, Error> {
+fn or_unknown<T>(what: &'static str, found: Result<Vec<T>, Error>, unknown: &mut Vec<String>) -> Result<Vec<T>, Error> {
     match found {
         Err(e @ (Error::Forbidden { .. } | Error::NotFound { .. } | Error::Gone { .. } | Error::Answer { .. } | Error::TooMuch { .. })) => {
-            unknown.push((what, e));
+            unknown.push(format!("{what}: {e}"));
             Ok(Vec::new())
         }
         other => other,
@@ -341,8 +354,9 @@ impl Backend for GitHub {
             let going = or_unknown("whether a run has yet to post a check", going, &mut unknown)?;
             let going = going.into_iter().map(Run::from).filter(|run| run.state.verdict() == Verdict::Pending);
             let (blocked, unfinished): (Vec<Run>, Vec<Run>) = going.partition(|run| run.state == State::Blocked);
+            let (held, blocked): (Vec<Run>, Vec<Run>) = blocked.into_iter().partition(|run| run.state.held(run.detail.as_ref()));
             let mut required = Vec::new();
-            for (what, found) in self.required(repo, &base).await {
+            for (what, found) in self.required(repo, &base, &mut unknown).await {
                 required.extend(or_unknown(what, found, &mut unknown)?);
             }
             required.sort();
@@ -371,6 +385,7 @@ impl Backend for GitHub {
                 title: Text::line(&pull.title),
                 unfinished: names(unfinished),
                 blocked: names(blocked),
+                held: names(held),
                 missing,
                 skipped,
                 unknown,

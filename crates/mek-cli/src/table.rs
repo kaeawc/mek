@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::github::is_commit;
 use crate::host::Repository;
 use crate::log::{FirstError, first_error};
-use crate::model::{Check, Checks, Filter, Job, Run, State, Verdict};
+use crate::model::{Checks, Filter, Job, Run, State, Verdict};
 use crate::text::Text;
 use crate::wait::{Sleep, finished};
 use mek_core::clock::SharedClock;
@@ -236,6 +236,7 @@ pub static OPERATIONS: &[Operation] = &[
             "blocked",
             "checks",
             "commit",
+            "held",
             "missing",
             "note",
             "number",
@@ -401,6 +402,7 @@ async fn view(ctx: &Context, repo: &Repository, run: Run) -> Result<RunView, Err
             Err(e) if job.state == State::Cancelled => (None, Some(format!("no job failed, {} was cancelled; {e}", job.name.as_str()))),
             Err(e) => (None, Some(format!("no first error: {e}"))),
         },
+        None if run.state.held(run.detail.as_ref()) => (None, Some("it waits for a deployment's approval, or for its timer".to_owned())),
         None if run.state == State::Blocked => {
             (None, Some("it waits for a person to approve it: waiting alone won't finish it".to_owned()))
         }
@@ -463,25 +465,30 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
         let found = ctx.backend.checks(&p.repo(ctx)?, number).await?;
         let seen = Verdict::of(found.checks.iter().map(|check| check.state));
         let going = found.checks.iter().any(|check| matches!(check.state, State::Queued | State::Running));
-        let of_person = |check: &Check| (check.state == State::Blocked).then(|| check.name.clone());
-        let blocked = found.checks.iter().filter_map(of_person).collect::<Vec<_>>().into_iter();
+        let (mut blocked, mut held) = (found.blocked, found.held);
+        for check in found.checks.iter().filter(|check| check.state == State::Blocked) {
+            let names = if check.state.held(check.detail.as_ref()) { &mut held } else { &mut blocked };
+            names.push(check.name.clone());
+        }
         let (checks, omitted) = most_important(found.checks, ctx.limits.entries, |check| check.state.verdict());
         let Checks { commit, title, unfinished, missing, skipped, .. } = found;
-        let blocked: Vec<Text> = blocked.chain(found.blocked).collect();
-        let short = [&unfinished, &blocked, &missing, &skipped].iter().any(|names| !names.is_empty());
+        let short = [&unfinished, &blocked, &held, &missing, &skipped].iter().any(|names| !names.is_empty());
         let verdict = if short && seen != Verdict::Red { Verdict::Pending } else { seen };
         let waiting = match verdict {
             Verdict::Green | Verdict::Red => None,
-            _ if !blocked.is_empty() => Some(Waiting::Useless),
+            // Also if a person has to act later: until then it can still turn red.
             _ if !unfinished.is_empty() || going => Some(Waiting::Helps),
-            _ if !skipped.is_empty() => Some(Waiting::Useless),
+            _ if !held.is_empty() || !found.unknown.is_empty() => Some(Waiting::Unclear),
+            // What is missing can be a job of the run that is blocked. Without one, another service may post it.
+            _ if !blocked.is_empty() || (!skipped.is_empty() && missing.is_empty()) => Some(Waiting::Useless),
             _ => Some(Waiting::Unclear),
         };
-        let unknown: Vec<String> = found.unknown.iter().map(|(what, why)| format!("{what}: {why}")).collect();
-        let note = (!unknown.is_empty()).then(|| format!("mek can't tell {}", unknown.join("; nor ")));
+        let note = (!found.unknown.is_empty()).then(|| format!("mek can't tell {}", found.unknown.join("; nor ")));
         let cut = |names: Vec<Text>| names.into_iter().take(ctx.limits.entries).collect();
-        let (unfinished, blocked, missing, skipped) = (cut(unfinished), cut(blocked), cut(missing), cut(skipped));
-        let view = ChecksView { number, title, commit, verdict, checks, omitted, unfinished, blocked, missing, skipped, waiting, note };
+        let (unfinished, blocked, held) = (cut(unfinished), cut(blocked), cut(held));
+        let (missing, skipped) = (cut(missing), cut(skipped));
+        let view =
+            ChecksView { number, title, commit, verdict, checks, omitted, unfinished, blocked, held, missing, skipped, waiting, note };
         Ok(Answer::Checks(view))
     })
 }

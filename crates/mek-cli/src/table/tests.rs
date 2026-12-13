@@ -264,7 +264,7 @@ async fn checks_have_one_verdict() {
 #[tokio::test]
 async fn checks_that_are_still_to_come_are_named_and_whether_waiting_helps() {
     let names = |names: &[&str]| names.iter().map(|name| Text::line(name)).collect::<Vec<_>>();
-    let unseen = || vec![("which checks are required", Error::Forbidden { host: "git.example.com".into(), needs: None })];
+    let unseen = || vec!["which checks are required: git.example.com doesn't let this token do that".to_owned()];
     let green = || Script { checks: vec![State::Passed], ..Default::default() };
     let (useless, unclear) =
         ("  Waiting alone won't make it green: somebody has to act.\n", "  Nothing is running, so waiting may not help.\n");
@@ -281,9 +281,23 @@ async fn checks_that_are_still_to_come_are_named_and_whether_waiting_helps() {
         (
             Script { blocked: names(&["Deploy"]), unfinished: names(&["CI"]), ..green() },
             8,
-            json!("useless"),
-            format!("{head}  Not finished: CI\n  Waits for a person's approval: Deploy\n{useless}\nSTATE"),
+            json!("helps"),
+            format!("{head}  Not finished: CI\n  Waits for a person's approval: Deploy\n\nSTATE"),
         ),
+        (
+            Script { blocked: names(&["CI"]), missing: names(&["ci"]), ..green() },
+            8,
+            json!("useless"),
+            format!("{head}  Waits for a person's approval: CI\n  Required, and not there: ci\n{useless}\nSTATE"),
+        ),
+        (
+            Script { held: names(&["Deploy"]), blocked: names(&["CI"]), ..green() },
+            8,
+            json!("unclear"),
+            format!("{head}  Waits for a person's approval: CI\n  Waits for a deployment's approval or timer: Deploy\n{unclear}\nSTATE"),
+        ),
+        (Script { skipped: names(&["ci"]), missing: names(&["lint"]), ..green() }, 8, json!("unclear"), head.to_owned()),
+        (Script { skipped: names(&["ci"]), unknown: unseen(), ..green() }, 8, json!("unclear"), "pending, as far as mek can see: ".into()),
         (
             Script { checks: vec![State::Passed, State::Blocked], ..Default::default() },
             8,
