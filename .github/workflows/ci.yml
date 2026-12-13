@@ -91,19 +91,19 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && steps.changes.outputs.loom == 'true'
         run: scripts/verify.sh --require loom
       # Only main saves, so a stranger's pull request never fills a cache that main reads.
-      - if: steps.setup.outputs.toolchain != 'hit'
+      - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.toolchain-path }}
           key: ${{ steps.setup.outputs.toolchain-key }}
       # Leaves the dependencies' artifacts only: mek's own crates and what docs and tests wrote go.
-      - if: steps.setup.outputs.deps != 'hit'
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         run: |
           cargo clean --workspace --profile ci
           cargo clean --workspace --target-dir target/loom
           rm -rf target/doc target/tmp target/nextest target/tlc target/loom/tmp
           du -sh target
-      - if: steps.setup.outputs.deps != 'hit'
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.deps-path }}
