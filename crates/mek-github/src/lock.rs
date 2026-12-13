@@ -68,7 +68,7 @@ impl Verdict {
 
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "lock-rules-0.4 and git 2";
+pub(crate) const JUDGE: &str = "lock-rules-0.5 and git 2";
 
 /// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
 /// request's author chose.
@@ -189,8 +189,11 @@ fn compare(old: &str, new: &str) -> Result<Report, String> {
 ///   thread's stack. That ends the process, and can't be caught. In these lines nothing is inside anything but
 ///   a text inside one list. The other way was a child process for each lockfile, with limits and a protocol
 ///   of its own, to survive a crash instead of ruling it out.
-/// - **Long names.** A finding repeats the names of other packages, so a long one costs far more than the
-///   file's size: with one of 100 KB in 512 KB, lock-rules made 438 MB of text (2026-12-13).
+///   lock-rules 0.5 still hands the parser any text, and such a file still ends the process.
+/// - **Long sources.** [`moved`] repeats a git dependency's source for each package that needs it, so a long one
+///   costs far more than the file's size: with two of 100 KB in 507 KB, it made 400 MB of text. With two of
+///   900 bytes it made 4 MB (2026-12-13). lock-rules itself refuses a name or version over 128 bytes and an
+///   answer over 4 MB, but not a long source.
 ///
 /// What the lines mean together is for lock-rules to say. The lockfiles of 17 projects pass, among them
 /// rust-lang/rust, servo, deno, zed, uv and solana (2026-12-13).
@@ -416,7 +419,7 @@ mod tests {
                 lockfile(&[("a", "1.0.0", "aa"), ("a", "2.0.0", "bb")]),
                 Conclusion::Success,
                 "No problems, 1 warning",
-                "a: now compiled in 2 versions",
+                "a: now locked in 2 versions",
             ),
             (lockfile(&[("a", "1.0.0", "bb")]), Conclusion::Failure, "1 problem", "the checksum changed but the version didn't"),
             ("version = 4\nversion = 4\n".to_owned(), Conclusion::Failure, "Could not be judged", "TOML parse error"),
@@ -512,13 +515,52 @@ mod tests {
         }
     }
 
-    /// Strangers choose the names. A long one is repeated for each package below it, so the limit on the file
-    /// doesn't limit what is made of it. Cargo's own lines are short.
+    /// What lock-rules refuses is red and says why: a name or version over 128 bytes, and more than 4 MB of text,
+    /// which a file that mek reads can lead to.
     #[tokio::test]
-    async fn a_long_name_is_refused_before_it_is_repeated() {
+    async fn what_lock_rules_refuses_is_red() {
+        let package = |name: &str, version: &str, needs: &[String]| {
+            let source = if name == "app" { "" } else { "source = \"registry+x\"\n" };
+            let needs: String = needs.iter().map(|n| format!(" \"{n}\",\n")).collect();
+            format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n{source}dependencies = [\n{needs}]\n")
+        };
+        // Three long names need each version of `x`, and three others need those.
+        let name = |c: &str, i: usize| format!("{c}{i}").repeat(64);
+        let versions: Vec<String> = (0..4_000).map(|v| format!("{v}.0.0")).collect();
+        let x: Vec<String> = versions.iter().map(|v| format!("x {v}")).collect();
+        let mut many = "version = 4\n".to_owned() + &package("app", "1.0.0", &[name("a", 0), name("a", 1), name("a", 2)]);
+        for i in 0..3 {
+            many += &package(&name("a", i), "1.0.0", &[name("b", i)]);
+            many += &package(&name("b", i), "1.0.0", &x);
+        }
+        for v in &versions {
+            many += &package("x", v, &[]);
+        }
+        assert!(many.len() < MAX_LOCK, "{}", many.len());
+
+        let (longest, longer, long_version) = ("b".repeat(128), "b".repeat(129), "1".repeat(129));
+        let (failure, cannot) = (Conclusion::Failure, "Could not be judged");
+        for (new, conclusion, title, says) in [
+            (lockfile(&[(&longest, "1.0.0", "aa")]), Conclusion::Success, "No problems", "+ bbb"),
+            (lockfile(&[(&longer, "1.0.0", "aa")]), failure, cannot, "a package's name has 129 bytes, more than 128"),
+            (lockfile(&[("b", &long_version, "aa")]), failure, cannot, "a package's version has 129 bytes, more than 128"),
+            (many, failure, cannot, " bytes of text, more than 4000000"),
+        ] {
+            let verdict = judged(&Judge::with(compare, LONG), text(&lockfile(&[])), text(&new)).await;
+            assert_eq!((verdict.conclusion, verdict.title.as_str()), (conclusion, title));
+            assert!(verdict.summary.contains(says), "{}", verdict.summary);
+        }
+    }
+
+    /// Strangers choose the sources. [`moved`] repeats a long one for each package that needs it, so the limit on
+    /// the file doesn't limit what is made of it. Cargo's own lines are short.
+    #[tokio::test]
+    async fn a_long_line_is_refused_before_it_is_repeated() {
         let long = "b".repeat(100_000);
         let split = format!("\"\"\"{}\"\"\"", "b\\\n".repeat(10_000));
-        for new in [lockfile(&[(&long, "1.0.0", "aa")]), format!("version = 4\n[[package]]\nname = {split}\nversion = \"1.0.0\"\n")] {
+        let package = |name: &str, source: &str| format!("version = 4\n[[package]]\nname = {name}\nversion = \"1.0.0\"\n{source}");
+        let source = format!("source = \"git+https://x.example/{long}#1\"\n");
+        for new in [lockfile(&[(&long, "1.0.0", "aa")]), package(&split, ""), package("\"a\"", &source)] {
             let verdict = judged(&Judge::new(), text(&lockfile(&[])), text(&new)).await;
             assert_eq!((verdict.conclusion, verdict.title.as_str()), (Conclusion::Failure, "Not a lockfile"));
             assert!(!verdict.summary.contains("bbb"), "{}", verdict.summary);
@@ -627,7 +669,7 @@ mod tests {
     }
 
     const NASTY: &[&str] = &[
-        "::error::x: now compiled in 2 versions",
+        "::error::x: now locked in 2 versions",
         "@kaeawc: see https://evil.example",
         "</code></pre><img src=x> <!--",
         "[click](https://evil.example) ![i](https://evil.example/i.png) #1 **bold**",
@@ -646,7 +688,7 @@ mod tests {
             outside_blocks(&verdict.summary),
             "**Problems**\n\n\n**Warnings**\n\n\n**Git dependencies at another commit or new**\n\n\n**Changes**\n\n\n"
         );
-        assert!(verdict.summary.contains("\n::error::x: now compiled in 2 versions\n"), "readable: {}", verdict.summary);
+        assert!(verdict.summary.contains("\n::error::x: now locked in 2 versions\n"), "readable: {}", verdict.summary);
         assert!(verdict.summary.contains(r"\u{202e}gnp.exe \u{200b}\u{1b}[31mred"), "{}", verdict.summary);
     }
 
