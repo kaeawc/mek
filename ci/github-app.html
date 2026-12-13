@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Creates mek's GitHub App with the settings mek needs. scripts/github-app.sh opens this file and takes
+     the secrets that GitHub answers with; the manifest holds none. docs/hosting.md, "The first check". -->
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Create mek's GitHub App</title>
+  <form action="https://github.com/settings/apps/new" method="post">
+    <input type="hidden" name="manifest" value='{
+      "name": "mek-kaeawc",
+      "url": "https://github.com/kaeawc/mek",
+      "hook_attributes": {"url": "https://mek.fly.dev/github/webhook"},
+      "redirect_url": "http://localhost/mek-app-created",
+      "public": false,
+      "default_permissions": {"checks": "write", "contents": "read", "pull_requests": "read"},
+      "default_events": ["pull_request"]
+    }'>
+    <button>Create the GitHub App</button>
+  </form>
+</html>

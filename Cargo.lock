@@ -1140,6 +1140,7 @@ dependencies = [
  "mek-client",
  "mek-core",
  "mek-db",
+ "mek-github",
  "mek-jobs",
  "mek-server",
  "mek-telemetry",
@@ -1208,6 +1209,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-github"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "http",
+ "mek-client",
+ "mek-core",
+ "mek-testkit",
+ "mek-tls",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "mek-jobs"
 version = "0.1.0"
 dependencies = [
@@ -1234,7 +1256,9 @@ dependencies = [
  "hyper-util",
  "mek-core",
  "mek-db",
+ "mek-github",
  "mek-telemetry",
+ "mek-testkit",
  "mek-tls",
  "serde",
  "tokio",

@@ -1,3 +1,4 @@
+use crate::bodies::Bodies;
 use crate::health::{Probe, ProbeResult, run_all};
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
@@ -13,6 +14,8 @@ pub struct Config {
     pub request_timeout: Duration,
     /// What `/readyz` asks, such as the database.
     pub probes: Vec<Arc<dyn Probe>>,
+    /// Takes GitHub's deliveries. `None`: there is no webhook, and its path is a 404 as any other.
+    pub github: Option<mek_github::Receiver>,
     /// Prometheus registry served at `/metrics`; share it to add process-wide metrics.
     pub metrics: Arc<Metrics>,
 }
@@ -25,6 +28,7 @@ impl Default for Config {
             probe_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(10),
             probes: Vec::new(),
+            github: None,
             metrics: Arc::new(Metrics::new("mek", env!("CARGO_PKG_VERSION"))),
         }
     }
@@ -38,6 +42,8 @@ pub(crate) struct Inner {
     pub clock: SharedClock,
     pub ids: Arc<dyn IdGen>,
     pub probes: Vec<Arc<dyn Probe>>,
+    pub github: Option<mek_github::Receiver>,
+    pub webhook_bodies: Bodies,
     pub metrics: Arc<Metrics>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
@@ -50,6 +56,8 @@ impl AppState {
             clock: cfg.clock,
             ids: cfg.ids,
             probes: cfg.probes,
+            github: cfg.github,
+            webhook_bodies: Bodies::new(),
             metrics: cfg.metrics,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
@@ -68,6 +76,11 @@ impl AppState {
 
     pub fn metrics(&self) -> &Arc<Metrics> {
         &self.0.metrics
+    }
+
+    /// Deliveries mek accepted and hasn't acted on yet.
+    pub fn github_waiting(&self) -> usize {
+        self.0.github.as_ref().map_or(0, mek_github::Receiver::waiting)
     }
 
     /// Asks every probe, in parallel.
