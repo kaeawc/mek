@@ -1,5 +1,5 @@
 # Rules about this repository's own files, checked without compiling anything by
-# https://github.com/kaeawc/repo-rules (scripts/ci/repo-rules.sh, CI's `policy` job).
+# https://github.com/tinkworks/repo-rules (scripts/ci/repo-rules.sh, CI's `policy` job).
 # "Today" names the check a rule runs beside until that check is deleted.
 # Patterns don't spell the crate prefix, which scripts/template/init.py renames.
 

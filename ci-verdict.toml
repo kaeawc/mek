@@ -1,4 +1,4 @@
-# Which steps of ci.yml a change needs (ci-verdict, https://github.com/kaeawc/ci-verdict). A pull request
+# Which steps of ci.yml a change needs (ci-verdict, https://github.com/tinkworks/ci-verdict). A pull request
 # runs the checks its files need; a push to main and a dispatch run them all (`--all`). The job `ci`
 # compares the plan with what the jobs did (`ci-verdict result`): that is the check to require.
 #

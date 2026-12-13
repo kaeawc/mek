@@ -97,7 +97,7 @@ cargo nextest run -p mek --features postgres,valkey --test e2e -E 'test(/postgre
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/prepush.sh`.
 
-To check only the crates a change touches ([one-unit](https://github.com/kaeawc/one-unit) 0.2.0,
+To check only the crates a change touches ([one-unit](https://github.com/tinkworks/one-unit) 0.2.0,
 `cargo binstall one-unit@0.2.0`):
 
 ```bash

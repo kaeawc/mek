@@ -32,7 +32,7 @@ if [[ ! -x "$bin" ]]; then
   tmp=$(mktemp -d target/tools/repo-rules.XXXXXX)
   trap 'rm -rf "$tmp"' EXIT
   if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-max-time 60 --connect-timeout 5 --max-time 20 -o "$tmp/$archive" \
-    "https://github.com/kaeawc/repo-rules/releases/download/v$version/$archive"; then
+    "https://github.com/tinkworks/repo-rules/releases/download/v$version/$archive"; then
     echo "::warning title=repo-rules didn't run::could not download $archive; its rules were not checked"
     exit 0
   fi

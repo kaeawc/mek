@@ -82,7 +82,7 @@ changed_files() {
 ci_verdict_rust() {
   local bin="${PREPUSH_CI_VERDICT:-}"
   if [[ -z "$bin" ]]; then
-    bin="$("$PREPUSH_DIR/ci/pinned-binary.sh" kaeawc/ci-verdict)" || return 0
+    bin="$("$PREPUSH_DIR/ci/pinned-binary.sh" tinkworks/ci-verdict)" || return 0
   fi
   local out err
   err="$(mktemp)"

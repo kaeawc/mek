@@ -1,4 +1,4 @@
-// What a pull request to kaeawc/rust-build has to pass.
+// What a pull request to tinkworks/rust-build has to pass.
 const { rust, tla, loom } = await plan({
   // A change here runs every check. So does a file that nothing below covers.
   full: [".github/workflows/ci.yml", "mek/**", "ci/**"],

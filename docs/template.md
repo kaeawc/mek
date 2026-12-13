@@ -1,6 +1,6 @@
 # Updating from the template
 
-mek started as a copy of [kaeawc/rust-build](https://github.com/kaeawc/rust-build). A copy keeps no
+mek started as a copy of [tinkworks/rust-build](https://github.com/tinkworks/rust-build). A copy keeps no
 link to the template's history, so fixes to the shared plumbing (build profiles, lints, CI,
 scripts, the test kit) don't arrive by themselves. `.template.toml` records the template, our
 names, and the template's tree at the copy:

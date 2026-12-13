@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-bin=$(scripts/ci/pinned-binary.sh kaeawc/ci-verdict)
+bin=$(scripts/ci/pinned-binary.sh tinkworks/ci-verdict)
 
 plan() {
   if [[ "${EVENT:-}" == pull_request ]]; then
