@@ -4,6 +4,7 @@
 
 use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 use crate::backend::{Backend, BoxFut};
+use crate::budget::Budget;
 use crate::change::{Wish, Writes, change};
 use crate::error::Error;
 use crate::github::is_commit;
@@ -314,6 +315,10 @@ impl Operation {
                 Need::Agent | Need::Never => {}
             }
         }
+        // A change has limits of its own, see `change`.
+        if !matches!(self.safety, Safety::Limited { .. }) {
+            ctx.admit()?;
+        }
         (self.handler)(ctx, Params(params)).await
     }
 }
@@ -339,16 +344,36 @@ impl Limits {
 }
 
 /// What an operation runs with.
+#[derive(Clone)]
 pub struct Context {
-    pub backend: Box<dyn Backend>,
+    pub backend: Arc<dyn Backend>,
     pub repo: Option<Repository>,
     pub clock: SharedClock,
-    pub sleeper: Box<dyn Sleep>,
+    pub sleeper: Arc<dyn Sleep>,
     pub limits: Limits,
-    /// Told what a wait is doing.
-    pub progress: Box<dyn Fn(&str) + Send + Sync>,
+    /// Told what a wait is doing, in mek's own words: nothing in them comes from strangers.
+    pub progress: Arc<dyn Fn(&str) + Send + Sync>,
     /// What agents changed so far, which limits what they may change. `None`: a person at a terminal asks.
     pub writes: Option<Arc<Writes>>,
+    /// What an MCP server may spend. `None`: no limit but the host's.
+    pub budget: Option<Arc<Budget>>,
+}
+
+impl Context {
+    /// Whether the host may be asked something now.
+    pub(crate) fn admit(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.admit(self.backend.host(), self.backend.quota()))
+    }
+
+    /// Whether a run may be looked at now to change it. That counts.
+    pub(crate) fn admit_change(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.admit_change(self.backend.host(), self.backend.quota()))
+    }
+
+    /// Whether the host answers anything at all.
+    pub(crate) fn any_left(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.any_left(self.backend.host(), self.backend.quota()))
+    }
 }
 
 /// Parameters that [`Operation::call`] has checked.

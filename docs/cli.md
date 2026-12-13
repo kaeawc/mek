@@ -12,8 +12,9 @@
   for all its sessions. Any other change by an agent needs the owner's word first.
 - The MCP server implements the whole of [MCP's version 2](#mcp-version-2).
 
-**Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), and release
-binaries once the tool is useful, not now.
+**Decided by the coordinator,** which the owner can overrule: [two programs](#two-programs), the
+[official MCP SDK](#mcp-version-2) instead of our own code, and release binaries once the tool is useful, not
+now.
 
 **Open:** may a program sign in to mek with a token that only reads? The owner is asked when mek has an
 API for reading.
@@ -197,13 +198,50 @@ nothing else.
 
 A wait by a tool ends after 50 seconds and says that the run goes on, because clients commonly give up
 after 60. Other messages are answered meanwhile. At most 32 calls run at once: one more gets an error that
-says so, at once. When the client closes the input, calls have two more seconds.
+says so, at once. 8 reruns and cancels have turns beside them, since waits can take all others for minutes.
+
+When the client closes the input, calls have two more seconds. The client gets every answer as long as it
+reads. Once it has taken nothing for two seconds, mek ends with code 3, because answers are missing.
+
+A client that asks and doesn't read can't fill the memory: once 128 requests wait for an answer or for the
+client to take it, mek answers no more, and reads at most 1 MB more. If the client then takes nothing for a
+minute, mek ends with code 3. It ends within seconds if the client has closed the input too, except if more
+than that 1 MB is left to read: then mek can't see that the input has ended.
+
+### What an agent may ask
+
+GitHub gives an account 5,000 requests an hour, and the person's other tools use the same ones. An agent that
+goes round in a circle could spend them in less than a minute. So each `mek mcp` has limits of its own. The
+first two count requests to GitHub, not calls, since one call can need several:
+
+| Limit | | Why |
+| --- | --- | --- |
+| Budget | 300 at once, then 30 a minute | 300 are about 100 looks at a run and its jobs, more than an agent needs at a time. 30 a minute are five waits for a run at their fastest, one look every 10 seconds. In its first hour a server spends at most some 2,100 of the 5,000 |
+| Reserve | none while less than a fifth of GitHub's limit is left | For the person's other tools, for other agents' servers, which have budgets of their own, and for changes |
+| Looks before a change | 20 at once, then one a minute | As many as an agent may [change](#what-an-agent-may-change) in an hour, and 60 more that end with the look |
+
+- **Reading can't use up what a cancel needs.** The first two limits refuse no rerun and no cancel. Those have
+  the third, because a cancel of a run that has ended changes nothing, and would otherwise be a way to look at
+  runs without a limit. A change needs at most 7 requests: the look, the change and 5 looks whether it worked.
+  They count in the budget, so that reading waits for them, and take at most some 200 an hour of the reserve.
+  When GitHub says that nothing is left, mek sends no change either.
+- A refusal says when to ask again. It is there before any request, so an answer is never half of one; a call
+  that has begun ends, also if it spends more than was left.
+- A wait that meets a limit looks again when it may, and otherwise gives the run as it last saw it.
+- mek knows what is left from GitHub's last answer, so the first call after a start always goes out. A server
+  that states no limit, as an Enterprise Server may, has no reserve.
+- A person has none of these limits, and neither has an agent in a shell, where each command is a program of its
+  own.
 
 ### What an agent may change
 
 Rerun and cancel count together. A change counts once it was sent, whatever the host answers; one that mek
 refuses doesn't. The limits hold over MCP and for every `mek run rerun` and `mek run cancel` whose stdin isn't
 a terminal, because agents have shells too. So they hold for scripts as well. A person at a terminal has none.
+
+**Some agents' shells have a terminal.** mek counts those as agents that set one of these variables for their
+commands, to anything but `0` or `false`: `AI_AGENT`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_CI` or `GEMINI_CLI`.
+An agent whose shell has a terminal and none of them has no limit: to mek it is a person.
 
 | At most | In |
 | --- | --- |
@@ -236,9 +274,10 @@ a terminal, because agents have shells too. So they hold for scripts as well. A 
 - A rerun runs the old commit. If its workflow deploys, it can deploy old code.
 
 **What the limits don't cover:** other machines, containers and users, which each have a file of their own;
-`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; and
-an agent that gives itself a terminal, deletes the file or starts mek with another home directory. They stop
-honest mistakes, such as an agent that goes round in a circle, not one that wants to get around them.
+`gh`, GitHub's API and its website, where an agent with a shell and the person's token can do the same; an
+agent whose shell has a terminal, if mek doesn't recognize it; and one that deletes the file or starts mek
+with another home directory. They stop honest mistakes, such as an agent that goes round in a circle, not one
+that wants to get around them.
 
 ### MCP version 2
 
@@ -247,46 +286,62 @@ honest mistakes, such as an agent that goes round in a circle, not one that want
 TypeScript and Python SDKs call the releases that implement it. So both readings lead to the same place, and
 **the target is revision 2026-07-28**, with the older ones for clients that aren't there yet.
 
-It has no handshake and no session: every request says which version and abilities the client has. Today
-`mek mcp` speaks 2025-11-25, 2025-06-18 and 2024-11-05. Not 2025-03-26, which requires batches.
+It has no handshake and no session: every request says which version and abilities the client has. `mek mcp`
+speaks it, and 2025-11-25, 2025-06-18 and 2024-11-05 with their handshake. Not 2025-03-26, which requires
+batches of messages: a client that asks for it is offered 2025-11-25.
 
-| 2026-07-28 | `mek mcp` today | With the SDK |
+| Served | |
+| --- | --- |
+| Version and abilities checked in each request | an error names what is missing, or lists the versions |
+| `server/discover` | versions, abilities, instructions; may be kept for an hour |
+| `tools/list` | fixed order, schemas, annotations; may be kept for an hour. One page, so every cursor is an error |
+| `tools/call` | a mistake in the arguments, and a failure, is an answer the model can read |
+| `resultType`, and the server's name and version, in each result | older clients get results as their revision has them |
+| Cancelling | the call ends, its requests too, and nothing more is said about it |
+| Progress | a wait tells each new state, to clients that ask for it |
+| `subscriptions/listen` | acknowledged, for nothing: the list of tools never changes. Open until the client cancels it or leaves, then its final result. At most 32 |
+| Limits on use | 32 calls at once, and 8 changes; on [requests to GitHub](#what-an-agent-may-ask); on [changes](#what-an-agent-may-change); on the size of messages and answers, and on answers that nobody reads |
+| Errors for what is no message | not JSON, nested more than 128 deep or over 1 MB: `-32700`; JSON but no message: `-32600` |
+| The older revisions: `initialize`, `ping` | the new one has neither |
+
+| Not served | Why |
+| --- | --- |
+| Prompts, resources, completion, and notices that they changed | mek has only tools, and says so |
+| Notice of a changed list of tools | it is the same as long as the server runs |
+| Structured results and their schemas | optional. The answer is JSON in text; both would double what the model reads |
+| Asking the person or the client's model something during a call | optional. mek never needs to: what is missing is an error |
+| Tasks | an extension. `run_wait` says after 50 seconds that the run goes on, and is asked again |
+| Log messages to the client | deprecated. Warnings go to stderr |
+| Trace context | optional. mek doesn't pass it on |
+| HTTP, its headers and its sign-in | only stdio |
+| Pages of the list of tools | it fits into one |
+
+The tests in `apps/mek/tests/questions/mcp.rs` speak each of these to the built program over stdio. Besides,
+the answers to `server/discover`, `tools/list` and `tools/call` were checked once against the specification's
+JSON schema, 2026-12-13. The official conformance suite tests servers only over HTTP, so it can't test this
+one. The clients of the official TypeScript SDK were tried by hand and work with it, 2026-12-13.
+
+**The official Rust SDK, `rmcp`,** does the protocol. The tools, the limits, the labels, what a subscription
+does and how the server ends are ours. So are the lines in and out (`src/mcp/lines.rs`, 280 lines with their
+comments): the SDK's own transport keeps every answer that the client doesn't read, and is silent about a line
+that it can't read.
+
+| | Own code | `rmcp` 3.13.0 |
 | --- | --- | --- |
-| Version and abilities checked in each request | no | yes |
-| `server/discover` | no | yes |
-| An error that lists the versions, for one it doesn't speak | no | yes |
-| `resultType` in each result, the server's name and version too | no | yes |
-| How long a client may keep the list of tools | no | yes |
-| `subscriptions/listen` | no | only a hook: ours to write |
-| Limits on how often tools are called | 32 at once; slice 2 limits changes | ours to write |
-| Tools with schemas and annotations, in a fixed order | yes | yes |
-| Cancelling a call | yes | yes |
-| The older revisions and their handshake | yes | yes |
-| Optional: structured results, progress | no | yes, if we use it |
-| Optional: prompts, resources, completion, tasks | no, and no use for them | not used |
-
-Both programs were sent the same requests, and the answers checked against the specification's JSON schema.
-The official conformance suite tests servers only over HTTP, so it can't test this one. The SDK isn't
-complete either: it offers 2025-03-26 and rejects its batches, and it doesn't answer a line that isn't JSON.
-
-**Proposal: the official Rust SDK, `rmcp`,** in place of our own code, as a pull request of its own.
-
-| The tool alone | Own code | `rmcp` 3.13.0 |
-| --- | --- | --- |
-| Program (`dist` profile) | 3.6 MB | 5.1 MB |
+| `mek` (`dist` profile) | 7.6 MB | 9.2 MB |
+| The tool alone (`dist` profile) | 3.6 MB | 5.1 MB |
 | Its build from nothing | 94 CPU seconds | 133 |
 | `cargo check` from nothing | 32 CPU seconds | 44 |
 | More crates | | 15, no duplicates |
 
-Medians of 3 on an Apple M3 Max, busy with other builds, 2026-12-13: `cargo build --profile dist` and
-`cargo check`, in a copy of the first slice. The own code is today's, without what the first table lacks.
+On an Apple M3 Max, busy with other builds, 2026-12-13. `mek`: `cargo build --profile dist -p mek`, before
+and after. The tool alone: medians of 3 in a copy of the first slice, `cargo build --profile dist` and
+`cargo check`; the own code lacked most of what the first table has.
 
-- **For it:** the whole specification is the goal, the missing parts are the ones where clients and servers
-  must agree exactly, and the next revision is an update instead of work.
+- **For it:** clients and servers must agree exactly on these parts, and the next revision is an update
+  instead of work.
 - **Against it:** 15 crates more in a process that holds the person's token. Their versions are locked and
   `cargo deny` checks them.
-- The table of commands, the limits and the labels stay ours; the SDK replaces only the code that reads and
-  writes messages.
 
 ## Two programs
 
