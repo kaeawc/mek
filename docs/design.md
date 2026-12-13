@@ -18,6 +18,28 @@ things up.
   on GitHub's runners instead, so its GitHub App may write to Actions.
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account.
 
+Decided by the owner on 2026-12-13, for where mek goes after CI. The milestones on GitHub carry them:
+
+- mek is for its owner; others can host their own. One owner per install, no tenants.
+- "One second" is from `git push` to the final `mek` verdict. A local `mek` daemon shows the server
+  unpushed work, so the push finds its answer ready.
+- Whether a result from the owner's own machine counts is a setting: a default per repository, and any
+  change or CR can override it either way.
+- Settings have a default on mek's server, a file in the repository overrides it, and a CR overrides both.
+  How a CR lands and which agent engine runs are such settings.
+- When main goes red, mek finds the merge that broke it, opens an issue with the evidence and sends an
+  agent to fix forward. Merging goes on.
+- Agents run behind one interface: Hive, an agent loop in mek with the Claude API, and the owner's local
+  Claude sessions, balanced by the settings.
+- An independent agent reviews every change, and a blocking finding is red like a failed test. The owner
+  approves only where the repository's settings ask for it.
+- A pipeline can't run a repository's own scripts: every check is a mek function. `script()` below goes
+  ([#37](https://github.com/tinkworks/mek/issues/37)).
+- Rust only for now. Other toolchains come as built-in functions, one at a time.
+- GitHub stays primary and mek mirrors it: code, issues (GitHub's shape, synced both ways, with mek's own
+  fields) and changes as stacked CRs, one per commit. mek becomes primary once the mirror has proven itself.
+- The $25 covers CI and mek's server. Hosting git data has a budget of its own, not set yet.
+
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
 Fly, its own server included.
 

@@ -22,6 +22,9 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 5. The functions that need a machine, beside rust-build's `ci.yml` until both always agree.
 6. The Rune interface, desktop and browser.
 
+The GitHub milestones 1 to 7 hold the issues for these steps and for the owner's decisions of 2026-12-13
+in docs/design.md: red main, agents and review, the local daemon, and the forge.
+
 ## Working rules
 
 - Work on a branch and open a pull request: it squash-merges once the `ci` check is green and
