@@ -12,8 +12,13 @@ things up.
 - mek links its tools as crates: one-unit, repo-rules, ci-verdict, lock-rules, release-plan and,
   when it is released, ci-setup. It doesn't download them.
 - A pipeline says what it wants done, never with which version of a tool. Updating a tool means
-  releasing mek.
-- Runners cost at most $25 a month. mek enforces it and then leaves the jobs to GitHub's runners.
+  releasing mek. Rust is the exception: each repository pins it in `rust-toolchain.toml`.
+- A fork never gets a machine. mek answers what needs none, and GitHub's runners do the rest.
+- mek spends at most $25 a month and enforces it. At the limit it starts the repository's `ci.yml`
+  on GitHub's runners instead, so its GitHub App may write to Actions.
+- Only the owner can read results, for now: sign-in with GitHub, one allowed account.
+
+Decided without asking the owner: the $25 is everything mek spends on Fly, its own server included.
 
 Everything else is a **proposal**.
 
@@ -23,7 +28,8 @@ Everything else is a **proposal**.
    once and answers.
 2. mek reads the pipeline file and runs it. Each call of one of mek's functions is a job.
 3. A job with the same inputs as one that passed before gets that answer. Its inputs are the files it
-   can read, its arguments and mek's version, which fixes the version of every tool.
+   can read, its arguments, mek's version, which fixes the version of every tool, and for a job that
+   uses Rust the version of that.
 4. Some jobs need only paths and a few files from GitHub's API, and mek answers them itself. For the
    others it starts one machine for the whole run.
 5. Each job gets a check on the commit. The required one, `mek`, is mek's own verdict.
@@ -92,15 +98,36 @@ The file is `mek/pull-request.js`.
 - **Fork:** the file at the target branch. The one in the fork isn't read. mek asks GitHub who may
   write; it doesn't believe the webhook about that.
 
-A fork's *code* still runs, in tests and build scripts. So:
+A fork's code never runs on mek's machines. mek only reads files of it, such as `Cargo.lock`, with
+limits. The jobs that need a machine take the answer of `ci.yml`, which GitHub starts for a fork by
+itself and which therefore keeps its `pull_request` trigger. The fork can change `ci.yml` too, as it
+can today: the review has to look at that.
+
+A machine still runs code nobody here wrote, in the dependencies. So:
 
 - No pipeline and no machine has a secret. A machine gets one token, which reads that commit and
   reports that run's jobs.
 - Machines live in a Fly app with a private network of its own, so they can't reach mek's internal
   port, and they never get the database's URL.
-- A fork gets no machine until someone with write access approves that exact commit. Until then mek
-  answers the jobs that need none, and GitHub's runners do the rest, as today.
-- A result from a fork's machine is never reused for anything else: its code could have forged it.
+
+## A new Rust version
+
+Dependabot, or anyone, changes `rust-toolchain.toml` in a pull request. mek needs no release for it:
+
+- **Reused results:** none for the jobs that use Rust, because the version is one of their inputs.
+  `lockRules`, `textLint` and the others without Rust keep theirs.
+- **Cache:** what was compiled belongs to one Rust version, so the first run compiles everything, and
+  its entry is for the new version. The old entry stays, and other pull requests keep using it. The
+  downloaded crates are the same for every version.
+- **Machine image:** unchanged. It has mek's tools and no Rust. A version that a machine meets for
+  the first time is downloaded from static.rust-lang.org (134 MB for x86_64 Linux: 1.99.1 with the
+  standard library, clippy and rustfmt, 2026-12-13), checked against its SHA-256 and cached under
+  that version.
+
+The version must be exact, as `1.99.1` or `nightly-2026-12-01`: `stable` changes without a commit, so
+mek refuses it. And one of mek's tools can be too old for a new Rust: cargo-semver-checks reads a
+format of rustdoc's that changes between versions. Then `publicApi` is red, says so, and needs a
+release of mek after all.
 
 ## When mek restarts
 
@@ -114,14 +141,18 @@ psychoscript cancels a program's jobs when its run is dropped. mek must not let 
 
 ## The $25 limit
 
-Before it starts a machine, mek books the most that machine can cost, its price times its time limit,
-in the same transaction that adds up the month. If the sum would pass $25, no machine starts, and mek
-asks GitHub to run the repository's `ci.yml` for that commit. When the machine stops, the booking
-becomes what it did cost. A machine ends itself at its time limit, also when mek is down.
+The month starts with the price of mek's own server booked. Before it starts a machine, mek books the
+most that machine can cost, its price times its time limit, in the same transaction that adds up the
+month. When the machine stops, the booking becomes what it did cost. A machine ends itself at its time
+limit, also when mek is down.
 
-Fly lists a machine with 2 CPUs and 4 GB (`performance-2x`, `iad`) at $66 for 30 days, read on
-2026-12-13. That is 9 cents an hour: $25 buys about 270 hours. If 8 CPUs cost four times as much, it
-buys about 68 hours, two a day.
+If the sum would pass $25, no machine starts. mek starts `ci.yml` on the branch, and the jobs that
+need a machine take its answer. So that file needs a `workflow_dispatch` trigger, and GitHub's API
+takes a branch, not a commit: mek counts the run only if it is for the commit it asked about.
+
+Fly lists mek's server (`shared-cpu-1x`, 1 GB, `iad`) at $6.70 for 30 days and a machine with 2 CPUs
+and 4 GB (`performance-2x`) at $66, read on 2026-12-13. The server leaves $18.30. That buys about 200
+hours of such a machine, at 9 cents an hour. If 8 CPUs cost four times as much, it buys about 50.
 
 ## The interface
 
@@ -130,7 +161,9 @@ main or your pull requests, with the first error. Below that, what is running an
 the month's spending against $25. A run opens to its jobs, each with its reason, its log and where
 its answer came from.
 
-Reading needs a sign-in with GitHub, and the server refuses everyone when that isn't set up.
+Only the owner can read it, also for a public repository: mek asks for a sign-in with GitHub and
+allows one account. The server refuses everyone when that isn't set up. Other people see what mek
+posts on GitHub: each job's check and its reason.
 
 ## Order
 
@@ -144,14 +177,6 @@ Reading needs a sign-in with GitHub, and the server refuses everyone when that i
 5. **The other functions,** posted beside rust-build's `ci.yml` until both always agree. Only then is
    `mek` the required check.
 6. **The interface.**
-
-## Questions for the owner
-
-1. May a repository pin its Rust version in `rust-toolchain.toml`, or does mek supply that too?
-2. Does a fork get a machine after approval, or never?
-3. At the limit, may mek start a repository's `ci.yml`? Its GitHub App then needs to write to Actions.
-4. Do mek's server and database count towards the $25, or only the runners?
-5. Is the interface only for the owner, or may anyone read the results of a public repository?
 
 # Reference
 
@@ -176,7 +201,9 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 
 All but `plan` also take `when`. `change` is data: the pull request's number, commits and labels.
 
-A machine runs mek's own image, so it has the same tools as the server. ci-setup gets it ready.
+"The toolchain" is the one `rust-toolchain.toml` pins; every other tool is mek's. A machine runs mek's
+own image, so it has the same tools as the server. ci-setup gets the code, the toolchain and the cache
+ready.
 one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
 
 A `script` is the repository's code, as its tests are, and could download a tool. So a machine's

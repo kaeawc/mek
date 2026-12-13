@@ -44,8 +44,11 @@ secrets. None has a default that has to be kept secret.
 
 ## One-time setup
 
-Once `kaeawc/mek` is on GitHub, run these in order, signed in to `gh` and `fly`. None of them
-prints a secret.
+Run these in order, signed in to `gh` and `fly`. None of them prints a secret.
+
+For `kaeawc/mek`, steps 1, 2 and 7 and the GitHub settings below were done on 2026-12-13. Steps 3 to
+6 are not done yet, so nothing is deployed. The commands stay here for anyone who hosts their own:
+put your repository and app name in them.
 
 1. Create the Fly app. The name is global, so this fails if someone else has it; then change it in
    `fly.toml`, `deploy.yml` and here.
@@ -118,9 +121,9 @@ prints a secret.
    gh api -X PUT repos/kaeawc/mek/private-vulnerability-reporting --silent
    ```
 
-On GitHub, also require the `ci` check on main, and under Settings, Actions, General choose
-"Require approval for all external contributors": CI runs a pull request's own code. If Actions are
-limited to chosen ones, allow `superfly/flyctl-actions`, `Swatinem/rust-cache` and
+On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
+General choose "Require approval for all external contributors": CI runs a pull request's own code. If
+Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `Swatinem/rust-cache` and
 `taiki-e/install-action`.
 
 ## Deploys
