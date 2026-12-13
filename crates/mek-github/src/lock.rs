@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 
 /// The longest `Cargo.lock` mek judges. lock-rules' work can grow with the square of the number of
-/// packages (kaeawc/lock-rules#32): the worst of this size took 1.7 s on an Apple M3 Max, and one of 1.2 MB
+/// packages (tinkworks/lock-rules#32): the worst of this size took 1.7 s on an Apple M3 Max, and one of 1.2 MB
 /// 5 s. rust-build's two have 76 and 145 KB (2026-12-13).
 pub(crate) const MAX_LOCK: usize = 512 << 10;
 

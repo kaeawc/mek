@@ -127,8 +127,8 @@ install URL) and in `MEK_GITHUB_REPOSITORIES` in `fly.toml`.
 
 On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
 General choose "Require approval for all external contributors": CI runs a pull request's own code. If
-Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `kaeawc/ci-setup`,
-`kaeawc/ci-verdict` and `taiki-e/install-action`. Moving the repository resets this to all actions: set it again.
+Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `tinkworks/ci-setup`,
+`tinkworks/ci-verdict` and `taiki-e/install-action`. Moving the repository resets this to all actions: set it again.
 
 ## The first check
 
@@ -139,7 +139,7 @@ is missing or malformed; then the log also has an error, "the GitHub App is off"
 and never its value.
 
 It is about the `Cargo.lock` at the repository's root only, and
-[lock-rules](https://github.com/kaeawc/lock-rules) judges it. The check lists what changed. It is red when a
+[lock-rules](https://github.com/tinkworks/lock-rules) judges it. The check lists what changed. It is red when a
 crate's checksum changed and its version didn't. A crate that is now compiled in more versions, or comes from
 a new source, is a warning: cargo-deny judges those by the repository's own rules. It is also red when the
 file can't be judged: over 512 KiB, a line that Cargo wouldn't write in version 3 or 4, added, removed, over

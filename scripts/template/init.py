@@ -7,7 +7,7 @@
 
 --name is the crate prefix (rb-core -> acme-core, rb_core:: -> acme_core::, RB_* -> ACME_*).
 --bin is the CLI binary and its package (rb -> acme; default: --name). --repo is owner/name on
-GitHub (kaeawc/rust-build, the image, the Homebrew tap, CODEOWNERS, the advisory link).
+GitHub (tinkworks/rust-build, the image, the Homebrew tap, CODEOWNERS, the advisory link).
 
 Rewrites every tracked text file and renames tracked paths (crates/rb-core -> crates/acme-core,
 apps/rb -> apps/acme), then lists anything that still names the template. Refuses a dirty tree, so

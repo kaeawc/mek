@@ -51,7 +51,7 @@ scripts/verify.sh tla                # TLC on each <Spec>.cfg (needs java; fetch
 scripts/verify.sh tla-all            # every config, liveness included
 scripts/verify.sh loom               # each crate's loom_tests, under --cfg loom
 scripts/verify.sh kani [crate...]    # Kani harnesses (default: every crate with one)
-"$(scripts/ci/pinned-binary.sh kaeawc/ci-verdict)" plan --base origin/main   # which of them it touches
+"$(scripts/ci/pinned-binary.sh tinkworks/ci-verdict)" plan --base origin/main   # which of them it touches
 ```
 
 ## TLA+: designs before code

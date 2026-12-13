@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-bin=$(scripts/ci/pinned-binary.sh kaeawc/lock-rules) || {
+bin=$(scripts/ci/pinned-binary.sh tinkworks/lock-rules) || {
   rc=$?
   [[ $rc == 3 ]] || exit "$rc"
   echo "::error title=lock-rules didn't run::could not download it, so Cargo.lock wasn't checked: rerun this job"

@@ -66,13 +66,13 @@ commit would have two answers under one name.
 
 ## A pipeline
 
-[The one for kaeawc/rust-build](../apps/mek/tests/pipelines/rust-build.js). The hosted mek doesn't check
+[The one for tinkworks/rust-build](../apps/mek/tests/pipelines/rust-build.js). The hosted mek doesn't check
 rust-build yet: its first check runs on pull requests to tinkworks/mek (`MEK_GITHUB_REPOSITORIES` in
 `fly.toml`), because the GitHub App belongs to the tinkworks organization and rust-build is still on a
 personal account, where that App can't be installed:
 
 ```js
-// What a pull request to kaeawc/rust-build has to pass.
+// What a pull request to tinkworks/rust-build has to pass.
 const { rust, tla, loom } = await plan({
   // A change here runs every check. So does a file that nothing below covers.
   full: [".github/workflows/ci.yml", "mek/**", "ci/**"],
@@ -306,7 +306,7 @@ In a started run `ci.yml` skips its job `semver`, and `ci` is green without it. 
 **Files.** One list does two things: it is the job's inputs, and only the files on it are put on the disk
 for the job. A read that nobody declared then fails on the pull request, instead of serving an old answer
 later. In 17 of 40 changes to rust-build, inputs taken from the crates alone missed a file that a test
-reads ([K7](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)). A script that calls `git`
+reads ([K7](https://github.com/tinkworks/rust-build/blob/main/docs/benchmarks.md)). A script that calls `git`
 declares everything, and the commit. A file's mode and kind count too. What changes outside the repository has to be
 an input as well: the day's advisories for `dependencyPolicy`, the crate's newest release for `publicApi`. Some
 inputs stay hidden: time, chance, the machine, and a test that skips itself when a file is missing.
@@ -371,7 +371,7 @@ nothing from then on, and the sweep removes what it made. A model test stops mek
 ## Work that isn't pushed
 
 No machine judges changed Rust code in a second: rust-build's tests alone take about 4 on one that is always
-warm, and all its jobs 11.4 ([L13, C21](https://github.com/kaeawc/rust-build/blob/main/docs/benchmarks.md)).
+warm, and all its jobs 11.4 ([L13, C21](https://github.com/tinkworks/rust-build/blob/main/docs/benchmarks.md)).
 The answer has to exist before the push.
 
 So the command line sends the change as a patch to a commit GitHub has. mek merges it into main and runs the

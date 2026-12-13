@@ -14,7 +14,7 @@ compiles the workspace once; more of them would each compile it again.
 The repository is public, so CI runs strangers' code. It has a read-only token and no secret, and
 only a push to main writes a cache.
 
-A pull request runs only the steps its files can affect: [ci-verdict](https://github.com/kaeawc/ci-verdict)
+A pull request runs only the steps its files can affect: [ci-verdict](https://github.com/tinkworks/ci-verdict)
 decides from `ci-verdict.toml` as each job's first step (`scripts/ci/verdict.sh plan`), so a docs-only
 change still reports green. The job ids are the names of its checks; `tla` and `loom` are steps of
 `policy` and `rust`. The config is strict: a change to a file that no rule covers fails, and names the
@@ -56,7 +56,7 @@ instead, then fix forward on a branch. A red main deploys nothing.
 
 ## Caches
 
-`rust` starts with [ci-setup](https://github.com/kaeawc/ci-setup), which fetches the code, the toolchain and
+`rust` starts with [ci-setup](https://github.com/tinkworks/ci-setup), which fetches the code, the toolchain and
 the dependencies at the same time. If a cache fails, it warns and the job goes on without it.
 
 Only a push to main saves, after everything passed, and only what ci-setup didn't find:
@@ -67,7 +67,7 @@ Only a push to main saves, after everything passed, and only what ci-setup didn'
   and main saves a new one. mek's own crates are cleaned out first: they change with every merge.
 
 A new entry keeps the crates that the last one had, so it grows until the toolchain changes
-([ci-setup#17](https://github.com/kaeawc/ci-setup/issues/17)). To start over, delete the entries:
+([ci-setup#17](https://github.com/tinkworks/ci-setup/issues/17)). To start over, delete the entries:
 
 ```bash
 gh cache list --key deps- --json id --jq '.[].id' | xargs -n1 gh cache delete
