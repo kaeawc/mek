@@ -48,8 +48,8 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 
 Run these in order, signed in to `gh` and `fly`. None of them prints a secret.
 
-For `kaeawc/mek`, all of it was done on 2026-12-13 except the database, steps 5 and 6: mek runs at
-<https://mek.fly.dev>, and each merge to main deploys. The commands stay here for anyone who hosts
+For `kaeawc/mek`, all of it was done on 2026-12-13: mek runs at <https://mek.fly.dev>
+with its database in the Neon project `mek` (AWS us-east-1), and each merge to main deploys. The commands stay here for anyone who hosts
 their own: put your repository and app name in them.
 
 1. Create the Fly app. The name is global, so this fails if someone else has it; then change it in
