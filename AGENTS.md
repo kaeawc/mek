@@ -1,123 +1,88 @@
 # mek
 
-Rust port of golang-build: API server, CLI clients.
+A self-hosted CI service: a GitHub App backend that decides which checks a change needs, reuses
+earlier results and runs the rest on machines it starts. Only the deployable skeleton exists, from
+the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
+
+## Next
+
+In this order, each its own pull request:
+
+1. Webhook receiver, with GitHub's signature checked before the body is parsed.
+2. Posting a check run as the GitHub App.
+3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
+   already lists each job's inputs for this repository.
+4. The runner interface, with Fly Machines first, small enough to add another provider.
 
 ## Working rules
 
 - Work on a branch and open a pull request: it squash-merges once the `ci` check is green and
-  the review has no blocking finding. Never push to `main`.
+  the review has no blocking finding. Never push to `main`: a push there deploys.
+- Never commit, print or log a secret. The service's are Fly secrets (docs/hosting.md).
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`. Never add a crate that
   pulls `aws-lc-rs`/`aws-lc-sys` — TLS stays on `ring` (`cargo tree -i aws-lc-rs` must fail).
-- One version of every crate (`deny.toml`, CI `deny` job). If a bump would duplicate a crate a
-  framework also uses (`tokio-tungstenite` under axum), match the framework's version, bump both
-  together, and add a Dependabot `ignore`. A `skip` in `deny.toml` only for duplicates we can't
-  control, with a reason.
-- User-visible changes add a fragment, `changelog.d/<slug>.<kind>.md` (kinds and format in
-  `changelog.d/README.md`); never edit `CHANGELOG.md` directly. The `Changelog` check fails a PR
-  that changes shipped code without one, unless labeled `no-changelog`. `make release
-  VERSION=X.Y.Z` folds them in and opens the release PR; merging it publishes.
+- One version of every crate (`deny.toml`). If a bump would duplicate a crate a framework also uses
+  (`tokio-tungstenite` under axum), match the framework's version and add a Dependabot `ignore`.
+  A `skip` in `deny.toml` only for duplicates we can't control, with a reason.
 - Time goes through `mek_core::clock::Clock`, sleeps in retry through `Sleeper`: tests use fakes,
   never real waits.
 - Tests that need real threads, sockets or processes follow `docs/timing-tests.md`: wait on the
-  event (`mek_core::wait::until`) with wall time only as a generous cap, never assert absolute
-  wall time unless timing is the feature. A failure only under load: first ask whether the code
-  assumes prompt scheduling. Retries stay off; `make stress` reproduces load flakes.
+  event (`mek_core::wait::until`), with wall time only as a generous cap. Retries stay off.
 - A new operation is a `METHODS` entry in `mek-server/src/methods.rs` first (name, help, `Safety`,
-  params, handler); `/api/methods`, `/api/call/{name}`, `mek call` and
-  `mek mcp` pick it up with no front code.
-- The e2e table walk calls every `METHODS` entry through every front. An entry with required
-  params adds an exceptions-only row to `apps/mek/tests/table-walk/fixtures.json`; a known failure
-  goes in `baseline.json` with a reason.
+  params, handler); `/api/methods`, `/api/call/{name}`, `mek call` and `mek mcp` pick it up with no
+  front code. The e2e table walk calls each through every front: one with required params adds a
+  row to `apps/mek/tests/table-walk/fixtures.json`.
 - Keep integration tests in `apps/mek/tests/e2e.rs` (one binary). Prefer unit tests in-module.
 - Parsers, codecs and state machines get tear property or model tests (`props`/`model` modules,
   fake clock only); a bug they find gets a named regression test (docs/development.md).
   TLA+, loom, Kani: docs/verification.md.
 - Data-layer behavior is checked against the real server, not only the fake: write the test once
-  as `*_on_test_backend`, opening its store through `test_database()` (the fake, or a throwaway
-  Postgres database when `MEK_TEST_DATABASE_URL` is set); CI's `integration` job runs it on
-  every supported Postgres major. Passing on the fake but failing on Postgres is a bug; a check
-  skipped for a gap in the fake cites the issue filed for it.
-- Doctests are disabled.
+  as `*_on_test_backend`, opening its store through `test_database()`. Passing on the fake but
+  failing on Postgres is a bug.
+- A migration must leave the version before it working: deploys roll back, migrations don't.
 - Tests leave nothing behind and read nothing from the host. Files go in an
-  `mek_testkit::Scratch` (removed on drop, on panic too; `Scratch::short` for Unix sockets), never
-  a hand-made temp dir (clippy disallows `std::env::temp_dir`) or a trailing `remove_dir_all`.
-  A stand-in script ends in `exec`; a child that may start its own uses
-  `mek_testkit::spawn_group` (group killed on drop). CI runs tests under `scripts/leak-check.sh`,
-  which fails on a leftover `mek-test-*` dir or process.
-- Platform code: gate the glue, never the logic. Logic builds on every host so Linux CI tests
-  it; only thin FFI/OS glue sits behind `cfg`, with a stub elsewhere that returns a typed
-  `Unavailable` error (pattern: `mek_tls::keyfile`). A platform-only crate gates itself with
-  `#![cfg(target_os = "…")]`; callers depend on it under `[target.'cfg(…)'.dependencies]`. Run
-  `scripts/cross-clippy.sh <target>` when you touch `cfg`-gated code.
-- Sizes from outside (network, files, CLI) use checked math (`usize` is 32 bits on some
-  targets): a module that parses them sets `#![deny(clippy::arithmetic_side_effects)]` and
-  uses `checked_*`/`try_from`; the `i686` workflow tests on 32 bits.
+  `mek_testkit::Scratch`; a child that may start its own uses `mek_testkit::spawn_group`. CI runs
+  tests under `scripts/leak-check.sh`.
+- Platform code: gate the glue, never the logic (pattern: `mek_tls::keyfile`).
+- Sizes from outside (network, files, CLI) use checked math: a module that parses them sets
+  `#![deny(clippy::arithmetic_side_effects)]` and uses `checked_*`/`try_from`.
 - Line coverage has a floor (`COVERAGE_FLOOR`, `make coverage`): raise it, never lower it.
-- No `unsafe` outside the crates in "Unsafe boundaries" below; the workspace forbids it. A new
-  boundary crate follows `docs/unsafe-boundaries.md` and is listed there in the same PR
-  (`scripts/check-unsafe.sh` enforces both).
+- No `unsafe` outside the crates in "Unsafe boundaries" below (`scripts/check-unsafe.sh`).
 - Web: schedule through `Timer` (`web/src/lib/timer.ts`), never bare `setTimeout`; pages take the
   `ApiClient` interface, and tests use `test/fakes` instead of mocking libraries. After changing a
-  serialized DTO, run `make types` and commit `web/src/api/gen`. Add shadcn components with
-  `bunx shadcn add <name>` (the project is initialized with `-b radix`).
+  serialized DTO, run `make types` and commit `web/src/api/gen`.
+- A number in a doc was measured: say when, where and with which command.
 
 ## Layout
 
-Parallel PRs conflict on shared append points and long lines, not on code. Shape files so two
-changes touch different lines:
+Parallel PRs conflict on shared append points and long lines, not on code:
 
-- One item per line, sorted where order doesn't matter (dependency lists, `mod` lines, enum
-  variants, table rows). Don't grow a line that lists many items; give each its own line.
-- No length-typed arrays (`[T; N]`) for registries: adding an entry shouldn't edit the length.
-- A new entry goes in its own file where the tool allows it: changelog fragments in `changelog.d/`,
-  migrations in `crates/mek-db/migrations/`, a subcommand in `apps/mek/src/cmd/`.
-- Tables that mirror code are checked against it: the README's command and route tables
-  (e2e `readme_command_table_matches_the_cli`, `readme_route_table_matches_the_router`), the TS
-  types (`make types`).
-- `merge=union` (`.gitattributes`) only for files of independent bullets whose order doesn't
-  matter (`docs/benchmarks-pending.md`); never for anything with structure.
+- One item per line, sorted where order doesn't matter. No length-typed arrays (`[T; N]`) for
+  registries.
+- A new entry goes in its own file where the tool allows it: migrations in
+  `crates/mek-db/migrations/`, a subcommand in `apps/mek/src/cmd/`.
+- Tables that mirror code are checked against it: the README's command and route tables (e2e), the
+  TS types (`make types`).
 
-## Benchmarks and public docs
+## CI and deploys
 
-- `docs/benchmarks.md` is the one source of numbers. Each row: our value, the comparison tool's
-  value where one exists, the date, the machine and the command that reproduces it. The README
-  and other docs only quote rows from it, linking the row id.
-- Compare like with like: same host, same day, both cold or both warm, median of at least 3
-  runs. Name the tool (`hyperfine`, `mek loadgen`, a script). A number from a shared or CI machine
-  is labeled so.
-- A change that moves a published number updates its row in the same PR. A performance PR with no
-  row adds one, or says why the win isn't user-visible.
-- Never publish an estimate or a number from memory: an unmeasured claim is a bullet in
-  `docs/benchmarks-pending.md` until it is.
-- Lead with what a user feels and link to the mechanism; state limits plainly.
-- `cargo t` checks that every measured row has a date, a machine and a command, and that the
-  README's row links resolve.
-
-## CI
-
-PRs get fast, change-scoped feedback; main is checked after the merge, with coalesced runs.
-Require only the `ci` job. Main red: read the run summary's merge range, then bisect with
-`scripts/ci/dispatch.sh ci <job> <sha>` and fix forward (docs/ci.md).
+Three jobs, because each one costs a minute or more: `check`, `policy` and the required `ci`. Add a
+step, not a job; what was cut is in docs/ci.md. When CI passes on main, `deploy.yml` deploys that
+commit to Fly.
 
 ## Build & validate
 
 ```bash
 cargo c                      # check --all-targets
 cargo t                      # nextest run (or: cargo test)
-make coverage                # line coverage; fails below the floor
-make stress                  # tests under a CPU/fork burner, oversubscribed (ARGS="-p crate")
 cargo lint                   # clippy --all-targets -D warnings
 cargo fmt --all
-cargo deny check             # dependency policy (cargo binstall cargo-deny)
-scripts/cross-clippy.sh x86_64-pc-windows-msvc   # lint another target's cfg arms (also aarch64-apple-darwin)
-scripts/check-unsafe.sh      # unsafe only in listed boundary crates, with SAFETY lints
-scripts/ci/repo-rules.sh origin/main   # repo-rules.toml
+cargo deny check             # dependency policy (make tools installs it)
 make web-test                # web: lint, types, unit tests + coverage gate, knip, build (bun)
-make web-e2e                 # web: Playwright + axe against mek serve --features web
-# Postgres/Valkey integration (`*_on_test_backend` use the fakes and the rest skip unless
-# MEK_TEST_DATABASE_URL, MEK_TEST_DATABASE_TLS_URL + MEK_PG_CA, MEK_TEST_VALKEY_URL are set; CI's
-# `integration` job sets them, once per supported Postgres major):
+make web-e2e                 # web: Playwright + axe; not in CI
+scripts/prepush.sh           # CI's commands for what changed (hook: make hooks)
+# On real servers: MEK_TEST_DATABASE_URL and MEK_TEST_VALKEY_URL set, as CI's `check` does
 cargo nextest run -p mek --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'
 ```
 
@@ -125,27 +90,23 @@ After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/p
 
 ## Unsafe boundaries
 
-The only paths allowed to use `unsafe`. Each must set the boundary lints (`// SAFETY:` on every
-block) and run its tests under Miri (docs/unsafe-boundaries.md). Keep them thin: logic stays in
-safe crates.
+The only paths allowed to use `unsafe`; a new one follows docs/unsafe-boundaries.md.
 
 None yet: no crate may use `unsafe`.
 
 ## Map
 
-- `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
-- `crates/mek-tokens` — HS256 tokens.
-- `crates/mek-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
-- `crates/mek-classify` — CI change classifier (`changes.sh`'s rules, kept in step by a test), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
-- `crates/mek-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
-- `crates/mek-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), state/probes, traffic recorder, `UserStore`.
-- `crates/mek-db` — Postgres pool + TLS (`pg.rs`, feature `postgres`), golang-migrate-compatible migrations (`migrate.rs`, files in `crates/mek-db/migrations`), `ValkeyCache` (`valkey.rs`, feature `valkey`). Features on `apps/mek`: `postgres`, `valkey`, `full`.
-- `crates/mek-jobs` — background jobs: `Store` trait with `MemStore` (`mem.rs`) and `PgStore` (`pg.rs`, feature `postgres`), `Runner` (`runner.rs`), `/metrics` families (`metrics.rs`), the `Store` contract suite (`conformance.rs`, feature `conformance`; e2e runs it against Postgres).
+- `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
+- `crates/mek-classify` — which CI jobs a change needs (`changes.sh`'s rules), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
-- `apps/mek` — CLI; one module per subcommand under `src/cmd/`.
-- `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and the `strip` workflow fails on a leftover (docs/strip.md).
-- `crates/mek-web` — embeds `web/dist` (feature `web` on `apps/mek`); `mek_server::router_with_fallback` mounts it.
-- `web/` — TypeScript SPA (bun 1.4.5): `src/routes/` (TanStack file routes), `src/api/` (client behind
-  an `ApiClient` interface; `gen/` is ts-rs output, never hand-edited), `src/components/ui/` (vendored
-  shadcn, `-b radix`), `test/` (bun:test + fakes), `e2e/` (Playwright + axe against `mek serve`).
-- `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).
+- `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
+- `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
+- `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
+- `crates/mek-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front, serve loop, probes, `UserStore`.
+- `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
+- `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
+- `crates/mek-tls` — rustls (ring) configs, self-signed certs, key file permissions.
+- `crates/mek-tokens` — HS256 tokens.
+- `crates/mek-web` — embeds `web/dist` (feature `web`).
+- `web/` — TypeScript SPA (bun): `src/routes/`, `src/api/` (`gen/` is generated), `test/`, `e2e/`.
+- `fly.toml`, `.github/workflows/deploy.yml` — hosting (docs/hosting.md).
