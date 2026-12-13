@@ -66,7 +66,10 @@ commit would have two answers under one name.
 
 ## A pipeline
 
-[The one for kaeawc/rust-build](../apps/mek/tests/pipelines/rust-build.js):
+[The one for kaeawc/rust-build](../apps/mek/tests/pipelines/rust-build.js). The hosted mek doesn't check
+rust-build yet: its first check runs on pull requests to tinkworks/mek (`MEK_GITHUB_REPOSITORIES` in
+`fly.toml`), because the GitHub App belongs to the tinkworks organization and rust-build is still on a
+personal account, where that App can't be installed:
 
 ```js
 // What a pull request to kaeawc/rust-build has to pass.
@@ -182,9 +185,10 @@ posts on GitHub: each job's check and its reason.
 
 The bullets are proposals, with what to measure to know whether each was worth it.
 
-1. **One check, no machine.** A signed webhook for a pull request to rust-build, two versions of
+1. **One check, no machine.** A signed webhook for a pull request, two versions of
    `Cargo.lock` from GitHub's API, lock-rules as a crate, one check posted. No pipeline and no
-   database. It already saves rust-build a download. It compares the branch with the commit where it left
+   database. It runs on tinkworks/mek's own pull requests (the GitHub App is the organization's, and
+   rust-build is on a personal account); on rust-build it would save a download. It compares the branch with the commit where it left
    main; the merged files come with step 2.
 2. **Pipelines,** with the functions that need no machine: runs and jobs in Postgres, and a job queue
    that sleeps when idle ([hosting.md](hosting.md#how-often-it-asks-the-database)). A run belongs to a set
