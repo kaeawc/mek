@@ -130,7 +130,9 @@ impl HttpClient {
             req = req.header(k, v);
         }
         let mut req = req.body(Full::new(body.unwrap_or_default()))?;
-        let span = tracing::info_span!("http_client", method = %req.method(), url = %req.uri());
+        // Without its query: in a signed URL that is the password.
+        let url = req.uri().to_string();
+        let span = tracing::info_span!("http_client", method = %req.method(), url = %url.split('?').next().unwrap_or_default());
         span.in_scope(|| mek_telemetry::propagation::inject(req.headers_mut()));
         let fut = async {
             let resp = self.inner.request(req).await?;
