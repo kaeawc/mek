@@ -18,8 +18,9 @@ pub(crate) enum Said {
     Call {
         id: u32,
         function: String,
-        /// An error is an argument that isn't data, such as an option without a value.
-        arguments: Result<Vec<Value>, String>,
+        /// JSON in JSON, so that mek sees how long it is before it reads it: a short text can make a large value. An
+        /// error is an argument that isn't data, such as an option without a value.
+        arguments: Result<String, String>,
     },
     End(End),
 }
@@ -28,8 +29,8 @@ pub(crate) enum Said {
 pub(crate) struct End {
     /// Why the program failed. `None` if it ended by itself.
     pub(crate) error: Option<String>,
-    /// How many of its calls it didn't wait for.
-    pub(crate) unanswered: usize,
+    /// The functions whose jobs it didn't wait for.
+    pub(crate) forgotten: Vec<String>,
     pub(crate) logs: Vec<String>,
 }
 

@@ -1,298 +1,454 @@
-//! The pipeline in docs/design.md, run by the real interpreter with stand-ins for mek's functions: a
-//! job is a row in a table, and the test says how it ends. Nothing in mek runs pipelines yet.
+//! Pipelines, run by mek's own runner: each program is a process of the real binary, and [`Desk`] stands in for what
+//! mek's functions do. Nothing in `mek serve` runs pipelines yet.
 
-use psychoscript::{Data, DurableFunction, HostError, HostFunction, HostValue, Limits, Outcome, ProgramOptions, Runtime};
-use serde_json::{Value, json};
+mod hostile;
+mod shaky;
+
+use mek_core::cache::BoxFut;
+use mek_core::retry::Sleeper;
+use mek_pipeline::{Asked, Ended, Host, Program, Runner, Settings};
+use mek_runs::{Answer, Commit, Ending, Error, Inputs, Job, MemStore, NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Store};
+use serde_json::{Map, Value, json};
+use shaky::Shaky;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Notify, oneshot, watch};
+use tokio::task::JoinHandle;
 
 const PIPELINE: &str = "apps/mek/tests/pipelines/rust-build.js";
 
-/// What a pipeline may call, and the options each call takes. `script` and `plan` take one more argument.
-const ACTIONS: &[(&str, &[&str])] = &[
-    ("dependencyPolicy", &["when"]),
-    ("docs", &["when", "features"]),
-    ("format", &["when", "files"]),
-    ("lint", &["when", "features", "target"]),
-    ("lockRules", &["when", "warn", "allowDuplicate", "second"]),
-    ("publicApi", &["when"]),
-    ("repoRules", &["when"]),
-    ("script", &["when", "args"]),
-    ("test", &["when", "features", "packages", "env"]),
-    ("textLint", &["when"]),
-    ("unusedDependencies", &["when"]),
-];
+/// Every job of the example.
+const JOBS: usize = 19;
 
-/// docs/design.md, "Limits".
-const MAX_JOBS: usize = 40;
-fn limits() -> Limits {
-    Limits {
-        timeout_ms: Some(60 * 60 * 1000),
-        slice_ms: Some(1000),
-        max_steps: Some(1_000_000),
-        max_heap_bytes: Some(16 << 20),
-        max_source_bytes: Some(64 << 10),
-        max_output_bytes: Some(64 << 10),
-        ..Limits::default()
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-struct Job {
-    /// How often the work was begun. A job that isn't needed is never begun.
-    starts: u32,
-    ok: Option<bool>,
-    cancelled: bool,
-}
-
-/// The part of mek that outlives a run: the jobs, by what they do, as its database would hold them.
-#[derive(Clone)]
-struct Mek {
-    jobs: Arc<watch::Sender<BTreeMap<String, Job>>>,
+/// What a pipeline's jobs do, by the test's word. It outlives a mek.
+struct Desk {
+    /// The program of each commit, by its first byte.
+    code: Vec<String>,
+    labels: Vec<&'static str>,
     /// Which of the plan's checks the change needs.
-    needed: Arc<Vec<&'static str>>,
-    stopping: Arc<AtomicBool>,
-    refused: Arc<AtomicBool>,
+    needed: Vec<&'static str>,
+    jobs: watch::Sender<BTreeMap<String, Work>>,
 }
 
-fn refuse(message: String) -> HostValue {
-    HostError::located("TypeError", message)
+#[derive(Clone, Copy, Debug, Default)]
+struct Work {
+    /// How often the work was begun.
+    begun: u32,
+    ends: Option<Outcome>,
 }
 
-/// Checks a call the way mek must: an option it doesn't know, or one that is `undefined`, is an error.
-fn check(name: &str, options: &[&str], args: &[HostValue]) -> Result<(), HostValue> {
-    let args = match (name, args) {
-        ("script", [path, rest @ ..]) if path.as_str().is_some() => rest,
-        ("script", _) => return Err(refuse("script: name a file of the repository".to_owned())),
-        _ => args,
-    };
-    let fields = match args {
-        [] => return Ok(()),
-        [HostValue::Object(fields)] => fields,
-        _ => return Err(refuse(format!("{name}: takes one object of options"))),
-    };
-    for (key, value) in fields {
-        if !options.iter().any(|o| *key == **o) {
-            return Err(refuse(format!("{name}: there is no option `{key}`")));
-        }
-        if matches!(value, HostValue::Undefined) || (*key == "when" && !matches!(value.get("run"), Some(HostValue::Bool(_)))) {
-            return Err(refuse(format!("{name}: `{key}` has no value")));
-        }
+fn name(asked: &Asked) -> String {
+    let path = asked.path.as_deref().unwrap_or_default();
+    format!("{} {path} {}", asked.function, Value::Object(asked.options.clone()))
+}
+
+impl Desk {
+    fn new(code: &str, needed: &[&'static str]) -> Arc<Desk> {
+        Desk::with(vec![code.to_owned(); 20], needed)
     }
-    Ok(())
+
+    fn with(code: Vec<String>, needed: &[&'static str]) -> Arc<Desk> {
+        Arc::new(Desk { code, labels: Vec::new(), needed: needed.to_vec(), jobs: watch::Sender::default() })
+    }
+
+    fn end(&self, outcome: Outcome, pick: impl Fn(&str) -> bool) {
+        self.jobs.send_modify(|jobs| {
+            jobs.iter_mut().filter(|(name, work)| work.ends.is_none() && pick(name)).for_each(|(_, work)| work.ends = Some(outcome));
+        });
+    }
+
+    async fn until(&self, what: &str, done: impl FnMut(&BTreeMap<String, Work>) -> bool) {
+        let mut jobs = self.jobs.subscribe();
+        let waited = tokio::time::timeout(Duration::from_secs(30), jobs.wait_for(done)).await.is_ok_and(|r| r.is_ok());
+        assert!(waited, "waiting until {what}: {:#?}", self.jobs.borrow());
+    }
+
+    /// What was begun, without the plan.
+    fn begun(&self) -> Vec<String> {
+        self.jobs.borrow().keys().filter(|name| !name.starts_with("plan ")).cloned().collect()
+    }
+}
+
+impl Host for Desk {
+    fn program<'a>(&'a self, run: &'a Run) -> BoxFut<'a, Result<Program, Ended>> {
+        let commit = usize::from_str_radix(&run.about.files.as_str()[..2], 16).expect("hex");
+        let program = Program { code: self.code[commit].clone(), change: json!({ "labels": self.labels }) };
+        Box::pin(std::future::ready(Ok(program)))
+    }
+
+    fn inputs<'a>(&'a self, _: &'a Run, _: &'a Asked) -> BoxFut<'a, Result<Option<Inputs>, String>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn answer<'a>(&'a self, _: &'a Run, asked: &'a Asked) -> BoxFut<'a, Answer> {
+        Box::pin(async move {
+            let name = name(asked);
+            self.jobs.send_modify(|jobs| jobs.entry(name.clone()).or_default().begun += 1);
+            if asked.function == "plan" {
+                let checks = asked.options.get("check").and_then(Value::as_object).cloned().unwrap_or_default();
+                let decide =
+                    |name: &String| (name.clone(), json!({ "run": self.needed.contains(&name.as_str()), "why": "the test says so" }));
+                let plan: Map<String, Value> = checks.keys().map(decide).collect();
+                return Answer::new(Outcome::Passed, Value::Object(plan), "planned").expect("an answer");
+            }
+            let outcome = if asked.path.as_deref() == Some("at-once.sh") {
+                Outcome::Passed
+            } else {
+                let mut jobs = self.jobs.subscribe();
+                let ended = jobs.wait_for(|jobs| jobs[&name].ends.is_some()).await.expect("the desk");
+                ended[&name].ends.expect("ended")
+            };
+            let value = if outcome == Outcome::NoAnswer { Value::Null } else { json!({ "ok": outcome == Outcome::Passed }) };
+            Answer::new(outcome, value, "").expect("an answer")
+        })
+    }
+}
+
+/// Sleeps until the test says so.
+#[derive(Clone, Default)]
+struct Gate(Arc<Notify>);
+
+impl Sleeper for Gate {
+    async fn sleep(&self, _: Duration) {
+        self.0.notified().await;
+    }
+}
+
+fn settings() -> Settings {
+    Settings::new(env!("CARGO_BIN_EXE_mek").into())
+}
+
+/// One mek, from its start to its stop.
+struct Mek {
+    runner: Arc<Runner<Gate>>,
+    gate: Gate,
+    store: Arc<dyn Store>,
+    stop: oneshot::Sender<()>,
+    stopped: JoinHandle<()>,
 }
 
 impl Mek {
-    fn new(needed: &[&'static str]) -> Self {
-        Mek {
-            jobs: Arc::new(watch::Sender::new(BTreeMap::new())),
-            needed: Arc::new(needed.to_vec()),
-            stopping: Arc::default(),
-            refused: Arc::default(),
+    fn start(store: Arc<dyn Store>, desk: Arc<Desk>, settings: Settings) -> Mek {
+        let gate = Gate::default();
+        let runner = Arc::new(Runner::new(store.clone(), desk, settings, gate.clone()));
+        let (stop, stopping) = oneshot::channel();
+        let running = runner.clone();
+        let stopped = tokio::spawn(async move {
+            running
+                .run(async {
+                    let _ = stopping.await;
+                })
+                .await;
+        });
+        Mek { runner, gate, store, stop, stopped }
+    }
+
+    /// As soon as mek is ready for it, and again when a reply is lost, as GitHub's delivery is.
+    async fn open(&self, files: u8) -> RunId {
+        let about = about(files);
+        let opened = async {
+            loop {
+                match self.runner.open(&about).await {
+                    Ok(id) => return id,
+                    Err(Error::Store(_)) => tokio::task::yield_now().await,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), opened).await.expect("mek is ready")
+    }
+
+    async fn look(&self, run: RunId) -> (Run, Vec<Job>) {
+        self.store.look(run).await.expect("look").expect("the run")
+    }
+
+    async fn until(&self, run: RunId, what: &str, done: impl Fn(&Run, &[Job]) -> bool) -> (Run, Vec<Job>) {
+        let looked = async {
+            loop {
+                let (run, jobs) = self.look(run).await;
+                if done(&run, &jobs) {
+                    return (run, jobs);
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        if let Ok(seen) = tokio::time::timeout(Duration::from_secs(60), looked).await {
+            return seen;
         }
+        panic!("waiting until {what}: {:#?}", self.look(run).await);
     }
 
-    /// Starts the job unless the table has it: the same call in the same run is the same job.
-    fn begin(&self, name: &str, args: &[HostValue]) -> Result<String, HostValue> {
-        let data = HostValue::array(args.iter().cloned()).to_json().unwrap_or_default();
-        let needed = data.as_array().into_iter().flatten().all(|a| a["when"]["run"] != json!(false));
-        let key = format!("{name} {data}");
-        let mut full = false;
-        self.jobs.send_modify(|jobs| {
-            full = jobs.len() >= MAX_JOBS && !jobs.contains_key(&key);
-            if !full {
-                jobs.entry(key.clone()).or_insert(Job { starts: needed.into(), ok: (!needed).then_some(true), cancelled: false });
-            }
-        });
-        if full { Err(refuse(format!("a pipeline starts at most {MAX_JOBS} jobs"))) } else { Ok(key) }
+    async fn ended(&self, run: RunId) -> (Outcome, String, Vec<Job>) {
+        let (run, jobs) = self.until(run, "it has ended", |run, _| run.outcome.is_some()).await;
+        (run.outcome.expect("ended"), run.summary.unwrap_or_default(), jobs)
     }
 
-    fn action(&self, name: &'static str, options: &'static [&'static str]) -> DurableFunction {
-        let (start, wait, cancel) = (self.clone(), self.clone(), self.clone());
-        DurableFunction::new(
-            move |args, _| {
-                let started = check(name, options, &args).and_then(|()| start.begin(name, &args));
-                if started.is_err() {
-                    start.refused.store(true, Ordering::SeqCst);
-                }
-                async move { started.map(Data::from) }
-            },
-            move |key, _| {
-                let (mut jobs, key) = (wait.jobs.subscribe(), text(&key));
-                async move {
-                    let jobs = jobs.wait_for(|jobs| jobs[&key].ok.is_some()).await.map_err(|e| refuse(e.to_string()))?;
-                    Ok(HostValue::from_json(&json!({ "ok": jobs[&key].ok })))
-                }
-            },
-            move |key, _| {
-                // A run that ends without waiting for a job stops it. A mek that shuts down doesn't.
-                if !cancel.stopping.load(Ordering::SeqCst) {
-                    cancel.jobs.send_modify(|jobs| jobs.entry(text(&key)).or_default().cancelled = true);
-                }
-                async {}
-            },
-        )
-    }
-
-    /// The globals are all a program can reach.
-    fn runtime(&self) -> Runtime {
-        let mek = self.clone();
-        Runtime::make().limits(limits()).globals(move |_| {
-            let needed = mek.needed.clone();
-            let plan = HostFunction::new_async(move |args, _| {
-                let config = args.first().and_then(HostValue::to_json).unwrap_or_default();
-                let checks = config["check"].as_object().cloned().unwrap_or_default();
-                let decide = |name: &String| (name.clone(), json!({ "run": needed.contains(&name.as_str()), "why": "the test says so" }));
-                let plan: serde_json::Map<String, Value> = checks.keys().map(decide).collect();
-                async move { Ok(HostValue::from_json(&Value::Object(plan))) }
-            });
-            let actions = ACTIONS.iter().map(|(name, options)| (*name, HostValue::from(mek.action(name, options))));
-            actions.chain([("plan", HostValue::from(plan))]).collect::<Vec<_>>()
-        })
-    }
-
-    fn run(&self, code: &str, labels: &[&str]) -> tokio::task::JoinHandle<Outcome> {
-        let options = ProgramOptions::new().run_id("run").bindings([("change", json!({ "labels": labels }))]);
-        let program = self.runtime().program(code, &options);
-        tokio::spawn(async move { program.run_async().await.expect("not interrupted") })
-    }
-
-    async fn until(&self, what: &str, done: impl Fn(&BTreeMap<String, Job>) -> bool) {
-        let mut jobs = self.jobs.subscribe();
-        let waited = tokio::time::timeout(Duration::from_secs(30), jobs.wait_for(done)).await;
-        assert!(matches!(waited, Ok(Ok(_))), "waiting until {what}: {:#?}", self.jobs.borrow());
-    }
-
-    /// Ends every job the filter picks that hasn't ended.
-    fn finish(&self, ok: bool, pick: impl Fn(&str) -> bool) {
-        self.jobs.send_modify(|jobs| {
-            for (_, job) in jobs.iter_mut().filter(|(key, job)| job.ok.is_none() && pick(key)) {
-                job.ok = Some(ok);
-            }
-        });
-    }
-
-    fn begun(&self) -> Vec<String> {
-        self.jobs.borrow().iter().filter(|(_, job)| job.starts > 0).map(|(key, _)| key.clone()).collect()
-    }
-
-    /// mek's verdict, not the program's: the program ended well, no call was refused, and every job it
-    /// called for passed. A program that called for none has checked nothing.
-    fn green(&self, outcome: &Outcome) -> bool {
-        let jobs = self.jobs.borrow();
-        let passed = !jobs.is_empty() && jobs.values().all(|job| job.ok == Some(true) && !job.cancelled);
-        outcome.result.is_ok() && passed && !self.refused.load(Ordering::SeqCst)
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        self.stopped.await.expect("mek stops");
     }
 }
 
-fn text(data: &Data) -> String {
-    data.to_json().as_str().unwrap_or_default().to_owned()
+fn about(files: u8) -> NewRun {
+    let repository = Repository { id: 1, name: "a/b".to_owned() };
+    let files = Commit::new(&format!("{files:02x}").repeat(20)).expect("a commit");
+    NewRun { repository, scope: Scope::Pull(5), files, head: None, round: 1 }
+}
+
+fn mem() -> Arc<dyn Store> {
+    Arc::new(MemStore::default())
 }
 
 fn pipeline() -> String {
     crate::repo_file(PIPELINE)
 }
 
+/// One program on a mek of its own, whose jobs end as the test says.
+async fn played(code: &str, ends: Outcome) -> (Outcome, String, Vec<Job>) {
+    let desk = Desk::new(code, &["rust"]);
+    let mek = Mek::start(mem(), desk.clone(), settings());
+    let run = mek.open(1).await;
+    let ended = tokio::select! {
+        ended = mek.ended(run) => ended,
+        () = async {
+            let mut jobs = desk.jobs.subscribe();
+            while jobs.changed().await.is_ok() {
+                if jobs.borrow_and_update().values().any(|work| work.ends.is_none()) {
+                    desk.end(ends, |_| true);
+                }
+            }
+        } => unreachable!("the desk stays"),
+    };
+    mek.stop().await;
+    ended
+}
+
 #[tokio::test]
 async fn the_example_runs_every_check_for_a_rust_change() {
-    let mek = Mek::new(&["rust", "loom"]);
-    let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    let desk = Desk::new(&pipeline(), &["rust", "loom"]);
+    let mek = Mek::start(mem(), desk.clone(), settings());
+    let run = mek.open(1).await;
     // Every one but TLC, which this change doesn't need: all at once, none waits for another.
-    let begun = mek.begun();
-    assert_eq!(begun.len(), 17, "{begun:#?}");
-    for name in ["test ", "docs ", "repoRules ", "lockRules ", "publicApi ", r#"script ["scripts/verify.sh",{"args":["--require","loom"]"#]
-    {
-        assert!(begun.iter().any(|key| key.starts_with(name)), "{name} in {begun:#?}");
+    desk.until("17 jobs and the plan are begun", |jobs| jobs.len() == 18).await;
+    let begun = desk.begun();
+    for name in ["test ", "docs ", "repoRules ", "lockRules ", "publicApi ", r#"script scripts/verify.sh {"args":["--require","loom"]"#] {
+        assert!(begun.iter().any(|job| job.starts_with(name)), "{name} in {begun:#?}");
     }
-    assert_eq!(begun.iter().filter(|key| key.starts_with("lint ")).count(), 4);
-    assert!(!run.is_finished(), "it waits for its jobs");
-    mek.finish(true, |_| true);
-    let outcome = run.await.expect("the run");
-    assert!(mek.green(&outcome), "{:?}", outcome.result);
+    assert_eq!(begun.iter().filter(|job| job.starts_with("lint ")).count(), 4);
+    desk.end(Outcome::Passed, |_| true);
+    let (outcome, summary, jobs) = mek.ended(run).await;
+    assert_eq!((outcome, jobs.len()), (Outcome::Passed, JOBS), "{summary}");
+    mek.stop().await;
 }
 
 #[tokio::test]
 async fn the_example_compiles_nothing_for_a_docs_change() {
-    let mek = Mek::new(&[]);
-    let run = mek.run(&pipeline(), &["breaking-change"]);
-    mek.until("all 17 jobs are known", |jobs| jobs.len() == 17).await;
-    let begun = mek.begun();
-    assert_eq!(begun.len(), 9, "{begun:#?}");
-    assert!(!begun.iter().any(|key| ["lint ", "docs ", "test ", "publicApi "].iter().any(|name| key.starts_with(name))), "{begun:#?}");
-    mek.finish(true, |_| true);
-    assert!(mek.green(&run.await.expect("the run")));
+    let mut desk = Desk::new(&pipeline(), &[]);
+    Arc::get_mut(&mut desk).expect("the only one").labels = vec!["breaking-change"];
+    let mek = Mek::start(mem(), desk.clone(), settings());
+    let run = mek.open(1).await;
+    desk.until("9 jobs and the plan are begun", |jobs| jobs.len() == 10).await;
+    desk.end(Outcome::Passed, |_| true);
+    let (outcome, summary, jobs) = mek.ended(run).await;
+    assert_eq!((outcome, jobs.len()), (Outcome::Passed, JOBS - 1), "{summary}");
+    let begun = desk.begun();
+    assert!(!begun.iter().any(|job| ["lint ", "docs ", "test ", "publicApi "].iter().any(|name| job.starts_with(name))), "{begun:#?}");
+    let skipped =
+        jobs.iter().filter(|job| job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Skipped && a.summary == "the test says so"));
+    assert_eq!(skipped.count(), 8);
+    mek.stop().await;
 }
 
-#[tokio::test]
-async fn a_failed_job_is_red_though_the_program_ends_well() {
-    let mek = Mek::new(&["rust"]);
-    let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
-    mek.finish(false, |key| key.starts_with("test "));
-    mek.finish(true, |_| true);
-    let outcome = run.await.expect("the run");
-    assert!(outcome.result.is_ok() && !mek.green(&outcome));
-}
+/// The program runs again from its first line and gets the jobs it has. What had ended isn't done again, and a
+/// deploy at any point changes nothing about the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_at_any_point_begins_nothing_twice_on_test_backend() {
+    let db = crate::test_database().await;
+    let (store, points) = match &db {
+        None => (mem(), (0..=17).collect::<Vec<_>>()),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            crate::test_migrator(Some(db)).up_all().await.expect("migrate");
+            let store = mek_runs::PgStore::new(mek_db::pg::pool(db.url(), 4).expect("pool"));
+            (Arc::new(store) as Arc<dyn Store>, vec![0, 9, 17])
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(never) => match *never {},
+    };
+    for point in points {
+        let desk = Desk::new(&pipeline(), &["rust", "loom"]);
+        let mek = Mek::start(store.clone(), desk.clone(), settings());
+        let run = mek.open(point).await;
+        desk.until("all are begun", |jobs| jobs.len() == 18).await;
+        let first: Vec<String> = desk.begun().into_iter().take(point.into()).collect();
+        desk.end(Outcome::Passed, |name| first.iter().any(|f| f == name));
+        let answered = |jobs: &[Job]| jobs.iter().filter(|job| job.answer.is_some()).count();
+        // With the plan, and TLC, which is skipped.
+        let before = mek.until(run, "they have ended", |_, jobs| answered(jobs) == usize::from(point) + 2).await;
+        mek.stop().await;
 
-/// mek stops in the middle and starts again, perhaps as a new version: the program runs from its
-/// first line, finds its jobs in the table and begins none twice.
-#[tokio::test]
-async fn a_restart_begins_no_job_twice() {
-    let mek = Mek::new(&["rust"]);
-    let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
-    mek.finish(true, |key| key.starts_with("format ") || key.starts_with("repoRules "));
-
-    mek.stopping.store(true, Ordering::SeqCst);
-    run.abort();
-    assert!(run.await.is_err_and(|e| e.is_cancelled()));
-    mek.stopping.store(false, Ordering::SeqCst);
-
-    // A job can end while mek is down: its machine reports to the table's owner when that is back.
-    mek.finish(true, |key| key.starts_with("test "));
-    let run = mek.run(&pipeline(), &[]);
-    mek.finish(true, |_| true);
-    let outcome = run.await.expect("the second run");
-    assert!(mek.green(&outcome), "{:?}", outcome.result);
-    let jobs = mek.jobs.borrow();
-    assert_eq!(jobs.len(), 18);
-    assert!(jobs.values().all(|job| job.starts <= 1 && !job.cancelled), "{jobs:#?}");
-}
-
-/// What a program can't do, each with the error it gets.
-#[tokio::test]
-async fn a_pipeline_stays_inside_its_limits() {
-    for (code, kind, message) in [
-        ("while (true) {}", "StepExceeded", ""),
-        ("const a = []; while (true) a.push('x'.repeat(1000) + a.length)", "MemoryLimitExceeded", ""),
-        ("await fetch('https://example.com')", "ExecutionFailure", "fetch"),
-        ("process.env.DATABASE_URL", "ExecutionFailure", "process"),
-        ("await import('fs')", "", ""),
-        ("await test({ version: '1.0' })", "ExecutionFailure", "there is no option `version`"),
-        ("const needs = await plan({ check: { rust: {} } }); await test({ when: needs.web })", "ExecutionFailure", "`when` has no value"),
-        ("await script({ run: 'curl' })", "ExecutionFailure", "name a file of the repository"),
-        (
-            "await Promise.all(Array.from({ length: 100 }, (_, i) => script('a.sh', { args: [String(i)] })))",
-            "ExecutionFailure",
-            "at most 40 jobs",
-        ),
-    ] {
-        let mek = Mek::new(&["rust"]);
-        let outcome = mek.run(code, &[]).await.expect("the run");
-        let error = outcome.result.as_ref().expect_err(code);
-        assert!(kind.is_empty() || error.kind.name() == kind, "{code}: {error:?}");
-        assert!(error.message_lossy().contains(message), "{code}: {error:?}");
-        assert!(!mek.green(&outcome) && mek.begun().len() <= MAX_JOBS, "{code}");
+        // A job can end while no mek is there to hear it.
+        desk.end(Outcome::Passed, |name| name.starts_with("test "));
+        let mek = Mek::start(store.clone(), desk.clone(), settings());
+        desk.until("the others are begun again", |jobs| jobs.values().map(|w| w.begun).sum::<u32>() == 18 + 17 - u32::from(point)).await;
+        desk.end(Outcome::Passed, |_| true);
+        let (outcome, summary, after) = mek.ended(run).await;
+        assert_eq!(outcome, Outcome::Passed, "after {point} jobs: {summary}");
+        let ids = |jobs: &[Job]| jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!((ids(&after), after.len()), (ids(&before.1), JOBS), "the same jobs");
+        for (name, work) in desk.jobs.borrow().iter() {
+            let done = first.contains(name) || name.starts_with("plan ");
+            assert_eq!(work.begun, if done { 1 } else { 2 }, "after {point} jobs: {name}");
+        }
+        mek.stop().await;
     }
-    // Without `await` the program ends well and hides both: a job that is stopped, and a refused call.
-    for code in ["test(); return 'done'", "test({ version: '1.0' }); return 'done'", "return 'done'"] {
-        let mek = Mek::new(&["rust"]);
-        let outcome = mek.run(code, &[]).await.expect("the run");
-        assert!(outcome.result.is_ok() && !mek.green(&outcome), "{code}");
+}
+
+/// Whichever reply of the store gets lost, the run ends as it should, and nobody has to start mek again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn any_reply_of_the_store_can_be_lost() {
+    const CODE: &str = "await script('at-once.sh'); await Promise.all([script('at-once.sh', { args: ['2'] }), script('at-once.sh')])";
+    let mut replies = 0;
+    loop {
+        let store = Arc::new(Shaky::new(replies));
+        let mek = Mek::start(store.clone(), Desk::new(CODE, &[]), settings());
+        let run = tokio::select! {
+            run = mek.open(1) => run,
+            // Time passes whenever mek waits for it.
+            () = async { loop { mek.gate.0.notify_one(); tokio::time::sleep(Duration::from_millis(1)).await } } => unreachable!(),
+        };
+        let (outcome, summary, jobs) = tokio::select! {
+            ended = mek.ended(run) => ended,
+            () = async { loop { mek.gate.0.notify_one(); tokio::time::sleep(Duration::from_millis(1)).await } } => unreachable!(),
+        };
+        assert_eq!((outcome, jobs.len()), (Outcome::Passed, 2), "reply {replies} lost: {summary}");
+        mek.stop().await;
+        if !store.lost() {
+            break;
+        }
+        replies += 1;
+    }
+    // A boot, an open, a look, two jobs with a call and an answer each, the end.
+    assert!(replies >= 8, "{replies}");
+}
+
+/// During a deploy the old mek can open a run after the new one has looked. Nobody would run it.
+#[tokio::test]
+async fn mek_looks_twice_for_runs_of_the_mek_before_it() {
+    let store = mem();
+    let old = store.boot().await.expect("boot");
+    let mek = Mek::start(store.clone(), Desk::new("await script('at-once.sh')", &[]), settings());
+    // Ready, and so it has looked once: this run is there only to wait for that.
+    let first = mek.open(1).await;
+    assert_eq!(mek.ended(first).await.0, Outcome::Passed);
+
+    let Ok(Opened::New(late)) = store.open(old, &about(2)).await else { panic!("a new run") };
+    assert_eq!(mek.runner.open(&about(2)).await, Ok(late.run()), "the old mek still has it");
+    assert_eq!(mek.look(late.run()).await.0.outcome, None);
+    mek.gate.0.notify_one();
+    assert_eq!(mek.ended(late.run()).await.0, Outcome::Passed);
+    mek.stop().await;
+}
+
+/// The verdict is mek's: no program is green by what it says, and nobody's machine makes it red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_green_red_and_neither() {
+    use Outcome::{Failed, NoAnswer, Passed};
+    for (code, ends, outcome, why) in [
+        ("await test()", Passed, Passed, "1 jobs passed"),
+        ("await test(); await test()", Passed, Passed, "1 jobs passed"),
+        ("const job = test(); await lint(); await job", Passed, Passed, "2 jobs passed"),
+        ("await Promise.allSettled([test(), lint()])", Passed, Passed, "2 jobs passed"),
+        ("await test().then((answer) => lint({ features: String(answer.ok) })).finally(() => {})", Passed, Passed, "2 jobs passed"),
+        ("const { rust } = await plan({ check: { rust: {}, web: {} } }); await test({ when: rust })", Passed, Passed, "2 jobs passed"),
+        ("const { web } = await plan({ check: { web: {} } }); await test({ when: web })", Passed, Passed, "2 jobs passed"),
+        // The program ends well and says nothing about its failed job.
+        ("await test(); return 'fine'", Failed, Failed, "Failed: test"),
+        ("try { await test() } catch {}; await script('at-once.sh')", Failed, Failed, "Failed: test"),
+        // Nothing was asked.
+        ("return 'fine'", Passed, Failed, "called for nothing"),
+        ("", Passed, Failed, "Code cannot be empty"),
+        ("await plan({ check: { rust: {} } })", Passed, Failed, "called for nothing"),
+        // A forgotten `await`, whether or not the job ends before the program does.
+        ("test(); return 'fine'", Passed, Failed, "didn't wait for: test"),
+        ("script('at-once.sh'); await test()", Passed, Failed, "didn't wait for: script"),
+        (
+            "script('at-once.sh'); for (const n of '12345') await script('at-once.sh', { args: [n] })",
+            Passed,
+            Failed,
+            "didn't wait for: script",
+        ),
+        ("const all = [test(), lint()]; await all[0]", Passed, Failed, "didn't wait for: lint"),
+        // A refused call, also if the program hides it.
+        ("await test({ version: '1.0' })", Passed, Failed, "no option `version`"),
+        ("await test(); try { await lint({ version: '1.0' }) } catch {}", Passed, Failed, "no option `version`"),
+        ("lint({ version: '1.0' }); await test()", Passed, Failed, "no option `version`"),
+        ("const needs = await plan({ check: { rust: {} } }); await test({ when: needs.web })", Passed, Failed, "`when` has no value"),
+        ("await test({ features: () => 1 })", Passed, Failed, "test: "),
+        ("await script({ run: 'curl' })", Passed, Failed, "name a file of the repository"),
+        ("await __call(1, 'steal', [])", Passed, Failed, "by their names"),
+        // It is a program after all.
+        ("await test(); throw new Error('no')", Passed, Failed, "no"),
+        ("await test(); const x = ;", Passed, Failed, "The pipeline failed"),
+        // Nobody knows, so neither: also if the program then trips over the answer that isn't there.
+        ("await test()", NoAnswer, NoAnswer, "isn't the code's fault: test"),
+        ("const { ok } = await test()", NoAnswer, NoAnswer, "isn't the code's fault: test"),
+        ("await test({ version: '1.0' }).catch(() => {}); await test()", NoAnswer, Failed, "no option `version`"),
+    ] {
+        let (found, summary, _) = played(code, ends).await;
+        assert_eq!(found, outcome, "{code}: {summary}");
+        assert!(summary.contains(why), "{code}: {summary}");
+    }
+}
+
+/// A run ends, whatever the program waits for.
+#[tokio::test]
+async fn a_run_has_a_limit_of_time() {
+    for (code, outcome) in [("await test()", Outcome::NoAnswer), ("await new Promise(() => {})", Outcome::Failed)] {
+        let settings = Settings { whole_run: Duration::from_millis(1500), ..settings() };
+        let mek = Mek::start(mem(), Desk::new(code, &[]), settings);
+        let run = mek.open(1).await;
+        let (found, summary, _) = mek.ended(run).await;
+        assert_eq!(found, outcome, "{code}: {summary}");
+        mek.stop().await;
+    }
+}
+
+/// Ends a run whose program isn't there, or can't be had now.
+#[tokio::test]
+async fn a_run_without_a_program_ends() {
+    struct None(Ending);
+    impl Host for None {
+        fn program<'a>(&'a self, _: &'a Run) -> BoxFut<'a, Result<Program, Ended>> {
+            Box::pin(std::future::ready(Err(Ended::new(self.0, "there is none"))))
+        }
+        fn inputs<'a>(&'a self, _: &'a Run, _: &'a Asked) -> BoxFut<'a, Result<Option<Inputs>, String>> {
+            unreachable!("there is no program")
+        }
+        fn answer<'a>(&'a self, _: &'a Run, _: &'a Asked) -> BoxFut<'a, Answer> {
+            unreachable!("there is no program")
+        }
+    }
+    for (ending, outcome) in [(Ending::Broken, Outcome::Failed), (Ending::GaveUp, Outcome::NoAnswer)] {
+        let store = mem();
+        let runner = Runner::new(store.clone(), Arc::new(None(ending)), settings(), Gate::default());
+        let ended = async {
+            loop {
+                if let Ok(id) = runner.open(&about(1)).await
+                    && let Ok(Some((run, _))) = store.look(id).await
+                    && run.outcome.is_some()
+                {
+                    return run;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let run = tokio::select! {
+            run = ended => run,
+            () = runner.run(std::future::pending()) => unreachable!(),
+        };
+        assert_eq!((run.outcome, run.summary.as_deref()), (Some(outcome), Some("there is none")));
     }
 }
 

@@ -1,19 +1,23 @@
 //! Runs programs, keeps their jobs in the store, and gives the verdict.
 
-use crate::functions::{Asked, PLAN, check};
+use crate::functions::{Asked, PLAN, check, short};
 use crate::message::{End, Reply, Said, Start};
-use crate::process::Process;
+use crate::process::{Died, Process};
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
 use mek_core::retry::Sleeper;
-use mek_runs::{Answer, Boot, Call, Error, Held, Inputs, Job, JobId, NewRun, Opened, Outcome, Run, RunId, Store};
+use mek_runs::{Answer, Boot, Call, Ending, Error, Held, Inputs, Job, JobId, NewRun, Opened, Outcome, Run, RunId, Store};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
+
+/// The longest program, and the longest arguments of a call.
+pub(crate) const MAX_CODE: usize = 64 << 10;
 
 /// The most calls of one program, the same one twice included. A run has at most 40 jobs.
 const MAX_CALLS: usize = 200;
@@ -29,27 +33,29 @@ pub struct Program {
     pub change: Value,
 }
 
-/// How a run ended.
+/// Why a run ends, and what people read about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
-    pub outcome: Outcome,
-    /// For people. It repeats a stranger's text: whoever posts it has to keep that from being more than text.
+    /// The store makes the outcome of it and of the jobs.
+    pub ending: Ending,
+    /// It repeats a stranger's text: whoever posts it has to keep that from being more than text.
     pub summary: String,
 }
 
 impl Ended {
-    fn new(outcome: Outcome, summary: impl Into<String>) -> Ended {
-        Ended { outcome, summary: summary.into() }
+    pub fn new(ending: Ending, summary: impl Into<String>) -> Ended {
+        Ended { ending, summary: summary.into() }
     }
 }
 
 /// The rest of mek, as a run needs it.
 pub trait Host: Send + Sync + 'static {
-    /// The program for the run's files. Asked again after a restart. The error ends the run.
+    /// The program for the run's files. Asked again after a restart. The error ends the run: [`Ending::Broken`] if
+    /// there is none, [`Ending::GaveUp`] if GitHub doesn't answer.
     fn program<'a>(&'a self, run: &'a Run) -> BoxFut<'a, Result<Program, Ended>>;
 
-    /// Everything that the call's answer depends on, or `None` if it is for this run only. The error refuses the
-    /// call, and the program gets it.
+    /// Everything that the call's answer depends on, or `None` if it is for this run only, also when nobody can say
+    /// now. The error refuses the call, and the program gets it.
     fn inputs<'a>(&'a self, run: &'a Run, call: &'a Asked) -> BoxFut<'a, Result<Option<Inputs>, String>>;
 
     /// Does what the call asks for. It is dropped when the run ends or mek stops, and then begun again by the next
@@ -60,10 +66,10 @@ pub trait Host: Send + Sync + 'static {
 pub struct Settings {
     /// This program: each pipeline is a process of it.
     pub mek: PathBuf,
-    /// How long a run may take, with its waits.
+    /// How long a program may run, with its waits.
     pub whole_run: Duration,
     /// How long after its start mek looks a second time for runs of the mek before it. By then that one has
-    /// stopped: `kill_timeout` in fly.toml.
+    /// stopped: `kill_timeout` in fly.toml. After an error of the store it waits as long.
     pub look_again: Duration,
 }
 
@@ -83,14 +89,21 @@ struct Inner<S> {
     host: Arc<dyn Host>,
     settings: Settings,
     sleeper: S,
-    /// Which start of mek this is, and its programs. `None` until the store answers, and when mek stops.
-    running: Mutex<Option<(Boot, JoinSet<()>)>>,
+    /// `None` until the store answers, and when mek stops.
+    running: Mutex<Option<Running>>,
     room: Semaphore,
-    /// This mek has to start over: it lost a run, or doesn't know whether it opened one.
+    /// The store has an open run that isn't running, or may have.
     again: Notify,
 }
 
-impl<S: Sleeper + Clone> Runner<S> {
+struct Running {
+    /// Which start of mek this is.
+    boot: Boot,
+    programs: JoinSet<()>,
+    runs: BTreeSet<RunId>,
+}
+
+impl<S: Sleeper + 'static> Runner<S> {
     pub fn new(store: Arc<dyn Store>, host: Arc<dyn Host>, settings: Settings, sleeper: S) -> Runner<S> {
         let (running, room, again) = (Mutex::default(), Semaphore::new(MAX_PROGRAMS), Notify::new());
         Runner { inner: Arc::new(Inner { store, host, settings, sleeper, running, room, again }) }
@@ -99,16 +112,16 @@ impl<S: Sleeper + Clone> Runner<S> {
     /// Starts a run unless there is one about the same files. Once this returns, the run survives a restart.
     pub async fn open(&self, run: &NewRun) -> Result<RunId, Error> {
         let inner = &self.inner;
-        let boot = lock(&inner.running).as_ref().map(|(boot, _)| *boot);
+        let boot = lock(&inner.running).as_ref().map(|running| running.boot);
         let boot = boot.ok_or_else(|| Error::Store("mek isn't ready for runs".to_owned()))?;
         let opened = inner.store.open(boot, run).await;
         if matches!(opened, Err(Error::Store(_))) {
-            // Perhaps it was opened and only the reply is lost. Then nobody runs it.
+            // Perhaps it was opened and only the reply is lost, and the caller doesn't ask again.
             inner.again.notify_one();
         }
         match opened? {
             Opened::Known(id) => Ok(id),
-            Opened::New(held) => {
+            Opened::New(held) | Opened::Mine(held) => {
                 inner.start(boot, vec![(held, Run { id: held.run(), about: run.clone(), outcome: None, summary: None })]);
                 Ok(held.run())
             }
@@ -118,7 +131,7 @@ impl<S: Sleeper + Clone> Runner<S> {
     /// Takes over the runs of the mek before, and again after `look_again`, until `stop`. Then every program ends and
     /// no job is cancelled: the next mek goes on with them.
     ///
-    /// It asks the store only then, and when something went wrong, so an idle mek lets the database sleep.
+    /// It asks the store only then, and after an error of the store, so an idle mek lets the database sleep.
     pub async fn run(&self, stop: impl Future<Output = ()>) {
         tokio::select! {
             () = stop => {}
@@ -129,54 +142,62 @@ impl<S: Sleeper + Clone> Runner<S> {
     }
 }
 
-impl<S: Sleeper + Clone> Inner<S> {
+impl<S: Sleeper + 'static> Inner<S> {
     async fn keep(self: &Arc<Self>) {
-        loop {
-            lock(&self.running).take();
+        let wait = || self.sleeper.sleep(self.settings.look_again);
+        let boot = loop {
             match self.store.boot().await {
-                Ok(boot) => {
-                    *lock(&self.running) = Some((boot, JoinSet::new()));
-                    if self.look(boot).await.is_ok() {
-                        self.sleeper.sleep(self.settings.look_again).await;
-                        if self.look(boot).await.is_ok() {
-                            self.again.notified().await;
-                        }
-                    }
-                }
+                Ok(boot) => break boot,
                 Err(e) => tracing::warn!(error = %e, "can't run pipelines yet"),
             }
-            // Either the store has a problem, or another mek is there, which soon stops if it is the older one.
-            self.sleeper.sleep(self.settings.look_again).await;
+            wait().await;
+        };
+        *lock(&self.running) = Some(Running { boot, programs: JoinSet::new(), runs: BTreeSet::new() });
+        let mut once = false;
+        loop {
+            match self.look(boot).await {
+                Ok(()) if once => self.again.notified().await,
+                Ok(()) => once = true,
+                Err(e) => tracing::warn!(error = %e, "can't look for open runs"),
+            }
+            wait().await;
         }
     }
 
-    /// Takes over what earlier meks left.
+    /// Runs what earlier meks left, and what this one doesn't run any more after an error of the store.
     async fn look(self: &Arc<Self>, boot: Boot) -> Result<(), Error> {
-        let found = self.store.take_over(boot).await;
-        let found = found.inspect_err(|e| tracing::warn!(error = %e, "can't look for open runs"))?;
-        if !found.is_empty() {
-            tracing::info!(runs = found.len(), "taking over open runs");
+        let found = self.store.take_over(boot).await?;
+        for (run, why) in &found.unknown {
+            tracing::warn!(run, why, "leaving a run to a newer mek");
         }
-        self.start(boot, found);
+        self.start(boot, found.runs);
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, boot: Boot, runs: Vec<(Held, Run)>) {
+    /// Starts those that don't run yet.
+    fn start(self: &Arc<Self>, boot: Boot, found: Vec<(Held, Run)>) {
         let mut running = lock(&self.running);
-        // Otherwise mek has stopped or started over meanwhile, and a later start finds them.
-        let Some((now, programs)) = running.as_mut().filter(|(now, _)| *now == boot) else {
-            self.again.notify_one();
-            return;
-        };
-        debug_assert_eq!(*now, boot);
+        // Otherwise mek stops, and the next one finds them.
+        let Some(Running { programs, runs, .. }) = running.as_mut().filter(|running| running.boot == boot) else { return };
         while programs.try_join_next().is_some() {}
-        for (held, run) in runs {
+        for (held, run) in found {
+            if !runs.insert(held.run()) {
+                continue;
+            }
             let mek = self.clone();
             programs.spawn(async move {
-                match mek.one(held, Arc::new(run)).await {
-                    Ok(ended) => tracing::info!(run = held.run(), outcome = ended.outcome.as_str(), "a run has ended"),
+                let ended = mek.one(held, Arc::new(run)).await;
+                if let Some(running) = lock(&mek.running).as_mut() {
+                    running.runs.remove(&held.run());
+                }
+                let run = held.run();
+                match ended {
+                    Ok(run) => tracing::info!(run = run.id, outcome = run.outcome.map(Outcome::as_str), "a run has ended"),
+                    Err(Error::Lost) => tracing::info!(run, "a newer mek has the run"),
+                    // Two deliveries at once, and the run ended between them.
+                    Err(Error::Ended) => {}
                     Err(e) => {
-                        tracing::warn!(run = held.run(), error = %e, "a run goes on later");
+                        tracing::warn!(run, error = %e, "a run goes on later");
                         mek.again.notify_one();
                     }
                 }
@@ -185,19 +206,13 @@ impl<S: Sleeper + Clone> Inner<S> {
     }
 
     /// One run to its end. After an error it is still open.
-    async fn one(&self, held: Held, run: Arc<Run>) -> Result<Ended, Error> {
-        let ended = match tokio::time::timeout(self.settings.whole_run, self.play(held, &run)).await {
-            Ok(ended) => ended?,
-            Err(_) => Ended::new(Outcome::Failed, format!("The pipeline took longer than {:?}.", self.settings.whole_run)),
+    async fn one(&self, held: Held, run: Arc<Run>) -> Result<Run, Error> {
+        let ended = match self.play(held, &run).await {
+            // mek's own mistake. The next try would meet it again.
+            Err(e @ (Error::Refused(_) | Error::TooManyJobs)) => Ended::new(Ending::GaveUp, format!("mek failed at the run: {e}")),
+            ended => ended?,
         };
-        match self.store.end(held, ended.outcome, &ended.summary).await {
-            // A job from before a restart that the program didn't call for this time.
-            Err(Error::NotPassed) => {
-                let ended = Ended::new(Outcome::NoAnswer, "After a restart of mek the pipeline called for other jobs than before.");
-                self.store.end(held, ended.outcome, &ended.summary).await.map(|()| ended)
-            }
-            stored => stored.map(|()| ended),
-        }
+        self.store.end(held, ended.ending, &ended.summary).await
     }
 
     async fn play(&self, held: Held, run: &Arc<Run>) -> Result<Ended, Error> {
@@ -205,38 +220,54 @@ impl<S: Sleeper + Clone> Inner<S> {
             Ok(program) => program,
             Err(ended) => return Ok(ended),
         };
+        if program.code.len() > MAX_CODE {
+            return Ok(Ended::new(Ending::Broken, format!("The pipeline is longer than {} KiB.", MAX_CODE >> 10)));
+        }
         let Ok(_room) = self.room.acquire().await else { return Err(Error::Store("mek stops".to_owned())) };
         let mut process = match Process::start(&self.settings.mek, &Start { code: program.code, change: program.change }).await {
             Ok(process) => process,
-            Err(e) => return Ok(Ended::new(Outcome::NoAnswer, format!("mek couldn't start the pipeline: {e}"))),
+            Err(e) => return Ok(Ended::new(Ending::GaveUp, format!("mek couldn't start the pipeline: {e}"))),
         };
+        // After the wait for room, which isn't the program's fault.
+        let mut late = pin!(tokio::time::sleep(self.settings.whole_run));
         let mut jobs = Jobs { mek: self, held, run: run.clone(), known: HashMap::new(), by_id: BTreeMap::new(), work: JoinSet::new() };
         let mut refused = Vec::new();
         let mut calls = 0_usize;
         loop {
-            tokio::select! {
-                said = process.next() => match said {
-                    Ok(Said::Call { id, function, arguments }) => {
-                        calls = calls.saturating_add(1);
-                        if calls > MAX_CALLS {
-                            return Ok(Ended::new(Outcome::Failed, format!("The pipeline made more than {MAX_CALLS} calls.")));
-                        }
-                        match jobs.call(id, &function, arguments).await? {
-                            Ok(None) => {}
-                            Ok(Some(value)) => process.reply(&Reply { id, value: Ok(value) }).await,
-                            Err(why) => {
-                                refused.push(why.clone());
-                                process.reply(&Reply { id, value: Err(why) }).await;
-                            }
+            let next = tokio::select! {
+                said = process.next() => Next::Said(said),
+                Some(done) = jobs.work.join_next() => Next::Done(done),
+                () = &mut late => Next::Late,
+            };
+            match next {
+                Next::Late => {
+                    let summary = format!("The pipeline took longer than {:?}.", self.settings.whole_run);
+                    // With a job open nobody knows whose fault it is.
+                    return Ok(Ended::new(if jobs.work.is_empty() { Ending::Broken } else { Ending::GaveUp }, summary));
+                }
+                Next::Said(Ok(Said::Call { id, function, arguments })) => {
+                    calls = calls.saturating_add(1);
+                    if calls > MAX_CALLS {
+                        return Ok(Ended::new(Ending::Broken, format!("The pipeline made more than {MAX_CALLS} calls.")));
+                    }
+                    match jobs.call(id, &function, arguments).await? {
+                        Ok(None) => {}
+                        Ok(Some(value)) => process.reply(&Reply { id, value: Ok(value) }).await,
+                        Err(why) => {
+                            refused.push(why.clone());
+                            process.reply(&Reply { id, value: Err(why) }).await;
                         }
                     }
-                    Ok(Said::End(end)) => return Ok(jobs.verdict(&end, &refused)),
-                    Err(how) => return Ok(Ended::new(Outcome::Failed, format!("The pipeline was stopped: {how}."))),
-                },
-                Some(done) = jobs.work.join_next() => {
-                    // A panic is mek's own mistake. The next try would meet it again, so the run ends.
-                    let Ok(done) = done else { return Ok(Ended::new(Outcome::NoAnswer, "mek failed at one of the jobs.")) };
-                    let job = done?;
+                }
+                Next::Said(Ok(Said::End(end))) => return Ok(jobs.verdict(&end, &refused)),
+                Next::Said(Err(died)) => {
+                    let ending = if died.programs_fault { Ending::Broken } else { Ending::GaveUp };
+                    return Ok(Ended::new(ending, format!("The pipeline was stopped: {}.", died.how)));
+                }
+                // A panic is mek's own mistake. The next try would meet it again, so the run ends.
+                Next::Done(Err(_)) => return Ok(Ended::new(Ending::GaveUp, "mek failed at one of the jobs.")),
+                Next::Done(Ok(job)) => {
+                    let job = job?;
                     if let Some(ended) = no_plan(&job) {
                         return Ok(ended);
                     }
@@ -249,10 +280,16 @@ impl<S: Sleeper + Clone> Inner<S> {
     }
 }
 
+enum Next {
+    Said(Result<Said, Died>),
+    Done(Result<Result<Job, Error>, tokio::task::JoinError>),
+    Late,
+}
+
 /// Without a plan the program can't know what to call for, and whatever it does then says nothing.
 fn no_plan(job: &Job) -> Option<Ended> {
     let answer = job.answer.as_ref().filter(|a| job.function == PLAN && a.outcome != Outcome::Passed)?;
-    Some(Ended::new(answer.outcome, format!("There is no plan. {}", answer.summary)))
+    Some(Ended::new(Ending::GaveUp, format!("There is no plan. {}", answer.summary)))
 }
 
 /// The jobs of one program, as far as it has called for them.
@@ -268,14 +305,14 @@ struct Jobs<'a, S> {
     work: JoinSet<Result<Job, Error>>,
 }
 
-impl<S> Jobs<'_, S> {
+impl<S: Sync> Jobs<'_, S> {
     /// The value if the job has an answer, `None` if the call has to wait, or why it is refused.
-    async fn call(
-        &mut self,
-        id: u32,
-        function: &str,
-        arguments: Result<Vec<Value>, String>,
-    ) -> Result<Result<Option<Value>, String>, Error> {
+    async fn call(&mut self, id: u32, function: &str, arguments: Result<String, String>) -> Result<Result<Option<Value>, String>, Error> {
+        let arguments = match arguments {
+            Ok(arguments) if arguments.len() > MAX_CODE => Err(format!("{}: its arguments are over 64 KiB", short(function))),
+            Ok(arguments) => serde_json::from_str::<Vec<Value>>(&arguments).map_err(|e| format!("{}: {e}", short(function))),
+            Err(why) => Err(short(&why)),
+        };
         let (arguments, asked) = match arguments.and_then(|a| Ok((Value::Array(a.clone()), check(function, a)?))) {
             Ok(call) => call,
             Err(why) => return Ok(Err(why)),
@@ -337,7 +374,7 @@ impl<S> Jobs<'_, S> {
         calls.map(|id| Reply { id, value: Ok(value(known).unwrap_or_default()) }).collect()
     }
 
-    /// mek's verdict, not the program's.
+    /// Whether the program ended well, and what people read. How the run ends is the store's to say.
     fn verdict(&self, end: &End, refused: &[String]) -> Ended {
         let jobs: Vec<&Job> = self.by_id.values().map(|(job, _)| job).collect();
         let ended = |outcome| {
@@ -345,35 +382,37 @@ impl<S> Jobs<'_, S> {
             some.map(|job| job.function.as_str()).collect::<Vec<_>>().join(", ")
         };
         let (failed, no_answer) = (ended(Outcome::Failed), ended(Outcome::NoAnswer));
-        let mut red = Vec::new();
-        if let Some(error) = &end.error {
-            red.push(format!("The pipeline failed: {error}"));
-        }
-        red.extend(refused.iter().map(|why| format!("mek refused a call: {why}")));
-        if end.unanswered > 0 {
-            red.push(format!("The pipeline didn't wait for {} of its calls. Is an `await` missing?", end.unanswered));
+        let mut broken: Vec<String> = refused.iter().map(|why| format!("mek refused a call: {why}")).collect();
+        if !end.forgotten.is_empty() {
+            let most = end.forgotten.iter().take(MAX_CALLS).map(|f| short(f)).collect::<Vec<_>>().join(", ");
+            broken.push(format!("The pipeline didn't wait for: {most}. Is an `await` missing?"));
         }
         if end.error.is_none() && jobs.iter().all(|job| job.function == PLAN) {
-            red.push("The pipeline called for nothing, so nothing is checked.".to_owned());
+            broken.push("The pipeline called for nothing, so nothing is checked.".to_owned());
+        }
+        let ending = match (&end.error, broken.is_empty()) {
+            (None, true) => Ending::Done,
+            // Perhaps it failed because it expected the answer that a job doesn't have.
+            (Some(_), true) if !no_answer.is_empty() => Ending::GaveUp,
+            _ => Ending::Broken,
+        };
+        let mut lines = broken;
+        if let Some(error) = &end.error {
+            lines.insert(0, format!("The pipeline failed: {}", short(error)));
         }
         if !failed.is_empty() {
-            red.push(format!("Failed: {failed}."));
+            lines.push(format!("Failed: {failed}."));
         }
-        let outcome = match (red.is_empty(), no_answer.is_empty()) {
-            (false, _) => Outcome::Failed,
-            (true, false) => Outcome::NoAnswer,
-            (true, true) => Outcome::Passed,
-        };
         if !no_answer.is_empty() {
-            red.push(format!("No answer, which isn't the code's fault: {no_answer}."));
+            lines.push(format!("No answer, which isn't the code's fault: {no_answer}."));
         }
-        if red.is_empty() {
-            red.push(format!("{} jobs passed or weren't needed.", jobs.len()));
+        if lines.is_empty() {
+            lines.push(format!("{} jobs passed or weren't needed.", jobs.len()));
         }
         if !end.logs.is_empty() {
-            red.push(format!("The pipeline's log:\n{}", end.logs.join("\n")));
+            lines.push(format!("The pipeline's log:\n{}", end.logs.join("\n")));
         }
-        Ended::new(outcome, red.join("\n"))
+        Ended::new(ending, lines.join("\n"))
     }
 }
 

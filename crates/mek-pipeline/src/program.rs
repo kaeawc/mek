@@ -1,12 +1,15 @@
 //! The process that runs one program. It has no secret, opens nothing and is killed with its program.
 
-use crate::functions::FUNCTIONS;
+use crate::functions::{FUNCTIONS, short};
 use crate::message::{End, Reply, Said, Start};
+use crate::runner::MAX_CODE;
 use mek_core::clock::lock;
-use psychoscript::{Clock, DisabledClock, DisabledRandom, HostError, HostFunction, HostValue, Limits, ProgramOptions, Runtime};
+use psychoscript::{
+    Clock, Diagnostic, DisabledClock, DisabledRandom, HostError, HostFunction, HostValue, Limits, ProgramOptions, Returned, Runtime,
+};
 use rustix::process::{Resource, Rlimit, nice, setrlimit};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -16,25 +19,28 @@ fn limits() -> Limits {
     Limits {
         // CPU time: on a machine that is busy with something else, a program gets as far as on any other.
         clock: Clock::ThreadCpu,
-        slice_ms: Some(1000),
+        slice_ms: Some(500),
         max_steps: Some(1_000_000),
         max_heap_bytes: Some(16 << 20),
-        max_source_bytes: Some(64 << 10),
+        max_source_bytes: Some(MAX_CODE),
         max_output_bytes: Some(64 << 10),
         ..Limits::default()
     }
 }
 
 /// What the kernel stops, whatever the interpreter does. A program that keeps to [`limits`] gets nowhere near.
-pub(crate) const CPU_SECONDS: u64 = 5;
-/// Linux counts every page that can be written, macOS none.
+pub(crate) const CPU_SECONDS: u64 = 1;
+/// Linux counts every page that can be written. macOS counts none and refuses the limit, so there it isn't set.
 pub(crate) const MEMORY: u64 = 128 << 20;
 
 /// Can't be undone, so nothing the program does later gets around it.
 fn confine() -> std::io::Result<()> {
     let limit = |resource, most| setrlimit(resource, Rlimit { current: Some(most), maximum: Some(most) });
-    limit(Resource::Cpu, CPU_SECONDS)?;
-    limit(Resource::Data, MEMORY)?;
+    // At the first limit the kernel's signal says why, at the second it doesn't.
+    setrlimit(Resource::Cpu, Rlimit { current: Some(CPU_SECONDS), maximum: Some(CPU_SECONDS.saturating_add(1)) })?;
+    if cfg!(target_os = "linux") {
+        limit(Resource::Data, MEMORY)?;
+    }
     limit(Resource::Core, 0)?;
     limit(Resource::Fsize, 0)?;
     // It keeps the two pipes to mek and opens nothing more: no file, no socket.
@@ -44,8 +50,26 @@ fn confine() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The calls that wait for their answer. `None` once mek has closed the pipe.
-type Waiting = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<Value, String>>>>>;
+/// A call that has no answer yet, or that nothing has waited for yet.
+struct Open {
+    function: &'static str,
+    answer: Option<oneshot::Sender<Result<Value, String>>>,
+    waited: bool,
+}
+
+/// By the program's number for the call.
+type Calls = Arc<Mutex<BTreeMap<u32, Open>>>;
+
+/// Forgets the calls that have both.
+fn settle(calls: &Calls, id: u32, change: impl FnOnce(&mut Open)) {
+    let mut calls = lock(calls);
+    if let Some(call) = calls.get_mut(&id) {
+        change(call);
+        if call.waited && call.answer.is_none() {
+            calls.remove(&id);
+        }
+    }
+}
 
 fn say(said: &Said) {
     let mut line = serde_json::to_vec(said).unwrap_or_default();
@@ -64,14 +88,16 @@ pub fn main() -> std::io::Result<()> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     let start: Start = serde_json::from_str(&line)?;
-    let waiting = Waiting::default();
-    let answers = waiting.clone();
+    let calls = Calls::default();
+    let answers = calls.clone();
     std::thread::Builder::new().spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Some(reply) = line.ok().and_then(|l| serde_json::from_str::<Reply>(&l).ok()) else { break };
-            if let Some(call) = lock(&answers).remove(&reply.id) {
-                let _ = call.send(reply.value);
-            }
+            settle(&answers, reply.id, |call| {
+                if let Some(answer) = call.answer.take() {
+                    let _ = answer.send(reply.value);
+                }
+            });
         }
         // mek has stopped, or was killed and couldn't stop this.
         std::process::exit(1);
@@ -80,64 +106,93 @@ pub fn main() -> std::io::Result<()> {
     let options = ProgramOptions::new().bindings([("change", start.change)]);
     let no_clock = "a pipeline has no clock: after a restart of mek it has to do the same again";
     let no_random = "a pipeline has no random numbers: after a restart of mek it has to do the same again";
-    let calls = waiting.clone();
+    let names: Vec<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
+    let code = format!("const NAMES = {};\n{}", serde_json::json!(names), include_str!("functions.js"));
+    let functions = Runtime::make().compile_module(&code, "mek").map_err(|e| std::io::Error::other(e.message_lossy()))?;
+    let made = calls.clone();
     let engine = Runtime::make()
         .limits(limits())
         .offload(false)
         .clock(DisabledClock::new(no_clock))
         .random(DisabledRandom::new(no_random))
-        .globals(move |_| functions(&calls));
+        .boot_modules([functions])
+        .globals(move |_| globals(&made));
     let outcome = runtime.block_on(engine.program(start.code.as_str(), &options).run_async());
-    let unanswered = lock(&waiting).len();
+    let forgotten = lock(&calls).values().map(|call| call.function.to_owned()).collect();
     let (error, logs) = match outcome {
-        Ok(outcome) => (outcome.result.as_ref().err().map(ToString::to_string), outcome.log_lines()),
+        Ok(outcome) => (outcome.result.as_ref().err().map(shown), outcome.log_lines()),
         Err(interrupted) => (Some(interrupted.to_string()), Vec::new()),
     };
-    say(&Said::End(End { error, unanswered, logs }));
+    say(&Said::End(End { error, forgotten, logs }));
     std::process::exit(0);
 }
 
-/// All that a program can reach, besides the language itself and `change`.
-fn functions(waiting: &Waiting) -> Vec<(&'static str, HostValue)> {
-    let next = Arc::new(Mutex::new(0_u32));
-    let made = FUNCTIONS.iter().map(|function| {
-        let (name, waiting, next) = (function.name, waiting.clone(), next.clone());
-        let call = HostFunction::new_async(move |arguments, _| {
-            let (answer, answered) = oneshot::channel();
-            let id = {
-                let mut next = lock(&next);
-                *next = next.wrapping_add(1);
-                *next
-            };
-            lock(&waiting).insert(id, answer);
-            say(&Said::Call { id, function: name.to_owned(), arguments: data(name, &arguments) });
-            async move {
-                match answered.await {
-                    Ok(Ok(value)) => Ok(HostValue::from_json(&value)),
-                    Ok(Err(why)) => Err(HostError::located("TypeError", why)),
-                    Err(_) => Err(HostValue::Interrupt),
-                }
+fn shown(error: &Diagnostic) -> String {
+    let (kind, message) = (error.kind.name(), short(&error.message_lossy()));
+    let line = error.location.map(|(line, _)| format!(" (line {line})")).unwrap_or_default();
+    format!("{kind}: {message}{line}")
+}
+
+/// What functions.js is made of. A program that calls these itself can only fool itself.
+fn globals(calls: &Calls) -> Vec<(&'static str, HostValue)> {
+    let (made, waits) = (calls.clone(), calls.clone());
+    // Not `new_async`: that one would note the call only after something already waits for it.
+    let call = HostFunction::new(move |arguments, _| {
+        let (answer, answered) = oneshot::channel();
+        if let Err(why) = ask(&made, &arguments, answer) {
+            return Returned::Now(Err(refuse(why)));
+        }
+        Returned::Pending(Box::pin(async move {
+            match answered.await {
+                Ok(Ok(value)) => Ok(HostValue::from_json(&value)),
+                Ok(Err(why)) => Err(refuse(why)),
+                Err(_) => Err(HostValue::Interrupt),
             }
-        });
-        (name, HostValue::from(call))
+        }))
     });
-    made.collect()
+    let waits = HostFunction::new(move |arguments, _| {
+        if let Some(id) = arguments.first().and_then(number) {
+            settle(&waits, id, |call| call.waited = true);
+        }
+        Ok(HostValue::Undefined)
+    });
+    vec![("__call", HostValue::from(call)), ("__waits", HostValue::from(waits))]
+}
+
+fn refuse(why: String) -> HostValue {
+    HostError::located("TypeError", why)
+}
+
+fn number(value: &HostValue) -> Option<u32> {
+    value.to_json()?.as_u64()?.try_into().ok()
+}
+
+/// Tells mek of one call.
+fn ask(calls: &Calls, arguments: &[HostValue], answer: oneshot::Sender<Result<Value, String>>) -> Result<(), String> {
+    let [id, name, HostValue::Array(arguments)] = arguments else { return Err("call mek's functions by their names".to_owned()) };
+    let function = FUNCTIONS.iter().find(|f| name.as_str() == Some(f.name));
+    let (Some(id), Some(function)) = (number(id), function) else { return Err("call mek's functions by their names".to_owned()) };
+    lock(calls).insert(id, Open { function: function.name, answer: Some(answer), waited: false });
+    say(&Said::Call { id, function: function.name.to_owned(), arguments: data(function.name, arguments) });
+    Ok(())
 }
 
 /// The arguments as JSON. `undefined` isn't in JSON, and leaving it out would hide a misspelled name.
-fn data(name: &str, arguments: &[HostValue]) -> Result<Vec<Value>, String> {
+fn data(name: &str, arguments: &[Option<HostValue>]) -> Result<String, String> {
     fn missing(value: &HostValue) -> Option<String> {
         match value {
             HostValue::Object(fields) => fields.iter().find_map(|(key, value)| match value {
                 HostValue::Undefined => Some(key.to_string()),
                 value => missing(value),
             }),
-            HostValue::Array(items) => items.iter().find_map(missing),
+            HostValue::Array(items) => items.iter().flatten().find_map(missing),
             _ => None,
         }
     }
-    if let Some(key) = arguments.iter().find_map(missing) {
+    if let Some(key) = arguments.iter().flatten().find_map(missing) {
         return Err(format!("{name}: `{key}` has no value"));
     }
-    arguments.iter().map(|a| a.to_json().ok_or_else(|| format!("{name}: takes only data"))).collect()
+    let json = |argument: &Option<HostValue>| argument.as_ref().and_then(HostValue::to_json);
+    let data: Option<Vec<Value>> = arguments.iter().map(json).collect();
+    data.map(|data| Value::Array(data).to_string()).ok_or_else(|| format!("{name}: takes only data"))
 }

@@ -41,9 +41,19 @@ pub struct Asked {
     pub skip: Option<String>,
 }
 
+/// The start of a text that a program made, for a message about it.
+pub(crate) fn short(text: &str) -> String {
+    const MOST: usize = 300;
+    let mut short: String = text.chars().take(MOST).collect();
+    if short.len() < text.len() {
+        short.push_str("...");
+    }
+    short
+}
+
 /// The error is for whoever wrote the program.
 pub(crate) fn check(name: &str, arguments: Vec<Value>) -> Result<Asked, String> {
-    let function = FUNCTIONS.iter().find(|f| f.name == name).ok_or_else(|| format!("{name}: there is no such function"))?;
+    let function = FUNCTIONS.iter().find(|f| f.name == name).ok_or_else(|| format!("{}: there is no such function", short(name)))?;
     let mut arguments = arguments.into_iter();
     let path = match (name, arguments.as_slice()) {
         ("script", [Value::String(path), ..]) => Some(path.clone()),
@@ -59,7 +69,7 @@ pub(crate) fn check(name: &str, arguments: Vec<Value>) -> Result<Asked, String> 
         _ => return Err(format!("{name}: takes one object of options")),
     };
     if let Some(option) = options.keys().find(|o| !function.options.contains(&o.as_str())) {
-        return Err(format!("{name}: there is no option `{option}`"));
+        return Err(format!("{name}: there is no option `{}`", short(option)));
     }
     let skip = match options.get("when") {
         None => None,

@@ -2,7 +2,7 @@
 
 use crate::COMMAND;
 use crate::message::{Reply, Said, Start};
-use crate::program::{CPU_SECONDS, MEMORY};
+use crate::program::MEMORY;
 use serde::Serialize;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -47,31 +47,48 @@ impl Process {
         self.write(reply).await;
     }
 
-    /// The next thing the program says. The error is how its process ended without saying how the program did.
+    /// The next thing the program says, or how its process ended without saying how the program did.
     /// Can be dropped and called again without losing anything.
-    pub(crate) async fn next(&mut self) -> Result<Said, String> {
+    pub(crate) async fn next(&mut self) -> Result<Said, Died> {
         match self.output.next().await {
             Ok(Some(line)) => {
-                serde_json::from_slice(&line).map_err(|_| "its process said something that mek doesn't understand".to_owned())
+                serde_json::from_slice(&line).map_err(|_| Died::of_mek("its process said something that mek doesn't understand"))
             }
-            Ok(None) => Err(self.child.wait().await.map_or_else(|e| e.to_string(), how)),
-            Err(e) => Err(e.to_string()),
+            Ok(None) => Err(self.child.wait().await.map_or_else(Died::of_mek, how)),
+            Err(e) => Err(Died::of_program(e)),
         }
     }
 }
 
 /// How a process ended that didn't say so.
-fn how(status: ExitStatus) -> String {
+#[derive(Debug, PartialEq)]
+pub(crate) struct Died {
+    pub(crate) how: String,
+    /// Not mek's, nor the server's.
+    pub(crate) programs_fault: bool,
+}
+
+impl Died {
+    fn of_program(how: impl ToString) -> Died {
+        Died { how: how.to_string(), programs_fault: true }
+    }
+
+    fn of_mek(how: impl ToString) -> Died {
+        Died { how: how.to_string(), programs_fault: false }
+    }
+}
+
+fn how(status: ExitStatus) -> Died {
     // The same numbers on Linux and macOS.
     const ABORT: i32 = 6;
     const KILL: i32 = 9;
     const CPU: i32 = 24;
     match status.signal() {
         // What Rust does when there is no memory, and when a stack is full.
-        Some(ABORT) => format!("it needed more than {} MiB of memory", MEMORY >> 20),
-        Some(CPU) => format!("it computed for more than {CPU_SECONDS} seconds"),
-        Some(KILL) => "its process was killed: perhaps the server has no memory left".to_owned(),
-        _ => format!("its process ended by itself ({status})"),
+        Some(ABORT) => Died::of_program(format!("it needed more than {} MiB of memory", MEMORY >> 20)),
+        Some(CPU) => Died::of_program("it computed for more than a second"),
+        Some(KILL) => Died::of_mek("its process was killed: perhaps the server has no memory left"),
+        _ => Died::of_mek(format!("its process ended by itself ({status})")),
     }
 }
 
@@ -111,6 +128,16 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_end_says_whose_fault_it_is() {
+        for (status, programs_fault, why) in
+            [(6, true, "128 MiB"), (24, true, "a second"), (9, false, "killed"), (11, false, "by itself"), (1 << 8, false, "by itself")]
+        {
+            let died = how(ExitStatus::from_raw(status));
+            assert!(died.programs_fault == programs_fault && died.how.contains(why), "{status}: {died:?}");
+        }
+    }
 
     #[tokio::test]
     async fn a_line_has_a_limit() {
