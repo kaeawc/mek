@@ -6,7 +6,7 @@
 
 use crate::api::{Error, File};
 use lock_rules::{Kind, Lock};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
@@ -68,7 +68,7 @@ impl Verdict {
 
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "lock-rules-0.4 and git";
+pub(crate) const JUDGE: &str = "lock-rules-0.4 and git 2";
 
 /// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
 /// request's author chose.
@@ -77,23 +77,91 @@ pub(crate) struct Report {
     pub(crate) changes: Vec<String>,
     pub(crate) warnings: Vec<String>,
     pub(crate) problems: Vec<String>,
-    /// The packages that come from git and, in the old file, didn't come from that commit. lock-rules doesn't
-    /// compare commits: it lists such a package as `~ b 1.0.0 -> 1.0.0` at most.
+    /// What [`moved`] found. lock-rules doesn't compare commits: it lists such a package as
+    /// `~ b 1.0.0 -> 1.0.0` at most.
     pub(crate) commits: Vec<String>,
     /// Whether any package comes from git.
     pub(crate) git: bool,
 }
 
-/// The packages that come from git, each with its repository and commit. The text has the lines Cargo writes
-/// ([`not_cargos`]), so each package's are together and a value is all there is after the `=`.
-fn from_git(text: &str) -> BTreeSet<String> {
-    let value = |package: &str, key: &str| {
-        let mut values = package.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"').map(str::to_owned));
-        values.next()
+/// A package of a lockfile.
+struct Package<'a> {
+    name: &'a str,
+    version: &'a str,
+    /// Empty for the repository's own crates.
+    source: &'a str,
+    /// `name`, `name version` or `name version (source)`, the source without its commit.
+    needs: Vec<&'a str>,
+}
+
+/// The text has the lines Cargo writes ([`not_cargos`]), so a value is all there is after the `=`.
+fn packages(text: &str) -> Vec<Package<'_>> {
+    let read = |block| {
+        let mut package = Package { name: "", version: "", source: "", needs: Vec::new() };
+        for line in str::lines(block) {
+            match line.split_once(" = \"").and_then(|(key, value)| Some((key, value.strip_suffix('"')?))) {
+                Some(("name", value)) => package.name = value,
+                Some(("version", value)) => package.version = value,
+                Some(("source", value)) => package.source = value,
+                _ => package.needs.extend(line.strip_prefix(" \"").and_then(|l| l.strip_suffix("\","))),
+            }
+        }
+        package
     };
-    let source = |package: &str| value(package, "source").filter(|s| s.starts_with("git+"));
-    let name = |package: &str| value(package, "name").unwrap_or_default();
-    text.split("\n[[").filter_map(|package| Some(format!("{} {}", name(package), source(package)?))).collect()
+    text.split("\n[[").filter(|block| block.trim_start_matches('[').starts_with("package]]")).map(read).collect()
+}
+
+/// Who needs which package: for each package that needs one, by name and with each version of its own, the name of
+/// what it needs and the sources that comes from.
+type Needs<'a> = HashMap<(&'a str, Option<&'a str>, &'a str), BTreeSet<&'a str>>;
+
+fn needs<'a>(packages: &[Package<'a>]) -> Needs<'a> {
+    let mut named: HashMap<&str, Vec<&Package<'a>>> = HashMap::new();
+    for package in packages {
+        named.entry(package.name).or_default().push(package);
+    }
+    let mut needs = Needs::new();
+    for package in packages {
+        for need in &package.needs {
+            let mut parts = need.splitn(3, ' ');
+            let (name, version, source) = (parts.next().unwrap_or_default(), parts.next(), parts.next());
+            let source = source.map(|s| s.trim_start_matches('(').trim_end_matches(')'));
+            let mut found: Vec<&Package<'a>> = named.get(name).cloned().unwrap_or_default();
+            found.retain(|p| version.is_none_or(|v| v == p.version) && source.is_none_or(|s| s == no_commit(p.source)));
+            // Cargo leaves the repository's own crate without a source.
+            if source.is_none() && found.iter().any(|p| p.source.is_empty()) {
+                found.retain(|p| p.source.is_empty());
+            }
+            for found in found {
+                for version in [None, Some(package.version)] {
+                    needs.entry((package.name, version, found.name)).or_default().insert(found.source);
+                }
+            }
+        }
+    }
+    needs
+}
+
+fn no_commit(source: &str) -> &str {
+    source.split_once('#').map_or(source, |(source, _)| source)
+}
+
+/// What comes from git and wasn't there before: a package from a commit that the old file doesn't have, or one
+/// that the old file has, but not for the package that needs it now.
+fn moved(old: &[Package], new: &[Package]) -> Vec<String> {
+    let from_git = |source: &str| source.starts_with("git+");
+    let locked: HashSet<(&str, &str)> = old.iter().map(|p| (p.name, p.source)).collect();
+    let is_new = |name: &str, source: &str| from_git(source) && !locked.contains(&(name, source));
+    let mut out: BTreeSet<String> = new.iter().filter(|p| is_new(p.name, p.source)).map(|p| format!("{} {}", p.name, p.source)).collect();
+    let (before, now) = (needs(old), needs(new));
+    for ((package, version, name), sources) in now.iter().filter(|((_, version, _), _)| version.is_some()) {
+        // What the same version needed, else what any did. A package that didn't need it at all has moved nothing.
+        let Some(had) = before.get(&(*package, *version, *name)).or_else(|| before.get(&(*package, None, *name))) else { continue };
+        for source in sources.difference(had).filter(|s| from_git(s) && !is_new(name, s)) {
+            out.insert(format!("{name} {source}, now for {package}"));
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Judges the change between two texts. An error says why they can't be judged, and can quote them.
@@ -102,15 +170,15 @@ fn from_git(text: &str) -> BTreeSet<String> {
 /// repository's own rules.
 fn compare(old: &str, new: &str) -> Result<Report, String> {
     let why = |e: lock_rules::Error| e.to_string();
-    let (old_git, new_git) = (from_git(old), from_git(new));
+    let (old_packages, new_packages) = (packages(old), packages(new));
     let (old, new) = (Lock::parse(old).map_err(why)?, Lock::parse(new).map_err(why)?);
     let report = lock_rules::compare(&old, &new, &[], &[Kind::Duplicate, Kind::Source]).map_err(why)?;
     Ok(Report {
         changes: report.changes,
         warnings: report.warnings,
         problems: report.problems,
-        commits: new_git.difference(&old_git).cloned().collect(),
-        git: !new_git.is_empty(),
+        commits: moved(&old_packages, &new_packages),
+        git: new_packages.iter().any(|p| p.source.starts_with("git+")),
     })
 }
 
@@ -394,6 +462,39 @@ mod tests {
         assert!(gone.title.starts_with("No problems") && !gone.summary.contains("git dependencies"), "{gone:?}");
         let worse = verdict(Ok(Report { problems: vec!["p".into()], commits: vec!["b".into()], ..Report::default() }));
         assert_eq!((worse.conclusion, worse.title.as_str()), (Conclusion::Failure, "1 problem"));
+    }
+
+    /// Both commits were locked before, each for another crate, so no package is new: only who needs which says it.
+    #[tokio::test]
+    async fn a_switch_between_two_locked_commits_is_not_called_no_problem() {
+        let source = |commit: &str| format!("git+https://x.example/b?rev={commit}");
+        let package = |name: &str, needs: &[&str]| {
+            let needs: String = needs.iter().map(|n| format!(" \"{n}\",\n")).collect();
+            format!("\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [\n{needs}]\n")
+        };
+        let b = |commit: &str| format!("\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"{}#{commit}\"\n", source(commit));
+        let exactly = |commit: &str| format!("b 1.0.0 ({})", source(commit));
+        let (aaa, bbb) = (exactly("aaa"), exactly("bbb"));
+        let file = |x: &[&str], y: &[&str], commits: &[&str]| {
+            let commits: String = commits.iter().map(|c| b(c)).collect();
+            format!("version = 4\n{}{}{commits}", package("x", x), package("y", y))
+        };
+        let both = ["aaa", "bbb"];
+        let old = file(&[&aaa], &[&bbb], &both);
+        let moved = "A git dependency changed, not judged";
+        for (new, title, says) in [
+            (file(&[&bbb], &[&bbb, &aaa], &both), moved, "b git+https://x.example/b?rev=bbb#bbb, now for x\n"),
+            // The other commit is gone, so Cargo writes the short form.
+            (file(&["b"], &["b"], &["bbb"]), moved, "b git+https://x.example/b?rev=bbb#bbb, now for x\n"),
+            (file(&[&bbb], &[&aaa], &both).replace("0.1.0", "0.2.0"), moved, "#aaa, now for y\n"),
+            // Nobody has another commit than before.
+            (file(&[&aaa], &[&bbb], &both).replace("version = 4\n", "version = 4\n\n"), "No problems", "has git dependencies"),
+            (file(&[&aaa, "y"], &[&bbb], &both), "No problems", "has git dependencies"),
+            (file(&[&aaa], &[], &["aaa", "bbb"]) + &package("w", &[&bbb]), "No problems", "has git dependencies"),
+        ] {
+            let verdict = judged(&Judge::new(), text(&old), text(&new)).await;
+            assert!(verdict.title.starts_with(title) && verdict.summary.contains(says), "{new}\n{verdict:?}");
+        }
     }
 
     /// A TOML parser works through nested values with recursion. In 6.5 KB, this used up the judge thread's
