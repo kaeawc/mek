@@ -49,6 +49,7 @@ mek-core.workspace = true
 mek-db.workspace = true
 mek-github.workspace = true
 mek-jobs.workspace = true
+mek-pipeline.workspace = true
 mek-server.workspace = true
 mek-tls.workspace = true
 mek-telemetry.workspace = true
@@ -69,8 +70,6 @@ mek-jobs = { workspace = true, features = ["conformance"] }
 mek-runs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 mek-testkit.workspace = true
-# Runs the example pipeline of docs/design.md.
-psychoscript.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

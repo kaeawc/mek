@@ -28,6 +28,7 @@ crate.from_cargo(
         "//crates/mek-db:Cargo.toml",
         "//crates/mek-github:Cargo.toml",
         "//crates/mek-jobs:Cargo.toml",
+        "//crates/mek-pipeline:Cargo.toml",
         "//crates/mek-runs:Cargo.toml",
         "//crates/mek-server:Cargo.toml",
         "//crates/mek-telemetry:Cargo.toml",

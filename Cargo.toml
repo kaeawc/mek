@@ -5,7 +5,7 @@ members = ["crates/*", "apps/mek"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kaeawc/mek"
 keywords = ["http", "tls", "server", "cli"]
@@ -28,6 +28,7 @@ mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
 mek-github = { path = "crates/mek-github", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
+mek-pipeline = { path = "crates/mek-pipeline", version = "=0.1.0" }
 mek-runs = { path = "crates/mek-runs", version = "=0.1.0" }
 
 anyhow = "1"
@@ -40,11 +41,13 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "client", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1", "http2"] }
-# The language pipelines are written in (docs/design.md): a dev-dependency until mek runs them. Without
+# The language pipelines are written in (docs/design.md). Without
 # `locale` (6 MB more in the binary) and `preserve-order`, which would turn it on in every crate's serde_json.
 psychoscript = { version = "0.9", default-features = false, features = ["compiler"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
+# Limits for the process of a pipeline, without `unsafe`.
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }

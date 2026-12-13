@@ -47,10 +47,17 @@ enum Command {
     Scaffold(cmd::scaffold::Args),
     /// Event-bus demo: synthetic producers with a live counter report.
     Inspect(cmd::inspect::Args),
+    /// Runs one pipeline, on standard input, for `mek serve`.
+    #[command(hide = true)]
+    PipelineProgram,
 }
 
 fn main() -> anyhow::Result<std::process::ExitCode> {
     let cli = Cli::parse();
+    if matches!(cli.command, Command::PipelineProgram) {
+        mek_pipeline::program::main()?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     let telemetry = mek_telemetry::Config {
         filter: cli.log.clone(),
         format: cli.log_format,
@@ -82,7 +89,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             Command::Migrate(a) => cmd::migrate::run(a).await?,
             Command::Jobs(c) => cmd::jobs::run(c).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
-            Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {
+            Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) | Command::PipelineProgram => {
                 unreachable!("handled above")
             }
         }

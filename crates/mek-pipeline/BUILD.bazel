@@ -1,0 +1,11 @@
+load("//bazel:crate.bzl", "mek_library")
+
+exports_files(["Cargo.toml"])
+
+mek_library(
+    name = "mek-pipeline",
+    deps = [
+        "//crates/mek-core",
+        "//crates/mek-runs",
+    ],
+)
