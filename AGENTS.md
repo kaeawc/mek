@@ -16,9 +16,9 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
    first the job queue must stop polling it when idle (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.
-4. The runner interface, with Fly Machines first, small enough to add another provider. Runners
-   have a limit of $25 a month, which mek itself enforces: at the limit it starts no more machines
-   and leaves the jobs to GitHub's runners.
+4. The runner interface, with Fly Machines first, small enough to add another provider. A fork never
+   gets a machine. mek enforces its limit of $25 a month, its own server included: at the limit it
+   starts the repository's `ci.yml` on GitHub's runners instead.
 5. The functions that need a machine, beside rust-build's `ci.yml` until both always agree.
 6. The Rune interface, desktop and browser.
 
