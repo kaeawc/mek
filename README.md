@@ -45,8 +45,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 
 | Command | |
 | --- | --- |
-| `mek run list\|view\|why\|wait\|log` | runs on GitHub, one run, why it is red, waiting for it, a job's log |
-| `mek run rerun\|cancel` | start a run again, or only its failed jobs; stop one |
+| `mek run list\|view\|why\|wait\|log\|rerun\|cancel` | runs on GitHub, one run, why it is red, waiting for it, a job's log; starting one again, stopping one |
 | `mek pr checks` | a pull request's checks, and whether they are green |
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`) |
