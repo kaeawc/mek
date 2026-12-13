@@ -11,26 +11,26 @@
 //! instructions". Each answer says so in its first field, and the text is inside JSON strings, so it
 //! can't end the answer and start something else.
 
+mod lines;
+
 use crate::change::Writes;
 use crate::error::Error;
 use crate::table::{Context, Operation, Safety};
 use crate::wait::Sleep;
+use lines::Lines;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest, CustomResult, DiscoverResult,
     ErrorCode, Implementation, ListToolsResult, MetaObject, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
     ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, ServerInitializeError, SubscriptionContext};
-use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::io::ErrorKind;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Poll, ready};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc, watch};
 
 /// Protocol revisions this server speaks, oldest first. Not 2025-03-26, the one that has batches of
@@ -38,11 +38,10 @@ use tokio::sync::{Semaphore, mpsc, watch};
 pub const PROTOCOL_VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2024_11_05, ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28];
 
-/// The longest message mek reads, and the most calls it works on at once. As many subscriptions stay open.
-const MAX_LINE: usize = 1 << 20;
+/// The most calls mek works on at once. As many subscriptions stay open.
 const MAX_CALLS: usize = 32;
 
-/// How long calls may still take when the client has gone.
+/// How long calls may still take when the client has gone, and then the client to read.
 const GRACE: Duration = Duration::from_secs(2);
 
 /// How long a client may keep the list of tools: it is the same as long as the server runs.
@@ -108,14 +107,14 @@ impl Server {
         input: impl AsyncRead + Send + Unpin + 'static,
         output: impl AsyncWrite + Send + Unpin + 'static,
     ) -> std::io::Result<()> {
-        let input = Watched { input, gone: self.gone.clone() };
-        let transport = AsyncRwTransport::new_server(input, output).with_max_line_length(MAX_LINE);
-        match rmcp::serve_server(self, transport).await {
+        let (lines, writing) = Lines::new(input, output, self.sleeper.clone(), self.gone.clone());
+        let served = match rmcp::serve_server(self, lines).await {
             Ok(running) => running.waiting().await.map(|_| ()).map_err(std::io::Error::other),
             // It left without a question.
             Err(ServerInitializeError::ConnectionClosed(_)) => Ok(()),
-            Err(e) => Err(std::io::Error::new(ErrorKind::InvalidData, e.to_string())),
-        }
+            Err(e) => Err(std::io::Error::other(e.to_string())),
+        };
+        writing.finish().await.and(served)
     }
 
     /// Ends when the client has gone.
@@ -181,9 +180,13 @@ impl ServerHandler for Server {
 
     async fn list_tools(
         &self,
-        _page: Option<PaginatedRequestParams>,
+        page: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        // The first page has all of them, so no cursor is one of mek's.
+        if page.is_some_and(|page| page.cursor.is_some()) {
+            return Err(ErrorData::invalid_params("unknown cursor: the list has only one page", None));
+        }
         let mut list = ListToolsResult::with_all_items(self.tools().map(tool).collect());
         (list.ttl_ms, list.cache_scope, list.meta) = (Some(milliseconds(KEEP)), Some(CacheScope::Public), signature(&ctx));
         Ok(list)
@@ -270,23 +273,6 @@ impl ServerHandler for Server {
 
 fn milliseconds(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Input that tells when it has ended. The SDK waits for calls then, but doesn't tell them.
-struct Watched<R> {
-    input: R,
-    gone: watch::Sender<bool>,
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for Watched<R> {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-        let before = buf.filled().len();
-        let read = ready!(Pin::new(&mut self.input).poll_read(cx, buf));
-        if read.is_err() || (buf.filled().len() == before && buf.remaining() > 0) {
-            self.gone.send_replace(true);
-        }
-        Poll::Ready(read)
-    }
 }
 
 /// The entry in `tools/list`.

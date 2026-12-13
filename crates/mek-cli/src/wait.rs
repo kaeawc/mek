@@ -27,8 +27,12 @@ pub(crate) async fn finished(ctx: &Context, repo: &crate::host::Repository, id: 
     let started = ctx.clock.now();
     let mut failures = 0;
     let mut told = None;
+    let mut last = None;
     loop {
-        let look = ctx.backend.run(repo, id).await;
+        let look = match ctx.admit() {
+            Ok(()) => ctx.backend.run(repo, id).await,
+            Err(e) => Err(e),
+        };
         let waited = ctx.clock.now().saturating_duration_since(started);
         let left = timeout.saturating_sub(waited);
         let now = ctx.clock.unix().as_secs();
@@ -40,11 +44,12 @@ pub(crate) async fn finished(ctx: &Context, repo: &crate::host::Repository, id: 
                     (ctx.progress)(&format!("run {id} is {}", run.state.word()));
                     told = Some(run.state);
                 }
+                last = Some(run);
                 interval(waited, ctx.backend.quota(), now)
             }
-            Err(Error::RateLimited { resets: Some((at, _)), .. }) if Duration::from_secs(at.saturating_sub(now)) < left => {
+            Err(e) if e.ask_again().is_some_and(|at| Duration::from_secs(at.saturating_sub(now)) < left) => {
                 // Not at once, also if the two clocks differ.
-                let pause = Duration::from_secs(at.saturating_sub(now).saturating_add(1).max(10));
+                let pause = Duration::from_secs(e.ask_again().unwrap_or(now).saturating_sub(now).saturating_add(1).max(10));
                 (ctx.progress)(&format!("no more requests allowed; looking again in {}", crate::time::span(pause.as_secs())));
                 pause
             }
@@ -59,6 +64,8 @@ pub(crate) async fn finished(ctx: &Context, repo: &crate::host::Repository, id: 
                 failures += 1;
                 interval(waited, ctx.backend.quota(), now)
             }
+            // mek's own limit came between: the run goes on, as far as it knows.
+            Err(e @ (Error::TooFast { .. } | Error::Reserved { .. })) => return last.ok_or(e),
             Err(e) => return Err(e),
         };
         ctx.sleeper.sleep_for(pause.min(left)).await;
@@ -89,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_look_comes_less_often_the_longer_it_takes_and_the_less_is_left() {
-        let quota = |remaining, resets| Some(Quota { remaining, resets });
+        let quota = |remaining, resets| Some(Quota { remaining, limit: None, resets });
         for (waited, quota, seconds) in [
             (0, None, 10),
             (200, None, 20),
@@ -117,7 +124,8 @@ mod tests {
             property(
                 (gens::u64_range(0..=15_000), gens::u64_range(0..=3_600), gens::u64_range(0..=90_000)),
                 |_cx, (remaining, left, waited)| {
-                    let pause = interval(Duration::from_secs(waited), Some(Quota { remaining, resets: 1_000 + left }), 1_000).as_secs();
+                    let pause = interval(Duration::from_secs(waited), Some(Quota { remaining, limit: None, resets: 1_000 + left }), 1_000)
+                        .as_secs();
                     prop_assert!(pause >= 10 && left / pause <= remaining / 10 + 1);
                 },
             )

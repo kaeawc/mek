@@ -4,6 +4,7 @@
 
 use crate::answer::{Answer, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 use crate::backend::{Backend, BoxFut};
+use crate::budget::Budget;
 use crate::change::{Wish, Writes, change};
 use crate::error::Error;
 use crate::github::is_commit;
@@ -314,6 +315,7 @@ impl Operation {
                 Need::Agent | Need::Never => {}
             }
         }
+        ctx.admit()?;
         (self.handler)(ctx, Params(params)).await
     }
 }
@@ -350,6 +352,15 @@ pub struct Context {
     pub progress: Arc<dyn Fn(&str) + Send + Sync>,
     /// What agents changed so far, which limits what they may change. `None`: a person at a terminal asks.
     pub writes: Option<Arc<Writes>>,
+    /// What an MCP server may spend. `None`: no limit but the host's.
+    pub budget: Option<Arc<Budget>>,
+}
+
+impl Context {
+    /// Whether the host may be asked something now.
+    pub(crate) fn admit(&self) -> Result<(), Error> {
+        self.budget.as_ref().map_or(Ok(()), |budget| budget.admit(self.backend.host(), self.backend.quota()))
+    }
 }
 
 /// Parameters that [`Operation::call`] has checked.

@@ -349,8 +349,16 @@ pub(crate) mod script {
         let sleeps = Arc::new(Mutex::new(Vec::new()));
         let sleeper = Arc::new(Jump(clock.clone(), sleeps.clone()));
         let repo = Repository::parse("o/r");
-        let ctx =
-            Context { backend: Arc::new(script), repo, clock: Arc::new(clock), sleeper, limits, progress: Arc::new(|_| ()), writes: None };
+        let ctx = Context {
+            backend: Arc::new(script),
+            repo,
+            clock: Arc::new(clock),
+            sleeper,
+            limits,
+            progress: Arc::new(|_| ()),
+            writes: None,
+            budget: None,
+        };
         (ctx, sleeps)
     }
 }

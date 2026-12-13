@@ -240,20 +240,59 @@ async fn older_clients_begin_with_a_handshake() {
     }
 }
 
-/// A message may have 1 MB. A longer one, or one that is no message, doesn't end the server.
+/// A message may have 1 MB. What is longer or no message gets an error, and the server goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_is_no_message_doesnt_end_it() {
+async fn what_is_no_message_gets_an_error() {
     with(github, |mut client| {
-        assert_eq!(client.ask(1, "tools/list", json!({}))["id"], 1);
-        client.send(&request(2, "tools/list", json!({"cursor": "x".repeat(2 << 20)})).to_string());
-        let long = client.next();
-        assert_eq!((&long["error"]["code"], &long["result"]), (&json!(-32600), &Value::Null));
-        client.send("[1]");
-        assert_eq!(client.next()["error"]["code"], -32600);
-        // As the official SDKs do, it doesn't answer what isn't JSON.
-        client.send("{not json");
-        assert_eq!(client.ask(3, "tools/list", json!({}))["id"], 3);
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        let nested = request(2, "tools/list", json!({"deep": serde_json::Value::Null})).to_string().replace("null", &deep);
+        // Its id comes last.
+        let long = format!(r#"{{"jsonrpc": "2.0", "method": "tools/list", "params": {{"x": "{}"}}, "id": 3}}"#, "x".repeat(2 << 20));
+        for (line, code) in [("{not json", -32700), (&*nested, -32700), (&*long, -32700), ("[1]", -32600), (r#"{"id": 4}"#, -32600)] {
+            client.send(line);
+            assert_eq!(client.next()["error"]["code"], code, "{}", &line[..line.len().min(80)]);
+        }
+        assert_eq!(client.ask(5, "tools/list", json!({}))["id"], 5);
         client.end();
+    })
+    .await;
+}
+
+/// mek asks nothing, so it has no use for an answer, also when that comes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_nothing_is_ignored() {
+    with(github, |mut client| {
+        client.send(r#"{"jsonrpc": "2.0", "id": 1, "result": {}}"#);
+        client.send(r#"{"jsonrpc": "2.0", "id": 1, "error": {"code": 1, "message": "no"}}"#);
+        assert_eq!(client.ask(1, "tools/list", json!({}))["id"], 1);
+        client.end();
+    })
+    .await;
+}
+
+/// The list has one page, so there is no cursor that mek could have given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_cursor_is_an_error() {
+    with(github, |mut client| {
+        let list = client.ask(1, "tools/list", json!({}));
+        assert!(list["result"].get("nextCursor").is_none());
+        assert_eq!(client.ask(2, "tools/list", json!({"cursor": "x"}))["error"]["code"], -32602);
+        client.end();
+    })
+    .await;
+}
+
+/// The program ends soon after its input, though its last answers fill the pipe and nobody reads them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_ends_though_nobody_reads() {
+    with(github, |mut client| {
+        for id in 0..60 {
+            client.send(&request(id, "tools/list", json!({})).to_string());
+        }
+        let Client { mut child, input, output } = client;
+        drop(input);
+        assert!(child.child().wait().expect("wait").success());
+        drop(output);
     })
     .await;
 }

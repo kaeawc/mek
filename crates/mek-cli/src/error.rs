@@ -28,6 +28,10 @@ pub enum Error {
         /// When the limit ends and what time it is now, in seconds since the Unix epoch.
         resets: Option<(u64, u64)>,
     },
+    #[error("mek asks {host} at most {} times at once and 30 times a minute for an agent; ask again at {}, in {}", crate::budget::BURST, time::utc(*at), time::span(at.saturating_sub(*now)))]
+    TooFast { host: String, at: u64, now: u64 },
+    #[error("{host} has {remaining} of {limit} requests left until {}, and an agent leaves the last fifth to the person's other tools; ask again in {}", time::utc(*at), time::span(at.saturating_sub(*now)))]
+    Reserved { host: String, remaining: u64, limit: u64, at: u64, now: u64 },
     #[error("an agent or a script may rerun or cancel {of} at most {times} times in {}; try again at {}, in {}", time::span(*within), time::utc(*at), time::span(at.saturating_sub(*now)))]
     TooOften {
         of: &'static str,
@@ -74,6 +78,8 @@ impl Error {
             Error::Gone { .. } => "gone",
             Error::Unfinished { .. } => "unfinished",
             Error::RateLimited { .. } => "rate_limited",
+            Error::TooFast { .. } => "too_fast",
+            Error::Reserved { .. } => "reserved",
             Error::TooOften { .. } => "too_often",
             Error::Uncounted { .. } => "uncounted",
             Error::TooManyAttempts { .. } => "too_many_attempts",
@@ -95,10 +101,23 @@ impl Error {
             Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } | Error::Unsure { .. } => 3,
             Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } => 4,
             Error::NotFound { .. } | Error::Gone { .. } => 5,
-            Error::RateLimited { .. } | Error::TooOften { .. } | Error::Uncounted { .. } | Error::TooManyAttempts { .. } => 6,
+            Error::RateLimited { .. }
+            | Error::TooFast { .. }
+            | Error::Reserved { .. }
+            | Error::TooOften { .. }
+            | Error::Uncounted { .. }
+            | Error::TooManyAttempts { .. } => 6,
             Error::Unsupported { .. } => 7,
             Error::Unfinished { .. } => 8,
             Error::OtherAttempt { .. } | Error::WrongState { .. } => 9,
+        }
+    }
+
+    /// When the host may be asked again, if it or mek said so.
+    pub(crate) fn ask_again(&self) -> Option<u64> {
+        match self {
+            Error::RateLimited { resets: Some((at, _)), .. } | Error::TooFast { at, .. } | Error::Reserved { at, .. } => Some(*at),
+            _ => None,
         }
     }
 

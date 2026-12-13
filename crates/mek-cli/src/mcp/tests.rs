@@ -285,7 +285,7 @@ async fn the_server_ends_with_its_input() {
     let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Once(slept.clone())), nowhere());
     let replies = talk(server, &[wait(1)]).await;
     assert_eq!(said(&replies[0]), (true, "closed: the client closed its side before there was an answer".to_owned()));
-    assert_eq!(*mek_core::clock::lock(&slept), [2]);
+    assert_eq!(*mek_core::clock::lock(&slept), [2, 2], "for the call, and for the client to read");
     assert_eq!(talk(server_of_nothing(), &[]).await, Vec::<Value>::new(), "nobody asked anything");
 }
 
@@ -326,4 +326,93 @@ async fn a_subscription_too_many_is_closed_at_once() {
     let closed = client.next().await.expect("a message");
     assert_eq!((&closed["id"], &closed["result"]["resultType"]), (&json!(full), &json!("complete")));
     assert_eq!(client.end().await.len(), MAX_CALLS, "the others end with the input");
+}
+
+/// Sleeps that never end, and the first one for this long is told.
+struct Told(Duration, tokio::sync::Notify);
+
+impl crate::Sleep for Told {
+    fn sleep_for(&self, time: Duration) -> BoxFut<'_, ()> {
+        if time == self.0 {
+            self.1.notify_one();
+        }
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Or the answers would fill the memory.
+#[tokio::test]
+async fn who_takes_no_answers_isnt_read_either() {
+    let stopped = Arc::new(Told(Duration::from_mins(1), tokio::sync::Notify::new()));
+    let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), stopped.clone(), nowhere());
+    // Less than one answer, and only some questions.
+    let (mut input, theirs) = tokio::io::duplex(1 << 10);
+    let (output, ours) = tokio::io::duplex(1 << 10);
+    let served = tokio::spawn(server.serve(theirs, ours));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let asks = tokio::spawn(async move {
+        for id in 0..400 {
+            input.write_all(format!("{}\n", ask(id, "tools/list", json!({}))).as_bytes()).await.expect("sent");
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    stopped.1.notified().await;
+    tokio::task::yield_now().await;
+    // Those that are open, and what fits into the buffers on the way: 8 KB and 1 KB.
+    let asked = asked.load(Ordering::Relaxed);
+    assert!((lines::MAX_OPEN..lines::MAX_OPEN + 100).contains(&asked), "{asked}");
+
+    // All answers come once it reads.
+    let mut output = BufReader::new(output).lines();
+    let mut ids = std::collections::BTreeSet::new();
+    while let Some(line) = output.next_line().await.expect("read") {
+        ids.insert(serde_json::from_str::<Value>(&line).expect("JSON")["id"].as_u64());
+    }
+    assert_eq!(ids.len(), 400);
+    asks.await.expect("join");
+    served.await.expect("join").expect("served");
+}
+
+/// Whether it closes its side or not, nobody is there when nobody reads.
+#[tokio::test]
+async fn the_server_ends_though_nobody_reads() {
+    for (questions, closes) in [(40, true), (400, false)] {
+        let server = Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Once(Arc::default())), nowhere());
+        let (mut input, theirs) = tokio::io::duplex(1 << 20);
+        let (_output, ours) = tokio::io::duplex(1 << 10);
+        for id in 0..questions {
+            input.write_all(format!("{}\n", ask(id, "tools/list", json!({}))).as_bytes()).await.expect("sent");
+        }
+        let open = (!closes).then_some(input);
+        server.serve(theirs, ours).await.expect("served");
+        drop(open);
+    }
+}
+
+#[tokio::test]
+async fn an_id_is_free_again_after_its_answer() {
+    let mut client = Client::of(Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Forever), nowhere()));
+    client.send(&wait(1)).await;
+    client.send(&ask(1, "tools/list", json!({}))).await;
+    let refused = client.next().await.expect("an answer");
+    assert_eq!((&refused["error"]["code"], refused.get("id")), (&json!(-32600), None), "or it would look like the wait's");
+    for _ in 0..2 {
+        client.send(&ask(2, "tools/list", json!({}))).await;
+        assert_eq!(client.next().await.expect("an answer")["id"], 2);
+    }
+}
+
+/// A cancelled request gets no answer, so nothing written could free its place.
+#[tokio::test]
+async fn a_cancelled_request_leaves_its_place() {
+    let mut client = Client::of(Server::new(OPERATIONS, Box::new(|| Ok(endless())), Arc::new(Forever), nowhere()));
+    let last = 2 * lines::MAX_OPEN as u64;
+    for id in 0..last {
+        client.send(&wait(id)).await;
+        client.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}).to_string()).await;
+    }
+    client.send(&ask(last, "tools/list", json!({}))).await;
+    let answered = async { while client.next().await.expect("an answer")["id"] != last {} };
+    tokio::time::timeout(Duration::from_secs(30), answered).await.expect("it still reads");
 }

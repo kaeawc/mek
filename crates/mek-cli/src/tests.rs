@@ -59,7 +59,7 @@ fn arguments_and_flags_become_parameters() {
 #[test]
 fn a_connection_needs_a_token_only_where_there_is_something_to_ask() {
     let to = |host: &str, around: &Around| {
-        connect(&Asked { host: Some(host.to_owned()), repo: None }, around, Limits::TERMINAL, |_| ())
+        connect(&Asked { host: Some(host.to_owned()), repo: None }, around, Limits::TERMINAL, None, |_| ())
             .map(|ctx| ctx.backend.host().to_owned())
     };
     let signed_in = Around::default().gh("github.com", "stored");
@@ -78,7 +78,10 @@ fn only_a_person_at_a_terminal_has_no_limit() {
     assert!(writes(&around).is_some());
     let around = around.at_a_terminal();
     assert!(writes(&around).is_none());
-    for agent in ["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "CURSOR_AGENT", "GEMINI_CLI"] {
+    for agent in ["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI"] {
         assert!(writes(&around.clone().var(agent, "1")).is_some(), "{agent}");
+        for no in ["", "0", "false"] {
+            assert!(writes(&around.clone().var(agent, no)).is_none(), "{agent}={no}");
+        }
     }
 }

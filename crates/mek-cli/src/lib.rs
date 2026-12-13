@@ -13,6 +13,7 @@
 
 mod answer;
 mod backend;
+mod budget;
 mod change;
 mod error;
 #[cfg(any(test, feature = "fake"))]
@@ -31,6 +32,7 @@ mod wait;
 
 pub use answer::{Answer, ChangeView, ChecksView, LogView, RunView, RunsView, Waiting, WhyView};
 pub use backend::{Backend, BoxFut, Mek};
+pub use budget::Budget;
 pub use change::Writes;
 pub use error::Error;
 pub use github::GitHub;
@@ -163,16 +165,19 @@ pub fn connect(
     asked: &Asked,
     around: &dyn Surroundings,
     limits: Limits,
+    budget: Option<Arc<Budget>>,
     progress: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Context, Error> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
     let target = Target::choose(asked, around)?;
     let backend: Arc<dyn Backend> = match target.host.kind {
         host::Kind::Mek => Arc::new(Mek),
-        _ => Arc::new(GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?),
+        _ => Arc::new(
+            GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?.counted_in(budget.clone()),
+        ),
     };
     let sleeper = Arc::new(mek_client::TokioSleeper);
-    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Arc::new(progress), writes: None })
+    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Arc::new(progress), writes: None, budget })
 }
 
 /// The public certificate authorities, and those in the file `SSL_CERT_FILE` names: an Enterprise Server
@@ -190,7 +195,9 @@ pub async fn run(command: Command) -> u8 {
     let done = match command {
         Command::Ask(question) => ask(question, &Machine).await,
         Command::Mcp(asked) => {
-            let connect = move || connect(&asked, &Machine, Limits::TOOL, |_| ());
+            // Outlives a connection, so that signing in again doesn't start it anew.
+            let budget = Arc::new(Budget::new(Arc::new(mek_core::clock::System)));
+            let connect = move || connect(&asked, &Machine, Limits::TOOL, Some(budget.clone()), |_| ());
             let server = mcp::Server::new(OPERATIONS, Box::new(connect), Arc::new(mek_client::TokioSleeper), Writes::of_user(&Machine));
             let served = server.serve(tokio::io::stdin(), tokio::io::stdout()).await;
             Ok(served.map_or_else(|e| print_failed(&e), |()| 0))
@@ -202,20 +209,20 @@ pub async fn run(command: Command) -> u8 {
     })
 }
 
-/// Variables that agents set for the commands they run, whose shell can have a terminal: one that several
-/// share, and those that some document or have in their source. An agent that isn't here counts as a person
-/// if its shell has a terminal.
-const AGENTS: &[&str] = &["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI", "CURSOR_AGENT", "GEMINI_CLI"];
+/// Variables that agents were seen to set for the commands they run, whose shell can have a terminal. An agent
+/// that isn't here counts as a person if its shell has a terminal.
+const AGENTS: &[&str] = &["AI_AGENT", "CLAUDE_CODE_CHILD_SESSION", "CODEX_CI"];
 
 /// Agents have shells too, so who asks from one, or without a terminal, has their limits and is counted with
 /// them.
 fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
-    let person = around.terminal() && AGENTS.iter().all(|name| around.var(name).is_none());
+    let person =
+        around.terminal() && !AGENTS.iter().filter_map(|name| around.var(name)).any(|value| !matches!(&*value, "" | "0" | "false"));
     (!person).then(|| Arc::new(Writes::of_user(around)))
 }
 
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {
-    let mut ctx = connect(&question.asked, around, Limits::TERMINAL, |doing| eprintln!("{doing}"))?;
+    let mut ctx = connect(&question.asked, around, Limits::TERMINAL, None, |doing| eprintln!("{doing}"))?;
     ctx.writes = writes(around);
     let answer = question.operation.call(&ctx, question.params).await?;
     let text = match &question.fields {

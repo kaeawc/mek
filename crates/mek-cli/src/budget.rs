@@ -1,0 +1,143 @@
+//! How many requests one MCP server may spend. The limit at the host is one for everything that uses the
+//! same account, so an agent in a circle would stop the person's other tools too.
+
+use crate::error::Error;
+use crate::model::Quota;
+use mek_core::clock::{SharedClock, lock};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Far more than an agent needs at a time: some 100 runs looked at, with their jobs.
+pub(crate) const BURST: u32 = 300;
+
+/// One more each time this has passed, so 30 a minute: five waits for a run at their fastest.
+const EACH: Duration = Duration::from_secs(2);
+
+/// This part of the host's limit is left to the person's other tools: a fifth.
+const RESERVE: u64 = 5;
+
+/// What a server has spent. Requests count, not calls: one call can need several. A call that has begun
+/// goes to its end, also if it spends more than was left: half an answer could be a wrong one.
+pub struct Budget {
+    clock: SharedClock,
+    /// When everything is there again.
+    full: Mutex<Instant>,
+}
+
+impl Budget {
+    pub fn new(clock: SharedClock) -> Budget {
+        let full = Mutex::new(clock.now());
+        Budget { clock, full }
+    }
+
+    /// Counts one request.
+    pub(crate) fn spend(&self) {
+        let mut full = lock(&self.full);
+        *full = (*full).max(self.clock.now()) + EACH;
+    }
+
+    /// Whether `host`, which said last that it has `quota`, may be asked something now.
+    pub(crate) fn admit(&self, host: &str, quota: Option<Quota>) -> Result<(), Error> {
+        let now = self.clock.unix().as_secs();
+        if let Some(Quota { remaining, limit: Some(limit), resets }) = quota
+            && resets > now
+            && remaining < limit / RESERVE
+        {
+            return Err(Error::Reserved { host: host.to_owned(), remaining, limit, at: resets, now });
+        }
+        let spent = lock(&self.full).saturating_duration_since(self.clock.now());
+        let over = spent.saturating_sub(EACH * (BURST - 1));
+        if over.is_zero() {
+            return Ok(());
+        }
+        // Not a second too early: the time is in whole ones.
+        let at = now.saturating_add(over.as_secs()).saturating_add(1);
+        Err(Error::TooFast { host: host.to_owned(), at, now })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::script::{Script, context};
+    use crate::fake::{FakeServer, Reply};
+    use crate::{GitHub, Host, Limits, OPERATIONS, Token};
+    use mek_core::clock::Fake;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const NOW: u64 = 1_700_000_000;
+
+    #[test]
+    fn a_burst_is_allowed_and_then_thirty_a_minute() {
+        let clock = Fake::at_unix(NOW);
+        let budget = Budget::new(Arc::new(clock.clone()));
+        let spend = |most: u32| (0..most).take_while(|_| budget.admit("github.com", None).map(|()| budget.spend()).is_ok()).count();
+        assert_eq!(spend(1_000), 300);
+        let refused = budget.admit("github.com", None).expect_err("too fast");
+        assert_eq!((refused.code(), refused.exit()), ("too_fast", 6));
+        assert!(matches!(refused, Error::TooFast { at, .. } if at == NOW + 3), "{refused}");
+        clock.advance(Duration::from_secs(3));
+        assert!(budget.admit("github.com", None).is_ok(), "at the time that it named");
+        clock.advance(Duration::from_secs(57));
+        assert_eq!(spend(1_000), 30);
+        clock.advance(Duration::from_hours(24));
+        assert_eq!(spend(1_000), 300, "never more than the burst");
+    }
+
+    #[test]
+    fn a_fifth_of_the_hosts_limit_is_left_to_others() {
+        let clock = Fake::at_unix(NOW);
+        let budget = Budget::new(Arc::new(clock.clone()));
+        let admit = |remaining, limit| budget.admit("github.com", Some(Quota { remaining, limit, resets: NOW + 1_200 }));
+        assert_eq!(admit(1_000, Some(5_000)), Ok(()));
+        assert_eq!(admit(0, None), Ok(()), "a host without a limit");
+        let refused = admit(999, Some(5_000)).expect_err("the reserve");
+        assert_eq!((refused.code(), refused.exit()), ("reserved", 6));
+        assert_eq!(
+            refused.to_string(),
+            "github.com has 999 of 5000 requests left until 22:33 UTC, and an agent leaves the last fifth to the person's other tools; ask again in 20m"
+        );
+        clock.advance(Duration::from_mins(20));
+        assert_eq!(admit(999, Some(5_000)), Ok(()), "what it said is out of date");
+    }
+
+    /// `run_view` asks for a run and for its jobs.
+    #[tokio::test]
+    async fn requests_count_and_not_calls() {
+        let server = FakeServer::start(|request, _| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            let body = if path.ends_with("/jobs") {
+                json!({"jobs": []})
+            } else {
+                json!({
+                    "id": 7, "name": "CI", "display_title": "Fix it", "event": "push", "status": "completed", "conclusion": "success",
+                    "head_branch": "main", "head_sha": "a".repeat(40), "html_url": "https://github.com/o/r/actions/runs/7",
+                })
+            };
+            Reply::json(&body)
+                .with("x-ratelimit-limit", "5000")
+                .with("x-ratelimit-remaining", "4000")
+                .with("x-ratelimit-reset", "1700003600")
+        })
+        .await;
+        let clock: SharedClock = Arc::new(Fake::at_unix(NOW));
+        let budget = Arc::new(Budget::new(clock.clone()));
+        let host = Host::parse(&server.address).expect("an address");
+        let github = GitHub::new(&host, Token("not a token".into()), mek_tls::Trust::WebPki, clock).expect("a client");
+        let (mut ctx, _) = context(Script::default(), Limits::TOOL);
+        (ctx.backend, ctx.budget) = (Arc::new(github.counted_in(Some(budget.clone()))), Some(budget));
+        let view = OPERATIONS.iter().find(|operation| operation.tool() == "run_view").expect("run_view");
+        let params = || json!({"run": 7}).as_object().cloned().expect("an object");
+        for call in 0..150 {
+            assert!(view.call(&ctx, params()).await.is_ok(), "{call}");
+        }
+        let refused = view.call(&ctx, params()).await.expect_err("the burst is spent");
+        assert_eq!(
+            refused.to_string(),
+            format!("mek asks {host} at most 300 times at once and 30 times a minute for an agent; ask again at 22:13 UTC, in 3s")
+        );
+        assert_eq!(server.requests().len(), 300);
+        assert_eq!(ctx.backend.quota(), Some(Quota { remaining: 4_000, limit: Some(5_000), resets: 1_700_003_600 }));
+    }
+}
