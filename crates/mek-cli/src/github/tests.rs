@@ -333,10 +333,11 @@ async fn what_is_required_or_still_runs_is_known_before_it_has_a_check() {
     let going = runs(&[
         ("CI", "in_progress", Value::Null),
         ("Docs", "completed", json!("success")),
+        ("Deploy", "waiting", Value::Null),
         ("Fork", "completed", json!("action_required")),
     ]);
     let found = missing(json!([check("lint", "success", 2)]), rules(), branch(json!(["classic", "lint"])), going).await.expect("checks");
-    assert_eq!((found.unfinished, found.blocked), (names(&["CI"]), names(&["Fork"])));
+    assert_eq!((found.unfinished, found.blocked, found.held), (names(&["CI"]), names(&["Fork"]), names(&["Deploy"])));
     assert_eq!((found.missing, found.skipped, found.unknown), (names(&["ci", "classic"]), names(&[]), vec![]));
 
     let all = json!([check("ci", "success", 15368), check("lint", "failure", 2)]);
@@ -351,18 +352,35 @@ async fn what_is_required_or_still_runs_is_known_before_it_has_a_check() {
     // An older Enterprise Server has no rulesets, and a token can lack a permission. What the other half
     // requires is required all the same.
     let lint = || json!([check("lint", "success", 2)]);
-    for (rules, branch, left, what, code) in [
-        (rules(), Reply::status(403), "ci", "which checks the branch's protection requires", "forbidden"),
-        (rules(), Reply::json(&json!({"protected": true})), "ci", "which checks the branch's protection requires", "bad_answer"),
-        (Reply::status(404), branch(json!(["ci"])), "ci", "which checks the branch's rulesets require", "not_found"),
+    for (rules, branch, left, what, why) in [
+        (rules(), Reply::status(403), "ci", "which checks the branch's protection requires", "github.com doesn't let this token do that"),
+        (
+            rules(),
+            Reply::json(&json!({"protected": true})),
+            "ci",
+            "which checks the branch's protection requires",
+            "reading the branch's protection: github.com's answer isn't what GitHub documents",
+        ),
+        (
+            Reply::status(404),
+            branch(json!(["ci"])),
+            "ci",
+            "which checks the branch's rulesets require",
+            "reading the branch's rulesets: not found on github.com, or this token may not see it",
+        ),
     ] {
         let found = missing(lint(), rules, branch, done()).await.expect("checks");
         assert_eq!(found.missing, names(&[left]), "{what}");
-        assert_eq!(found.unknown.iter().map(|(what, e)| (*what, e.code())).collect::<Vec<_>>(), [(what, code)]);
+        assert_eq!(found.unknown, [format!("{what}: {why}")]);
     }
     let found = missing(lint(), Reply::status(404), Reply::status(403), Reply::status(403)).await.expect("checks");
-    let unknown: Vec<_> = found.unknown.iter().map(|(what, _)| *what).collect();
-    assert_eq!((unknown.len(), unknown[0]), (3, "whether a run has yet to post a check"));
+    assert!(found.unknown.len() == 3 && found.unknown[0].starts_with("whether a run has yet to post a check: "), "{:?}", found.unknown);
+
+    // A rule about what has to pass that isn't a list of checks is named, not passed over.
+    let workflows = json!({"type": "workflows", "parameters": {"workflows": [{"path": ".github/workflows/ci.yml", "repository_id": 1}]}});
+    let rules = Reply::json(&json!([{"type": "deletion"}, workflows.clone(), workflows]));
+    let found = missing(lint(), rules, branch(json!([])), done()).await.expect("checks");
+    assert_eq!(found.unknown, ["whether the branch's rule `workflows` is met: it doesn't judge rules of that kind"]);
     assert!(
         missing(json!([]), Reply::status(502), branch(json!([])), done()).await.is_err(),
         "a failure that goes away is one of the question"
