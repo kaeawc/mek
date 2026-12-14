@@ -57,7 +57,7 @@ fn checkout(address: &str) -> Scratch {
 }
 
 fn mek(dir: &Scratch, args: &[&str], vars: &[(&str, &str)]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mek"));
+    let mut command = Command::new(super::mek_bin());
     // gh's stand-in first; git where the system has it.
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
     command.env_clear().env("PATH", path).env("HOME", dir.path()).envs(vars.iter().copied()).current_dir(dir).args(args);

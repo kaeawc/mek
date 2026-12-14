@@ -633,7 +633,7 @@ mod tests {
     fn what_cargo_writes_passes_and_nothing_else() {
         let odd = "# By Cargo.\nversion = 3\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0+x\"\nsource = \"git+https://x/a?rev=1#1\"\n\
                    replace = \"b 1.0.0\"\ndependencies = [\n \"b 1.0.0 (registry+x)\",\n]\n\n[[patch.unused]]\nname = \"c\"\nversion = \"1.0.0\"\n";
-        for good in [include_str!("../../../Cargo.lock"), odd, &odd.replace('\n', "\r\n"), ""] {
+        for good in [include_str!("../workspace-Cargo.lock"), odd, &odd.replace('\n', "\r\n"), ""] {
             assert_eq!(not_cargos(good), None);
         }
         for bad in [

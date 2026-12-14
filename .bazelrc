@@ -11,22 +11,24 @@ build --@rules_rust//rust/settings:clippy_flags=-Dwarnings
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
 build:clippy --output_groups=+clippy_checks
 
-# BuildBuddy's shared cache and build results. Needs an API key in user.bazelrc.
-build:cache --bes_backend=grpcs://remote.buildbuddy.io
-build:cache --bes_results_url=https://app.buildbuddy.io/invocation/
-build:cache --remote_cache=grpcs://remote.buildbuddy.io
+# grotz (tinkworks/grotz), our own remote cache and x86_64 Linux build machine. Its address and key
+# go in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
 build:cache --remote_timeout=10m
 
-# The same, with compiles and tests on BuildBuddy's x86_64 Linux machines.
+# The same, with compiles and tests on grotz. It has one worker with 8 slots.
 build:rbe --config=cache
 build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
-build:rbe --jobs=80
+build:rbe --jobs=8
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
-build:rbe --remote_executor=grpcs://remote.buildbuddy.io
 
-# Your API key (never committed):
-#   build --remote_header=x-buildbuddy-api-key=<key>
-#   build --bes_header=x-buildbuddy-api-key=<key>
+# grotz's own name for it: bazel test --config=fly //...
+build:fly --config=rbe
+
+# The address, key and who is calling (never committed; laptop, ci, lane or mek):
+#   build:cache --remote_cache=grpcs://<app>.fly.dev
+#   build:cache --remote_header=x-grotz-key=<key>
+#   build:cache --remote_header=x-grotz-client=tinkworks/mek/laptop
+#   build:rbe --remote_executor=grpcs://<app>.fly.dev
 try-import %workspace%/user.bazelrc
