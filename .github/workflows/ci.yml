@@ -57,7 +57,7 @@ jobs:
         if: steps.plan.outputs.rust == 'true'
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
       - if: steps.plan.outputs.rust == 'true'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       # recover.sh: a broken cache gets its narrow fix and one retry (docs/ci.md).
@@ -129,7 +129,7 @@ jobs:
           EVENT: ${{ github.event_name }}
       - id: tools
         run: echo "list=$(scripts/ci/tools.sh install-missing shellcheck typos zizmor cargo-deny cargo-shear)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       - run: scripts/ci/actionlint.sh
