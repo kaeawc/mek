@@ -17,6 +17,7 @@ GitHub App is [set up](docs/hosting.md#the-first-check);
 [rust-build template](docs/template.md), that builds, is tested and can be deployed: an HTTP server
 with a health check and one static page, a database with migrations, and a background job queue.
 How it will work, what a pipeline looks like, and what comes first: [docs/design.md](docs/design.md).
+The platform mek is part of, and what its owner decided about it: [docs/platform.md](docs/platform.md).
 
 How it is hosted, what a stranger can reach, and the one-time setup:
 [docs/hosting.md](docs/hosting.md).
