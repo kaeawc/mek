@@ -18,26 +18,32 @@ things up.
   on GitHub's runners instead, so its GitHub App may write to Actions.
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account.
 
-Decided by the owner on 2026-12-13, for where mek goes after CI. The milestones on GitHub carry them:
+Decided by the owner on 2026-12-13, for where mek goes after CI. The milestones on GitHub carry them. The
+platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, trust and governance:
+[platform.md](platform.md).
 
-- mek is for its owner; others can host their own. One owner per install, no tenants.
+- mek is a hosted service with tenants, with a free tier and a paid one ([platform.md](platform.md#mek)).
+  This replaced "one owner per install, no tenants" the same day.
 - "One second" is from `git push` to the final `mek` verdict. A local `mek` daemon shows the server
   unpushed work, so the push finds its answer ready.
 - Whether a result from the owner's own machine counts is a setting: a default per repository, and any
   change or CR can override it either way.
 - Settings have a default on mek's server, a file in the repository overrides it, and a CR overrides both.
-  How a CR lands and which agent engine runs are such settings.
-- When main goes red, mek finds the merge that broke it, opens an issue with the evidence and sends an
-  agent to fix forward. Merging goes on.
-- Agents run behind one interface: Hive, an agent loop in mek with the Claude API, and the owner's local
-  Claude sessions, balanced by the settings.
-- An independent agent reviews every change, and a blocking finding is red like a failed test. The owner
-  approves only where the repository's settings ask for it.
+  How a CR lands is such a setting.
+- When main goes red, mek finds the merge that broke it and opens an issue with the evidence. An agent
+  outside mek (waaagh, Hive, GitHub's) fixes forward. Merging goes on.
+- **mek never runs an agent.** It offers an API that agents use and integrates with services that run them
+  (Hive, GitHub and others). It may run decision models that classify, score or detect, never an LLM
+  ([platform.md](platform.md)).
+- Every change gets an independent review from an agent outside mek, and a blocking finding is red like a
+  failed test. The owner approves only where the repository's settings ask for it.
 - A pipeline can't run a repository's own scripts: every check is a mek function. `script()` below goes
   ([#37](https://github.com/tinkworks/mek/issues/37)).
-- Rust only for now. Other toolchains come as built-in functions, one at a time.
-- GitHub stays primary and mek mirrors it: code, issues (GitHub's shape, synced both ways, with mek's own
-  fields) and changes as stacked CRs, one per commit. mek becomes primary once the mirror has proven itself.
+- Rust and Bazel to start, built on grotz, the first Bazel backend, through the standard remote-execution
+  protocol. Other toolchains and backends come as built-in functions, one at a time.
+- GitHub stays primary and mek mirrors it for now: code, issues (GitHub's shape, synced both ways, with mek's own
+  fields) and changes as stacked CRs, one per commit. The owner decides when mek becomes primary, asked
+  again as features land.
 - The $25 covers CI and mek's server. Hosting git data has a budget of its own, not set yet.
 
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
