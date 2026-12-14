@@ -185,7 +185,8 @@ mod tests {
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
         check("rust=true", &["docs/example/Cargo.toml"]);
         check("rust=false", &["_typos.toml", ".shellcheckrc"]);
-        check("rust=false", &[".bazelrc", "bazel/crate.bzl", "buildbuddy.yaml", "docs/bazel.md"]);
+        check("rust=false", &[".bazelrc", "bazel/crate.bzl", "docs/bazel.md"]);
+        check("rust=true", &[".github/workflows/bazel.yml"]);
         check("rust=false", &["scripts/template/init.py", "scripts/template/update.sh"]);
         check("rust=false", &["scripts/repo/labels.sh", ".github/labels.tsv"]);
         check("rust=true", &["ci/tools.txt"]);

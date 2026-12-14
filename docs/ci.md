@@ -9,7 +9,8 @@ compiles the workspace once; more of them would each compile it again.
 | `policy` | what compiles nothing: workflows, shell scripts, spelling, links, `unsafe`, `repo-rules.toml`, `cargo deny` (with RustSec advisories), `cargo shear`, TLC |
 | `ci` | red unless each check the plan needs passed (`ci-verdict result`). The one check to require |
 
-`deploy.yml` adds one job after CI passes on main ([hosting.md](hosting.md)).
+`deploy.yml` adds one job after CI passes on main ([hosting.md](hosting.md)). `bazel.yml` runs tests and clippy
+on grotz as a second, optional check, outside the required `ci` ([bazel.md](bazel.md)).
 
 The repository is public, so CI runs strangers' code. It has a read-only token and no secret, and
 only a push to main writes a cache.

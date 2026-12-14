@@ -1,8 +1,9 @@
-# Bazel and BuildBuddy
+# Bazel and grotz
 
 A second way to build and test the workspace, next to Cargo. Bazel reuses the result of any
-compile, lint or test whose inputs haven't changed, and BuildBuddy shares those results between
-pull requests, main and your machine, and runs the rest on its own machines.
+compile, lint or test whose inputs haven't changed, and [grotz](https://github.com/tinkworks/grotz), our
+own build machine on Fly.io, shares those results between pull requests, main and your machine, and
+runs the rest.
 
 ```bash
 bazel test //...                    # every crate's unit tests, and the e2e suite
@@ -12,28 +13,35 @@ bazel test //crates/mek-core:unit    # one crate
 
 `bazelisk` (or a `bazel` that reads `.bazelversion`) is the only thing to install.
 
-## Using BuildBuddy
+## Using grotz
 
-Put your API key in `user.bazelrc` at the repository root. Git ignores that file; never commit the
-key.
+Put grotz's address, key and name in `user.bazelrc` at the repository root. Git ignores that file; never
+commit any of them: whoever knows the address can wake the machine, and the key lets them build on it.
+The last `<...>` says who is calling, so grotz's history shows it: `laptop`, `ci`, `lane` or `mek`.
 
 ```
-build --remote_header=x-buildbuddy-api-key=<key>
-build --bes_header=x-buildbuddy-api-key=<key>
+build:cache --remote_cache=grpcs://<app>.fly.dev
+build:cache --remote_header=x-grotz-key=<key>
+build:cache --remote_header=x-grotz-client=tinkworks/mek/<laptop|ci|lane|mek>
+build:rbe --remote_executor=grpcs://<app>.fly.dev
 ```
 
 | Flag | What it does |
 | --- | --- |
-| `--config=cache` | Builds here, sharing results through BuildBuddy's cache |
-| `--config=rbe` | Builds and tests on BuildBuddy's x86_64 Linux machines |
+| `--config=cache` | Builds here, sharing results through grotz's cache |
+| `--config=rbe` | Builds and tests on grotz's x86_64 Linux machine |
+| `--config=fly` | The same as `rbe`, under the name grotz's README uses |
 
-`buildbuddy.yaml` would add one `bazel` check on every pull request and every commit on main. It
-does nothing until the repository is linked on BuildBuddy's Workflows page, and mek isn't linked.
+grotz sleeps after 10 minutes without a build, and the first call wakes it, which takes a few seconds.
+It has one worker with 8 slots, so `--config=rbe` uses `--jobs=8`.
 
-**Think twice before linking it.** A pull request from a fork runs main's `buildbuddy.yaml` without
-the API key, but an approving review from someone with write access makes BuildBuddy run the fork's
-own version with the key. It would be the one way a fork's code can reach a secret of this
-repository.
+CI is `.github/workflows/bazel.yml`: one `bazel` check on every pull request and every commit on main,
+with the address and key in the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part of the
+required `ci` check. A run outside Fly pays $0.02 per GB it downloads from grotz, until CI runs on mek's
+own machines ([#59](https://github.com/tinkworks/mek/issues/59)); `--remote_download_minimal` keeps that small.
+
+A pull request from a fork gets no secrets, so its `bazel` check builds on GitHub's runner without the
+shared cache, and can't write to it.
 
 ## Is it faster?
 

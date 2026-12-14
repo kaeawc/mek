@@ -777,7 +777,8 @@ fn hosting_files_agree() {
 }
 
 /// The repository is public, so anyone can open a pull request. Its code runs in ci.yml, which has
-/// no secret; the one workflow with a secret runs only for a push to this repository's main.
+/// no secret; the workflow with the deploy secrets runs only for a push to this repository's main, and
+/// bazel.yml has grotz's two, which GitHub withholds from a fork.
 #[test]
 fn a_fork_reaches_no_secret_and_no_environment() {
     let mut seen = 0;
@@ -799,6 +800,16 @@ fn a_fork_reaches_no_secret_and_no_environment() {
                 assert!(lines.contains(&guard), "deploy.yml lost its guard: {guard}");
             }
             assert!(!has("pull_request") && !has("workflow_dispatch"), "deploy.yml runs after CI on main and no other way");
+        } else if name == "bazel.yml" {
+            // Its two secrets reach grotz's cache; GitHub gives none of them to a fork's pull request.
+            let others = lines
+                .iter()
+                .filter(|l| l.contains("secrets."))
+                .filter(|l| !l.ends_with("${{ secrets.GROTZ_APP }}") && !l.ends_with("${{ secrets.GROTZ_KEY }}"));
+            assert!(others.count() == 0, "bazel.yml may use the secrets GROTZ_APP and GROTZ_KEY only");
+            for forbidden in ["secrets:", "environment:", "id-token", "workflow_run"] {
+                assert!(!has(forbidden), "{name}: {forbidden} belongs in deploy.yml only");
+            }
         } else {
             for forbidden in ["secrets.", "secrets:", "environment:", "id-token", "workflow_run"] {
                 assert!(!has(forbidden), "{name}: {forbidden} belongs in deploy.yml only");
