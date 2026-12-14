@@ -4,6 +4,8 @@ exports_files(["Cargo.toml"])
 
 mek_library(
     name = "mek-github",
+    # lock.rs's tests include_str! it.
+    compile_data = ["//:Cargo.lock"],
     # The e2e suite uses the fake; Cargo turns this on for every test build too.
     crate_features = ["fake"],
     dev_deps = ["//crates/mek-testkit"],

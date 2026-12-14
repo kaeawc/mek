@@ -178,7 +178,7 @@ async fn loadgen_against_a_live_server() {
 /// Runs the `mek` binary off the async runtime so the in-process server keeps serving.
 async fn mek_cli(args: Vec<String>) -> std::process::Output {
     tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_mek")).args(&args).env_remove("DATABASE_URL").output().expect("run mek")
+        std::process::Command::new(mek_bin()).args(&args).env_remove("DATABASE_URL").output().expect("run mek")
     })
     .await
     .expect("join")
@@ -202,7 +202,7 @@ async fn get_prints_the_answer_and_fails_without_a_server() {
 
 /// `mek serve` with no settings, whatever the host has in its environment.
 fn serve_command() -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mek"));
+    let mut cmd = std::process::Command::new(mek_bin());
     cmd.args(["serve", "--addr", "127.0.0.1:0"]);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("MEK_") || name.to_string_lossy().starts_with("DATABASE_URL") {
@@ -730,7 +730,7 @@ fn devup_env_matches_the_compose_file() {
     for service in ["postgres:", "valkey:", "otel-collector:", "api:"] {
         assert!(compose.contains(&format!("\n  {service}\n")), "compose file defines {service}");
     }
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mek")).args(["devup", "env"]).output().expect("mek devup env");
+    let out = std::process::Command::new(mek_bin()).args(["devup", "env"]).output().expect("mek devup env");
     let env = String::from_utf8(out.stdout).expect("utf8");
     assert!(out.status.success());
     let mut checked = 0;
@@ -872,7 +872,7 @@ fn readme_table_keys(heading: &str) -> Vec<String> {
 /// code drifts unless something checks it (AGENTS.md, "Layout").
 #[test]
 fn readme_command_table_matches_the_cli() {
-    let help = std::process::Command::new(env!("CARGO_BIN_EXE_mek")).arg("--help").output().expect("mek --help");
+    let help = std::process::Command::new(mek_bin()).arg("--help").output().expect("mek --help");
     let help = String::from_utf8_lossy(&help.stdout);
     let commands = help.split("Commands:\n").nth(1).expect("mek --help lists commands");
     let mut cli: Vec<&str> =
@@ -1019,4 +1019,11 @@ fn leak_check_fails_a_run_that_leaves_a_dir_or_a_process() {
     let (code, err) = leak_check(&tmp, "sleep 600 >/dev/null 2>&1 & exit 0");
     assert_eq!(code, Some(3), "{err}");
     assert!(err.contains("sleep 600"), "{err}");
+}
+
+/// The mek binary as an absolute path. Under Bazel `CARGO_BIN_EXE_mek` is relative to the runfiles
+/// root, so a test that runs mek in another directory would not find it.
+fn mek_bin() -> std::path::PathBuf {
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_mek"));
+    if bin.is_absolute() { bin.to_path_buf() } else { std::env::current_dir().expect("cwd").join(bin) }
 }

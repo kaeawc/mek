@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// The repository's `ci-verdict.toml`, as CI reads it.
-pub const CONFIG: &str = include_str!("../../../ci-verdict.toml");
+pub const CONFIG: &str = include_str!("../ci-verdict.toml");
 
 static RULES: LazyLock<Result<Config, String>> = LazyLock::new(|| Config::parse(CONFIG).map_err(|e| e.to_string()));
 
