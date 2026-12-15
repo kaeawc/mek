@@ -93,6 +93,8 @@ struct Pull {
     merge: Merge,
     fork: bool,
     labels: Vec<String>,
+    /// What a compare of the pull request lists: each file, and its earlier name when it was renamed.
+    changed: Vec<(String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -103,6 +105,8 @@ struct State {
     /// Each commit's parents, for those that tests make.
     parents: BTreeMap<String, Vec<String>>,
     files_read: Vec<String>,
+    /// Every contents, tree and compare read, as `path@commit` or the call: what a skipped job must not add to.
+    reads: Vec<String>,
     checks: Vec<Value>,
     tokens: Vec<String>,
     credentials: Vec<String>,
@@ -121,6 +125,31 @@ type Answered = (StatusCode, HeaderMap, Vec<u8>);
 
 fn ok(body: &Value) -> Answered {
     (StatusCode::OK, HeaderMap::new(), body.to_string().into_bytes())
+}
+
+/// A URL path segment as mek sent it: `%XX` bytes back to the file's name.
+fn decoded(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |i: usize| -> Option<u8> {
+            let pair = segment.get(i..i.checked_add(2)?)?;
+            u8::from_str_radix(pair, 16).ok()
+        };
+        match (bytes.get(at), hex(at.saturating_add(1))) {
+            (Some(b'%'), Some(byte)) => {
+                out.push(byte);
+                at = at.saturating_add(3);
+            }
+            (Some(byte), _) => {
+                out.push(*byte);
+                at = at.saturating_add(1);
+            }
+            (None, _) => break,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn refused(status: StatusCode) -> Answered {
@@ -167,7 +196,17 @@ impl FakeGithub {
     /// [`FakeGithub::pull`] for another branch.
     pub fn pull_into(&self, target: &str, number: u64, head: &str, base: &str, merge_base: &str) {
         let [target, head, base, merge_base] = [target, head, base, merge_base].map(str::to_owned);
-        let pull = Pull { open: true, target, head, base, merge_base, merge: Merge::Pending, fork: false, labels: Vec::new() };
+        let pull = Pull {
+            open: true,
+            target,
+            head,
+            base,
+            merge_base,
+            merge: Merge::Pending,
+            fork: false,
+            labels: Vec::new(),
+            changed: Vec::new(),
+        };
         lock(&self.state).pulls.insert(number, pull);
     }
 
@@ -244,9 +283,22 @@ impl FakeGithub {
         }
     }
 
+    /// What a compare of pull request `number` lists, placed over the target's newest commit to
+    /// GitHub's merge of it: each entry is a file and, for a rename, its earlier name.
+    pub fn changed(&self, number: u64, files: &[(&str, Option<&str>)]) {
+        if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
+            pull.changed = files.iter().map(|(name, previous)| ((*name).to_owned(), previous.map(str::to_owned))).collect();
+        }
+    }
+
     /// The commits whose `Cargo.lock` was read, in order.
     pub fn files_read(&self) -> Vec<String> {
         lock(&self.state).files_read.clone()
+    }
+
+    /// Every read of a file, tree or compare, in order: `path@commit` for a file.
+    pub fn reads(&self) -> Vec<String> {
+        lock(&self.state).reads.clone()
     }
 
     /// Every token the fake gave out or was shown: what must not be in a log.
@@ -366,16 +418,44 @@ impl State {
                 ok(&json!({"sha": at, "parents": parents}))
             });
         }
-        if let Some(range) = path.strip_prefix("/compare/").and_then(|p| p.strip_suffix("?per_page=1&page=2")) {
-            let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
-            return pull.map_or_else(missing, |p| ok(&json!({"merge_base_commit": {"sha": p.merge_base}})));
+        if let Some(tree) = path.strip_prefix("/git/trees/").and_then(|p| p.strip_suffix("?recursive=1")) {
+            self.reads.push(format!("tree@{tree}"));
+            let mut entries: Vec<(&String, &Vec<u8>)> =
+                self.files.iter().filter(|((at, _), _)| at == tree).map(|((_, file), bytes)| (file, bytes)).collect();
+            entries.sort();
+            let listed: Vec<Value> = entries.iter().map(|(file, _)| json!({"path": *file, "type": "blob"})).collect();
+            return ok(&json!({"sha": tree, "tree": listed, "truncated": false}));
+        }
+        if let Some((range, query)) = path.strip_prefix("/compare/").and_then(|p| p.split_once('?')) {
+            self.reads.push(format!("compare {range}"));
+            if query == "per_page=1&page=2" {
+                let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
+                return pull.map_or_else(missing, |p| ok(&json!({"merge_base_commit": {"sha": p.merge_base}})));
+            }
+            // A compare of the target's newest commit with GitHub's merge of the pull request into it.
+            let pull = self.pulls.values().find(|p| matches!(&p.merge, Merge::Made(merge) if range == format!("{}...{merge}", p.base)));
+            let Some(pull) = pull else { return missing() };
+            let page: usize = query.split('&').find_map(|part| part.strip_prefix("page=")).and_then(|n| n.parse().ok()).unwrap_or(1);
+            let files: Vec<Value> = pull
+                .changed
+                .iter()
+                .skip(page.saturating_sub(1).saturating_mul(100))
+                .take(100)
+                .map(|(name, previous)| match previous {
+                    Some(previous) => json!({"filename": name, "previous_filename": previous, "status": "renamed"}),
+                    None => json!({"filename": name, "status": "modified"}),
+                })
+                .collect();
+            return ok(&json!({"files": files}));
         }
         if let Some((file, at)) = path.strip_prefix("/contents/").and_then(|p| p.split_once("?ref=")) {
+            let file = decoded(file);
             if file == "Cargo.lock" {
                 self.files_read.push(at.to_owned());
             }
+            self.reads.push(format!("{file}@{at}"));
             let raw = headers.get(header::ACCEPT).is_some_and(|v| v == "application/vnd.github.raw+json");
-            let bytes = self.files.get(&(at.to_owned(), file.to_owned())).filter(|_| raw);
+            let bytes = self.files.get(&(at.to_owned(), file.clone())).filter(|_| raw);
             return bytes.map_or_else(missing, |bytes| (StatusCode::OK, HeaderMap::new(), bytes.clone()));
         }
         let listed = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("&per_page=100"));

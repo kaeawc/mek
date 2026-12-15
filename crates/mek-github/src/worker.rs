@@ -910,6 +910,212 @@ mod tests {
         assert_eq!(jobs[0].answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Passed));
     }
 
+    /// A lockfile whose `z` needs each of `packages`: name, version and checksum.
+    fn dup_lockfile(packages: &[(&str, &str, &str)]) -> String {
+        let needs: Vec<String> = packages.iter().map(|(name, version, _)| format!(" \"{name} {version}\",\n")).collect();
+        let mut out = format!("version = 4\n\n[[package]]\nname = \"z\"\nversion = \"0.1.0\"\ndependencies = [\n{}]\n", needs.concat());
+        for (name, version, checksum) in packages {
+            out.push_str(&format!("\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n"));
+            out.push_str(&format!("source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{checksum}\"\n"));
+        }
+        out
+    }
+
+    impl App {
+        /// The check whose name starts with `prefix`, as `name conclusion summary`.
+        fn started(&self, prefix: &str) -> (String, String, String) {
+            let check = self
+                .github
+                .checks()
+                .into_iter()
+                .rev()
+                .find(|c| c["name"].as_str().is_some_and(|name| name.starts_with(prefix)))
+                .expect("the check");
+            (
+                check["name"].as_str().unwrap_or_default().to_owned(),
+                check["conclusion"].as_str().unwrap_or_default().to_owned(),
+                check["output"]["summary"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+    }
+
+    // `plan` compares the target's newest commit (sha(3), the worker's `base`) with GitHub's merge
+    // (sha(9), `merge`) at the fake: `changed` is what that compare lists there.
+    #[tokio::test]
+    async fn plan_says_a_docs_only_change_needs_no_rust() {
+        let pipeline = "const p = await plan({nothing: ['docs/**'], check: {rust: {paths: ['crates/**', '**/*.rs']}, \
+                        alwayscheck: {always: true}}}); \
+                        if (p.rust || !p.alwayscheck) throw new Error('planned wrong: ' + JSON.stringify(p)); \
+                        if (!p.why.rust.includes('no changed file')) throw new Error('no why'); \
+                        await lockRules();";
+        let app = pipeline_app(pipeline, &lockfile("three"));
+        app.github.changed(5, &[("docs/guide.md", None)]);
+        app.deliver("opened");
+        app.work().await;
+        let (name, conclusion, summary) = app.started("mek / plan");
+        assert_eq!(conclusion, "success", "{name}");
+        assert!(summary.contains("rust: doesn't run"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+    }
+
+    #[tokio::test]
+    async fn plan_says_a_crate_change_runs_rust_and_when_gates_on_it() {
+        let pipeline = "const p = await plan({nothing: ['docs/**'], check: {rust: {paths: ['crates/**']}}}); \
+                        if (!p.rust) throw new Error('rust not planned'); \
+                        await lockRules({when: p.rust});";
+        let app = pipeline_app(pipeline, &lockfile("three"));
+        app.github.changed(5, &[("crates/x/src/lib.rs", None)]);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "success");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_doesnt_parse_is_a_refused_call() {
+        for (pipeline, why) in [
+            ("await plan({bogus: 1});", "there is no option `bogus`"),
+            ("await plan({check: {rust: {path: ['x']}}});", "there is no option `path`"),
+            ("await plan({check: {rust: {crates: ['mek-core']}}});", "needs a checkout"),
+        ] {
+            let app = pipeline_app(pipeline, &lockfile("three"));
+            app.github.changed(5, &[("crates/x/src/lib.rs", None)]);
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named().last().map(String::as_str), Some("mek failure"), "{pipeline}: {:?}", app.named());
+            assert!(app.summary("mek").contains(why), "{pipeline}: {}", app.summary("mek"));
+        }
+    }
+
+    /// This repository's own `repo-rules.toml` at the fake's merge commit, with files that satisfy it.
+    #[tokio::test]
+    async fn repo_rules_hold_for_this_repository() {
+        let app = pipeline_app("await repoRules();", &lockfile("three"));
+        app.github.file_at(&sha(9), "repo-rules.toml", include_str!("../repo-rules.toml"));
+        for (path, text) in [
+            ("rust-toolchain.toml", "channel = \"1.99.1\"\n"),
+            (
+                "Cargo.toml",
+                "rust-version = \"1.99\"\nversion = \"0.1.0\"\nmek-core = { path = \"crates/mek-core/\", version = \"=0.1.0\" }\n",
+            ),
+            ("clippy.toml", "msrv = \"1.99\"\n"),
+            ("ci/Dockerfile", "FROM rust:1.99.1-slim\n"),
+            ("ci/tools.txt", "cargo-binstall 1.30.0\nshellcheck 0.11.0\n"),
+            (
+                "ci/tools.sha256",
+                "  cargo-binstall-1.30.0-x86_64-x\n  cargo-binstall-1.30.0-aarch64-x\n  shellcheck-v0.11.0.linux.x86_64.x\n  shellcheck-v0.11.0.linux.aarch64.x\n",
+            ),
+            ("MODULE.bazel", "versions = [\"1.99.1\"]\n"),
+            ("crates/x/src/lib.rs", "pub fn x() {}\n"),
+            (".github/workflows/ci.yml", "uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
+            ("Makefile", "COVERAGE_FLOOR := 80\n"),
+        ] {
+            app.github.file_at(&sha(9), path, text);
+        }
+        app.github.file_at(&sha(3), "Makefile", "COVERAGE_FLOOR := 80\n");
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "success", "{}", app.started("mek / repoRules").2);
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+    }
+
+    #[tokio::test]
+    async fn a_violated_repo_rule_fails_the_job_and_mek() {
+        let rules = "[[agree]]\nid = \"v\"\nwhy = \"same version\"\nat = [\n\
+                     { file = \"a.toml\", pattern = '^v = \"(.+)\"' },\n\
+                     { file = \"b.toml\", pattern = '^v = \"(.+)\"' },\n]\n";
+        let app = pipeline_app("await repoRules();", &lockfile("three"));
+        app.github.file_at(&sha(9), "repo-rules.toml", rules);
+        app.github.file_at(&sha(9), "a.toml", "v = \"1\"\n");
+        app.github.file_at(&sha(9), "b.toml", "v = \"2\"\n");
+        app.deliver("opened");
+        app.work().await;
+        let (_, conclusion, summary) = app.started("mek / repoRules");
+        assert_eq!(conclusion, "failure", "{summary}");
+        assert!(summary.contains("[v]"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek failure"), "{:?}", app.named());
+    }
+
+    #[tokio::test]
+    async fn no_repo_rules_file_is_skipped_and_the_run_can_be_green() {
+        let app = pipeline_app("await repoRules(); await lockRules();", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        let (_, conclusion, summary) = app.started("mek / repoRules");
+        assert_eq!(conclusion, "neutral", "{summary}");
+        assert!(summary.contains("no `repo-rules.toml`"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+    }
+
+    #[tokio::test]
+    async fn allow_duplicate_lets_only_that_package_through() {
+        let old = dup_lockfile(&[("a", "1.0.0", "aa")]);
+        let new = dup_lockfile(&[("a", "1.0.0", "aa"), ("a", "2.0.0", "bb")]);
+        for (pipeline, conclusion) in [
+            ("await lockRules({warn: []});", "failure"),
+            ("await lockRules({warn: [], allowDuplicate: ['b']});", "failure"),
+            ("await lockRules({warn: [], allowDuplicate: ['a']});", "success"),
+        ] {
+            let app = pipeline_app(pipeline, &new);
+            app.github.lock_at(&sha(3), &old);
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.started("mek / lockRules").1, conclusion, "{pipeline}: {:?}", app.named());
+        }
+    }
+
+    #[tokio::test]
+    async fn lockrules_second_judges_the_second_lockfile_too() {
+        for (second_checksum, conclusion) in [("two", "failure"), ("one", "success")] {
+            let app = pipeline_app("await lockRules({second: 'desktop/Cargo.lock'});", &lockfile("three"));
+            app.github.file_at(&sha(3), "desktop/Cargo.lock", &lockfile("one"));
+            app.github.file_at(&sha(9), "desktop/Cargo.lock", &lockfile(second_checksum));
+            app.deliver("opened");
+            app.work().await;
+            let (_, got, summary) = app.started("mek / lockRules");
+            assert_eq!(got, conclusion, "{summary}");
+            assert!(summary.contains("**`desktop/Cargo.lock`**"), "{summary}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_lockrules_option_is_refused() {
+        for pipeline in ["await lockRules({warn: ['bogus']});", "await lockRules({warn: [1]});", "await lockRules({allowDuplicate: 'a'});"]
+        {
+            let app = pipeline_app(pipeline, &lockfile("three"));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named().last().map(String::as_str), Some("mek failure"), "{pipeline}: {:?}", app.named());
+            assert!(app.summary("mek").contains("refused"), "{pipeline}: {}", app.summary("mek"));
+        }
+    }
+
+    #[tokio::test]
+    async fn when_false_skips_without_reading_and_when_must_be_a_boolean() {
+        let app = pipeline_app("await lockRules({when: false}); await repoRules({when: false});", &lockfile("two"));
+        app.github.file_at(&sha(9), "repo-rules.toml", "[[agree]]\nid = \"v\"\n");
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "neutral", "{:?}", app.named());
+        assert_eq!(app.started("mek / repoRules").1, "neutral", "{:?}", app.named());
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+        assert_eq!(app.github.files_read(), [] as [String; 0], "no lockfile was read");
+        assert!(
+            !app.github
+                .reads()
+                .iter()
+                .any(|read| read.contains("Cargo.lock") || read.starts_with("tree@") || read.contains("repo-rules.toml")),
+            "{:?}",
+            app.github.reads()
+        );
+
+        let app = pipeline_app("await lockRules({when: 'yes'});", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named().last().map(String::as_str), Some("mek failure"), "{:?}", app.named());
+        assert!(app.summary("mek").contains("`when` must be true or false"), "{}", app.summary("mek"));
+    }
+
     #[tokio::test]
     async fn the_change_is_data_for_the_program() {
         let app = pipeline_app(

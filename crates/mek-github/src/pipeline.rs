@@ -9,10 +9,10 @@
 //! work, with GitHub's token, is done by the worker that runs the program.
 
 use crate::api::{Error, File, InstallationApi, Sha};
-use crate::lock::{Conclusion, Judge, Verdict, findings};
+use crate::lock::{Conclusion, Judge, LockOptions, Verdict, findings};
 use mek_runs::{Answer, Call, Ending, Held, Job, JobId, Outcome, Run, Store};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot};
 
@@ -26,7 +26,18 @@ pub(crate) const VERDICT: &str = "mek";
 pub(crate) const MAX_SOURCE: usize = 64 << 10;
 
 /// What a pipeline may call, and the options each takes. Only the functions that need no machine are here.
-const FUNCTIONS: &[(&str, &[&str])] = &[("lockRules", &[])];
+/// Every function but `plan` takes `when`; `plan`'s one object is its config, whose keys are listed here.
+const FUNCTIONS: &[(&str, &[&str])] = &[
+    ("lockRules", &["allowDuplicate", "second", "warn", "when"]),
+    ("plan", &["check", "full", "nothing", "strict"]),
+    ("repoRules", &["when"]),
+];
+
+/// The longest file `repoRules()` reads, and the most it reads in one call.
+const MAX_TEXT: usize = 512 << 10;
+const MAX_REPO_TEXT: usize = 16 << 20;
+/// The most files `repoRules()` looks at in one call.
+const MAX_REPO_FILES: usize = 5_000;
 
 /// docs/design.md, "Limits". A pipeline that needs no machine has seconds of work.
 fn limits() -> Limits {
@@ -65,11 +76,22 @@ pub(crate) fn conflict() -> Verdict {
     Verdict::new(Conclusion::Failure, "Conflict", summary)
 }
 
-/// The name of a job's check: the function, and its arguments if it has any.
+/// The name of a job's check: the function, and its arguments if it has any. A `plan` config can be
+/// long enough that spelling it out makes a name nobody can read (and GitHub may refuse); then the
+/// arguments stand for a short digest, so two different calls still get different names.
 pub(crate) fn check_name(job: &Job) -> String {
     match &job.arguments {
         Value::Array(arguments) if arguments.is_empty() => format!("{VERDICT} / {}", job.function),
-        arguments => format!("{VERDICT} / {} {arguments}", job.function),
+        arguments => {
+            let name = format!("{VERDICT} / {} {arguments}", job.function);
+            if name.chars().count() <= 255 {
+                name
+            } else {
+                let digest = ring::digest::digest(&ring::digest::SHA256, arguments.to_string().as_bytes());
+                let short: String = digest.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+                format!("{VERDICT} / {} {short}", job.function)
+            }
+        }
     }
 }
 
@@ -148,10 +170,154 @@ fn arguments(name: &str, options: &[&str], arguments: Option<Value>) -> Result<V
             if let Some(key) = fields.keys().find(|key| !options.contains(&key.as_str())) {
                 return Err(format!("{name}: there is no option `{key:.100}`"));
             }
+            if let Some(when) = fields.get("when")
+                && !when.is_boolean()
+            {
+                return Err(format!("{name}: `when` must be true or false"));
+            }
         }
         _ => return Err(format!("{name}: takes one object of options")),
     }
     Ok(arguments)
+}
+
+/// The one object of options a call took, or none when it took none.
+fn options_of(arguments: &Value) -> Option<&Map<String, Value>> {
+    match arguments.as_array().map(Vec::as_slice) {
+        Some([Value::Object(fields)]) => Some(fields),
+        _ => None,
+    }
+}
+
+/// A list of strings from JSON, refusing anything else: a pipeline's options are data a stranger wrote.
+fn strings(function: &str, fields: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    match fields.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                match item.as_str() {
+                    Some(text) if !text.is_empty() && text.len() <= 200 && !text.contains(char::is_control) => out.push(text.to_owned()),
+                    _ => return Err(format!("{function}: `{key}` must be a list of short strings")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("{function}: `{key}` must be a list of strings")),
+    }
+}
+
+/// What a `second` lockfile path must be: a lockfile in the repository, relative, that mek can ask for.
+fn second_path(function: &str, path: &str) -> Result<String, String> {
+    let refuse = |why: &str| format!("{function}: `second` {why}: `{path:.100}`");
+    if path == "Cargo.lock" {
+        return Err(refuse("is the root `Cargo.lock`, which is always judged"));
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let ok = !path.is_empty()
+        && path.len() <= 200
+        && parts.len() >= 2
+        && parts.last() == Some(&"Cargo.lock")
+        && parts.iter().all(|part| !part.is_empty() && !matches!(*part, "." | ".."))
+        && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'));
+    if ok { Ok(path.to_owned()) } else { Err(refuse("must be the path of a `Cargo.lock` in the repository")) }
+}
+
+/// A `lockRules` call's options and second lockfile, refusing what it doesn't understand: a kind that
+/// doesn't exist is refused, not ignored, and so is a non-string anywhere.
+fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Option<String>), String> {
+    let empty = Map::new();
+    let fields = options_of(arguments).unwrap_or(&empty);
+    let mut options = LockOptions::default();
+    if fields.contains_key("warn") {
+        options.warn = Vec::new();
+        for kind in strings(function, fields, "warn")? {
+            let parsed = match kind.as_str() {
+                "duplicate" | "Duplicate" => Some(lock_rules::Kind::Duplicate),
+                "source" | "Source" => Some(lock_rules::Kind::Source),
+                _ => None,
+            };
+            match parsed {
+                Some(kind) => options.warn.push(kind),
+                None => return Err(format!("{function}: there is no lock-rules kind `{kind:.100}` to warn about")),
+            }
+        }
+    }
+    options.allow_duplicate = strings(function, fields, "allowDuplicate")?;
+    let second = match fields.get("second") {
+        None => None,
+        Some(Value::String(path)) => Some(second_path(function, path)?),
+        Some(_) => return Err(format!("{function}: `second` must be a string")),
+    };
+    Ok((options, second))
+}
+
+/// A `plan` call's config, as ci-verdict reads it, refused whole when it doesn't parse: unknown keys at
+/// every level, wrong types, and a check that names crates, whose folders only a checkout knows.
+fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
+    let only = |function: &str, fields: &Map<String, Value>, allowed: &[&str]| -> Result<(), String> {
+        match fields.keys().find(|key| !allowed.contains(&key.as_str())) {
+            Some(key) => Err(format!("{function}: there is no option `{key:.100}`")),
+            None => Ok(()),
+        }
+    };
+    let Some(fields) = options_of(arguments) else {
+        return Err("plan: takes one object, the config".to_owned());
+    };
+    only("plan", fields, &["check", "full", "nothing", "strict"])?;
+    for key in ["full", "nothing"] {
+        strings("plan", fields, key)?;
+    }
+    if let Some(strict) = fields.get("strict")
+        && !strict.is_boolean()
+    {
+        return Err("plan: `strict` must be true or false".to_owned());
+    }
+    let Some(checks) = fields.get("check").and_then(Value::as_object) else {
+        return Err("plan: `check` must name the checks".to_owned());
+    };
+    if checks.is_empty() {
+        return Err("plan: `check` names no checks".to_owned());
+    }
+    for (name, check) in checks {
+        if name == "why" {
+            return Err("plan: a check can't be called `why`: it holds each check's reason".to_owned());
+        }
+        let Some(check) = check.as_object() else {
+            return Err(format!("plan: check `{name:.100}` must be an object"));
+        };
+        only("plan", check, &["always", "crates", "paths"])?;
+        if let Some(always) = check.get("always")
+            && !always.is_boolean()
+        {
+            return Err(format!("plan: check `{name:.100}`: `always` must be true or false"));
+        }
+        for key in ["crates", "paths"] {
+            strings("plan", check, key)?;
+        }
+        if check.get("crates").and_then(Value::as_array).is_some_and(|crates| !crates.is_empty()) {
+            return Err(format!(
+                "plan: check `{name:.100}`: `crates` needs a checkout to find their folders in, and mek's server has none"
+            ));
+        }
+    }
+    let settings: ci_verdict::Settings = serde_json::from_value(Value::Object(fields.clone())).map_err(|e| format!("plan: {e:.200}"))?;
+    ci_verdict::Config::new(settings).map_err(|e| format!("plan: {e:.200}"))
+}
+
+/// Checks one call's own arguments beyond the options it may take: `plan`'s config and `lockRules`' kinds
+/// are refused at the call, before any job is made of them.
+fn validate_call(function: &str, arguments: &Value) -> Result<(), String> {
+    match function {
+        "plan" => plan_config(arguments).map(|_| ()),
+        "lockRules" => lock_options(function, arguments).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a call asked not to run: `when: false`, already refused when it wasn't a boolean.
+fn when_false(job: &Job) -> bool {
+    options_of(&job.arguments).and_then(|fields| fields.get("when")) == Some(&Value::Bool(false))
 }
 
 /// What a run needs from the worker.
@@ -221,7 +387,9 @@ impl Context<'_> {
 
     async fn start(&self, function: &str, given: Option<Value>, ran: &mut Ran) -> Result<JobId, String> {
         let options = FUNCTIONS.iter().find(|(name, _)| *name == function).map_or(&[][..], |(_, options)| *options);
-        let call = arguments(function, options, given).and_then(|a| Call::new(function, a, false, None).map_err(|e| e.to_string()));
+        let call = arguments(function, options, given)
+            .and_then(|a| validate_call(function, &a).map(|()| a))
+            .and_then(|a| Call::new(function, a, false, None).map_err(|e| e.to_string()));
         let job = match call {
             Ok(call) => self.store.call(self.held, &call).await,
             Err(refused) => Err(mek_runs::Error::Refused(refused)),
@@ -248,9 +416,17 @@ impl Context<'_> {
         if let Some(answer) = &job.answer {
             return Ok(answer.value.clone());
         }
-        let answer = match job.function.as_str() {
-            "lockRules" => self.lock_rules().await,
-            _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
+        let answer = if when_false(&job) {
+            // Generically, for every function but `plan` (which takes no `when`): no work, and no reads.
+            let value = json!({"skipped": true, "conclusion": "neutral", "title": "Skipped"});
+            Answer::new(Outcome::Skipped, value, "`when` is false, so mek did no work for this call.").map_err(Error::Runs)
+        } else {
+            match job.function.as_str() {
+                "lockRules" => self.lock_rules(&job).await,
+                "plan" => self.plan(&job).await,
+                "repoRules" => self.repo_rules().await,
+                _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
+            }
         };
         let done = match answer {
             Ok(answer) => self.store.finish(self.held, job.id, job.attempt, &answer).await.map_err(Error::Runs),
@@ -269,16 +445,215 @@ impl Context<'_> {
         }
     }
 
-    /// The root `Cargo.lock` of the target, and of the merge.
-    async fn lock_rules(&self) -> Result<Answer, Error> {
-        let verdict = self.judge.judge(self.github.lockfile(self.base).await?, self.github.lockfile(self.merge).await?).await?;
-        let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
+    /// The root `Cargo.lock` of the target, and of the merge, and the `second` one when asked: each
+    /// judged the same way, in its own section. With no options this is exactly the verdict as before.
+    async fn lock_rules(&self, job: &Job) -> Result<Answer, Error> {
+        let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
+        let (options, second) = lock_options("lockRules", &job.arguments).map_err(refused)?;
+        let verdict = self
+            .judge
+            .judge_with(self.github.lockfile(self.base).await?, self.github.lockfile(self.merge).await?, &options, "Cargo.lock")
+            .await?;
+        let Some(second_path) = second else {
+            let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
+            let value = json!({
+                "ok": outcome == Outcome::Passed,
+                "conclusion": verdict.conclusion.as_str(),
+                "title": verdict.title,
+            });
+            return Answer::new(outcome, value, &verdict.summary).map_err(Error::Runs);
+        };
+        let other = self
+            .judge
+            .judge_with(
+                self.github.file("reading Cargo.lock", self.base, &second_path, crate::lock::MAX_LOCK).await?,
+                self.github.file("reading Cargo.lock", self.merge, &second_path, crate::lock::MAX_LOCK).await?,
+                &options,
+                &second_path,
+            )
+            .await?;
+        let conclusion = match (verdict.conclusion, other.conclusion) {
+            (Conclusion::Failure, _) | (_, Conclusion::Failure) => Conclusion::Failure,
+            (Conclusion::Neutral, _) | (_, Conclusion::Neutral) => Conclusion::Neutral,
+            _ => Conclusion::Success,
+        };
+        let title = format!("{}; {}", verdict.title, other.title);
+        let summary = format!("**`Cargo.lock`**\n\n{}\n\n**`{second_path}`**\n\n{}", verdict.summary, other.summary);
+        let outcome = if conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
         let value = json!({
             "ok": outcome == Outcome::Passed,
-            "conclusion": verdict.conclusion.as_str(),
-            "title": verdict.title,
+            "conclusion": conclusion.as_str(),
+            "title": title,
+            "second": {"conclusion": other.conclusion.as_str(), "title": other.title},
         });
-        Answer::new(outcome, value, &verdict.summary).map_err(Error::Runs)
+        Answer::new(outcome, value, &summary).map_err(Error::Runs)
+    }
+
+    /// Which named checks the change needs, and why: the changed files are what a compare of the
+    /// target's newest commit with GitHub's merge lists (see [`InstallationApi::changed_files`]).
+    async fn plan(&self, job: &Job) -> Result<Answer, Error> {
+        let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
+        let config = plan_config(&job.arguments).map_err(refused)?;
+        let changed = self.github.changed_files(self.base, self.merge).await?;
+        let plan = config.plan(&changed);
+        let mut value = Map::new();
+        let mut why = Map::new();
+        let mut lines = Vec::new();
+        for (name, check) in &plan.checks {
+            value.insert(name.clone(), json!(check.run));
+            why.insert(name.clone(), json!(check.why));
+            lines.push(format!("{name}: {} ({})", if check.run { "runs" } else { "doesn't run" }, check.why));
+        }
+        value.insert("why".to_owned(), Value::Object(why));
+        let summary = findings(&[("Plan", &lines)]);
+        Answer::new(Outcome::Passed, Value::Object(value), &summary).map_err(Error::Runs)
+    }
+
+    /// `repo-rules.toml` at the merge, checked by repo-rules on the merge's files; the base a ratchet
+    /// compares with is the target's newest commit. No such file: nothing to check, so the job is
+    /// skipped (neutral) and the run can still be green.
+    async fn repo_rules(&self) -> Result<Answer, Error> {
+        let failed = |title: &str, lines: &[String]| {
+            let summary = findings(&[("Why", lines)]);
+            let value = json!({"ok": false, "conclusion": "failure", "title": title});
+            Answer::new(Outcome::Failed, value, &summary).map_err(Error::Runs)
+        };
+        let text = match self.github.file("reading repo-rules.toml", self.merge, "repo-rules.toml", MAX_TEXT).await? {
+            File::Missing => {
+                let value = json!({"skipped": true, "conclusion": "neutral", "title": "No repo-rules.toml"});
+                return Answer::new(Outcome::Skipped, value, "There is no `repo-rules.toml`, so there are no rules to check.")
+                    .map_err(Error::Runs);
+            }
+            File::TooLarge => {
+                return failed(
+                    "Too large to check",
+                    &[format!("`repo-rules.toml` is over {} KiB, the most mek reads of it.", MAX_TEXT >> 10)],
+                );
+            }
+            File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
+                Ok(text) => text,
+                Err(_) => return failed("Not text", &["`repo-rules.toml` isn't UTF-8 text.".to_owned()]),
+            },
+        };
+        let rules = match repo_rules::Rules::parse(&text) {
+            Ok(rules) => rules,
+            Err(error) => return failed("Rules can't be parsed", &[format!("{error:#}")]),
+        };
+        let scope = match rules.scope(&[]) {
+            Ok(scope) => scope,
+            Err(error) => return failed("Rules can't be checked", &[format!("{error:#}")]),
+        };
+        let listed = self.github.tree(self.merge).await?;
+        let paths: Vec<String> = listed.into_iter().filter(|path| scope.has(path)).collect();
+        if paths.len() > MAX_REPO_FILES {
+            return failed("Too many files to check", &[format!("The rules look at over {MAX_REPO_FILES} files, more than mek checks.")]);
+        }
+        let checked = repo_check(self.github, self.base, self.merge, rules, paths).await;
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(error) => return failed("Rules can't be checked", &[error]),
+        };
+        let problems: Vec<String> = checked.problems.iter().map(ToString::to_string).collect();
+        let notes: Vec<String> = checked.notes.clone();
+        if problems.is_empty() {
+            // The line count of rules, for the title: `list` is every rule's id and reason.
+            let value = json!({"ok": true, "conclusion": "success", "title": "Rules hold", "notes": notes});
+            let summary = if checked.notes.is_empty() {
+                "Every rule in `repo-rules.toml` holds.".to_owned()
+            } else {
+                findings(&[("Notes", &checked.notes)])
+            };
+            Answer::new(Outcome::Passed, value, &summary).map_err(Error::Runs)
+        } else {
+            let title = format!("{} problem{}", problems.len(), if problems.len() == 1 { "" } else { "s" });
+            let mut sections: Vec<(&str, &[String])> = vec![("Problems", &problems)];
+            if !notes.is_empty() {
+                sections.push(("Notes", &notes));
+            }
+            let value = json!({"ok": false, "conclusion": "failure", "title": title, "notes": notes});
+            Answer::new(Outcome::Failed, value, &findings(&sections)).map_err(Error::Runs)
+        }
+    }
+}
+
+/// One file `repoRules()` asked for, from the blocking checker to the async worker that fetches it.
+struct Fetch {
+    /// At the merge commit, or at the base a ratchet compares with.
+    at_merge: bool,
+    path: String,
+    reply: std::sync::mpsc::SyncSender<Result<Option<String>, String>>,
+}
+
+/// Fetches one file for the blocking checker, once per path and commit.
+fn fetch_cached(
+    sender: &mpsc::UnboundedSender<Fetch>,
+    cache: &mut BTreeMap<(bool, String), Result<Option<String>, String>>,
+    at_merge: bool,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let key = (at_merge, path.to_owned());
+    if !cache.contains_key(&key) {
+        let (reply, answered) = std::sync::mpsc::sync_channel(1);
+        sender.send(Fetch { at_merge, path: path.to_owned(), reply }).map_err(|_| "mek stopped reading files".to_owned())?;
+        let fetched = answered.recv().map_err(|_| "mek stopped reading files".to_owned())?;
+        cache.insert(key.clone(), fetched);
+    }
+    cache.get(&key).cloned().unwrap_or(Ok(None))
+}
+
+/// Runs repo-rules' check on a blocking thread, whose synchronous reads this worker — async, holding
+/// GitHub's token — answers one by one over a channel, with the sizes bounded. The thread is one
+/// `spawn_blocking`, so the check itself needs no thread of its own per file and no runtime is nested
+/// inside another; pre-reading was the other way, but the crate's `agree` rules name their files in
+/// fields it doesn't expose, so only the channel learns every path it asks for.
+async fn repo_check(
+    github: &InstallationApi<'_>,
+    base: &Sha,
+    merge: &Sha,
+    rules: repo_rules::Rules,
+    paths: Vec<String>,
+) -> Result<repo_rules::Checked, String> {
+    let (sender, mut asked) = mpsc::unbounded_channel();
+    let base_rev = base.as_str().to_owned();
+    let handle = tokio::task::spawn_blocking(move || {
+        let read_sender = sender.clone();
+        let mut read_cache = BTreeMap::new();
+        let mut read = |path: &str| -> anyhow::Result<String> {
+            match fetch_cached(&read_sender, &mut read_cache, true, path) {
+                Ok(Some(text)) => Ok(text),
+                Ok(None) => Err(anyhow::anyhow!("no {path}")),
+                Err(error) => Err(anyhow::anyhow!(error)),
+            }
+        };
+        let mut base_cache = BTreeMap::new();
+        let mut at_base = |path: &str| -> anyhow::Result<Option<String>> {
+            fetch_cached(&sender, &mut base_cache, false, path).map_err(anyhow::Error::msg)
+        };
+        let base = repo_rules::Base { rev: &base_rev, read: &mut at_base };
+        rules.check(&[], &paths, &mut read, Some(base))
+    });
+    let mut total = 0usize;
+    while let Some(fetch) = asked.recv().await {
+        let at = if fetch.at_merge { merge } else { base };
+        let result = match github.file("reading a file for repo-rules", at, &fetch.path, MAX_TEXT).await {
+            Ok(File::Bytes(bytes)) => {
+                total = total.saturating_add(bytes.len());
+                if total > MAX_REPO_TEXT {
+                    Err(format!("mek read over {} KiB of files for this call, the most it checks", MAX_REPO_TEXT >> 10))
+                } else {
+                    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+                }
+            }
+            Ok(File::Missing) => Ok(None),
+            Ok(File::TooLarge) => Err(format!("`{}` is over {} KiB, the most mek reads of it.", fetch.path, MAX_TEXT >> 10)),
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = fetch.reply.send(result);
+    }
+    match handle.await {
+        Ok(Ok(checked)) => Ok(checked),
+        Ok(Err(error)) => Err(format!("{error:#}")),
+        Err(_) => Err("mek's checker stopped".to_owned()),
     }
 }
 
@@ -312,6 +687,69 @@ mod tests {
         let ok = |given: Value| arguments("f", &["when"], Some(given));
         assert!(ok(json!([])).is_ok() && ok(json!([{ "when": true }])).is_ok());
         assert_eq!(ok(json!([{ "version": "1" }])), Err("f: there is no option `version`".to_owned()));
+        assert_eq!(ok(json!([{ "when": "yes" }])), Err("f: `when` must be true or false".to_owned()));
         assert!(ok(json!([1])).is_err() && ok(json!([{}, {}])).is_err() && arguments("f", &[], None).is_err());
+    }
+
+    #[test]
+    fn a_long_arguments_name_is_a_digest_not_the_whole_config() {
+        let job = |arguments: Value| Job {
+            id: 1,
+            function: "plan".to_owned(),
+            arguments,
+            machine: false,
+            inputs: None,
+            attempt: 1,
+            answer: None,
+            answer_from: None,
+            taken_back: false,
+        };
+        let small = job(json!([{"check": {"rust": {"paths": ["crates/**"]}}}]));
+        assert_eq!(check_name(&small), "mek / plan [{\"check\":{\"rust\":{\"paths\":[\"crates/**\"]}}}]");
+        let config = |paths: &[&str]| json!([{"check": {"rust": {"paths": paths}}, "nothing": ["docs/**"], "full": ["ci/**"]}]);
+        let long = job(config(&["x".repeat(300).as_str()]));
+        let other = job(config(&["y".repeat(300).as_str()]));
+        assert!(check_name(&long).chars().count() <= 255, "{}", check_name(&long));
+        assert!(check_name(&long).starts_with("mek / plan "), "{}", check_name(&long));
+        assert_ne!(check_name(&long), check_name(&other));
+    }
+
+    #[test]
+    fn lockrules_options_are_refused_when_they_arent_understood() {
+        let no_options = lock_options("lockRules", &json!([])).expect("no options");
+        assert_eq!(no_options.0.warn.len(), 2, "today's warnings by default");
+        assert!(no_options.1.is_none());
+        let (options, second) =
+            lock_options("lockRules", &json!([{"warn": [], "allowDuplicate": ["a"], "second": "desktop/Cargo.lock"}])).expect("understood");
+        assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second.as_deref() == Some("desktop/Cargo.lock"));
+        for bad in [
+            json!([{"warn": ["bogus"]}]),
+            json!([{"warn": [1]}]),
+            json!([{"allowDuplicate": "a"}]),
+            json!([{"second": 1}]),
+            json!([{"second": "Cargo.lock"}]),
+            json!([{"second": "../Cargo.lock"}]),
+            json!([{"second": "desktop/other.lock"}]),
+        ] {
+            assert!(lock_options("lockRules", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_plan_config_is_refused_when_it_doesnt_parse() {
+        let config = |given: Value| plan_config(&given);
+        assert!(config(json!([{"check": {"rust": {"paths": ["crates/**"]}}}])).is_ok());
+        for (bad, why) in [
+            (json!([{"bogus": 1, "check": {"rust": {"always": true}}}]), "no option"),
+            (json!([{"check": {"rust": {"path": ["x"]}}}]), "no option"),
+            (json!([{"check": {"rust": {"crates": ["mek-core"]}}}]), "needs a checkout"),
+            (json!([{"check": {"rust": {"paths": "crates/**"}}}]), "must be a list of strings"),
+            (json!([{"strict": "yes", "check": {"rust": {"always": true}}}]), "`strict` must be true or false"),
+            (json!([{"check": {}}]), "names no checks"),
+            (json!([{"check": {"why": {"always": true}}}]), "can't be called `why`"),
+        ] {
+            let error = config(bad.clone()).expect_err("refused");
+            assert!(error.contains(why), "{error} ({bad})");
+        }
     }
 }

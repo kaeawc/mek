@@ -21,8 +21,10 @@ workspace = true
 fake = []
 
 [dependencies]
+anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
+ci-verdict.workspace = true
 http.workspace = true
 lock-rules.workspace = true
 mek-client.workspace = true
@@ -31,6 +33,7 @@ mek-runs.workspace = true
 mek-tls.workspace = true
 # Runs a repository's pipeline (docs/design.md).
 psychoscript.workspace = true
+repo-rules.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

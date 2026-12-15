@@ -305,10 +305,68 @@ impl InstallationApi<'_> {
         self.file("reading Cargo.lock", at, "Cargo.lock", crate::lock::MAX_LOCK).await
     }
 
+    /// The paths a compare of `base...head` (three dots: what `head` changed since the two met) lists,
+    /// renamed files under both names, page by page. For `plan`: `base` is the target's newest commit and
+    /// `head` GitHub's merge of the pull request into it, so the answer is what the pull request changes
+    /// on the files as they will be merged, and nothing the target gained since the branch left it.
+    pub(crate) async fn changed_files(&self, base: &Sha, head: &Sha) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Changed {
+            filename: String,
+            #[serde(default)]
+            previous_filename: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            files: Vec<Changed>,
+        }
+        let what = "listing the changed files";
+        let mut out = Vec::new();
+        for page in 1..=100u32 {
+            let answer: Answer = self.get(what, &format!("/compare/{base}...{head}?per_page=100&page={page}")).await?;
+            let listed = answer.files.len();
+            for file in answer.files {
+                out.push(file.filename);
+                if let Some(previous) = file.previous_filename {
+                    out.push(previous);
+                }
+            }
+            if listed < 100 {
+                return Ok(out);
+            }
+        }
+        Err(Error::Answer { what })
+    }
+
+    /// Every blob's path in the tree of `at`, or why that can't be known whole.
+    pub(crate) async fn tree(&self, at: &Sha) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Entry {
+            path: String,
+            #[serde(rename = "type", default)]
+            kind: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            tree: Vec<Entry>,
+            #[serde(default)]
+            truncated: bool,
+        }
+        let what = "listing the commit's files";
+        let answer: Answer = self.get(what, &format!("/git/trees/{at}?recursive=1")).await?;
+        if answer.truncated || answer.tree.len() > 100_000 {
+            return Err(Error::Answer { what });
+        }
+        Ok(answer.tree.into_iter().filter(|entry| entry.kind == "blob").map(|entry| entry.path).collect())
+    }
+
     /// The file at `path` at the commit, if it has at most `max` bytes. A fork's commit is read through this
-    /// repository too, which has it as the pull request's. `path` is mek's own, never a stranger's.
-    pub(crate) async fn file(&self, what: &'static str, at: &Sha, path: &'static str, max: usize) -> Result<File, Error> {
-        let path = format!("/repos/{}/contents/{path}?ref={at}", self.repository);
+    /// repository too, which has it as the pull request's. `path` is mek's own, or one a parsed rules file
+    /// or a pipeline named and mek validated, never raw text from a stranger: it is percent-encoded here.
+    pub(crate) async fn file(&self, what: &'static str, at: &Sha, path: &str, max: usize) -> Result<File, Error> {
+        let path = format!("/repos/{}/contents/{}?ref={at}", self.repository, encoded(path));
         match self.github.call(what, Method::GET, &path, &self.token, true, None).await {
             Ok(answer) if answer.status == StatusCode::NOT_FOUND => Ok(File::Missing),
             Ok(answer) if answer.body.len() > max => Ok(File::TooLarge),
@@ -380,6 +438,19 @@ fn rate_limit(answer: &Response, now: Duration) -> Option<Duration> {
         return Some(reset.map_or(Duration::from_secs(60), |at| at.saturating_sub(now)));
     }
     None
+}
+
+/// `path` as a URL path: each segment's bytes but the unreserved ones and `/` percent-encoded, so a
+/// file's name with a space or a `?` in it is read as that file and not as another part of the URL.
+fn encoded(path: &str) -> String {
+    let mut out = String::new();
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 fn success(what: &'static str, answer: &Response) -> Result<(), Error> {
