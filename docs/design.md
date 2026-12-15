@@ -37,8 +37,9 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
   ([platform.md](platform.md)).
 - Every change gets an independent review from an agent outside mek, and a blocking finding is red like a
   failed test. The owner approves only where the repository's settings ask for it.
-- A pipeline can't run a repository's own scripts: every check is a mek function. `script()` below goes
-  ([#37](https://github.com/tinkworks/mek/issues/37)).
+- A pipeline can't run a repository's own scripts: every check is a mek function. The scripts it would have run
+  became `checkUnsafe`, `textLint`, `shellLint` and `verify`
+  ([#37](https://github.com/tinkworks/mek/issues/37)). A repository that needs something new waits for mek to add it.
 - Rust and Bazel to start, built on grotz, the first Bazel backend, through the standard remote-execution
   protocol. Other toolchains and backends come as built-in functions, one at a time.
 - GitHub stays primary and mek mirrors it for now: code, issues (GitHub's shape, synced both ways, with mek's own
@@ -121,9 +122,9 @@ await Promise.all([
   lockRules({ warn: ["duplicate", "source"], second: "desktop/Cargo.lock" }),
   dependencyPolicy(),
   unusedDependencies(),
-  script("scripts/check-unsafe.sh"),
-  script("scripts/lint.sh", { args: ["--require", "scripts"] }),
-  script("scripts/verify.sh", { when: tla, args: ["--require", "tla"] }),
+  checkUnsafe(),
+  shellLint(),
+  verify({ check: "tla", when: tla }),
 
   // Compiles: only when something the Rust checks read has changed.
   lint({ when: rust }),
@@ -132,7 +133,7 @@ await Promise.all([
   lint({ when: rust, features: "all", target: "x86_64-pc-windows-msvc" }),
   docs({ when: rust, features: "all" }),
   test({ when: rust, env: { PBT_SEED: "20261212" } }),
-  script("scripts/verify.sh", { when: loom, args: ["--require", "loom"] }),
+  verify({ check: "loom", when: loom }),
 
   // A crate that is already released must not break its users by accident.
   ...(change.labels.includes("breaking-change") ? [] : [publicApi()]),
@@ -274,9 +275,11 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | `lint({ features, target })` | clippy, warnings fail | the toolchain |
 | `docs({ features })` | rustdoc, broken links fail | the toolchain |
 | `test({ features, packages, env })` | the tests | nextest |
-| `textLint()` | workflows, shell scripts, spelling, links | pinned in mek's image |
+| `textLint()` | spelling and links (typos, relative links in the Markdown) | pinned in mek's image |
+| `shellLint()` | shell scripts and workflows (shellcheck, actionlint, zizmor) | pinned in mek's image |
+| `checkUnsafe()` | `unsafe` only in the crates the repository lists as boundaries | no machine |
+| `verify({ check })` | `check` is `"tla"` (TLC on the specs) or `"loom"` (the `cfg(loom)` tests); nothing else, and no default | Java and the pinned `tla2tools.jar`; the toolchain |
 | `dependencyPolicy()`, `unusedDependencies()`, `publicApi()` | cargo-deny, cargo-shear, cargo-semver-checks | pinned in mek's image |
-| `script(path, { args })` | runs a file of the repository | |
 
 All but `plan` also take `when`. `change` is data: the pull request's number, commits and labels.
 
@@ -285,8 +288,9 @@ own image, so it has the same tools as the server. ci-setup gets the code, the t
 ready.
 one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
 
-A `script` is the repository's code, as its tests are, and could download a tool. That is one reason why
-[jobs have no network](#what-a-job-can-touch).
+There is no function that runs the repository's own code besides its tests, which could download a tool:
+that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't
+have and a `verify` without a known `check`.
 
 ## What `ci.yml` still does
 
