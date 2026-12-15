@@ -3,10 +3,11 @@
 //! - [`JobArgs`] types declare a `KIND` and insert options (queue, priority, attempts, uniqueness).
 //! - [`Store`] is the persistence seam: [`MemStore`] (tests, single process, driven by a
 //!   [`Clock`](mek_core::clock::Clock)) and `PgStore` (feature `postgres`: `FOR UPDATE SKIP LOCKED`
-//!   claims, `LISTEN/NOTIFY` wakeups, transactional enqueue).
+//!   claims, `LISTEN/NOTIFY` while busy, transactional enqueue).
 //! - [`Runner`] fetches per queue under a concurrency limit, retries failures with
 //!   [`mek_core::retry::Policy`] backoff, runs periodic jobs, rescues jobs whose worker died, cleans
-//!   finished rows, and drains on shutdown.
+//!   finished rows, and drains on shutdown. Idle, it asks the store nothing: a job added in this
+//!   process wakes it in memory, so Neon can suspend (docs/hosting.md).
 //!
 //! Delivery is at-least-once: workers must be idempotent.
 
@@ -159,13 +160,13 @@ pub struct Counts {
     pub cancelled: u64,
 }
 
-/// Persistence for jobs. All methods are idempotent with respect to state checks (e.g. completing
-/// a job that is no longer running does nothing).
 /// The longest retry or snooze delay a store schedules, about 272 years: a longer one (a handler
 /// that snoozes for `Duration::MAX`) is clamped to it. It fits every platform's `SystemTime`
 /// (Windows counts 100 ns ticks in an `i64`) and a Postgres interval.
 pub const NEVER: Duration = Duration::from_secs(1 << 33);
 
+/// Persistence for jobs. All methods are idempotent with respect to state checks (e.g. completing
+/// a job that is no longer running does nothing).
 pub trait Store: Send + Sync + 'static {
     /// Inserts a job; `None` when a unique job already exists.
     fn insert(&self, job: NewJob) -> BoxFut<'_, Result<Option<JobId>, JobError>>;
@@ -186,8 +187,27 @@ pub trait Store: Send + Sync + 'static {
     /// Deletes finished jobs older than `older_than`; returns how many.
     fn clean(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>>;
     fn counts(&self) -> BoxFut<'_, Result<Counts, JobError>>;
+    /// How long until the earliest `available` job on `queue` is due: zero when one is due now,
+    /// `None` when the queue has none. Measured by the store's clock, so a runner sleeps exactly
+    /// that long whatever its own clock says.
+    fn next_due<'a>(&'a self, queue: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>>;
+    /// How long until periodic job `name`'s next tick is due: zero when it is due now, `None` when
+    /// it has never run.
+    fn periodic_due<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>>;
     /// Bumps whenever new work may be available (inserts, notifications).
     fn wakeups(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// Wakes this process's runner. [`Store::insert`] does it itself; call it after committing a
+    /// transaction that enqueued with `PgStore::insert_in`, which can't (its job doesn't exist
+    /// until the commit).
+    fn wake(&self);
+    /// Starts hearing about jobs that other processes add (Postgres `LISTEN`). The runner calls it
+    /// when it gets work and [`Store::unlisten`] when the work is done, so an idle process holds no
+    /// connection. Does nothing for a store that is in one process only, or that already listens.
+    fn listen(&self) -> BoxFut<'_, Result<(), JobError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    /// Stops what [`Store::listen`] started and closes its connection.
+    fn unlisten(&self) {}
 }
 
 /// Enqueues typed jobs.

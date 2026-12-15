@@ -1,4 +1,4 @@
-//! Executes jobs from a [`Store`](crate::Store).
+//! Executes jobs from a [`Store`](crate::Store), and asks it nothing while there is nothing to do.
 
 use crate::{JobArgs, JobMetrics, NewJob, RawJob, Store};
 use mek_core::cache::BoxFut;
@@ -84,7 +84,9 @@ pub struct RunnerConfig {
     /// `(queue, max concurrent jobs)`.
     pub queues: Vec<(&'static str, usize)>,
     pub retry: Policy,
-    /// Wake up to look for work at least this often (notifications usually come sooner).
+    /// While jobs run, look for more (and rescue, clean and count) at least this often; also the
+    /// retry interval when the store fails. An idle runner has no timer at all: it waits for a
+    /// job to be added in this process, or for the next scheduled job or periodic tick.
     pub poll_interval: Duration,
     /// Jobs running longer than this are assumed dead and made runnable again, or discarded on their
     /// last attempt. Set it above the longest handler: there is no heartbeat, so a slower job is
@@ -118,6 +120,25 @@ impl Default for RunnerConfig {
     }
 }
 
+/// How many queues have jobs running, and how many times that went from none to some.
+#[derive(Clone, Copy, Debug, Default)]
+struct Activity {
+    busy: usize,
+    episodes: u64,
+}
+
+/// Runs jobs, and asks the store nothing while there is nothing to do.
+///
+/// - **Idle** (no job running or due, nothing scheduled): each queue waits only for
+///   [`Store::wakeups`] and shutdown. No timer, no query, no connection held.
+/// - **Busy** (jobs running): the store [listens](Store::listen) for other processes' jobs; queues
+///   look again when a job finishes, when woken, and every `poll_interval`; rescue, clean and
+///   the depth gauge run every `poll_interval`. When the last job finishes, the listener is closed
+///   and they run once more.
+/// - **Scheduled** (a retry, snooze or `scheduled_at` in the future): a queue sleeps until the
+///   earliest is due, then claims once. A periodic job sleeps until its next tick.
+///
+/// At start it rescues, cleans and looks once, for what an earlier process left.
 pub struct Runner {
     store: Arc<dyn Store>,
     clock: SharedClock,
@@ -125,14 +146,23 @@ pub struct Runner {
     workers: HashMap<&'static str, Worker>,
     periodic: Vec<Periodic>,
     metrics: Option<JobMetrics>,
+    activity: tokio::sync::watch::Sender<Activity>,
 }
 
 impl Runner {
     pub fn new(store: Arc<dyn Store>, clock: SharedClock, cfg: RunnerConfig) -> Self {
-        Runner { store, clock, cfg, workers: HashMap::new(), periodic: Vec::new(), metrics: None }
+        Runner {
+            store,
+            clock,
+            cfg,
+            workers: HashMap::new(),
+            periodic: Vec::new(),
+            metrics: None,
+            activity: tokio::sync::watch::channel(Activity::default()).0,
+        }
     }
 
-    /// Records outcomes, run time and queue depth in `metrics`.
+    /// Records outcomes, run time, queue depth and whether it is busy in `metrics`.
     #[must_use]
     pub fn metrics(mut self, metrics: JobMetrics) -> Self {
         self.metrics = Some(metrics);
@@ -156,10 +186,18 @@ impl Runner {
     /// with the attempt they were on refunded, so another worker picks them up straight away.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
         let this = Arc::new(self);
+        if let Some(m) = &this.metrics {
+            m.set_busy(false);
+        }
+        // Once at start: what an earlier process left.
+        this.housekeep().await;
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let mut tasks = JoinSet::new();
         for (queue, limit) in this.cfg.queues.clone() {
             tasks.spawn(this.clone().queue_loop(queue, limit, stop_rx.clone()));
+        }
+        for p in this.periodic.clone() {
+            tasks.spawn(this.clone().periodic_loop(p, stop_rx.clone()));
         }
         tasks.spawn(this.clone().maintenance_loop(stop_rx.clone()));
         shutdown.await;
@@ -172,48 +210,50 @@ impl Runner {
         UNIX_EPOCH + self.clock.unix()
     }
 
+    fn set_busy(&self, on: bool) {
+        self.activity.send_modify(|a| {
+            if on {
+                if a.busy == 0 {
+                    a.episodes = a.episodes.wrapping_add(1);
+                }
+                a.busy += 1;
+            } else {
+                a.busy = a.busy.saturating_sub(1);
+            }
+        });
+    }
+
     async fn queue_loop(self: Arc<Self>, queue: &'static str, limit: usize, mut stop: tokio::sync::watch::Receiver<bool>) {
         let permits = Arc::new(Semaphore::new(limit.max(1)));
         let mut wake = self.store.wakeups();
         let mut running = JoinSet::new();
         // In-flight jobs by task, so the ones cancelled at shutdown can be put back.
         let mut inflight: HashMap<tokio::task::Id, RawJob> = HashMap::new();
+        let mut busy = false;
+        // Look once at start, then only when something says there may be work.
+        let mut look = true;
+        let mut timer = None;
         loop {
             if *stop.borrow() {
                 break;
             }
-            let free = permits.available_permits();
-            if free > 0 {
-                match self.store.fetch(queue, u32::try_from(free).unwrap_or(u32::MAX), &self.cfg.worker_id).await {
-                    Ok(jobs) => {
-                        let fetched = jobs.len();
-                        for job in jobs {
-                            let Ok(permit) = permits.clone().try_acquire_owned() else { break };
-                            let this = self.clone();
-                            let handle = running.spawn({
-                                let job = job.clone();
-                                async move {
-                                    this.execute(job).await;
-                                    drop(permit);
-                                }
-                            });
-                            inflight.insert(handle.id(), job);
-                        }
-                        if fetched == free {
-                            // Likely more waiting: go again without sleeping.
-                            continue;
-                        }
-                    }
-                    Err(e) => tracing::warn!(queue, error = %e, "jobs: fetch failed"),
-                }
+            if look {
+                look = false;
+                timer = self.look(queue, &permits, &mut running, &mut inflight).await;
+            }
+            let has_work = !running.is_empty();
+            if busy != has_work {
+                busy = has_work;
+                self.set_busy(busy);
             }
             tokio::select! {
                 _ = stop.changed() => {}
-                _ = wake.changed() => {}
+                _ = wake.changed() => look = true,
                 Some(done) = running.join_next_with_id(), if !running.is_empty() => {
                     inflight.remove(&task_id(&done));
+                    look = true;
                 }
-                () = tokio::time::sleep(self.cfg.poll_interval) => {}
+                () = sleep_for(timer) => look = true,
             }
         }
         let drained = tokio::time::timeout(self.cfg.shutdown_grace, async {
@@ -231,6 +271,68 @@ impl Runner {
                     self.release(&job).await;
                 }
             }
+        }
+        if busy {
+            self.set_busy(false);
+        }
+    }
+
+    /// Claims what is due on `queue` and starts it. Returns when to look again by the clock:
+    /// when the next scheduled job is due, every `poll_interval` while jobs run, or `None` to wait
+    /// only for a wakeup or a finished job.
+    async fn look(
+        self: &Arc<Self>,
+        queue: &'static str,
+        permits: &Arc<Semaphore>,
+        running: &mut JoinSet<()>,
+        inflight: &mut HashMap<tokio::task::Id, RawJob>,
+    ) -> Option<Duration> {
+        loop {
+            let free = permits.available_permits();
+            if free == 0 {
+                // Every permit is out: a finished job is what frees one.
+                return None;
+            }
+            let fetched = match self.store.fetch(queue, u32::try_from(free).unwrap_or(u32::MAX), &self.cfg.worker_id).await {
+                Ok(jobs) => {
+                    let fetched = jobs.len();
+                    for job in jobs {
+                        let Ok(permit) = permits.clone().try_acquire_owned() else { break };
+                        let this = self.clone();
+                        let handle = running.spawn({
+                            let job = job.clone();
+                            async move {
+                                this.execute(job).await;
+                                drop(permit);
+                            }
+                        });
+                        inflight.insert(handle.id(), job);
+                    }
+                    fetched
+                }
+                Err(e) => {
+                    tracing::warn!(queue, error = %e, "jobs: fetch failed");
+                    return Some(self.cfg.poll_interval);
+                }
+            };
+            if fetched == free {
+                // Likely more waiting: go again without sleeping.
+                continue;
+            }
+            let due = match self.store.next_due(queue).await {
+                // Due now, yet not claimed: another process holds it. Don't spin on it.
+                Ok(Some(d)) if d.is_zero() && fetched == 0 => Some(self.cfg.poll_interval),
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!(queue, error = %e, "jobs: asking for the next scheduled job failed");
+                    Some(self.cfg.poll_interval)
+                }
+            };
+            let poll = (!running.is_empty()).then_some(self.cfg.poll_interval);
+            return match (due, poll) {
+                (Some(d), Some(p)) => Some(d.min(p)),
+                (d, p) => d.or(p),
+            };
         }
     }
 
@@ -286,12 +388,14 @@ impl Runner {
         self.cfg.retry.base_delay(u32::try_from(attempt.max(1) - 1).unwrap_or(0))
     }
 
-    async fn maintenance_loop(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    /// Enqueues periodic job `p` at each tick, sleeping until the next one is due: one query a
+    /// tick when this process wins it, two when another did.
+    async fn periodic_loop(self: Arc<Self>, p: Periodic, mut stop: tokio::sync::watch::Receiver<bool>) {
         loop {
-            for p in &self.periodic {
-                let now = self.now();
-                match self.store.tick_periodic(p.name, now + p.every).await {
-                    Ok(true) => match (p.make)(now) {
+            let now = self.now();
+            let wait = match self.store.tick_periodic(p.name, now + p.every).await {
+                Ok(true) => {
+                    match (p.make)(now) {
                         Ok(job) => {
                             let kind = job.kind.clone();
                             match self.store.insert(job).await {
@@ -305,30 +409,96 @@ impl Runner {
                             }
                         }
                         Err(e) => tracing::warn!(name = p.name, error = %e, "jobs: periodic args failed"),
-                    },
-                    Ok(false) => {}
-                    Err(e) => tracing::warn!(name = p.name, error = %e, "jobs: periodic tick failed"),
+                    }
+                    p.every
                 }
-            }
-            match self.store.rescue(self.cfg.rescue_after).await {
-                Ok(n) if n > 0 => tracing::info!(rescued = n, "jobs: rescued stuck jobs"),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(error = %e, "jobs: rescue failed"),
-            }
-            if let Err(e) = self.store.clean(self.cfg.retain_finished).await {
-                tracing::warn!(error = %e, "jobs: clean failed");
-            }
-            if let Some(m) = &self.metrics {
-                match self.store.counts().await {
-                    Ok(c) => m.set_depth(&c),
-                    Err(e) => tracing::warn!(error = %e, "jobs: counting for metrics failed"),
+                // Another process has the tick: sleep until the one it set.
+                Ok(false) => match self.store.periodic_due(p.name).await {
+                    Ok(Some(d)) if !d.is_zero() => d,
+                    Ok(_) => self.cfg.poll_interval,
+                    Err(e) => {
+                        tracing::warn!(name = p.name, error = %e, "jobs: asking for the next periodic tick failed");
+                        self.cfg.poll_interval
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(name = p.name, error = %e, "jobs: periodic tick failed");
+                    self.cfg.poll_interval
                 }
-            }
+            };
             tokio::select! {
-                _ = stop.changed() => break,
-                () = tokio::time::sleep(self.cfg.poll_interval) => {}
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(wait) => {}
             }
         }
+    }
+
+    /// Rescues stuck jobs, deletes old finished ones and counts them for the depth gauge.
+    async fn housekeep(&self) {
+        match self.store.rescue(self.cfg.rescue_after).await {
+            Ok(n) if n > 0 => {
+                tracing::info!(rescued = n, "jobs: rescued stuck jobs");
+                self.store.wake();
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "jobs: rescue failed"),
+        }
+        if let Err(e) = self.store.clean(self.cfg.retain_finished).await {
+            tracing::warn!(error = %e, "jobs: clean failed");
+        }
+        if let Some(m) = &self.metrics {
+            match self.store.counts().await {
+                Ok(c) => m.set_depth(&c),
+                Err(e) => tracing::warn!(error = %e, "jobs: counting for metrics failed"),
+            }
+        }
+    }
+
+    /// While any queue is busy: listens for other processes' jobs and housekeeps every
+    /// `poll_interval`. When the work is done: stops listening and housekeeps once more, so the
+    /// depth gauge doesn't keep the last busy count. While idle: nothing.
+    async fn maintenance_loop(self: Arc<Self>, mut stop: tokio::sync::watch::Receiver<bool>) {
+        let mut activity = self.activity.subscribe();
+        let mut seen = 0;
+        loop {
+            tokio::select! {
+                _ = stop.changed() => return,
+                closed = async { activity.wait_for(|a| a.busy > 0 || a.episodes != seen).await.is_err() } => if closed { return },
+            }
+            seen = activity.borrow().episodes;
+            if activity.borrow().busy > 0 {
+                if let Some(m) = &self.metrics {
+                    m.set_busy(true);
+                }
+                if let Err(e) = self.store.listen().await {
+                    tracing::warn!(error = %e, "jobs: listening for other processes' jobs failed");
+                }
+                let stopped = loop {
+                    tokio::select! {
+                        _ = stop.changed() => break true,
+                        closed = async { activity.wait_for(|a| a.busy == 0).await.is_err() } => break closed,
+                        () = tokio::time::sleep(self.cfg.poll_interval) => self.housekeep().await,
+                    }
+                };
+                self.store.unlisten();
+                if let Some(m) = &self.metrics {
+                    m.set_busy(false);
+                }
+                if stopped {
+                    return;
+                }
+                seen = activity.borrow().episodes;
+            }
+            self.housekeep().await;
+        }
+    }
+}
+
+/// Sleeps for `d`, or forever when there is none.
+async fn sleep_for(d: Option<Duration>) {
+    match d {
+        Some(d) => tokio::time::sleep(d).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -464,5 +634,258 @@ mod tests {
         assert_eq!((c.available, c.running), (1, 0), "the cancelled job is available again, not left running");
         let job = store.fetch("default", 1, "next").await.expect("fetch").remove(0);
         assert_eq!((job.id, job.attempt), (id, 1), "the cancelled attempt doesn't count");
+    }
+
+    /// Time that moves with tokio's, so `tokio::time::pause` drives the store's clock too.
+    struct TokioClock(tokio::time::Instant);
+
+    impl mek_core::clock::Clock for TokioClock {
+        fn now(&self) -> std::time::Instant {
+            tokio::time::Instant::now().into_std()
+        }
+        fn unix(&self) -> Duration {
+            Duration::from_hours(500_000) + self.0.elapsed()
+        }
+    }
+
+    /// A `MemStore` that writes down every call that would be a query on Postgres, and when.
+    struct Recorder {
+        inner: MemStore,
+        calls: std::sync::Mutex<Vec<(&'static str, tokio::time::Instant)>>,
+        claims: std::sync::Mutex<Vec<tokio::time::Instant>>,
+        listening: std::sync::atomic::AtomicBool,
+    }
+
+    impl Recorder {
+        fn new(clock: SharedClock) -> Arc<Recorder> {
+            Arc::new(Recorder {
+                inner: MemStore::new(clock),
+                calls: std::sync::Mutex::default(),
+                claims: std::sync::Mutex::default(),
+                listening: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+        fn log(&self, call: &'static str) {
+            mek_core::clock::lock(&self.calls).push((call, tokio::time::Instant::now()));
+        }
+        /// Calls made at or after `since`.
+        fn since(&self, since: tokio::time::Instant) -> Vec<&'static str> {
+            mek_core::clock::lock(&self.calls).iter().filter(|(_, at)| *at >= since).map(|(c, _)| *c).collect()
+        }
+        fn times(&self, call: &str) -> Vec<tokio::time::Instant> {
+            mek_core::clock::lock(&self.calls).iter().filter(|(c, _)| *c == call).map(|(_, at)| *at).collect()
+        }
+        fn count(&self, call: &str) -> usize {
+            self.times(call).len()
+        }
+        fn listening(&self) -> bool {
+            self.listening.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Store for Recorder {
+        fn insert(&self, job: NewJob) -> BoxFut<'_, Result<Option<crate::JobId>, crate::JobError>> {
+            self.log("insert");
+            self.inner.insert(job)
+        }
+        fn fetch<'a>(&'a self, queue: &'a str, limit: u32, worker: &'a str) -> BoxFut<'a, Result<Vec<RawJob>, crate::JobError>> {
+            self.log("fetch");
+            Box::pin(async move {
+                let got = self.inner.fetch(queue, limit, worker).await;
+                if got.as_ref().is_ok_and(|g| !g.is_empty()) {
+                    mek_core::clock::lock(&self.claims).push(tokio::time::Instant::now());
+                }
+                got
+            })
+        }
+        fn complete(&self, job: &RawJob) -> BoxFut<'_, Result<(), crate::JobError>> {
+            self.log("complete");
+            self.inner.complete(job)
+        }
+        fn fail<'a>(&'a self, job: &'a RawJob, error: &'a str, retry_in: Duration) -> BoxFut<'a, Result<(), crate::JobError>> {
+            self.log("fail");
+            self.inner.fail(job, error, retry_in)
+        }
+        fn snooze(&self, job: &RawJob, delay: Duration) -> BoxFut<'_, Result<(), crate::JobError>> {
+            self.log("snooze");
+            self.inner.snooze(job, delay)
+        }
+        fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, crate::JobError>> {
+            self.log("rescue");
+            self.inner.rescue(older_than)
+        }
+        fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, crate::JobError>> {
+            self.log("tick_periodic");
+            self.inner.tick_periodic(name, next)
+        }
+        fn clean(&self, older_than: Duration) -> BoxFut<'_, Result<u64, crate::JobError>> {
+            self.log("clean");
+            self.inner.clean(older_than)
+        }
+        fn counts(&self) -> BoxFut<'_, Result<crate::Counts, crate::JobError>> {
+            self.log("counts");
+            self.inner.counts()
+        }
+        fn next_due<'a>(&'a self, queue: &'a str) -> BoxFut<'a, Result<Option<Duration>, crate::JobError>> {
+            self.log("next_due");
+            self.inner.next_due(queue)
+        }
+        fn periodic_due<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<Option<Duration>, crate::JobError>> {
+            self.log("periodic_due");
+            self.inner.periodic_due(name)
+        }
+        fn wakeups(&self) -> tokio::sync::watch::Receiver<u64> {
+            self.inner.wakeups()
+        }
+        fn wake(&self) {
+            self.inner.wake();
+        }
+        fn listen(&self) -> BoxFut<'_, Result<(), crate::JobError>> {
+            self.log("listen");
+            self.listening.store(true, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn unlisten(&self) {
+            self.log("unlisten");
+            self.listening.store(false, Ordering::SeqCst);
+        }
+    }
+
+    struct Running {
+        store: Arc<Recorder>,
+        client: Client,
+        started: tokio::time::Instant,
+        ran: tokio::sync::mpsc::UnboundedReceiver<(String, tokio::time::Instant)>,
+        registry: prometheus_client::registry::Registry,
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        run: tokio::task::JoinHandle<()>,
+    }
+
+    impl Running {
+        /// A runner on a recording store, under paused time, with a `ping` worker that reports
+        /// each message it runs, a periodic job when `every` is given, and a ping due `delayed`
+        /// from now queued before it starts.
+        async fn new(every: Option<Duration>, delayed: Option<Duration>) -> Running {
+            let clock: SharedClock = Arc::new(TokioClock(tokio::time::Instant::now()));
+            let store = Recorder::new(clock.clone());
+            let mut registry = prometheus_client::registry::Registry::with_prefix("mek");
+            let metrics = JobMetrics::register(&mut registry);
+            let client = Client::new(store.clone(), clock.clone()).with_metrics(metrics.clone());
+            if let Some(d) = delayed {
+                let opts = crate::InsertOpts { scheduled_at: Some(UNIX_EPOCH + clock.unix() + d), ..PingArgs::opts() };
+                client.insert_with(&PingArgs { message: "later".into() }, opts).await.expect("insert").expect("new job");
+            }
+            let started = tokio::time::Instant::now();
+            let (tx, ran) = tokio::sync::mpsc::unbounded_channel();
+            let mut runner = Runner::new(store.clone(), clock.clone(), RunnerConfig::default()).metrics(metrics).worker(Worker::new(
+                move |args: PingArgs| {
+                    let _ = tx.send((args.message, tokio::time::Instant::now()));
+                    async { Ok(()) }
+                },
+            ));
+            if let Some(every) = every {
+                runner = runner.periodic(Periodic::new("tick", every, || PingArgs { message: "tick".into() }));
+            }
+            let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let run = tokio::spawn(runner.run(async {
+                let _ = stop_rx.await;
+            }));
+            Running { store, client, started, ran, registry, stop: Some(stop), run }
+        }
+
+        fn metric(&self, name: &str) -> String {
+            let mut out = String::new();
+            prometheus_client::encoding::text::encode(&mut out, &self.registry).expect("encode");
+            out.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned()
+        }
+
+        /// Stops the runner, which has to finish within a second.
+        async fn stop(mut self) {
+            if let Some(stop) = self.stop.take() {
+                let _ = stop.send(());
+            }
+            tokio::time::timeout(Duration::from_secs(1), self.run).await.expect("stops within a second").expect("joins");
+        }
+    }
+
+    /// Idle, the runner asks the store nothing, maintenance included, for hours; and stops
+    /// straight away when told to.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_runner_asks_nothing_and_stops_at_once() {
+        let r = Running::new(None, None).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let at_start = r.store.since(r.started);
+        assert!(
+            ["rescue", "clean", "counts", "fetch", "next_due"].iter().all(|c| at_start.contains(c)),
+            "it looks once at start, for what an earlier process left: {at_start:?}"
+        );
+        let idle = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_hours(10)).await;
+        assert_eq!(r.store.since(idle), Vec::<&str>::new(), "ten idle hours, not one call");
+        assert_eq!(r.store.count("listen"), 0, "never listened: nothing was ever busy");
+        assert_eq!(r.metric("mek_jobs_busy"), "mek_jobs_busy 0");
+        r.stop().await;
+    }
+
+    /// A job added in this process wakes the idle runner in memory: it starts within a second,
+    /// LISTEN is held only while it runs, and afterwards the runner is as quiet as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_added_in_process_starts_within_a_second_and_the_runner_sleeps_again() {
+        let mut r = Running::new(None, None).await;
+        tokio::time::sleep(Duration::from_hours(5)).await;
+        let sent = tokio::time::Instant::now();
+        r.client.insert(&PingArgs { message: "wake".into() }).await.expect("insert").expect("new job");
+        let (message, at) = tokio::time::timeout(Duration::from_secs(1), r.ran.recv()).await.expect("ran within a second").expect("ran");
+        assert_eq!(message, "wake");
+        assert!(at.duration_since(sent) < Duration::from_secs(1), "{:?}", at.duration_since(sent));
+
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!((r.store.count("listen"), r.store.count("unlisten")), (1, 1), "listened while busy, released on drain");
+        assert!(!r.store.listening(), "no connection held once drained");
+        assert_eq!(r.metric("mek_jobs_busy"), "mek_jobs_busy 0");
+        assert!(r.metric("mek_jobs_depth{state=\"completed\"}").ends_with(" 1"), "counted once drained: {}", r.metric("mek_jobs_depth"));
+        let idle = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_hours(5)).await;
+        assert_eq!(r.store.since(idle), Vec::<&str>::new(), "idle again: no calls");
+        r.stop().await;
+    }
+
+    /// A job scheduled an hour out is claimed once, when it is due, with nothing asked in between.
+    #[tokio::test(start_paused = true)]
+    async fn a_delayed_job_is_claimed_once_at_its_due_time() {
+        let hour = Duration::from_hours(1);
+        let mut r = Running::new(None, Some(hour)).await;
+        let start = r.started;
+        let (message, at) = tokio::time::timeout(2 * hour, r.ran.recv()).await.expect("ran").expect("ran");
+        assert_eq!((message.as_str(), at.duration_since(start)), ("later", hour), "run when due, not before or after");
+        let claims = mek_core::clock::lock(&r.store.claims).clone();
+        assert_eq!(claims.iter().map(|t| t.duration_since(start)).collect::<Vec<_>>(), vec![hour], "one claim");
+        let fetches: Vec<_> = r.store.times("fetch").into_iter().map(|t| t.duration_since(start)).collect();
+        assert!(fetches.iter().all(|t| t.is_zero() || *t >= hour), "nothing asked while it waited: {fetches:?}");
+        assert_eq!(fetches.iter().filter(|t| t.is_zero()).count(), 1, "one look at start");
+        r.stop().await;
+    }
+
+    /// A periodic job sleeps until each tick: one query a tick, none between.
+    #[tokio::test(start_paused = true)]
+    async fn periodic_ticks_sleep_until_due() {
+        let hour = Duration::from_hours(1);
+        let mut r = Running::new(Some(hour), None).await;
+        let start = r.started;
+        tokio::time::sleep(3 * hour + Duration::from_mins(30)).await;
+        let ticks: Vec<_> = r.store.times("tick_periodic").into_iter().map(|t| t.duration_since(start)).collect();
+        assert_eq!(ticks, vec![Duration::ZERO, hour, 2 * hour, 3 * hour], "one tick an hour, on the hour");
+        assert_eq!(r.store.count("periodic_due"), 0, "this process won every tick");
+        let calls = mek_core::clock::lock(&r.store.calls).clone();
+        for (call, at) in calls {
+            let since = at.duration_since(start);
+            assert!(ticks.iter().any(|t| since >= *t && since < *t + Duration::from_secs(2)), "{call} at {since:?}, between ticks");
+        }
+        let mut ran = 0;
+        while r.ran.try_recv().is_ok() {
+            ran += 1;
+        }
+        assert_eq!(ran, 4, "each tick ran its job");
+        r.stop().await;
     }
 }

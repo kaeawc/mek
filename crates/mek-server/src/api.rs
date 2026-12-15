@@ -52,16 +52,18 @@ pub fn router(state: AppState) -> Router {
     .with_state(state)
 }
 
-/// The operator's router, for a listener the internet can't reach (`mek serve --internal-addr`):
+/// The operator's router, for a listener the internet can't reach (`mek serve --internal-addr`).
+/// Nothing in it asks for a secret: what keeps strangers out is the network.
 ///
 /// - `GET /readyz` runs every probe, the database included; 503 while shutting down
 /// - `GET /metrics` Prometheus/OpenMetrics exposition
+/// - `POST /jobs/ping` adds a `ping` job and wakes the runner in memory, only with `--jobs`
 pub fn internal_router(state: AppState) -> Router {
-    Router::new()
-        .route("/readyz", get(readyz))
-        .route("/metrics", get(metrics))
-        .fallback(|| async { ApiError::not_found() })
-        .with_state(state)
+    let mut app = Router::new().route("/readyz", get(readyz)).route("/metrics", get(metrics));
+    if state.0.jobs.is_some() {
+        app = app.route("/jobs/ping", post(jobs_ping));
+    }
+    app.fallback(|| async { ApiError::not_found() }).with_state(state)
 }
 
 /// The page has no script, style or form, so its policy allows nothing.
@@ -202,6 +204,41 @@ async fn readyz(State(s): State<AppState>) -> Response {
     }
 }
 
+/// Body of `POST /jobs/ping`.
+#[derive(serde::Deserialize)]
+struct PingRequest {
+    message: String,
+}
+
+/// Answer of `POST /jobs/ping`.
+#[derive(Serialize)]
+struct PingAnswer {
+    /// `enqueued`, or `duplicate` when the same message was queued this minute.
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<i64>,
+}
+
+/// The longest `ping` message: it is a test of the queue, not a place to store things.
+const MAX_PING: usize = 1024;
+
+/// `mek jobs ping`: adds the job in this process, which wakes the runner without a query or a
+/// `LISTEN` (docs/hosting.md).
+async fn jobs_ping(State(s): State<AppState>, Json(req): Json<PingRequest>) -> Response {
+    let Some(jobs) = &s.0.jobs else { return ApiError::not_found().into_response() };
+    if req.message.len() > MAX_PING {
+        return ApiError::new(StatusCode::BAD_REQUEST, "too_large", format!("the message is over {MAX_PING} bytes")).into_response();
+    }
+    match jobs.insert(&mek_jobs::PingArgs { message: req.message }).await {
+        Ok(Some(id)) => Json(PingAnswer { status: "enqueued", id: Some(id) }).into_response(),
+        Ok(None) => Json(PingAnswer { status: "duplicate", id: None }).into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "jobs: adding a ping failed");
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "job_store", "the job store failed; see the log").into_response()
+        }
+    }
+}
+
 async fn metrics(State(s): State<AppState>) -> Response {
     ([(header::CONTENT_TYPE, mek_telemetry::metrics::CONTENT_TYPE)], s.metrics().render()).into_response()
 }
@@ -232,6 +269,57 @@ mod tests {
     async fn status(app: Router, method: &str, path: &str) -> StatusCode {
         let req = Request::builder().method(method).uri(path).body(Body::empty()).expect("request");
         app.oneshot(req).await.expect("response").status()
+    }
+
+    /// `mek jobs ping` posts to the internal listener: the server adds the job in its own process
+    /// and the idle runner starts it within a second, with no query or `LISTEN` while it waited
+    /// (mek-jobs' runner tests count those). Without `--jobs`, and on the public listener, the
+    /// route isn't there.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_through_the_internal_route_starts_within_a_second() {
+        use mek_jobs::{PingArgs, Runner, RunnerConfig, Worker};
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+        let store: Arc<dyn mek_jobs::Store> = Arc::new(mek_jobs::MemStore::new(clock.clone()));
+        let (tx, mut ran) = tokio::sync::mpsc::unbounded_channel();
+        let runner = Runner::new(store.clone(), clock.clone(), RunnerConfig::default()).worker(Worker::new(move |a: PingArgs| {
+            let _ = tx.send((a.message, tokio::time::Instant::now()));
+            async { Ok(()) }
+        }));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(runner.run(async {
+            let _ = stopped.await;
+        }));
+        let state = AppState::new(Config { jobs: Some(mek_jobs::Client::new(store, clock)), ..Config::default() });
+        let ping = |app: Router| async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/jobs/ping")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"message":"hello"}"#))
+                .expect("request");
+            let resp = app.oneshot(req).await.expect("response");
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+
+        tokio::time::sleep(std::time::Duration::from_hours(1)).await;
+        let sent = tokio::time::Instant::now();
+        assert_eq!(ping(internal_router(state.clone())).await, (StatusCode::OK, r#"{"status":"enqueued","id":1}"#.to_owned()));
+        let (message, at) =
+            tokio::time::timeout(std::time::Duration::from_secs(1), ran.recv()).await.expect("ran within a second").expect("ran");
+        assert_eq!(message, "hello");
+        assert!(at.duration_since(sent) < std::time::Duration::from_secs(1));
+        assert_eq!(
+            ping(internal_router(state.clone())).await,
+            (StatusCode::OK, r#"{"status":"duplicate"}"#.to_owned()),
+            "deduped per minute"
+        );
+
+        assert_eq!(ping(router(state)).await.0, StatusCode::NOT_FOUND, "never on the public listener");
+        assert_eq!(ping(internal_router(AppState::new(Config::default()))).await.0, StatusCode::NOT_FOUND, "no runner, no route");
+        let _ = stop.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect("stops").expect("joins");
     }
 
     /// The health check leaves the database alone; only `/readyz`, on the internal listener, asks.
