@@ -63,6 +63,7 @@ paths = [
     "docs/design.md",
     "docs/hosting.md",
     "fly.toml",
+    "mek/**",
     "repo-rules.toml",
     "rust-toolchain.toml",
     "rustfmt.toml",
