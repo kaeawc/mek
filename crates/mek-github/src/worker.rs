@@ -207,8 +207,11 @@ impl<S: Sleeper> Worker<S> {
             return Ok(false);
         }
         // When GitHub doesn't say, the check of a repository without a pipeline, as before pipelines.
-        let (name, verdict) =
-            if has_pipeline(&github, &pull).await.unwrap_or(false) { (VERDICT, pipeline::gave_up()) } else { (CHECK, Verdict::gave_up()) };
+        let pipeline = match github.branch_sha(&pull.base_branch).await {
+            Ok(base) => has_pipeline(&github, &pull, &base).await.unwrap_or(false),
+            Err(_) => false,
+        };
+        let (name, verdict) = if pipeline { (VERDICT, pipeline::gave_up()) } else { (CHECK, Verdict::gave_up()) };
         if github.newest_check(&pull.head, name).await?.is_some() {
             return Ok(false);
         }
@@ -349,31 +352,34 @@ async fn post_once(github: &InstallationApi<'_>, at: &Sha, name: &str, id: &str,
 /// The files a pull request is tested with: GitHub's merge of it into its target's newest commit, and the pipeline in
 /// them. A fork's own pipeline is never run: the target's is.
 async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error> {
+    // A pull request's `base.sha` can lag behind the target branch once the branch moves, while
+    // GitHub's merge commit is made on the newer tip. Ask the branch for its current commit.
+    let base = github.branch_sha(&pull.base_branch).await?;
     let Some(merge) = &pull.merge else {
-        if !has_pipeline(github, pull).await? {
+        if !has_pipeline(github, pull, &base).await? {
             return Ok(Files::Legacy);
         }
         if pull.mergeable == Some(false) {
-            return Ok(Files::Verdict(pipeline::conflict(), format!("{JUDGE} conflict {}", pull.base)));
+            return Ok(Files::Verdict(pipeline::conflict(), format!("{JUDGE} conflict {base}")));
         }
         return Err(Error::NotMerged);
     };
     // GitHub can still show the merge of an older commit, or into an older target.
-    if github.parents(merge).await? != [pull.base.clone(), pull.head.clone()] {
-        return if has_pipeline(github, pull).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
+    if github.parents(merge).await? != [base.clone(), pull.head.clone()] {
+        return if has_pipeline(github, pull, &base).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
     }
-    let at = if pull.fork { &pull.base } else { merge };
+    let at = if pull.fork { &base } else { merge };
     let file = github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?;
     Ok(match pipeline::source(file) {
         None => Files::Legacy,
         Some(Err(verdict)) => Files::Verdict(verdict, format!("{JUDGE} unread {merge}")),
-        Some(Ok(source)) => Files::Pipeline(Pipeline { source, base: pull.base.clone(), merge: merge.clone() }),
+        Some(Ok(source)) => Files::Pipeline(Pipeline { source, base, merge: merge.clone() }),
     })
 }
 
 /// Whether the target has a pipeline, or the pull request adds one: for when there are no merged files to look in.
-async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull) -> Result<bool, Error> {
-    let commits = if pull.fork { vec![&pull.base] } else { vec![&pull.base, &pull.head] };
+async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull, base: &Sha) -> Result<bool, Error> {
+    let commits = if pull.fork { vec![base] } else { vec![base, &pull.head] };
     for at in commits {
         if !matches!(github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?, File::Missing) {
             return Ok(true);
@@ -921,6 +927,24 @@ mod tests {
         app.deliver("opened");
         app.work().await;
         assert_eq!(app.named(), ["mek / lockRules failure", "mek failure"]);
+    }
+
+    /// A pull request's `base.sha` can lag the branch tip after main moves while GitHub's merge commit is
+    /// made on the newer tip: mek asks the branch for its current commit, accepts the merge, and runs the
+    /// pipeline with that tip as its base.
+    #[tokio::test]
+    async fn a_stale_pull_base_sha_uses_the_current_branch_tip() {
+        let app = app();
+        app.github.lock_at(&sha(4), &lockfile("three"));
+        app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(9), &lockfile("three"));
+        // Main moves to sha(4) after the pull was opened: its base stays sha(3), the merge is on sha(4).
+        app.github.move_branch("trunk", &sha(4));
+        app.github.merge(5, &sha(9));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        assert_eq!(app.github.files_read(), [sha(4), sha(9)], "the lockfile is read at the branch tip and the merge");
     }
 
     /// The pin of a repository without a pipeline: even with GitHub's merge made, the one check on `Cargo.lock`,
