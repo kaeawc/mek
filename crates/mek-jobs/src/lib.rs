@@ -22,8 +22,8 @@ mod runner;
 pub use mem::MemStore;
 pub use metrics::{JobMetrics, KindLabels, StateLabels};
 #[cfg(feature = "postgres")]
-pub use pg::PgStore;
-pub use runner::{Outcome, Periodic, Runner, RunnerConfig, Worker};
+pub use pg::{LISTEN_CONNECT_TIMEOUT, PgStore};
+pub use runner::{Outcome, Periodic, RELEASE_TIMEOUT, Runner, RunnerConfig, Worker};
 
 use mek_core::cache::BoxFut;
 use serde::Serialize;
@@ -182,8 +182,10 @@ pub trait Store: Send + Sync + 'static {
     /// their last attempt; returns how many it changed. There is no heartbeat: a job still running
     /// past `older_than` looks the same as one whose worker died.
     fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>>;
-    /// Claims periodic job `name`'s tick if due (or never run), setting the next run to `next`.
-    fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, JobError>>;
+    /// Claims periodic job `name`'s tick if due (or never run), setting the next run `every` from
+    /// now. Both are by the store's clock, like [`Store::next_due`], so a runner whose own clock is
+    /// ahead or behind still costs one query a tick.
+    fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, JobError>>;
     /// Deletes finished jobs older than `older_than`; returns how many.
     fn clean(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>>;
     fn counts(&self) -> BoxFut<'_, Result<Counts, JobError>>;
@@ -203,6 +205,8 @@ pub trait Store: Send + Sync + 'static {
     /// Starts hearing about jobs that other processes add (Postgres `LISTEN`). The runner calls it
     /// when it gets work and [`Store::unlisten`] when the work is done, so an idle process holds no
     /// connection. Does nothing for a store that is in one process only, or that already listens.
+    /// It may fail or take a while on a dead database (Postgres gives up after
+    /// `LISTEN_CONNECT_TIMEOUT` with the `postgres` feature); the runner races it with shutdown.
     fn listen(&self) -> BoxFut<'_, Result<(), JobError>> {
         Box::pin(std::future::ready(Ok(())))
     }

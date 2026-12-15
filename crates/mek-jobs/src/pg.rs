@@ -12,9 +12,15 @@ use mek_core::clock::lock;
 use mek_db::pg::tokio_postgres::{AsyncMessage, GenericClient};
 use mek_db::pg::{Pool, PooledClient};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 const CHANNEL: &str = "mek_job";
+
+/// How long [`Store::listen`] spends connecting and subscribing before it gives up, so a database
+/// that doesn't answer can't hold the runner (shutdown included) for the operating system's much
+/// longer connect timeout. Well under Fly's 30 s kill timeout. A failed listen is logged, and the
+/// runner tries again at its next busy spell.
+pub const LISTEN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The `LISTEN` connection: the client, and the task that reads its notifications.
 struct Listener {
@@ -227,17 +233,17 @@ impl Store for PgStore {
         })
     }
 
-    fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, JobError>> {
+    fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, JobError>> {
         Box::pin(async move {
             let c = self.client().await?;
             // Insert-or-claim in one statement: exactly one node wins each tick.
             let row = c
                 .query_opt(
-                    "INSERT INTO mek_periodic (name, next_run_at) VALUES ($1, $2)
+                    "INSERT INTO mek_periodic (name, next_run_at) VALUES ($1, now() + make_interval(secs => $2))
                      ON CONFLICT (name) DO UPDATE SET next_run_at = EXCLUDED.next_run_at
                          WHERE mek_periodic.next_run_at <= now()
                      RETURNING name",
-                    &[&name, &next],
+                    &[&name, &secs(every)],
                 )
                 .await
                 .map_err(err)?;
@@ -313,15 +319,22 @@ impl Store for PgStore {
                 return Ok(());
             }
             let tx = self.wake.clone();
-            let (client, task) = mek_db::pg::connect(url, move |msg| {
-                if let AsyncMessage::Notification(_) = msg {
-                    tx.send_modify(|n| *n += 1);
-                }
-            })
-            .await
-            .map_err(err)?;
-            let listener = Listener { client, task };
-            listener.client.batch_execute(&format!("LISTEN {CHANNEL}")).await.map_err(err)?;
+            let open = async {
+                let (client, task) = mek_db::pg::connect(url, move |msg| {
+                    if let AsyncMessage::Notification(_) = msg {
+                        tx.send_modify(|n| *n += 1);
+                    }
+                })
+                .await
+                .map_err(err)?;
+                // From here a failure or a timeout drops it, which closes the connection.
+                let listener = Listener { client, task };
+                listener.client.batch_execute(&format!("LISTEN {CHANNEL}")).await.map_err(err)?;
+                Ok::<_, JobError>(listener)
+            };
+            let listener = tokio::time::timeout(LISTEN_CONNECT_TIMEOUT, open)
+                .await
+                .map_err(|_| err(format!("no LISTEN connection within {LISTEN_CONNECT_TIMEOUT:?}")))??;
             *lock(&self.listener) = Some(listener);
             // Jobs added while it connected were announced to nobody.
             self.wake();
