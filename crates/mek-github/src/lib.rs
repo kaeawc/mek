@@ -24,6 +24,7 @@ mod lock;
 mod pipeline;
 mod queue;
 mod settings;
+mod time;
 mod webhook;
 mod worker;
 

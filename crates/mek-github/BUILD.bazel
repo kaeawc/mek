@@ -19,6 +19,7 @@ mek_library(
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-runs",
+        "//crates/mek-telemetry",
         "//crates/mek-tls",
     ],
 )

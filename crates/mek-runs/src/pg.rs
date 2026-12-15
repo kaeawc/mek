@@ -3,7 +3,7 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
-    Repository, Run, RunId, Scope, Seen, Store, no_such_job, nothing_to_take_back, shown, verdict,
+    Repository, Run, RunId, Scope, Seen, Store, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -14,7 +14,7 @@ pub struct PgStore {
     pool: Pool,
 }
 
-const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary";
+const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary, r.timing";
 const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.taken_back_at IS NOT NULL AS taken_back";
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -42,7 +42,13 @@ fn run(row: &Row) -> Result<Run, Error> {
         head: row.get::<_, Option<&str>>("head").map(commit).transpose()?,
         round: row.get("round"),
     };
-    Ok(Run { id: row.get("id"), about, outcome: outcome(row)?, summary: row.get("summary") })
+    Ok(Run { id: row.get("id"), about, outcome: outcome(row)?, summary: row.get("summary"), timing: timing(row) })
+}
+
+/// The run's timing, as JSON, when the worker recorded one.
+fn timing(row: &Row) -> Option<Timing> {
+    let value: Option<serde_json::Value> = row.get("timing");
+    value.and_then(|value| serde_json::from_value(value).ok())
 }
 
 fn job(row: &Row) -> Result<Job, Error> {
@@ -235,6 +241,13 @@ impl PgStore {
         tx.commit().await.map_err(err)?;
         Ok(runs.iter().map(|row| row.get(0)).collect())
     }
+
+    async fn record_timing_run(&self, run: RunId, timing: Timing) -> Result<bool, Error> {
+        let c = self.client().await?;
+        let value = serde_json::to_value(timing).map_err(err)?;
+        let set = c.execute("UPDATE mek_run SET timing = $2 WHERE id = $1 AND timing IS NULL", &[&run, &value]).await.map_err(err)?;
+        Ok(set > 0)
+    }
 }
 
 impl Store for PgStore {
@@ -296,5 +309,9 @@ impl Store for PgStore {
             let jobs = tx.query(&jobs, &[&id]).await.map_err(err)?;
             Ok(Some((run(&row)?, jobs.iter().map(job).collect::<Result<_, _>>()?)))
         })
+    }
+
+    fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>> {
+        Box::pin(self.record_timing_run(run, timing))
     }
 }

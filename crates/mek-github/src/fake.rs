@@ -42,11 +42,21 @@ pub fn sha(n: u8) -> String {
 
 /// The body of a `pull_request` event.
 pub fn delivery(action: &str, number: u64) -> Vec<u8> {
+    delivery_with_time(action, number, None)
+}
+
+/// [`delivery`] with a pinned `pull_request.updated_at`, for tests of the push-to-verdict timing.
+pub fn delivery_with_time(action: &str, number: u64, updated_at: Option<&str>) -> Vec<u8> {
     json!({
         "action": action,
         "number": number,
         // What the event says about the commits is wrong on purpose: mek has to ask.
-        "pull_request": {"state": "open", "head": {"sha": sha(0xee)}, "base": {"sha": sha(0xef)}},
+        "pull_request": {
+            "state": "open",
+            "updated_at": updated_at,
+            "head": {"sha": sha(0xee)},
+            "base": {"sha": sha(0xef)},
+        },
         "repository": {"full_name": REPOSITORY},
         "installation": {"id": INSTALLATION},
     })

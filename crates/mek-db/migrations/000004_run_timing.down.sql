@@ -1,0 +1,1 @@
+ALTER TABLE mek_run DROP COLUMN IF EXISTS timing;

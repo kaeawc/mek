@@ -7,12 +7,14 @@
 use crate::api::{CHECK, Error, File, Github, Http, InstallationApi, MAX_WAIT, Pull, Sha};
 use crate::lock::{Conclusion, JUDGE, Judge, Verdict};
 use crate::pipeline::{self, VERDICT};
-use crate::queue::{Job, Kind, Queue, RunEvent};
+use crate::queue::{Job, Kind, PullJob, Queue, RunEvent};
 use crate::settings::Settings;
+use crate::time;
 use crate::webhook::Receiver;
 use mek_core::clock::SharedClock;
 use mek_core::retry::{Executor, Policy, Sleeper, Verdict as Retry};
-use mek_runs::{Boot, MainRun, MainRuns, MemMainRuns, MemStore, NewRun, Opened, RunId, Scope, Store};
+use mek_runs::{Boot, MainRun, MainRuns, MemMainRuns, MemStore, NewRun, Opened, RunId, Scope, Store, Timing};
+use mek_telemetry::metrics::Metrics;
 use ring::hmac;
 use serde_json::json;
 use std::future::Future;
@@ -27,9 +29,10 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         secret: hmac::Key::new(hmac::HMAC_SHA256, settings.webhook_secret.0.as_bytes()),
         repositories: settings.repositories,
         queue: queue.clone(),
+        clock: clock.clone(),
     };
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
-    let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock };
+    let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock: clock.clone() };
     let runs: Arc<dyn Store> = Arc::new(MemStore::default());
     let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
     let worker = Worker {
@@ -40,6 +43,8 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         runs,
         main_runs,
         boot: tokio::sync::OnceCell::new(),
+        clock,
+        metrics: None,
     };
     (receiver, worker)
 }
@@ -63,6 +68,10 @@ pub struct Worker<S> {
     main_runs: Arc<dyn MainRuns>,
     /// This start of mek, asked of the store at its first run: an idle mek asks it nothing.
     boot: tokio::sync::OnceCell<Boot>,
+    /// The process clock, for stamping a verdict's moment.
+    clock: SharedClock,
+    /// The process metrics, when [`Worker::with_metrics`] was given them.
+    metrics: Option<Arc<Metrics>>,
 }
 
 /// What a look at a pull request came to.
@@ -107,6 +116,13 @@ impl<S: Sleeper> Worker<S> {
         self
     }
 
+    /// Records push-to-verdict metrics into the process's `metrics`.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
@@ -129,13 +145,14 @@ impl<S: Sleeper> Worker<S> {
     /// what was found is in the check only.
     async fn look(&self, job: &Job) {
         match &job.kind {
-            Kind::Pull(number) => self.look_pull(job, *number).await,
+            Kind::Pull(pull) => self.look_pull(job, pull).await,
             Kind::Run(run) => self.look_run(job, run).await,
         }
     }
 
-    async fn look_pull(&self, job: &Job, number: u64) {
+    async fn look_pull(&self, job: &Job, pull: &PullJob) {
         let repository = &job.repository;
+        let number = pull.number;
         match self.attempts(job, number).await {
             Ok(outcome) => tracing::info!(%repository, number, ?outcome, "looked at a pull request"),
             Err(error) => {
@@ -282,9 +299,9 @@ impl<S: Sleeper> Worker<S> {
         if posted(VERDICT) {
             return Ok(None);
         }
-        let run = self.open_and_run(github, job, number, pull, files).await?;
-        let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run} is gone")));
-        let (run, jobs) = self.runs.look(run).await.map_err(Error::Runs)?.ok_or_else(gone)?;
+        let (run_id, timing) = self.open_and_run(github, job, number, pull, files).await?;
+        let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run_id} is gone")));
+        let (run, jobs) = self.runs.look(run_id).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
             return Ok(None);
         }
@@ -296,10 +313,35 @@ impl<S: Sleeper> Worker<S> {
         }
         let verdict = pipeline::run_verdict(&run);
         github.post_check(&pull.head, VERDICT, &id, &verdict).await?;
+        if let Some(timing) = timing {
+            self.record_verdict(job, run_id, timing).await;
+        }
         Ok(Some(verdict.conclusion))
     }
 
+    /// Fills in the push-to-verdict time at the moment the verdict was posted, stores the run's
+    /// timing (once: a verdict posted again never overwrites it), and observes the metrics. Best
+    /// effort: a store that won't take the timing must not turn a posted verdict into a failure.
+    async fn record_verdict(&self, job: &Job, run: RunId, mut timing: Timing) {
+        if let Kind::Pull(pull) = &job.kind
+            && let Some(push_time) = pull.push_time
+        {
+            timing.push_to_verdict_ms = Some(time::unix_ms(&*self.clock).saturating_sub(push_time));
+        }
+        match self.runs.record_timing(run, timing.clone()).await {
+            Ok(true) => {
+                if let Some(metrics) = &self.metrics {
+                    metrics.observe_verdict(timing.push_to_verdict_ms, timing.webhook_ms, timing.run_ms, timing.computed_ms);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(run, %error, "could not record a run's timing"),
+        }
+    }
+
     /// The run of these files: this mek runs the program unless the run has ended or a later mek has it.
+    /// `None` for the timing when the run had already ended and wasn't run here: then its timing was
+    /// recorded when it first ended, or can't be measured.
     async fn open_and_run(
         &self,
         github: &InstallationApi<'_>,
@@ -307,7 +349,7 @@ impl<S: Sleeper> Worker<S> {
         number: u64,
         pull: &Pull,
         files: &Pipeline,
-    ) -> Result<RunId, Error> {
+    ) -> Result<(RunId, Option<Timing>), Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
         let repository = mek_runs::Repository { id: pull.repository_id, name: job.repository.to_string() };
@@ -319,9 +361,13 @@ impl<S: Sleeper> Worker<S> {
             Opened::Known(run) => {
                 match self.runs.take_over(boot).await.map_err(Error::Runs)?.runs.into_iter().find(|(held, _)| held.run() == run) {
                     Some((held, _)) => held,
-                    None => return Ok(run),
+                    None => return Ok((run, None)),
                 }
             }
+        };
+        let (push_time, receipt) = match &job.kind {
+            Kind::Pull(pull) => (pull.push_time, pull.receipt),
+            Kind::Run(_) => (None, 0),
         };
         let change = json!({ "number": number, "labels": pull.labels });
         let context = pipeline::Context {
@@ -335,8 +381,11 @@ impl<S: Sleeper> Worker<S> {
             trees: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             rules_file: std::sync::Mutex::new(None),
             changed: std::sync::Mutex::new(None),
+            push_time,
+            receipt,
+            clock: &*self.clock,
         };
-        Ok(context.run(&files.source).await?.id)
+        context.run(&files.source).await.map(|(run, timing)| (run.id, Some(timing)))
     }
 }
 
@@ -392,7 +441,7 @@ async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull, base: &Sha) -> 
 mod tests {
     use super::*;
     use crate::api::MAX_ANSWER;
-    use crate::fake::{FakeGithub, REPOSITORY_ID, Trouble, delivery, run_delivery, sha, sign};
+    use crate::fake::{FakeGithub, REPOSITORY_ID, Trouble, delivery, delivery_with_time, run_delivery, sha, sign};
     use crate::lock::{MAX_LOCK, Report};
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::{Clock as _, Fake};
@@ -442,6 +491,13 @@ mod tests {
 
         fn deliver_for(&self, action: &str, number: u64) {
             let body = delivery(action, number);
+            let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
+            assert_eq!(self.receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Queued);
+        }
+
+        /// [`deliver`] with a pinned `pull_request.updated_at`, for the push-to-verdict timing.
+        fn deliver_at(&self, action: &str, updated_at: &str) {
+            let body = delivery_with_time(action, 5, Some(updated_at));
             let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
             assert_eq!(self.receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Queued);
         }
@@ -1030,6 +1086,78 @@ mod tests {
 
     fn job_of<'a>(jobs: &'a [mek_runs::Job], function: &str) -> &'a mek_runs::Job {
         jobs.iter().find(|job| job.function == function).expect("the job")
+    }
+
+    /// The run on `files` for pull request 5 at `head`, read from the store.
+    async fn run_of(app: &App, files: &str, head: &str) -> mek_runs::Run {
+        let store = &*app.worker.runs;
+        let boot = store.boot().await.expect("boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(5),
+            files: mek_runs::Commit::new(files).expect("a commit"),
+            head: Some(mek_runs::Commit::new(head).expect("a commit")),
+            round: 1,
+        };
+        match store.open(boot, &about).await.expect("open") {
+            Opened::Known(run) => store.look(run).await.expect("look").expect("the run").0,
+            opened => panic!("the run has ended: {opened:?}"),
+        }
+    }
+
+    /// Each push's timing is recorded on its run, and the metrics count the pushes under a second:
+    /// one push takes 700 ms (under), the next 1200 ms (over).
+    #[tokio::test]
+    async fn a_push_to_verdict_is_timed_and_measured() {
+        let fake = Fake::at_unix(1_700_000_000);
+        let clock: SharedClock = Arc::new(fake.clone());
+        let pem = mek_testkit::rsa_key();
+        let github = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        github.lock_at(&sha(1), &lockfile("one"));
+        github.lock_at(&sha(2), &lockfile("two"));
+        github.lock_at(&sha(3), &lockfile("three"));
+        github.pull(5, &sha(2), &sha(3), &sha(1));
+        github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        github.lock_at(&sha(9), &lockfile("three"));
+        github.merge(5, &sha(9));
+
+        let settings = FakeGithub::settings(&pem, "https://api.github.com");
+        let (receiver, worker) = start(settings, github.clone(), clock.clone(), Instant::default());
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let metrics = Arc::new(Metrics::new("mek", "test"));
+        let app = App {
+            github: github.clone(),
+            receiver,
+            worker: worker.with_runs(store.clone()).with_metrics(metrics.clone()),
+            pem,
+            clock: clock.clone(),
+        };
+
+        // Push at T; the delivery is accepted 300 ms later; the run takes 400 ms: 700 ms, under a second.
+        fake.advance(Duration::from_millis(300));
+        app.deliver_at("opened", "2023-11-14T22:13:20Z");
+        fake.advance(Duration::from_millis(400));
+        app.work().await;
+        let first = run_of(&app, &sha(9), &sha(2)).await.timing.expect("timing");
+        assert_eq!((first.push_to_verdict_ms, first.webhook_ms, first.run_ms), (Some(700), Some(300), 400));
+        assert_eq!((first.reused_jobs, first.computed_jobs, first.open_jobs), (0, 1, 0));
+
+        // A second push, accepted 1200 ms after it: 1900 ms from T, over a second. Its lockRules is reused.
+        github.lock_at(&sha(4), &lockfile("three"));
+        github.pull(5, &sha(4), &sha(3), &sha(1));
+        github.file_at(&sha(10), crate::pipeline::FILE, "await lockRules();");
+        github.lock_at(&sha(10), &lockfile("three"));
+        github.merge(5, &sha(10));
+        fake.advance(Duration::from_millis(1200));
+        app.deliver_at("synchronize", "2023-11-14T22:13:20Z");
+        app.work().await;
+        let second = run_of(&app, &sha(10), &sha(4)).await.timing.expect("timing");
+        assert_eq!(second.push_to_verdict_ms, Some(1900));
+        assert_eq!((second.reused_jobs, second.computed_jobs), (1, 0));
+
+        let text = metrics.render();
+        assert!(text.contains(r#"mek_push_to_verdict_seconds_bucket{le="1.0"} 1"#), "{text}");
+        assert!(text.contains("mek_push_to_verdict_seconds_count 2"), "{text}");
     }
 
     /// The same lockfile blobs at a new merge: the passed answer is reused, and no lockfile contents are re-read.

@@ -18,14 +18,39 @@ pub(crate) struct Job {
     pub(crate) installation: u64,
 }
 
+/// What a `pull_request` delivery carries beyond its number: the push time, and when mek accepted
+/// it. They are not part of what makes two deliveries the same — the number is.
+#[derive(Clone, Debug)]
+pub(crate) struct PullJob {
+    pub(crate) number: u64,
+    /// `pull_request.updated_at` as milliseconds since the Unix epoch, when the event had one.
+    pub(crate) push_time: Option<i64>,
+    /// When mek accepted the delivery, milliseconds since the Unix epoch.
+    pub(crate) receipt: i64,
+}
+
 /// Which kind of delivery a job is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Kind {
-    /// The pull request with this number.
-    Pull(u64),
+    /// The pull request with this number, and the timing of the delivery that said so.
+    Pull(PullJob),
     /// A run of the repository's default branch.
     Run(RunEvent),
 }
+
+/// Two pull deliveries are the same job when they name the same pull request, whatever their
+/// timing: the worker looks at the pull request as it is now.
+impl PartialEq for Kind {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Kind::Pull(a), Kind::Pull(b)) => a.number == b.number,
+            (Kind::Run(a), Kind::Run(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Kind {}
 
 /// A `workflow_run` delivery, parsed after the signature check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,13 +137,13 @@ mod tests {
         }
 
         fn job(repository: &Repository, kind: u64, id: u64) -> Job {
-            let kind = if kind == 0 { Kind::Pull(id) } else { Kind::Run(run_event(id)) };
+            let kind = if kind == 0 { Kind::Pull(PullJob { number: id, push_time: None, receipt: 0 }) } else { Kind::Run(run_event(id)) };
             Job { repository: repository.clone(), kind, installation: 1 }
         }
 
         fn key(job: &Job) -> (u64, u64) {
             match &job.kind {
-                Kind::Pull(number) => (0, *number),
+                Kind::Pull(pull) => (0, pull.number),
                 Kind::Run(run) => (1, run.run),
             }
         }

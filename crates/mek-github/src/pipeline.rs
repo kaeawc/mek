@@ -10,8 +10,9 @@
 
 use crate::api::{Error, File, InstallationApi, Sha, TreeEntry};
 use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
-use mek_core::clock::lock;
-use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Store};
+use crate::time;
+use mek_core::clock::{Clock, lock};
+use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Store, Timing};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -389,6 +390,12 @@ pub(crate) struct Context<'a> {
     pub(crate) rules_file: Mutex<Option<RulesFile>>,
     /// The changed files, as first listed in this run: `plan` is named by them, and then answered from them.
     pub(crate) changed: Mutex<Option<Vec<String>>>,
+    /// `pull_request.updated_at`, as milliseconds since the Unix epoch, when the event had one.
+    pub(crate) push_time: Option<i64>,
+    /// When mek accepted the delivery, milliseconds since the Unix epoch.
+    pub(crate) receipt: i64,
+    /// The process clock, for measuring the run and its jobs.
+    pub(crate) clock: &'a dyn Clock,
 }
 
 /// What the worker learned while the program ran.
@@ -398,11 +405,17 @@ struct Ran {
     refused: Vec<String>,
     /// mek's own failure, or GitHub's: the run isn't ended, and is tried again.
     failure: Option<Error>,
+    /// Jobs answered from an earlier result.
+    reused: i64,
+    /// Jobs computed in this run.
+    computed: i64,
+    /// The time spent computing jobs, in milliseconds.
+    computed_ms: i64,
 }
 
 impl Context<'_> {
     /// Runs the program, does what it calls for, and ends the run. An error leaves the run open, for the next try.
-    pub(crate) async fn run(&self, source: &str) -> Result<Run, Error> {
+    pub(crate) async fn run(&self, source: &str) -> Result<(Run, Timing), Error> {
         let (requests, mut calls) = mpsc::unbounded_channel();
         let runtime = Runtime::make()
             .limits(limits())
@@ -428,7 +441,19 @@ impl Context<'_> {
         };
         let ending = if error.is_none() && ran.refused.is_empty() { Ending::Done } else { Ending::Broken };
         let summary = summary(error.as_deref(), &ran.refused, &ran.jobs);
-        self.store.end(self.held, ending, &summary).await.map_err(Error::Runs)
+        let open_jobs = i64::try_from(ran.jobs.values().filter(|job| job.answer.is_none()).count()).unwrap_or(i64::MAX);
+        let end_at = time::unix_ms(self.clock);
+        let run = self.store.end(self.held, ending, &summary).await.map_err(Error::Runs)?;
+        let timing = Timing {
+            push_to_verdict_ms: None,
+            webhook_ms: self.push_time.map(|push| self.receipt.saturating_sub(push)),
+            run_ms: end_at.saturating_sub(self.receipt),
+            reused_jobs: ran.reused,
+            computed_jobs: ran.computed,
+            open_jobs,
+            computed_ms: ran.computed_ms,
+        };
+        Ok((run, timing))
     }
 
     async fn answer(&self, call: Request, ran: &mut Ran) {
@@ -463,6 +488,9 @@ impl Context<'_> {
         match job {
             Ok(job) => {
                 let id = job.id;
+                if !ran.jobs.contains_key(&id) && job.answer_from.is_some() {
+                    ran.reused = ran.reused.saturating_add(1);
+                }
                 ran.jobs.insert(id, job);
                 Ok(id)
             }
@@ -487,12 +515,17 @@ impl Context<'_> {
             let value = json!({"skipped": true, "conclusion": "neutral", "title": "Skipped"});
             Answer::new(Outcome::Skipped, value, "`when` is false, so mek did no work for this call.").map_err(Error::Runs)
         } else {
-            match job.function.as_str() {
+            let started = self.clock.now();
+            let answer = match job.function.as_str() {
                 "lockRules" => self.lock_rules(&job).await,
                 "plan" => self.plan(&job).await,
                 "repoRules" => self.repo_rules().await,
                 _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
-            }
+            };
+            let elapsed = self.clock.now().saturating_duration_since(started);
+            ran.computed = ran.computed.saturating_add(1);
+            ran.computed_ms = ran.computed_ms.saturating_add(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+            answer
         };
         let done = match answer {
             Ok(answer) => self.store.finish(self.held, job.id, job.attempt, &answer).await.map_err(Error::Runs),

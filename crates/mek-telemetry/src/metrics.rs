@@ -35,11 +35,26 @@ fn latency_histogram() -> Histogram {
     Histogram::new(exponential_buckets(0.000_25, 2.0, 16))
 }
 
+/// Buckets for push-to-verdict and its parts: 0.25 s … 30 s, with 1.0 s so `le="1"` counts the
+/// pushes under one second (docs/design.md, "One second").
+fn verdict_histogram() -> Histogram {
+    Histogram::new([0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 30.0])
+}
+
+/// A non-negative duration in seconds.
+fn seconds(millis: i64) -> f64 {
+    millis.max(0) as f64 / 1000.0
+}
+
 pub struct Metrics {
     registry: Mutex<Registry>,
     pub http_requests: Family<HttpLabels, Counter>,
     pub http_duration: Family<RouteLabels, Histogram>,
     pub http_in_flight: Gauge,
+    pub push_to_verdict: Histogram,
+    pub webhook_delivery: Histogram,
+    pub run: Histogram,
+    pub job_compute: Histogram,
 }
 
 impl Metrics {
@@ -55,13 +70,45 @@ impl Metrics {
         root.register("http_request_duration_seconds", "HTTP request latency by matched route", http_duration.clone());
         root.register("http_requests_in_flight", "HTTP requests being served", http_in_flight.clone());
 
-        Metrics { registry: Mutex::new(root), http_requests, http_duration, http_in_flight }
+        let push_to_verdict = verdict_histogram();
+        let webhook_delivery = verdict_histogram();
+        let run = verdict_histogram();
+        let job_compute = verdict_histogram();
+        root.register("push_to_verdict_seconds", "Push to the `mek` verdict", push_to_verdict.clone());
+        root.register("webhook_delivery_seconds", "Webhook delivery: push to receipt", webhook_delivery.clone());
+        root.register("run_seconds", "Run: receipt to the run's end", run.clone());
+        root.register("job_compute_seconds", "Time computing jobs in a run", job_compute.clone());
+
+        Metrics {
+            registry: Mutex::new(root),
+            http_requests,
+            http_duration,
+            http_in_flight,
+            push_to_verdict,
+            webhook_delivery,
+            run,
+            job_compute,
+        }
     }
 
     /// Records one finished HTTP request.
     pub fn observe_http(&self, method: &str, route: &str, status: u16, elapsed: Duration) {
         self.http_requests.get_or_create(&HttpLabels { method: method.into(), route: route.into(), status }).inc();
         self.http_duration.get_or_create(&RouteLabels { method: method.into(), route: route.into() }).observe(elapsed.as_secs_f64());
+    }
+
+    /// Records one posted `mek` verdict and its parts. `webhook_ms` is `None` when the push time is
+    /// unknown: then there is no push-to-verdict or webhook observation, but the run and its
+    /// computed-job time are still recorded.
+    pub fn observe_verdict(&self, push_to_verdict_ms: Option<i64>, webhook_ms: Option<i64>, run_ms: i64, computed_ms: i64) {
+        if let Some(push_to_verdict) = push_to_verdict_ms {
+            self.push_to_verdict.observe(seconds(push_to_verdict));
+        }
+        if let Some(webhook) = webhook_ms {
+            self.webhook_delivery.observe(seconds(webhook));
+        }
+        self.run.observe(seconds(run_ms));
+        self.job_compute.observe(seconds(computed_ms));
     }
 
     /// Registers extra application metrics.
@@ -95,5 +142,27 @@ mod tests {
         assert!(text.contains(r#"mek_http_request_duration_seconds_count{method="GET",route="/healthz"} 2"#), "{text}");
         assert!(text.contains("mek_http_requests_in_flight 1"), "{text}");
         assert!(text.trim_end().ends_with("# EOF"));
+    }
+
+    #[test]
+    fn a_sub_second_verdict_lands_in_the_one_second_bucket() {
+        let m = Metrics::new("mek", "1.2.3");
+        m.observe_verdict(Some(700), Some(300), 400, 40);
+        let text = m.render();
+        assert!(text.contains(r#"mek_push_to_verdict_seconds_bucket{le="1.0"} 1"#), "{text}");
+        assert!(text.contains("mek_push_to_verdict_seconds_count 1"), "{text}");
+        assert!(text.contains("mek_webhook_delivery_seconds_count 1"), "{text}");
+        assert!(text.contains("mek_run_seconds_count 1"), "{text}");
+        assert!(text.contains("mek_job_compute_seconds_count 1"), "{text}");
+    }
+
+    #[test]
+    fn a_verdict_without_a_push_time_has_no_push_observation() {
+        let m = Metrics::new("mek", "1.2.3");
+        m.observe_verdict(None, None, 400, 0);
+        let text = m.render();
+        assert!(text.contains("mek_push_to_verdict_seconds_count 0"), "{text}");
+        assert!(text.contains("mek_webhook_delivery_seconds_count 0"), "{text}");
+        assert!(text.contains("mek_run_seconds_count 1"), "{text}");
     }
 }
