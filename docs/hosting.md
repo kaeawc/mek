@@ -257,11 +257,43 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
 - A periodic job (`mek jobs work --heartbeat`) sleeps until its next tick: one query a tick. The
   database sets the next tick by its own clock (`now() + every`), so a mek whose clock is ahead of or
   behind it neither pays a second query to find the tick nor stretches the period.
-- Shutdown doesn't wait for the database. The `LISTEN` connection gives up after 10 seconds
-  (`LISTEN_CONNECT_TIMEOUT` in `crates/mek-jobs/src/pg.rs`), and the runner races it with shutdown, so
-  an unreachable database can't hold mek past Fly's 30-second kill timeout. A listen that failed or
-  was cut off is tried again at the next busy spell. Running jobs still get `shutdown_grace`
-  (30 seconds by default) to finish, as before.
+- Shutdown ends within 25 seconds even if the database doesn't answer, inside Fly's 30-second
+  `kill_timeout`. On SIGTERM the runner stops fetching and:
+  - every store call the runner makes itself is raced with shutdown and dropped where it stands: the
+    boot rescue, each claim (`fetch`) and `next_due` of a queue, each periodic tick (win, insert and
+    `periodic_due`), `rescue`, `clean` and `counts` in a busy spell and after it, and `LISTEN`. None of
+    them has a timer of its own while the process runs;
+  - jobs already running get `shutdown_grace`, **20 seconds** by default (`RunnerConfig`), to finish.
+    It was 30, equal to `kill_timeout`, so the put-back below could never run before the kill; if you
+    raise it, raise `kill_timeout` in `fly.toml` by the same amount;
+  - the jobs still running are then cancelled and put back (`snooze` with no delay: `available`, the
+    attempt refunded). That has **5 seconds** in all (`RELEASE_TIMEOUT`, per queue, queues in
+    parallel). What isn't put back in time stays `running` until `rescue_after` (below).
+  - Not bounded, and not needed to be: a job's own `complete`/`fail` is cut off by the grace period
+    with the job.
+- Bounds on the connections themselves (`crates/mek-db/src/pg.rs`, for every pool): a checkout waits
+  at most 10 seconds for a free connection (`POOL_WAIT_TIMEOUT`), opening one takes at most 10
+  seconds (`POOL_CREATE_TIMEOUT`, in place of the operating system's two minutes or so), and
+  checking a pooled one 5 (`POOL_RECYCLE_TIMEOUT`). `LISTEN` gives up after 10 seconds
+  (`LISTEN_CONNECT_TIMEOUT`, `crates/mek-jobs/src/pg.rs`) and is tried again at the next busy spell.
+  A query on a connection that is already up and then stalls has no timeout: only the runner's race
+  with shutdown cuts it off, so code outside the runner that queries the pool isn't bounded by
+  these.
+- Why cancelling is safe. Every store method is one statement on one pooled connection, not a
+  transaction held across calls. Dropping the call leaves the connection to finish or fail the
+  statement on its own, and nothing else is left half-done:
+  - `rescue`, `clean`, `counts`, `next_due`, `periodic_due` and `listen` are idempotent or read-only
+    (a `rescue` that committed unheard only misses its in-memory `wake`, and the process is ending).
+    A cancelled `listen` leaves no listener and no task (its `Listener` aborts the task on drop).
+  - `complete`, `fail` and `snooze` all check `state = 'running'`, so a cancelled one that committed
+    anyway is not undone or repeated by `release`.
+  - **Two cases keep a trace.** A claim (`fetch`) cut off after Postgres ran it leaves up to its
+    `limit` jobs `running`, attempted by this worker, with nobody to run them: they come back at the
+    next `rescue` after `rescue_after`. A periodic tick won and cut off before its insert is spent:
+    that tick's job doesn't run, and the next is a period later. Both need shutdown to arrive in the
+    milliseconds the statement is in flight. (A claim waiting on a dead database never ran.)
+  A follow-up could make both exact by putting back "everything `attempted_by` this worker that is
+  still `running`" as the last step of shutdown: a `Store` method, which isn't built.
 - `mek_jobs_busy` on `/metrics` is 1 while busy and 0 otherwise.
 - `mek jobs ping` posts to `POST /jobs/ping` on the internal address (`--server`, else
   `MEK_INTERNAL_ADDR`; on the machine itself: `fly ssh console --app mek -C "/mek jobs ping hi --server [::]:9091"`).
@@ -269,8 +301,10 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
   asks for no secret: Fly's private network is what keeps strangers out.
 - The tests count the store's calls under paused time: none in 10 idle hours, a job added in the
   process starts within a second, a job an hour out is claimed once, at its time, a periodic tick
-  costs one query with the runner's clock hours off, shutdown ends while `listen` never returns, and
-  boot leaves another worker's recent job running (runner tests in
+  costs one query with the runner's clock hours off, a runner two hours behind doesn't make another
+  runner run a tick early, shutdown ends within its deadline while `listen`, the boot rescue, a
+  claim, a periodic tick or a busy-spell `rescue` never returns (even with the put-back hung too),
+  and boot leaves another worker's recent job running (runner tests in
   `crates/mek-jobs/src/runner.rs`, `POST /jobs/ping` in `crates/mek-server/src/api.rs`).
 
 What this costs:
@@ -284,7 +318,10 @@ What this costs:
   until then, and it runs late. Boot doesn't rescue by worker id (`attempted_by`) instead: two meks
   can run at once (a rolling deploy, a second machine), and the table can't say whether another id is
   a crashed process or a live one, so rescuing at boot would run a live job twice. Telling them apart
-  needs a heartbeat column, which is a migration and is not built. A mek that stops normally puts its
+  needs a heartbeat column, which is a migration and is not built. A possible follow-up that needs
+  none: a stable worker id per machine (Fly's `FLY_MACHINE_ID`, not pid plus a random part), which
+  would let a restarted mek rescue its own earlier jobs at boot. It is sound only with one runner
+  per machine and one at a time, which a rolling deploy on the same machine may not keep. A mek that stops normally puts its
   running jobs back at once.
 - **A busy spell can lose its `LISTEN`** if Neon drops the connection; it is opened again at the
   next busy spell. The look every second covers the rest of that spell.

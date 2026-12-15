@@ -23,7 +23,7 @@ pub use mem::MemStore;
 pub use metrics::{JobMetrics, KindLabels, StateLabels};
 #[cfg(feature = "postgres")]
 pub use pg::{LISTEN_CONNECT_TIMEOUT, PgStore};
-pub use runner::{Outcome, Periodic, Runner, RunnerConfig, Worker};
+pub use runner::{Outcome, Periodic, RELEASE_TIMEOUT, Runner, RunnerConfig, Worker};
 
 use mek_core::cache::BoxFut;
 use serde::Serialize;

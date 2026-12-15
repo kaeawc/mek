@@ -4,6 +4,7 @@ app = "mek"
 primary_region = "iad"
 # `mek serve` fails readiness on SIGTERM, then drains requests for up to 10 s.
 kill_signal = "SIGTERM"
+# The job runner needs shutdown_grace (20 s) plus RELEASE_TIMEOUT (5 s) of it: docs/hosting.md.
 kill_timeout = "30s"
 
 [build]
