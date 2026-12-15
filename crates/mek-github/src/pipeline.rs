@@ -168,7 +168,7 @@ pub(crate) struct Context<'a> {
     pub(crate) change: Value,
 }
 
-/// What the worker learnt while the program ran.
+/// What the worker learned while the program ran.
 #[derive(Default)]
 struct Ran {
     jobs: BTreeMap<JobId, Job>,
