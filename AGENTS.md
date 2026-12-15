@@ -1,9 +1,9 @@
 # mek
 
 A self-hosted CI service: a GitHub App backend that decides which checks a change needs, reuses
-earlier results and runs the rest on machines it starts. Only steps 1 and 2 below exist, and of step 2
-only the functions that need no machine (`plan`, `lockRules` and `repoRules` so far), from the
-[rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
+earlier results and runs the rest on machines it starts. Steps 1 and 2 below and step 3's input-based
+reuse exist; of step 2 only the functions that need no machine (`plan`, `lockRules` and `repoRules` so
+far), from the [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
 
 ## Next
 
@@ -18,8 +18,10 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
    which `crates/mek-github` now uses. `plan(config)`, `lockRules(options)` and `repoRules()` are the
    functions so far. The job queue asks
    Postgres nothing while idle; the live hour on Neon is still to measure (docs/hosting.md).
-3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
-   already lists each job's inputs for this repository.
+3. Result reuse: answer from an earlier result when the inputs are the same. Built: each job names its
+   inputs (files by blob id, plus the facts its answer depends on) in `crates/mek-github/src/pipeline.rs`,
+   and `crates/mek-runs` reuses an earlier passed answer; the daily empty-cache run of main is still to
+   observe live.
 4. The runner interface, with Fly Machines first, small enough to add another provider. A fork never
    gets a machine. mek enforces its limit of $25 a month, its own server included: at the limit it
    starts the repository's `ci.yml` on GitHub's runners instead.

@@ -1,9 +1,9 @@
 # Design
 
 mek answers one question for every push: may this merge? It reuses what it already knows, and runs
-the rest on machines it starts. Only step 1 of the [order](#order) is built, and the pipeline below
-really runs, against stand-ins, in mek's tests. [Reference](#reference), the second half, is for looking
-things up.
+the rest on machines it starts. Steps 1, 2 (the functions that need no machine) and step 3's input reuse
+are built: the pipeline below runs on every pull request of this repository, with GitHub and the
+database faked in its tests. [Reference](#reference), the second half, is for looking things up.
 
 **Decided** by the owner:
 
