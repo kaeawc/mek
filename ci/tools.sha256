@@ -16,3 +16,6 @@ afc92da1f62479bb223b54066f1267ed454916890a52a9e36dd4f33c4d16f615  lock-rules-aar
 e38bf11e07fc1e11a4fc60cf099515e1bcaaca5c7666ad0ee5a274b18b3fe1ca  ci-verdict-x86_64-unknown-linux-musl-v0.4.0.tar.gz
 8c029652f1049ecf19b9bb9ffb0dc3e8a9909c32e5bcbab8c5fee96917bcc723  ci-verdict-aarch64-unknown-linux-musl-v0.4.0.tar.gz
 2e0b814aa2a35fc3d030c904559904a7804e20073abc7b53e381e8c9e823e7b2  ci-verdict-aarch64-apple-darwin-v0.4.0.tar.gz
+daac0c6d68a4926f28cea43aaf1a6c3250f43538998b4d9016b2a6d678afc5ab  ci-setup-x86_64-unknown-linux-musl-v0.3.9.tar.gz
+fa9de1fdec659e6665991adbbb8d75f9dcee2bf969f7c053724a55060b7b9225  ci-setup-aarch64-unknown-linux-musl-v0.3.9.tar.gz
+d3b2ca5a6bb4f261983a006d3fd3d432f9b61ed42c0fae0f3986c4322cb77458  ci-setup-aarch64-apple-darwin-v0.3.9.tar.gz

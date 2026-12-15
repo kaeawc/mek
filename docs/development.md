@@ -113,14 +113,14 @@ a tarball (cargo-binstall, shellcheck), add the new SHA-256 to `ci/tools.sha256`
 ## Small VMs: low-disk mode
 
 Low-disk mode builds without incremental output or debuginfo, runs fewer jobs, and checks free disk
-before a build starts. `MEK_LOW_DISK=1` switches it on. Without the variable, `scripts/low-disk.sh`
-switches it on by itself when the disk holding `target/` has less than 20 GB free
+before a build starts. `MEK_LOW_DISK=1` switches it on. Without the variable, `scripts/ci/ci-setup.sh host --prefix MEK_`
+(the pinned ci-setup binary, `ci/tools.txt`) switches it on by itself when the disk holding `target/` has less than 20 GB free
 (`MEK_LOW_DISK_FREE_GB`) or the host has less than 8 GB of RAM (`MEK_LOW_DISK_RAM_GB`);
 `MEK_LOW_DISK=0` keeps it off.
 
 ```bash
 scripts/check.sh                       # fmt check, clippy, deny, tests, in the mode when it applies
-scripts/low-disk.sh status             # whether the mode is on, and why
-eval "$(scripts/low-disk.sh env)"      # the mode's variables in this shell, for plain cargo
-scripts/low-disk.sh prune              # just the pruning
+scripts/ci/ci-setup.sh host --prefix MEK_ status      # whether the mode is on, and why
+eval "$(scripts/ci/ci-setup.sh host --prefix MEK_ env)" # the mode's variables in this shell, for plain cargo
+scripts/ci/ci-setup.sh host --prefix MEK_ prune       # just the pruning
 ```
