@@ -18,6 +18,9 @@ pub struct Config {
     pub github: Option<mek_github::Receiver>,
     /// Prometheus registry served at `/metrics`; share it to add process-wide metrics.
     pub metrics: Arc<Metrics>,
+    /// Adds jobs for this process's runner (`mek serve --jobs`), which it wakes in memory.
+    /// `None`: there is no runner, and `/jobs/ping` is a 404 as any other path.
+    pub jobs: Option<mek_jobs::Client>,
 }
 
 impl Default for Config {
@@ -30,6 +33,7 @@ impl Default for Config {
             probes: Vec::new(),
             github: None,
             metrics: Arc::new(Metrics::new("mek", env!("CARGO_PKG_VERSION"))),
+            jobs: None,
         }
     }
 }
@@ -45,6 +49,7 @@ pub(crate) struct Inner {
     pub github: Option<mek_github::Receiver>,
     pub webhook_bodies: Bodies,
     pub metrics: Arc<Metrics>,
+    pub jobs: Option<mek_jobs::Client>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -59,6 +64,7 @@ impl AppState {
             github: cfg.github,
             webhook_bodies: Bodies::new(),
             metrics: cfg.metrics,
+            jobs: cfg.jobs,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

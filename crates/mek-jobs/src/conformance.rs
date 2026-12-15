@@ -73,6 +73,10 @@ pub async fn run_all(h: &impl Harness) {
     periodic_tick_runs_exactly_once(h).await;
     clean_deletes_only_old_finished_jobs(h).await;
     insert_wakes_workers(h).await;
+    wake_wakes_workers(h).await;
+    next_due_says_when_the_earliest_job_is(h).await;
+    periodic_due_says_when_the_next_tick_is(h).await;
+    listening_starts_and_stops_again(h).await;
 }
 
 pub async fn retries_with_backoff_then_discards(h: &impl Harness) {
@@ -233,12 +237,59 @@ pub async fn clean_deletes_only_old_finished_jobs(h: &impl Harness) {
     assert_eq!((c.available, c.completed, c.discarded), (1, 0, 0), "pending jobs stay");
 }
 
+/// An insert through the store wakes this process's runner in memory, with nothing listening.
 pub async fn insert_wakes_workers(h: &impl Harness) {
     let s = h.fresh().await;
     let mut rx = s.wakeups();
     rx.mark_unchanged();
     plain(h, &s, 1, InsertOpts::default()).await;
     tokio::time::timeout(Duration::from_secs(10), rx.changed()).await.expect("a wakeup within 10s").expect("store alive");
+}
+
+/// What `PgStore::insert_in`'s caller does after the commit.
+pub async fn wake_wakes_workers(h: &impl Harness) {
+    let s = h.fresh().await;
+    let mut rx = s.wakeups();
+    rx.mark_unchanged();
+    s.wake();
+    assert!(rx.has_changed().expect("store alive"), "woken at once");
+}
+
+/// A runner sleeps until the earliest scheduled job is due, by the store's clock.
+pub async fn next_due_says_when_the_earliest_job_is(h: &impl Harness) {
+    let s = h.fresh().await;
+    assert_eq!(s.next_due(Q).await, Ok(None), "nothing queued");
+    plain(h, &s, 1, InsertOpts { scheduled_at: Some(h.now() + Duration::from_secs(60)), ..InsertOpts::default() }).await;
+    let d = s.next_due(Q).await.expect("next_due").expect("one scheduled");
+    assert!(d > Duration::from_secs(50) && d <= Duration::from_secs(60), "{d:?}");
+    plain(h, &s, 2, InsertOpts::default()).await;
+    assert_eq!(s.next_due(Q).await, Ok(Some(Duration::ZERO)), "one due now");
+    assert_eq!(fetch(&s, 10).await.len(), 1);
+    let d = s.next_due(Q).await.expect("next_due").expect("the scheduled one");
+    assert!(d > Duration::from_secs(50), "a running job isn't waiting: {d:?}");
+    assert_eq!(s.next_due("other").await, Ok(None), "queues are separate");
+    h.advance(Duration::from_secs(61)).await;
+    assert_eq!(s.next_due(Q).await, Ok(Some(Duration::ZERO)), "past due is due now");
+}
+
+pub async fn periodic_due_says_when_the_next_tick_is(h: &impl Harness) {
+    let s = h.fresh().await;
+    assert_eq!(s.periodic_due("conformance").await, Ok(None), "never ticked");
+    assert_eq!(s.tick_periodic("conformance", h.now() + Duration::from_secs(60)).await, Ok(true));
+    let d = s.periodic_due("conformance").await.expect("periodic_due").expect("ticked");
+    assert!(d > Duration::from_secs(50) && d <= Duration::from_secs(60), "{d:?}");
+    h.advance(Duration::from_secs(61)).await;
+    assert_eq!(s.periodic_due("conformance").await, Ok(Some(Duration::ZERO)), "due");
+}
+
+/// A runner listens while busy and stops when idle, many times over.
+pub async fn listening_starts_and_stops_again(h: &impl Harness) {
+    let s = h.fresh().await;
+    for _ in 0..2 {
+        s.listen().await.expect("listen");
+        s.listen().await.expect("listening twice is once");
+        s.unlisten();
+    }
 }
 
 #[cfg(test)]

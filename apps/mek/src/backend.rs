@@ -51,13 +51,13 @@ pub(crate) fn probes(a: &DbArgs) -> anyhow::Result<Vec<Arc<dyn mek_server::Probe
     Ok(Vec::new())
 }
 
-/// The job store: Postgres (with LISTEN) when `DATABASE_URL` is set, otherwise in-memory.
-#[cfg_attr(not(feature = "postgres"), expect(clippy::unused_async, reason = "awaits only with `postgres`"))]
-pub(crate) async fn job_store(a: &DbArgs, clock: SharedClock) -> anyhow::Result<Arc<dyn Store>> {
+/// The job store: Postgres when `DATABASE_URL` is set, otherwise in-memory. It connects only when
+/// asked something; its `LISTEN`, on the direct URL, only while the runner has work.
+pub(crate) fn job_store(a: &DbArgs, clock: SharedClock) -> anyhow::Result<Arc<dyn Store>> {
     require_postgres(a)?;
     #[cfg(feature = "postgres")]
     if let (Some(p), Some(url)) = (pool(a)?, a.session_url()) {
-        return Ok(Arc::new(mek_jobs::PgStore::new(p, Some(url)).await.context("job store")?));
+        return Ok(Arc::new(mek_jobs::PgStore::new(p, Some(url))));
     }
     Ok(Arc::new(MemStore::new(clock)))
 }

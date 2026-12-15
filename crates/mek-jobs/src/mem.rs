@@ -214,8 +214,25 @@ impl Store for MemStore {
         Self::ready(Ok(c))
     }
 
+    fn next_due<'a>(&'a self, queue: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>> {
+        let now = self.now();
+        let at =
+            lock(&self.inner).rows.values().filter(|r| r.state == State::Available && r.job.queue == queue).map(|r| r.scheduled_at).min();
+        Self::ready(Ok(at.map(|t| t.duration_since(now).unwrap_or_default())))
+    }
+
+    fn periodic_due<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>> {
+        let now = self.now();
+        let at = lock(&self.inner).periodic.get(name).copied();
+        Self::ready(Ok(at.map(|t| t.duration_since(now).unwrap_or_default())))
+    }
+
     fn wakeups(&self) -> tokio::sync::watch::Receiver<u64> {
         self.wake.subscribe()
+    }
+
+    fn wake(&self) {
+        self.wake.send_modify(|n| *n += 1);
     }
 }
 

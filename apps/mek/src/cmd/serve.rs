@@ -20,8 +20,9 @@ pub(crate) struct Args {
     /// Apply pending migrations before serving. Without a database it only warns.
     #[arg(long, env = "MEK_MIGRATE_ON_BOOT")]
     migrate: bool,
-    /// Run background job workers in this process (Postgres-backed with --database-url). They query
-    /// the database several times a second, even when idle.
+    /// Run background job workers in this process (Postgres-backed with --database-url), and take
+    /// `mek jobs ping` on the internal address. Idle, they ask the database nothing
+    /// (docs/hosting.md).
     #[arg(long, env = "MEK_JOBS")]
     jobs: bool,
     #[command(flatten)]
@@ -58,6 +59,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         None => (None, None),
     };
     let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
+    let jobs = if a.jobs { Some(jobs(&a.db, &clock, &metrics)?) } else { None };
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
@@ -65,6 +67,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         probe_timeout: Duration::from_secs(10),
         github,
         metrics: metrics.clone(),
+        jobs: jobs.as_ref().map(|(client, _)| client.clone()),
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -86,13 +89,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             let _ = rx.wait_for(|s| *s).await;
         }
     };
-    let worker = if a.jobs {
-        let store = crate::backend::job_store(&a.db, clock.clone()).await?;
-        let job_metrics = metrics.with_registry(mek_jobs::JobMetrics::register);
-        Some(tokio::spawn(super::jobs::runner(store, clock).metrics(job_metrics).run(stopped())))
-    } else {
-        None
-    };
+    let worker = jobs.map(|(_, runner)| tokio::spawn(runner.run(stopped())));
     let internal = match internal {
         Some(listener) => {
             tracing::info!("metrics and readiness at http://{}", listener.local_addr()?);
@@ -140,6 +137,19 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         let _ = i.await;
     }
     Ok(())
+}
+
+/// The runner, and the client the internal route adds jobs with. They share the store, so a job
+/// added through the route wakes the runner in memory.
+fn jobs(
+    db: &DbArgs,
+    clock: &mek_core::clock::SharedClock,
+    metrics: &mek_telemetry::metrics::Metrics,
+) -> anyhow::Result<(mek_jobs::Client, mek_jobs::Runner)> {
+    let store = crate::backend::job_store(db, clock.clone())?;
+    let job_metrics = metrics.with_registry(mek_jobs::JobMetrics::register);
+    let client = mek_jobs::Client::new(store.clone(), clock.clone()).with_metrics(job_metrics.clone());
+    Ok((client, super::jobs::runner(store, clock.clone()).metrics(job_metrics)))
 }
 
 async fn bind(addr: &str) -> anyhow::Result<tokio::net::TcpListener> {

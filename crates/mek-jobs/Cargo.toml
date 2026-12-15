@@ -39,3 +39,5 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 tear-pbt.workspace = true
+# `tokio::time::pause`: the runner's idle hours, in no time.
+tokio = { workspace = true, features = ["test-util"] }
