@@ -29,7 +29,8 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
   per tenant may come to the free tier if there is income.
 - **When mek becomes primary over GitHub** is the owner's call, asked again as features land.
-- **License: FSL** (Functional Source License, becoming Apache-2.0 after two years).
+- **License: FSL-1.1-ALv2** (Functional Source License, becoming Apache-2.0 after two years), the same
+  for every tinkworks repository (owner, 2026-12-14).
 
 ### Provenance
 
@@ -98,11 +99,8 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
 
 ### Repositories
 
-| Repository | License |
-| --- | --- |
-| tinkworks/mek | FSL |
-| tinkworks/erk, tinkworks/reseetz, tinkworks/tot | MIT OR Apache-2.0 |
-| tinkworks/waaagh, tinkworks/grotz | unchanged |
+Every tinkworks repository is licensed FSL-1.1-ALv2, `Copyright 2026 Jason Pearson`. mek moved in #90;
+each other repository has an issue to follow it.
 
 All directions proceed at once; agents organize the work.
 
