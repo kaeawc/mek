@@ -2,19 +2,40 @@
 
 use crate::settings::Repository;
 use mek_core::clock::lock;
+use mek_runs::{Commit, RunConclusion, RunStatus};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
-/// More than this many waiting pull requests are refused, and GitHub shows those deliveries as failed.
+/// More than this many waiting deliveries are refused, and GitHub shows those deliveries as failed.
 pub(crate) const MAX_WAITING: usize = 100;
 
-/// A pull request to look at. Nothing here says what it looked like when GitHub sent the event.
+/// What to look at. Nothing here says what it looked like when GitHub sent the event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Job {
     pub(crate) repository: Repository,
-    pub(crate) number: u64,
+    pub(crate) kind: Kind,
     pub(crate) installation: u64,
+}
+
+/// Which kind of delivery a job is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// The pull request with this number.
+    Pull(u64),
+    /// A run of the repository's default branch.
+    Run(RunEvent),
+}
+
+/// A `workflow_run` delivery, parsed after the signature check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunEvent {
+    pub(crate) run: u64,
+    pub(crate) head_branch: String,
+    pub(crate) head_sha: Commit,
+    pub(crate) status: RunStatus,
+    pub(crate) conclusion: Option<RunConclusion>,
+    pub(crate) attempt: i32,
 }
 
 #[derive(Default)]
@@ -72,39 +93,65 @@ mod tests {
     use super::*;
 
     /// Model (tear-pbt): whatever the order of events and work, each accepted event is followed by a
-    /// look at its pull request, no pull request waits twice, and the queue stays within its limit.
+    /// look at its pull request or run, none waits twice, and the queue stays within its limit.
     mod model {
         use super::*;
         use std::collections::BTreeSet;
         use tear_pbt::prelude::*;
         use tear_pbt::property;
 
+        fn run_event(run: u64) -> RunEvent {
+            RunEvent {
+                run,
+                head_branch: "trunk".to_owned(),
+                head_sha: Commit::new(&format!("{run:040x}")).expect("a commit"),
+                status: RunStatus::Requested,
+                conclusion: None,
+                attempt: 1,
+            }
+        }
+
+        fn job(repository: &Repository, kind: u64, id: u64) -> Job {
+            let kind = if kind == 0 { Kind::Pull(id) } else { Kind::Run(run_event(id)) };
+            Job { repository: repository.clone(), kind, installation: 1 }
+        }
+
+        fn key(job: &Job) -> (u64, u64) {
+            match &job.kind {
+                Kind::Pull(number) => (0, *number),
+                Kind::Run(run) => (1, run.run),
+            }
+        }
+
         #[test]
         fn every_accepted_event_is_looked_at() {
             let repository = crate::fake::repository();
             let max = u64::try_from(MAX_WAITING).expect("small");
-            // 0 takes a job; any other number is an event for that pull request.
-            let step = gens::one_of(vec![gens::u64_range(0..=0), gens::u64_range(1..=3), gens::u64_range(1..=max.saturating_mul(2))]);
+            // 0 takes a job; any other number is an event for a pull request or a run.
+            let step = gens::u64_range(0..=max.saturating_mul(4));
             property(gens::vec(step, 0..=400), |_cx, steps: Vec<u64>| {
                 let queue = Queue::default();
                 let mut unseen = BTreeSet::new();
-                for number in steps {
-                    if number == 0 {
-                        let taken = queue.take(false).map(|job| job.number);
+                for step in steps {
+                    if step == 0 {
+                        let taken = queue.take(false).map(|job| key(&job));
                         prop_assert_eq!(taken.is_none(), unseen.is_empty());
-                        prop_assert!(taken.is_none_or(|n| unseen.remove(&n)), "{taken:?} was waiting twice");
-                    } else if queue.push(Job { repository: repository.clone(), number, installation: 1 }) {
-                        unseen.insert(number);
+                        prop_assert!(taken.is_none_or(|k| unseen.remove(&k)), "{taken:?} was waiting twice");
                     } else {
-                        prop_assert_eq!(unseen.len(), MAX_WAITING);
+                        let (kind, id) = (step % 2, step / 2 + 1);
+                        if queue.push(job(&repository, kind, id)) {
+                            unseen.insert((kind, id));
+                        } else {
+                            prop_assert_eq!(unseen.len(), MAX_WAITING);
+                        }
                     }
                     prop_assert_eq!(queue.len(), unseen.len());
                 }
                 while let Some(job) = queue.take(true) {
-                    prop_assert!(unseen.remove(&job.number));
+                    prop_assert!(unseen.remove(&key(&job)));
                 }
                 prop_assert!(unseen.is_empty());
-                prop_assert!(!queue.push(Job { repository: repository.clone(), number: 1, installation: 1 }), "it is closed");
+                prop_assert!(!queue.push(job(&repository, 0, 1)), "it is closed");
             })
             .check();
         }

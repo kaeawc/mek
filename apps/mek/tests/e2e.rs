@@ -612,6 +612,35 @@ async fn runs_survive_crashes_on_test_backend() {
     }
 }
 
+/// Main's Actions runs: the `MainRuns` contract on the in-memory fake and, on a test database, on
+/// `PgMainRuns`, which is what the worker writes on a `workflow_run` delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn main_runs_on_test_backend() {
+    use mek_runs::main_runs::conformance::run_all;
+
+    let db = test_database().await;
+    let store: Arc<dyn mek_runs::MainRuns> = match &db {
+        None => Arc::new(mek_runs::MemMainRuns::default()),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            test_migrator(Some(db)).up_all().await.expect("migrate");
+            Arc::new(mek_runs::PgMainRuns::new(mek_db::pg::pool(db.url(), 2).expect("pool")))
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(db) => match *db {},
+    };
+    run_all(store.clone()).await;
+
+    // The recorded columns round-trip on the real server: a completed run keeps its status and conclusion.
+    #[cfg(feature = "postgres")]
+    if let Some(db) = &db {
+        let pool = mek_db::pg::pool(db.url(), 1).expect("pool");
+        let c = pool.get().await.expect("conn");
+        let row = c.query_one("SELECT status, conclusion FROM mek_main_run WHERE run = 7", &[]).await.expect("the run");
+        assert_eq!((row.get::<_, &str>(0), row.get::<_, &str>(1)), ("completed", "success"));
+    }
+}
+
 /// What only another program can leave in the tables: a run of a newer mek, after a rollback, and a copy whose
 /// source was deleted.
 #[cfg(feature = "postgres")]

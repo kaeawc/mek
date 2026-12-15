@@ -73,6 +73,17 @@ pub(crate) fn run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_runs::S
     Ok(None)
 }
 
+/// Where main's Actions runs and their coverage are kept: Postgres when `DATABASE_URL` is set,
+/// otherwise in memory, and lost at a restart. It connects only when a `workflow_run` delivery arrives.
+pub(crate) fn main_run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_runs::MainRuns>>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Some(Arc::new(mek_runs::PgMainRuns::new(p))));
+    }
+    Ok(None)
+}
+
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {
     if fake {
         return Ok(Box::new(FakeMigrator::new(MIGRATIONS)));

@@ -52,11 +52,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         Some(settings) => {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
-            let http = Arc::new(mek_github::http_client()?);
-            let (receiver, mut worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
-            if let Some(runs) = crate::backend::run_store(&a.db)? {
-                worker = worker.with_runs(runs);
-            }
+            let (receiver, worker) = github_worker(settings, &a.db, &clock)?;
             (Some(receiver), Some(worker))
         }
         None => (None, None),
@@ -140,6 +136,23 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         let _ = i.await;
     }
     Ok(())
+}
+
+/// The App's receiver and worker, with the database's stores when there is one.
+fn github_worker(
+    settings: mek_github::Settings,
+    db: &DbArgs,
+    clock: &mek_core::clock::SharedClock,
+) -> anyhow::Result<(mek_github::Receiver, mek_github::Worker<mek_client::TokioSleeper>)> {
+    let http = Arc::new(mek_github::http_client()?);
+    let (receiver, mut worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
+    if let Some(runs) = crate::backend::run_store(db)? {
+        worker = worker.with_runs(runs);
+    }
+    if let Some(main_runs) = crate::backend::main_run_store(db)? {
+        worker = worker.with_main_runs(main_runs);
+    }
+    Ok((receiver, worker))
 }
 
 /// The runner, and the client the internal route adds jobs with. They share the store, so a job
