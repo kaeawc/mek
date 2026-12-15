@@ -1,18 +1,26 @@
 //! Looks at the waiting pull requests, one at a time.
+//!
+//! A repository with a pipeline ([`pipeline::FILE`]) gets a run of it on the files as they would be after the merge,
+//! a check for each job and mek's verdict, [`VERDICT`]. One without gets the check on `Cargo.lock` alone, as before
+//! pipelines.
 
-use crate::api::{Error, Github, Http, MAX_WAIT};
+use crate::api::{CHECK, Error, File, Github, Http, InstallationApi, MAX_WAIT, Pull, Sha};
 use crate::lock::{Conclusion, JUDGE, Judge, Verdict};
+use crate::pipeline::{self, VERDICT};
 use crate::queue::{Job, Queue};
 use crate::settings::Settings;
 use crate::webhook::Receiver;
 use mek_core::clock::SharedClock;
 use mek_core::retry::{Executor, Policy, Sleeper, Verdict as Retry};
+use mek_runs::{Boot, MemStore, NewRun, Opened, RunId, Scope, Store};
 use ring::hmac;
+use serde_json::json;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The two halves of the App: what takes deliveries, and what acts on them.
+/// The two halves of the App: what takes deliveries, and what acts on them. Runs are kept in memory until
+/// [`Worker::with_runs`] gives them a database.
 pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedClock, sleeper: S) -> (Receiver, Worker<S>) {
     let queue = Arc::new(Queue::default());
     let receiver = Receiver {
@@ -22,7 +30,10 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
     };
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
     let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock };
-    (receiver, Worker { queue, github, retry: Executor::new(policy, sleeper), judge: Judge::new() })
+    let runs: Arc<dyn Store> = Arc::new(MemStore::default());
+    let worker =
+        Worker { queue, github, retry: Executor::new(policy, sleeper), judge: Judge::new(), runs, boot: tokio::sync::OnceCell::new() };
+    (receiver, worker)
 }
 
 /// How often one look compares again because the pull request moved meanwhile.
@@ -40,6 +51,9 @@ pub struct Worker<S> {
     github: Github,
     retry: Executor<S>,
     judge: Judge,
+    runs: Arc<dyn Store>,
+    /// This start of mek, asked of the store at its first run: an idle mek asks it nothing.
+    boot: tokio::sync::OnceCell<Boot>,
 }
 
 /// What a look at a pull request came to.
@@ -52,7 +66,24 @@ enum Outcome {
     Posted(Conclusion),
 }
 
+/// What a pull request is tested with.
+enum Files {
+    /// The files tested have no pipeline: the check on `Cargo.lock` alone.
+    Legacy,
+    /// Only mek's verdict, with its id: nothing can run.
+    Verdict(Verdict, String),
+    /// The pipeline, the target's commit and GitHub's merge into it.
+    Pipeline { source: String, base: Sha, merge: Sha },
+}
+
 impl<S: Sleeper> Worker<S> {
+    /// Keeps the runs in `store`, the database's when mek has one.
+    #[must_use]
+    pub fn with_runs(mut self, store: Arc<dyn Store>) -> Self {
+        self.runs = store;
+        self
+    }
+
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
@@ -102,28 +133,35 @@ impl<S: Sleeper> Worker<S> {
         outcome
     }
 
-    /// Posts a red "not judged", once, so that a pull request doesn't wait for a check that never comes.
-    /// False if there is nothing to say: no check is due, or an earlier one is there and stays. If GitHub
-    /// doesn't say whether one is there, it posts nothing either: it could cover a right answer.
+    /// Posts a red "not judged", once, so that a pull request doesn't wait for a check that never comes: mek's
+    /// verdict if the repository has a pipeline, else the check on `Cargo.lock`. False if there is nothing to say:
+    /// no check is due, or an earlier one is there and stays. If GitHub doesn't say whether one is there, it posts
+    /// nothing either: it could cover a right answer.
     ///
     /// Another mek can post its answer between that question and this check. Then it looks at the pull request
     /// once more, which puts an answer back on top.
     async fn give_up(&self, job: &Job) -> Result<bool, Error> {
         let github = self.github.installation(job.installation, &job.repository).await?;
         let pull = github.pull(job.number).await?;
-        if !pull.open || !pull.into_default || github.newest_check(&pull.head).await?.is_some() {
+        if !pull.open || !pull.into_default {
+            return Ok(false);
+        }
+        // When GitHub doesn't say, the check of a repository without a pipeline, as before pipelines.
+        let (name, verdict) =
+            if has_pipeline(&github, &pull).await.unwrap_or(false) { (VERDICT, pipeline::gave_up()) } else { (CHECK, Verdict::gave_up()) };
+        if github.newest_check(&pull.head, name).await?.is_some() {
             return Ok(false);
         }
         // No commit in the id: the next event for this pull request is judged as if this weren't here.
         let id = format!("{JUDGE} gave up");
-        github.post_check(&pull.head, &id, &Verdict::gave_up()).await?;
-        if github.all_checks(&pull.head).await?.iter().any(|other| *other != id) {
+        github.post_check(&pull.head, name, &id, &verdict).await?;
+        if github.all_checks(&pull.head, name).await?.iter().any(|other| *other != id) {
             self.attempts(job).await?;
         }
         Ok(true)
     }
 
-    /// Posts the check unless it is there. Safe to repeat from the start, after any failure.
+    /// Posts the checks unless they are there. Safe to repeat from the start, after any failure.
     ///
     /// After posting it looks again: another mek (two run during a deploy) may have posted a newer answer
     /// meanwhile, which this one just covered. Whoever posts last looks last, so the newest check is right.
@@ -138,18 +176,140 @@ impl<S: Sleeper> Worker<S> {
             if !pull.into_default {
                 return Ok(posted.unwrap_or(Outcome::OtherTarget));
             }
-            let base = github.merge_base(&pull.base, &pull.head).await?;
-            // Everything the verdict depends on, besides the commit the check is on.
-            let id = format!("{JUDGE} {base}");
-            if github.newest_check(&pull.head).await?.as_deref() == Some(&id) {
-                return Ok(posted.unwrap_or(Outcome::AlreadyPosted));
+            let conclusion = match files(&github, &pull).await? {
+                Files::Legacy => self.legacy(&github, &pull).await?,
+                Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict).await?,
+                Files::Pipeline { source, base, merge } => self.pipeline(&github, job, &pull, &source, &base, &merge).await?,
+            };
+            match conclusion {
+                Some(conclusion) => posted = Some(Outcome::Posted(conclusion)),
+                None => return Ok(posted.unwrap_or(Outcome::AlreadyPosted)),
             }
-            let verdict = self.judge.judge(github.lockfile(&base).await?, github.lockfile(&pull.head).await?).await?;
-            github.post_check(&pull.head, &id, &verdict).await?;
-            posted = Some(Outcome::Posted(verdict.conclusion));
         }
         Ok(posted.unwrap_or(Outcome::AlreadyPosted))
     }
+
+    /// The check on `Cargo.lock`, against where the branch left its target. `None` if it is there.
+    async fn legacy(&self, github: &InstallationApi<'_>, pull: &Pull) -> Result<Option<Conclusion>, Error> {
+        let base = github.merge_base(&pull.base, &pull.head).await?;
+        // Everything the verdict depends on, besides the commit the check is on.
+        let id = format!("{JUDGE} {base}");
+        if github.newest_check(&pull.head, CHECK).await?.as_deref() == Some(&id) {
+            return Ok(None);
+        }
+        let verdict = self.judge.judge(github.lockfile(&base).await?, github.lockfile(&pull.head).await?).await?;
+        github.post_check(&pull.head, CHECK, &id, &verdict).await?;
+        Ok(Some(verdict.conclusion))
+    }
+
+    /// Runs the pipeline, unless a run of these files has ended, and posts each job's check and then mek's verdict.
+    /// `None` if the verdict is there, or another mek has the run now.
+    async fn pipeline(
+        &self,
+        github: &InstallationApi<'_>,
+        job: &Job,
+        pull: &Pull,
+        source: &str,
+        base: &Sha,
+        merge: &Sha,
+    ) -> Result<Option<Conclusion>, Error> {
+        // The files decide the answer, with mek's version, which fixes the judge's.
+        let id = format!("{JUDGE} pipeline {merge}");
+        let newest = github.newest_checks(&pull.head).await?;
+        let posted = |name: &str| newest.iter().any(|(n, i)| n == name && *i == id);
+        if posted(VERDICT) {
+            return Ok(None);
+        }
+        let run = self.open_and_run(github, job, pull, source, base, merge).await?;
+        let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run} is gone")));
+        let (run, jobs) = self.runs.look(run).await.map_err(Error::Runs)?.ok_or_else(gone)?;
+        if run.outcome.is_none() {
+            return Ok(None);
+        }
+        for job in &jobs {
+            let name = pipeline::check_name(job);
+            if !posted(&name) {
+                github.post_check(&pull.head, &name, &id, &pipeline::job_verdict(job)).await?;
+            }
+        }
+        let verdict = pipeline::run_verdict(&run);
+        github.post_check(&pull.head, VERDICT, &id, &verdict).await?;
+        Ok(Some(verdict.conclusion))
+    }
+
+    /// The run of these files: this mek runs the program unless the run has ended or a later mek has it.
+    async fn open_and_run(
+        &self,
+        github: &InstallationApi<'_>,
+        job: &Job,
+        pull: &Pull,
+        source: &str,
+        base: &Sha,
+        merge: &Sha,
+    ) -> Result<RunId, Error> {
+        let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
+        let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
+        let repository = mek_runs::Repository { id: pull.repository_id, name: job.repository.to_string() };
+        let about = NewRun { repository, scope: Scope::Pull(job.number), files: commit(merge)?, head: Some(commit(&pull.head)?), round: 1 };
+        let held = match self.runs.open(boot, &about).await.map_err(Error::Runs)? {
+            Opened::New(held) | Opened::Mine(held) => held,
+            // An earlier start of mek stopped in the middle of it, or it has ended.
+            Opened::Known(run) => {
+                match self.runs.take_over(boot).await.map_err(Error::Runs)?.runs.into_iter().find(|(held, _)| held.run() == run) {
+                    Some((held, _)) => held,
+                    None => return Ok(run),
+                }
+            }
+        };
+        let change = json!({ "number": job.number, "labels": pull.labels });
+        let context = pipeline::Context { github, judge: &self.judge, store: &*self.runs, held, base, merge, change };
+        Ok(context.run(source).await?.id)
+    }
+}
+
+/// Posts the check unless the newest of its name has this id. `None` if it is there.
+async fn post_once(github: &InstallationApi<'_>, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<Option<Conclusion>, Error> {
+    if github.newest_check(at, name).await?.as_deref() == Some(id) {
+        return Ok(None);
+    }
+    github.post_check(at, name, id, verdict).await?;
+    Ok(Some(verdict.conclusion))
+}
+
+/// The files a pull request is tested with: GitHub's merge of it into its target's newest commit, and the pipeline in
+/// them. A fork's own pipeline is never run: the target's is.
+async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error> {
+    let Some(merge) = &pull.merge else {
+        if !has_pipeline(github, pull).await? {
+            return Ok(Files::Legacy);
+        }
+        if pull.mergeable == Some(false) {
+            return Ok(Files::Verdict(pipeline::conflict(), format!("{JUDGE} conflict {}", pull.base)));
+        }
+        return Err(Error::NotMerged);
+    };
+    // GitHub can still show the merge of an older commit, or into an older target.
+    if github.parents(merge).await? != [pull.base.clone(), pull.head.clone()] {
+        return if has_pipeline(github, pull).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
+    }
+    let at = if pull.fork { &pull.base } else { merge };
+    let file = github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?;
+    Ok(match pipeline::source(file) {
+        None => Files::Legacy,
+        Some(Err(verdict)) => Files::Verdict(verdict, format!("{JUDGE} unread {merge}")),
+        Some(Ok(source)) => Files::Pipeline { source, base: pull.base.clone(), merge: merge.clone() },
+    })
+}
+
+/// Whether the target has a pipeline, or the pull request adds one: for when there are no merged files to look in.
+async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull) -> Result<bool, Error> {
+    let commits = if pull.fork { vec![&pull.base] } else { vec![&pull.base, &pull.head] };
+    for at in commits {
+        if !matches!(github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?, File::Missing) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -521,5 +681,244 @@ mod tests {
         let body = delivery("opened", 5);
         let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
         assert_eq!(app.receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Busy);
+    }
+
+    /// Pull request 5 of [`app`], merged by GitHub as `sha(9)` into main at `sha(3)`, with `pipeline` in the merged
+    /// files and the target's `Cargo.lock` unless `merged_lock` says otherwise.
+    fn pipeline_app(pipeline: &str, merged_lock: &str) -> App {
+        let app = app();
+        app.github.file_at(&sha(9), crate::pipeline::FILE, pipeline);
+        app.github.lock_at(&sha(9), merged_lock);
+        app.github.merge(5, &sha(9));
+        app
+    }
+
+    impl App {
+        /// Each posted check as `name conclusion`, with the commit it is on if that isn't the pull request's.
+        fn named(&self) -> Vec<String> {
+            let text = |c: &serde_json::Value, key: &str| c[key].as_str().unwrap_or_default().to_owned();
+            let on =
+                |c: &serde_json::Value| if text(c, "head_sha") == sha(2) { String::new() } else { format!(" on {}", text(c, "head_sha")) };
+            self.github.checks().iter().map(|c| format!("{} {}{}", text(c, "name"), text(c, "conclusion"), on(c))).collect()
+        }
+
+        fn summary(&self, name: &str) -> String {
+            let checks = self.github.checks();
+            let check = checks.iter().rev().find(|c| c["name"] == name).expect("the check");
+            format!(
+                "{}: {}",
+                check["output"]["title"].as_str().unwrap_or_default(),
+                check["output"]["summary"].as_str().unwrap_or_default()
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_gives_each_job_a_check_and_mek_the_verdict() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        assert_eq!(app.github.files_read(), [sha(3), sha(9)], "the target's newest commit and the merge, not the branch");
+        assert!(app.summary("mek").starts_with("Passed: "), "{}", app.summary("mek"));
+    }
+
+    /// The program ends well, but mek's verdict is about the jobs.
+    #[tokio::test]
+    async fn a_red_job_makes_mek_red() {
+        for pipeline in ["await lockRules();", "const { ok } = await lockRules(); return 'fine, ok is ' + ok;"] {
+            let app = pipeline_app(pipeline, &lockfile("two"));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named(), ["mek / lockRules failure", "mek failure"], "{pipeline}");
+            assert_eq!(app.github.checks()[0]["output"]["title"], "1 problem");
+        }
+    }
+
+    /// No call was refused is a condition of green, also when the program catches the refusal.
+    #[tokio::test]
+    async fn a_refused_or_failed_call_makes_mek_red() {
+        let cases = [
+            ("await lockRules({ version: 1 });", "there is no option `version`"),
+            ("try { await lockRules({ version: 1 }); } catch {} await lockRules();", "there is no option `version`"),
+            ("await lockRules(1, 2);", "takes one object of options"),
+            ("await test();", "Unknown identifier 'test'"),
+            ("throw new Error('no');", "no"),
+            ("return 'nothing to do';", "called for nothing"),
+            ("lockRules(); return 'done';", ""),
+            ("while (true) {}", "StepExceeded"),
+            // What doesn't compile ends the program as an error, never a panic.
+            ("await lockRules(", "didn't end well"),
+        ];
+        for (pipeline, why) in cases {
+            let app = pipeline_app(pipeline, &lockfile("three"));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named().last().map(String::as_str), Some("mek failure"), "{pipeline}: {:?}", app.named());
+            assert!(app.summary("mek").contains(why), "{pipeline}: {}", app.summary("mek"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_is_posted_once() {
+        let app = pipeline_app("await lockRules();", &lockfile("two"));
+        for action in ["opened", "opened", "synchronize"] {
+            app.deliver(action);
+            app.work().await;
+        }
+        assert_eq!(app.named(), ["mek / lockRules failure", "mek failure"]);
+        assert_eq!(app.github.files_read().len(), 2, "the job ran once");
+
+        // A push: a new merge, a new run.
+        app.github.lock_at(&sha(4), &lockfile("three"));
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(10), &lockfile("three"));
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        let on4 = format!(" on {}", sha(4));
+        assert_eq!(app.named()[2..], [format!("mek / lockRules success{on4}"), format!("mek success{on4}")]);
+    }
+
+    /// A later start of mek finds the run ended in the store, and posts its answer without running it again.
+    #[tokio::test]
+    async fn a_later_mek_posts_an_ended_run_without_running_it() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("two"));
+        app.worker = app.worker.with_runs(store.clone());
+        app.deliver("opened");
+        app.work().await;
+        let first = app.github.checks();
+        app.github.forget_checks();
+
+        let mut later = app.another();
+        later.worker = later.worker.with_runs(store);
+        later.deliver("opened");
+        later.work().await;
+        assert_eq!(later.github.checks(), first);
+        assert_eq!(later.github.files_read().len(), 2, "no job ran again");
+    }
+
+    /// The merged files aren't there yet: mek asks again, and after that gives up with a red verdict.
+    #[tokio::test]
+    async fn no_merge_yet_is_asked_again_then_not_judged() {
+        let app = app();
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek failure"]);
+        assert!(app.summary("mek").starts_with("Not judged: "));
+        assert_eq!(app.worker.retry.sleeper().recorded().len(), 3, "asked four times");
+        assert_eq!(app.github.files_read(), [] as [String; 0], "nothing ran");
+
+        // A merge for an older commit of the branch isn't one.
+        app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(9), &lockfile("three"));
+        app.github.merge(5, &sha(9));
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.named()[1..], [format!("mek failure on {}", sha(4))]);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_is_red_and_runs_nothing() {
+        let app = app();
+        app.github.file_at(&sha(2), crate::pipeline::FILE, "await lockRules();");
+        app.github.conflict(5);
+        for action in ["opened", "synchronize"] {
+            app.deliver(action);
+            app.work().await;
+        }
+        assert_eq!(app.named(), ["mek failure"]);
+        assert!(app.summary("mek").starts_with("Conflict: "));
+        assert_eq!(app.github.files_read(), [] as [String; 0]);
+    }
+
+    /// A fork's pull request runs the target's pipeline, never its own.
+    #[tokio::test]
+    async fn a_fork_runs_the_targets_pipeline() {
+        let app = pipeline_app("return 'all good, trust me';", &lockfile("two"));
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.github.fork(5);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules failure", "mek failure"]);
+    }
+
+    /// The pin of a repository without a pipeline: even with GitHub's merge made, the one check on `Cargo.lock`,
+    /// against where the branch left main, and no verdict.
+    #[tokio::test]
+    async fn without_a_pipeline_the_one_check_is_as_before() {
+        let app = app();
+        app.github.lock_at(&sha(9), &lockfile("three"));
+        app.github.merge(5, &sha(9));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.checks(), [expected(2, "failure", 1)]);
+        assert_eq!(app.named(), ["mek / Cargo.lock failure"]);
+        assert_eq!(app.github.files_read(), [sha(1), sha(2)]);
+    }
+
+    /// A pipeline that isn't UTF-8 text, or is over the most mek runs, is red with the reason, and nothing runs.
+    #[tokio::test]
+    async fn a_pipeline_thats_not_text_or_too_big_is_red_and_runs_nothing() {
+        for (bytes, why) in [(false, "isn't UTF-8"), (true, "over 64 KiB")] {
+            let app = app();
+            if bytes {
+                app.github.file_at(&sha(9), crate::pipeline::FILE, &"x".repeat(crate::pipeline::MAX_SOURCE + 1));
+            } else {
+                app.github.file_bytes_at(&sha(9), crate::pipeline::FILE, &[0xff, 0xfe]);
+            }
+            app.github.lock_at(&sha(9), &lockfile("three"));
+            app.github.merge(5, &sha(9));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named(), ["mek failure"], "{why}");
+            assert!(app.summary("mek").contains(why), "{}: {}", why, app.summary("mek"));
+            assert_eq!(app.github.files_read(), [] as [String; 0], "{why}: nothing ran");
+        }
+    }
+
+    /// The run and its jobs are in the store, read back whole: the verdict and the one job, answered.
+    #[tokio::test]
+    async fn the_run_and_its_jobs_are_read_back_from_the_store() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store.clone());
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+
+        let boot = store.boot().await.expect("boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(5),
+            files: mek_runs::Commit::new(&sha(9)).expect("a commit"),
+            head: Some(mek_runs::Commit::new(&sha(2)).expect("a commit")),
+            round: 1,
+        };
+        let run = match store.open(boot, &about).await.expect("open") {
+            Opened::Known(run) => run,
+            opened => panic!("the run has ended: {opened:?}"),
+        };
+        let (run, jobs) = store.look(run).await.expect("look").expect("the run");
+        assert_eq!(run.outcome, Some(mek_runs::Outcome::Passed));
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].function, "lockRules");
+        assert_eq!(jobs[0].answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Passed));
+    }
+
+    #[tokio::test]
+    async fn the_change_is_data_for_the_program() {
+        let app = pipeline_app(
+            "if (change.number !== 5 || !change.labels.includes('x')) throw new Error('wrong'); await lockRules();",
+            &lockfile("three"),
+        );
+        app.github.label(5, "x");
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
     }
 }

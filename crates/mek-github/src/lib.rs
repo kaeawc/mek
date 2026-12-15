@@ -1,9 +1,11 @@
-//! mek's GitHub App. A webhook says that a pull request changed; mek looks at it and posts one check,
-//! about its `Cargo.lock` (docs/design.md, step 1).
+//! mek's GitHub App. A webhook says that a pull request changed; mek looks at it, runs the repository's
+//! pipeline if it has one, and posts a check for each job and its verdict, `mek` (docs/design.md, steps 1 and
+//! 2). A repository without a pipeline gets one check, about its `Cargo.lock`.
 //!
 //! - [`Receiver`] takes a delivery. It checks the signature before it parses anything, ignores all but
 //!   pull requests of the allowed repositories, and queues the rest.
 //! - [`Worker`] takes them from the queue, one at a time.
+//! - `pipeline.rs` runs a pipeline: each call of a function is a job in `mek_runs`.
 //! - `lock.rs` decides, with lock-rules, within limits of size and time, on what Cargo could have written.
 //!
 //! **A delivery is only a hint.** The worker uses its repository, number and installation, and asks
@@ -19,6 +21,7 @@ mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod lock;
+mod pipeline;
 mod queue;
 mod settings;
 mod webhook;
