@@ -5,7 +5,7 @@
 //! came from.
 //!
 //! Each key has a [`Key::scope`]: the layers allowed to set it. A value from a layer outside the scope
-//! is ignored and reported as a [`Warning`], so a CR can't raise its own trust. The CR is the author's
+//! is ignored and reported as a [`Warning`]. The CR is the author's
 //! text, so a trailer that is unknown, malformed or repeated is skipped with a warning too. A typo in
 //! `mek.toml` is the maintainers' own: an unknown key or value there is an [`Error`]. Input over a
 //! limit is refused ([`MAX_FILE_BYTES`], [`MAX_MESSAGE_BYTES`], [`MAX_TRAILERS`]).
@@ -40,13 +40,16 @@ pub enum Key {
     /// Only in tests: a setting any layer may set, to check the layers' order.
     #[cfg(test)]
     Sample,
+    /// Only in tests: a setting the CR may not set, to check the scope rules.
+    #[cfg(test)]
+    Fixed,
 }
 
 impl Key {
     #[cfg(not(test))]
     pub const ALL: &'static [Key] = &[Key::Trust];
     #[cfg(test)]
-    pub const ALL: &'static [Key] = &[Key::Trust, Key::Sample];
+    pub const ALL: &'static [Key] = &[Key::Trust, Key::Sample, Key::Fixed];
 
     /// The name in `mek.toml`.
     pub fn name(self) -> &'static str {
@@ -54,6 +57,8 @@ impl Key {
             Key::Trust => "trust",
             #[cfg(test)]
             Key::Sample => "sample",
+            #[cfg(test)]
+            Key::Fixed => "fixed",
         }
     }
 
@@ -63,6 +68,8 @@ impl Key {
             Key::Trust => "Mek-Trust",
             #[cfg(test)]
             Key::Sample => "Mek-Sample",
+            #[cfg(test)]
+            Key::Fixed => "Mek-Fixed",
         }
     }
 
@@ -73,17 +80,20 @@ impl Key {
             Key::Trust => &["remote", "local"],
             #[cfg(test)]
             Key::Sample => &["a", "b"],
+            #[cfg(test)]
+            Key::Fixed => &["a", "b"],
         }
     }
 
-    /// The layers allowed to set the setting. A setting that widens what runs or what is trusted is
-    /// not the CR's to set: its author could raise their own trust. The server may set every key.
+    /// The layers allowed to set the setting. The server may set every key.
     pub fn scope(self) -> &'static [Source] {
         match self {
-            // The repository's file is the maintainers'; a fork's is never read (`Change::fork`).
-            Key::Trust => &[Source::Server, Source::Repository],
+            // Decided in #98: a CR may set trust either way. A fork's trailers are never read (`Change::fork`).
+            Key::Trust => &[Source::Server, Source::Repository, Source::Cr],
             #[cfg(test)]
             Key::Sample => &[Source::Server, Source::Repository, Source::Cr],
+            #[cfg(test)]
+            Key::Fixed => &[Source::Server, Source::Repository],
         }
     }
 
@@ -454,33 +464,47 @@ mod tests {
     }
 
     #[test]
-    fn a_cr_cannot_raise_trust() {
-        let layer = cr("Land it\n\nMek-Trust: local\n");
+    fn a_cr_can_set_trust_either_way() {
+        // Decided in #98.
+        let up = read(None, "Land it\n\nMek-Trust: local\n", false);
+        assert_eq!(trust(&up), ("local", Source::Cr));
+        assert_eq!(up.trust_local(), (true, Source::Cr));
+        assert_eq!(up.warnings().count(), 0);
+        let down = read(Some(LOCAL_FILE), "Land it\n\nMek-Trust: remote\n", false);
+        assert_eq!(trust(&down), ("remote", Source::Cr));
+        assert_eq!(down.trust_local(), (false, Source::Cr));
+        assert_eq!(down.warnings().count(), 0);
+        assert!(empty(Source::Cr).set(Key::Trust, "local").is_ok());
+    }
+
+    #[test]
+    fn a_malformed_trust_in_a_cr_is_refused() {
+        let layer = cr("Land it\n\nMek-Trust: maybe\n");
         assert_eq!(layer.get(Key::Trust), None);
         assert_eq!(layer.warnings().len(), 1);
-        assert!(layer.warnings()[0].message.contains("can't be set here (allowed: server, repository)"), "{:?}", layer.warnings());
-        let s = settings(empty(Source::Repository), layer);
-        assert_eq!(trust(&s), ("remote", Source::Server));
+        let s = read(Some(LOCAL_FILE), "Land it\n\nMek-Trust: maybe\n", false);
+        assert_eq!(trust(&s), ("local", Source::Repository));
         assert_eq!(s.warnings().count(), 1);
+        assert!(matches!(empty(Source::Cr).set(Key::Trust, "maybe"), Err(Error::BadValue { .. })));
+    }
+
+    #[test]
+    fn a_cr_cannot_set_what_is_outside_its_scope() {
+        let layer = cr("Land it\n\nMek-Fixed: b\n");
+        assert_eq!(layer.get(Key::Fixed), None);
+        assert_eq!(layer.warnings().len(), 1);
+        assert!(layer.warnings()[0].message.contains("can't be set here (allowed: server, repository)"), "{:?}", layer.warnings());
+        let s = settings(repo("[settings]\nfixed = \"b\"\n"), layer);
+        assert_eq!(get(&s, Key::Fixed), ("b", Source::Repository));
         // Even a layer built by hand can't smuggle it in.
         let mut forged = empty(Source::Cr);
-        forged.values.insert(Key::Trust, Value("local"));
-        assert_eq!(trust(&settings(empty(Source::Repository), forged)), ("remote", Source::Server));
-        assert!(matches!(empty(Source::Cr).set(Key::Trust, "local"), Err(Error::NotAllowed { .. })));
+        forged.values.insert(Key::Fixed, Value("b"));
+        assert_eq!(get(&settings(empty(Source::Repository), forged), Key::Fixed), ("a", Source::Server));
+        assert!(matches!(empty(Source::Cr).set(Key::Fixed, "b"), Err(Error::NotAllowed { .. })));
     }
 
     #[test]
-    fn a_cr_cannot_override_the_repositorys_trust_either() {
-        let s = read(Some(LOCAL_FILE), "S\n\nMek-Trust: remote\n", false);
-        assert_eq!(trust(&s), ("local", Source::Repository));
-    }
-
-    #[test]
-    fn a_layer_cannot_set_what_is_outside_its_scope_in_the_repository_file() {
-        // Only the server may set a key whose scope is server-only; trust is the repository's at most.
-        assert!(!Key::Trust.scope().contains(&Source::Cr));
-        let mut server_only = empty(Source::Repository);
-        assert!(server_only.set(Key::Trust, "local").is_ok());
+    fn a_layer_given_as_the_wrong_source_is_refused() {
         let wrong = Settings::new(Settings::builtin_server(), empty(Source::Cr), empty(Source::Cr)).expect_err("an error");
         assert_eq!(wrong, Error::WrongLayer { expected: Source::Repository, got: Source::Cr });
     }
@@ -491,9 +515,9 @@ mod tests {
         assert_eq!(trust(&s), ("remote", Source::Server));
         assert_eq!(get(&s, Key::Sample), ("a", Source::Server));
         assert!(s.warnings().any(|w| w.message.contains("fork")));
-        // The same message from the repository itself counts, for the keys the CR may set.
+        // The same message from the repository itself counts.
         let s = read(None, "S\n\nMek-Trust: local\nMek-Sample: b\n", false);
-        assert_eq!(trust(&s), ("remote", Source::Server));
+        assert_eq!(trust(&s), ("local", Source::Cr));
         assert_eq!(get(&s, Key::Sample), ("b", Source::Cr));
         // A fork that says nothing has nothing to warn about.
         assert_eq!(read(None, "S\n\nbody\n", true).warnings().count(), 0);

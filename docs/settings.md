@@ -17,9 +17,9 @@ the setting and may show where it came from. `Settings::read` builds the layers 
 
 ## Scope
 
-Each setting says which layers may set it (`Key::scope`). A setting that widens what runs or what is
-trusted is not the CR's to set: its author could raise their own trust. A value from a layer outside the
-scope is ignored and reported as a warning (`Settings::warnings`); the rest is still read.
+Each setting says which layers may set it (`Key::scope`). A value from a layer outside the scope is
+ignored and reported as a warning (`Settings::warnings`); the rest is still read. Trust may be set by any
+layer, a CR either way (decided in #98). A setting added later may leave the CR out.
 
 ## `mek.toml`
 
@@ -37,11 +37,11 @@ In the last paragraph of the commit message, which is not its first, as git read
 ```
 Land the parser
 
-Mek-Example: value
+Mek-Trust: local
 ```
 
-No setting a CR may set exists yet, so `Mek-Example` stands for the future ones; `Mek-Trust` is ignored
-with a warning.
+`Mek-Trust: local` or `Mek-Trust: remote` overrides trust, either way (decided in #98); a malformed value
+is skipped with a warning.
 
 A name is case-insensitive. Trailers that don't start with `Mek-` (`Co-Authored-By`) are not ours.
 Any line of that paragraph that starts with `mek-` and has a colon is read as ours, prose included
@@ -78,7 +78,7 @@ outside its setting's scope. It never fails the read.
 
 | `mek.toml` | Trailer | Choices | Server default | Set by | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `trust` | none: `Mek-Trust` is ignored with a warning | `remote`, `local` | `remote` | server, repository | Whether a result from the owner's own machine counts. |
+| `trust` | `Mek-Trust` | `remote`, `local` | `remote` | server, repository, CR | Whether a result from the owner's own machine counts. |
 
 Choices are listed most restrictive first; the first is the server's default and what a read falls back to.
 
@@ -93,6 +93,3 @@ choices and scope.
 - Fetching `mek.toml` from the repository and the CR's message from GitHub (`mek-github`).
 - Fetching the base branch's `mek.toml` and the CR's message from GitHub, and whether a change is from a
   fork (`mek-github`). `Settings::read` enforces the fork rule once they are passed in.
-- The owner's decision of 2026-12-13 lets a CR override trust. A review found that lets any CR author
-  raise their own trust, so trust is set by the server and the repository only; whether a CR may ever
-  set it is the owner's to confirm.
