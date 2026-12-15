@@ -79,9 +79,9 @@ commit after it by hand.
 
 ## A broken target dir
 
-An odd build failure is often a broken cache, not broken code. `scripts/ci/recover.sh <command>`
+An odd build failure is often a broken cache, not broken code. `scripts/ci/ci-setup.sh recover -- <command>`
 runs a cargo step, matches a failure's stderr against the table, applies that row's fix once, says
-what it did, and retries once. Locally: `scripts/ci/recover.sh cargo clippy --all-targets`.
+what it did, and retries once. Locally: `scripts/ci/ci-setup.sh recover -- cargo clippy --all-targets`.
 
 | Signature | Fix | Retry |
 | --- | --- | --- |
