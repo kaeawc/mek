@@ -38,7 +38,7 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
 - Every change gets an independent review from an agent outside mek, and a blocking finding is red like a
   failed test. The owner approves only where the repository's settings ask for it.
 - A pipeline can't run a repository's own scripts: every check is a mek function. The scripts it would have run
-  became `checkUnsafe`, `textLint`, `shellLint` and `verify`
+  became `checkUnsafe`, `shellLint`, `shellTest` and `verify` (`textLint` already was a function)
   ([#37](https://github.com/tinkworks/mek/issues/37)). A repository that needs something new waits for mek to add it.
 - Rust and Bazel to start, built on grotz, the first Bazel backend, through the standard remote-execution
   protocol. Other toolchains and backends come as built-in functions, one at a time.
@@ -108,8 +108,8 @@ const { rust, tla, loom } = await plan({
   nothing: ["docs/**", "changelog.d/**", "web/**", ".claude/**"],
   check: {
     rust: { paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", "*.md", "docs/benchmarks.md", "scripts/**", ".github/**"] },
-    tla: { paths: ["docs/verification/**", "scripts/verify.sh"] },
-    loom: { paths: ["crates/rb-core/src/**", "Cargo.lock", "scripts/verify.sh"] },
+    tla: { paths: ["docs/verification/**"] },
+    loom: { paths: ["crates/rb-core/src/**", "Cargo.lock"] },
   },
 });
 
@@ -124,6 +124,7 @@ await Promise.all([
   unusedDependencies(),
   checkUnsafe(),
   shellLint(),
+  shellTest(),
   verify({ check: "tla", when: tla }),
 
   // Compiles: only when something the Rust checks read has changed.
@@ -277,6 +278,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | `test({ features, packages, env })` | the tests | nextest |
 | `textLint()` | spelling and links (typos, relative links in the Markdown) | pinned in mek's image |
 | `shellLint()` | shell scripts and workflows (shellcheck, actionlint, zizmor) | pinned in mek's image |
+| `shellTest()` | the shell scripts' own tests (`scripts/*.test.sh`); the lint is `shellLint` | pinned in mek's image |
 | `checkUnsafe()` | `unsafe` only in the crates the repository lists as boundaries | no machine |
 | `verify({ check })` | `check` is `"tla"` (TLC on the specs) or `"loom"` (the `cfg(loom)` tests); nothing else, and no default | Java and the pinned `tla2tools.jar`; the toolchain |
 | `dependencyPolicy()`, `unusedDependencies()`, `publicApi()` | cargo-deny, cargo-shear, cargo-semver-checks | pinned in mek's image |
@@ -288,7 +290,7 @@ own image, so it has the same tools as the server. ci-setup gets the code, the t
 ready.
 one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
 
-There is no function that runs the repository's own code besides its tests, which could download a tool:
+There is no function that runs the repository's own code besides its tests and `shellTest`'s scripts, which could download a tool:
 that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't
 have and a `verify` without a known `check`.
 

@@ -5,8 +5,8 @@ const { rust, tla, loom } = await plan({
   nothing: ["docs/**", "changelog.d/**", "web/**", ".claude/**"],
   check: {
     rust: { paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", "*.md", "docs/benchmarks.md", "scripts/**", ".github/**"] },
-    tla: { paths: ["docs/verification/**", "scripts/verify.sh"] },
-    loom: { paths: ["crates/rb-core/src/**", "Cargo.lock", "scripts/verify.sh"] },
+    tla: { paths: ["docs/verification/**"] },
+    loom: { paths: ["crates/rb-core/src/**", "Cargo.lock"] },
   },
 });
 
@@ -21,6 +21,7 @@ await Promise.all([
   unusedDependencies(),
   checkUnsafe(),
   shellLint(),
+  shellTest(),
   verify({ check: "tla", when: tla }),
 
   // Compiles: only when something the Rust checks read has changed.
