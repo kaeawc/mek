@@ -37,7 +37,7 @@ jobs:
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time (docs/ci.md, "Caches"). The last
       # steps save what it didn't find.
-      - uses: tinkworks/ci-setup@8ce5b2eabbefc963f45377bf8befe4baad3a087a # v0.3.8
+      - uses: tinkworks/ci-setup@915153a088556f9209486c2d9009c9781b9e349c # v0.3.9
         id: setup
         with:
           fetch-depth: 2
