@@ -75,7 +75,8 @@ flowchart TD
     L0 -- no --> P{release-plan pick}
     LA -- deleted --> P
     P -- tip still running --> W[Wait, up to 45 minutes]
-    W --> P
+    W -- still running --> P
+    W -- 45 minutes passed --> R
     P -- nothing green within 10 commits or 24 hours --> R[Refuse, unless override with a reason]
     P -- C found --> K[Create release-in-progress, a child of C naming the run]
     K -- it exists --> R2[Refuse: another release holds the lock]
@@ -158,8 +159,9 @@ rust-build#255](https://github.com/tinkworks/rust-build/issues/255)):
   a pull request that raised `main` after C keeps its version.
 - **F2, owning the lock:** the lock is a child of C naming the run. Every job after the lock checks that its
   run still owns it, and cleanup deletes only its own lock, by compare-and-set.
-- **F3, a stale lock:** a dispatch that finds a finished run's lock deletes it if there is no tag, and re-runs
-  that run's failed jobs if there is. Either way it starts no second release. A run still going is never
+- **F3, a stale lock:** a dispatch that finds a finished run's lock deletes it if there is no tag, then picks
+  and releases as usual; if there is a tag, it re-runs that run's failed jobs instead of releasing the version
+  again. A run still going is never
   treated as finished.
 - **F4, the tag step:** "before the tag" means `v<version>` doesn't exist yet, not that the tag job failed.
   The run's own tag at C counts as done, so a re-run finishes.
