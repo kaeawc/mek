@@ -52,13 +52,20 @@ jobs:
         with:
           version: 0.5.33
       # Built on Fly's builder, so the image never passes through this runner.
+      # The Fly app, public URL and repositories are repository variables (docs/hosting.md, Settings),
+      # falling back to tinkworks' names; `--app` overrides fly.toml's `app`, and `-e` overrides
+      # fly.toml's MEK_GITHUB_REPOSITORIES, so another install sets names and edits nothing.
       - name: Deploy
         if: steps.token.outputs.set == 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --app mek --remote-only --ha=false
+          FLY_APP: ${{ vars.FLY_APP || 'mek' }}
+          REPOSITORIES: ${{ vars.MEK_GITHUB_REPOSITORIES || 'tinkworks/mek' }}
+        run: flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES"
       - name: The public address answers
         if: steps.token.outputs.set == 'true'
+        env:
+          MEK_URL: ${{ vars.MEK_URL || 'https://mek.fly.dev' }}
         run: |
           curl --fail --silent --show-error --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors \
-            https://mek.fly.dev/healthz
+            "$MEK_URL/healthz"

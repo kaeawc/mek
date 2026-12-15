@@ -30,7 +30,13 @@ if [[ "\$1" == status ]]; then [[ ! -e "$tmp/no-app" ]]; exit; fi
 cat >"$tmp/fly.in"
 if [[ -e "$tmp/fly-fails" ]]; then rm "$tmp/fly-fails"; exit 1; fi
 EOF
-printf '#!/usr/bin/env bash\n' | tee "$tmp/bin/open" "$tmp/bin/sleep" >"$tmp/bin/xdg-open"
+printf '#!/usr/bin/env bash\n' | tee "$tmp/bin/sleep" >"$tmp/bin/xdg-open"
+# open records the rendered form it was given and copies it, before the script's trap removes it.
+cat >"$tmp/bin/open" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$tmp/opened.log"
+cp "\$1" "$tmp/rendered.html"
+EOF
 # mek, through curl: each answer once, then the last one again.
 cat >"$tmp/bin/curl" <<EOF
 #!/usr/bin/env bash
@@ -43,7 +49,7 @@ chmod +x "$tmp/bin/"*
 
 # Runs the script with the lines as what the owner pastes; the output and exit code are in $out and $rc.
 run() {
-  rm -f "$tmp/curl.log" "$tmp/gh.log" "$tmp/fly.log" "$tmp/fly.in"
+  rm -f "$tmp/curl.log" "$tmp/gh.log" "$tmp/fly.log" "$tmp/fly.in" "$tmp/opened.log" "$tmp/rendered.html"
   rc=0
   out=$(printf '%s\n' "$@" | PATH="$tmp/bin:$PATH" scripts/github-app.sh 2>&1) || rc=$?
 }
@@ -97,6 +103,23 @@ touch "$tmp/gh-fails"
 run "$good"
 [[ $rc -ne 0 && ! -e "$tmp/fly.in" ]] || fail "GitHub refused"
 rm "$tmp/gh-fails"
+
+# Another hoster's names come from the environment: the rendered manifest and every message use
+# them, and no tinkworks name is left in either.
+rm -f "$tmp/opened.log" "$tmp/rendered.html" "$tmp/curl.log"
+rc=0
+out=$(printf '%s\n' "$good" | PATH="$tmp/bin:$PATH" FLY_APP=their-app MEK_GITHUB_ORGANIZATION=their-org \
+  MEK_GITHUB_REPOSITORY=their-org/their-repo MEK_GITHUB_APP_NAME=their-app-name scripts/github-app.sh 2>&1) || rc=$?
+[[ $rc -eq 0 ]] || fail "another hoster's names"
+rendered=$(cat "$tmp/rendered.html")
+for want in "organizations/their-org/settings/apps/new" "their-app-name" \
+  "https://github.com/their-org/their-repo" "https://their-app.fly.dev/github/webhook"; do
+  [[ "$rendered" == *"$want"* ]] || fail "rendered manifest lacks $want"
+done
+[[ "$rendered" != *tinkworks* && "$rendered" != *mek.fly.dev* ]] || fail "the manifest keeps a tinkworks name"
+[[ "$out" == *"organizations/their-org/settings/apps"* ]] || fail "install URL uses the organization"
+[[ "$out" != *tinkworks* && "$out" != *mek.fly.dev* ]] || fail "a message keeps a tinkworks name"
+[[ $(head -1 "$tmp/curl.log") == *"-X POST https://their-app.fly.dev/github/webhook" ]] || fail "asked $(cat "$tmp/curl.log")"
 
 # Without the Fly app nothing is started.
 touch "$tmp/no-app"
