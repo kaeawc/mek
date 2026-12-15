@@ -1,8 +1,9 @@
 //! What GitHub sends, and who may send it. The endpoint is public, so a stranger's request gets no
 //! further than [`Receiver::receive`]'s first line.
 
-use crate::queue::{Job, Queue};
+use crate::queue::{Job, Kind, Queue, RunEvent};
 use crate::settings::Repository;
+use mek_runs::{Commit, RunConclusion, RunStatus};
 use ring::hmac;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -50,11 +51,30 @@ pub enum Answer {
 
 /// The part of the event mek uses: which pull request, and as which installation to ask about it.
 #[derive(Deserialize)]
-struct Event {
+struct PullRequest {
     action: String,
     number: u64,
     repository: EventRepository,
     installation: Installation,
+}
+
+/// The part of a `workflow_run` event mek uses: the run, and as which installation to record it.
+#[derive(Deserialize)]
+struct WorkflowRunEvent {
+    action: String,
+    workflow_run: WorkflowRun,
+    repository: EventRepository,
+    installation: Installation,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRun {
+    id: u64,
+    head_branch: String,
+    head_sha: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    run_attempt: i32,
 }
 
 #[derive(Deserialize)]
@@ -81,20 +101,50 @@ impl Receiver {
         if hmac::verify(&self.secret, body, &signature.0).is_err() {
             return Answer::Unsigned;
         }
-        if event != Some(b"pull_request") {
-            return Answer::Ignored;
+        match event {
+            Some(b"pull_request") => self.receive_pull_request(body),
+            Some(b"workflow_run") => self.receive_workflow_run(body),
+            _ => Answer::Ignored,
         }
-        let Ok(event) = serde_json::from_slice::<Event>(body) else { return Answer::Malformed };
+    }
+
+    fn receive_pull_request(&self, body: &[u8]) -> Answer {
+        let Ok(event) = serde_json::from_slice::<PullRequest>(body) else { return Answer::Malformed };
         if !ACTIONS.contains(&event.action.as_str()) {
             return Answer::Ignored;
         }
         // From here on the name is the one in mek's settings, not the one that was sent.
         let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
-        let job = Job { repository: repository.clone(), number: event.number, installation: event.installation.id };
+        let job = Job { repository: repository.clone(), kind: Kind::Pull(event.number), installation: event.installation.id };
         if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
     }
 
-    /// How many pull requests wait for the worker.
+    fn receive_workflow_run(&self, body: &[u8]) -> Answer {
+        let Ok(event) = serde_json::from_slice::<WorkflowRunEvent>(body) else { return Answer::Malformed };
+        // The action is mek's status: `requested`, `in_progress` or `completed`. The others are ignored.
+        let Some(status) = RunStatus::parse(&event.action) else { return Answer::Ignored };
+        let conclusion = match event.workflow_run.conclusion.as_deref() {
+            None => None,
+            Some(text) => match RunConclusion::parse(text) {
+                Some(conclusion) => Some(conclusion),
+                None => return Answer::Malformed,
+            },
+        };
+        let Some(head_sha) = Commit::new(&event.workflow_run.head_sha) else { return Answer::Malformed };
+        let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
+        let run = RunEvent {
+            run: event.workflow_run.id,
+            head_branch: event.workflow_run.head_branch,
+            head_sha,
+            status,
+            conclusion,
+            attempt: event.workflow_run.run_attempt,
+        };
+        let job = Job { repository: repository.clone(), kind: Kind::Run(run), installation: event.installation.id };
+        if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
+    }
+
+    /// How many deliveries wait for the worker.
     pub fn waiting(&self) -> usize {
         self.queue.len()
     }
@@ -103,7 +153,7 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{self, REPOSITORY, SECRET, delivery, sign};
+    use crate::fake::{self, REPOSITORY, SECRET, delivery, run_delivery, sha, sign};
     use serde_json::json;
 
     fn receiver() -> Receiver {
@@ -196,6 +246,56 @@ mod tests {
         for body in bodies {
             assert_eq!(send(&receiver, "pull_request", body.as_bytes()), Answer::Malformed, "{}", &body[..body.len().min(60)]);
         }
+    }
+
+    #[test]
+    fn a_workflow_run_delivery_is_queued() {
+        let receiver = receiver();
+        assert_eq!(send(&receiver, "workflow_run", &run_delivery("requested", 1, "trunk", &sha(2), None)), Answer::Queued);
+        assert_eq!(send(&receiver, "workflow_run", &run_delivery("in_progress", 1, "trunk", &sha(2), None)), Answer::Queued);
+        assert_eq!(send(&receiver, "workflow_run", &run_delivery("completed", 1, "trunk", &sha(2), Some("success"))), Answer::Queued);
+        assert_eq!(receiver.waiting(), 3);
+    }
+
+    #[test]
+    fn a_workflow_run_action_mek_ignores_is_ignored() {
+        let receiver = receiver();
+        for action in ["rerequested", "requested2", ""] {
+            assert_eq!(send(&receiver, "workflow_run", &run_delivery(action, 1, "trunk", &sha(2), None)), Answer::Ignored, "{action}");
+        }
+        assert_eq!(receiver.waiting(), 0);
+    }
+
+    #[test]
+    fn a_workflow_run_that_is_not_what_github_documents_is_malformed() {
+        let receiver = receiver();
+        let bodies = [
+            run_delivery("requested", 1, "trunk", "not a commit", None),
+            run_delivery("completed", 1, "trunk", &sha(2), Some("green")),
+            // `run_attempt` is missing.
+            json!({"action": "requested", "workflow_run": {"id": 1, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null},
+                   "repository": {"full_name": REPOSITORY}, "installation": {"id": 1}})
+            .to_string()
+            .into_bytes(),
+        ];
+        for body in bodies {
+            assert_eq!(send(&receiver, "workflow_run", &body), Answer::Malformed);
+        }
+        assert_eq!(receiver.waiting(), 0);
+    }
+
+    #[test]
+    fn a_workflow_run_for_another_repository_is_ignored() {
+        let receiver = receiver();
+        let body = json!({
+            "action": "requested",
+            "workflow_run": {"id": 1, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null, "run_attempt": 1},
+            "repository": {"full_name": "octo/other"},
+            "installation": {"id": 1},
+        })
+        .to_string()
+        .into_bytes();
+        assert_eq!(send(&receiver, "workflow_run", &body), Answer::Ignored);
     }
 
     /// Property (tear-pbt): no bytes panic, and nothing but the right signature gets past the check.

@@ -54,6 +54,24 @@ pub fn delivery(action: &str, number: u64) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The body of a `workflow_run` event.
+pub fn run_delivery(action: &str, run: u64, head_branch: &str, head_sha: &str, conclusion: Option<&str>) -> Vec<u8> {
+    json!({
+        "action": action,
+        "workflow_run": {
+            "id": run,
+            "head_branch": head_branch,
+            "head_sha": head_sha,
+            "conclusion": conclusion,
+            "run_attempt": 1,
+        },
+        "repository": {"full_name": REPOSITORY},
+        "installation": {"id": INSTALLATION},
+    })
+    .to_string()
+    .into_bytes()
+}
+
 /// The `X-Hub-Signature-256` header GitHub sends with `body`.
 pub fn sign(body: &[u8]) -> String {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, SECRET.as_bytes()), body);
@@ -387,6 +405,9 @@ impl State {
 
     fn repository(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: Value) -> Answered {
         let missing = || refused(StatusCode::NOT_FOUND);
+        if *method == Method::GET && path.is_empty() {
+            return ok(&json!({"default_branch": DEFAULT_BRANCH, "id": REPOSITORY_ID}));
+        }
         if *method == Method::POST && path == "/check-runs" {
             if matches!(self.trouble.front(), Some(Trouble::Overtaken(_)))
                 && let Some(Trouble::Overtaken(first)) = self.trouble.pop_front()

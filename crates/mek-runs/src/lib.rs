@@ -18,10 +18,14 @@
 
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
+pub mod main_runs;
 mod mem;
 #[cfg(feature = "postgres")]
 mod pg;
 
+#[cfg(feature = "postgres")]
+pub use main_runs::PgMainRuns;
+pub use main_runs::{Coverage, MainRun, MainRuns, MemMainRuns, RunConclusion, RunStatus};
 pub use mem::MemStore;
 #[cfg(feature = "postgres")]
 pub use pg::PgStore;

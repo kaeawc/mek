@@ -135,6 +135,12 @@ pub(crate) struct Pull {
     pub(crate) labels: Vec<String>,
 }
 
+/// The repository's default branch and its number, as GitHub says now: the event's word is never believed.
+pub(crate) struct Repo {
+    pub(crate) default_branch: String,
+    pub(crate) id: u64,
+}
+
 /// One entry of a commit's tree: where it is, what kind of thing it is, and Git's id for its contents
 /// (a submodule's commit). Enough to name a job's inputs without reading the contents.
 #[derive(Clone, Debug)]
@@ -274,6 +280,19 @@ impl InstallationApi<'_> {
             repository_id: answer.base.repo.id,
             labels: answer.labels.into_iter().map(|label| label.name).collect(),
         })
+    }
+
+    /// The repository's default branch and its number, from GitHub. A `workflow_run` event has no default
+    /// branch, so mek asks.
+    pub(crate) async fn repository(&self) -> Result<Repo, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            default_branch: String,
+            id: u64,
+        }
+        let what = "reading the repository";
+        let answer: Answer = self.get(what, "").await?;
+        Ok(Repo { default_branch: answer.default_branch, id: answer.id })
     }
 
     /// The commit where `head` left `base`: comparing with it shows what the pull request changes, and

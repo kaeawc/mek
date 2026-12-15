@@ -7,12 +7,12 @@
 use crate::api::{CHECK, Error, File, Github, Http, InstallationApi, MAX_WAIT, Pull, Sha};
 use crate::lock::{Conclusion, JUDGE, Judge, Verdict};
 use crate::pipeline::{self, VERDICT};
-use crate::queue::{Job, Queue};
+use crate::queue::{Job, Kind, Queue, RunEvent};
 use crate::settings::Settings;
 use crate::webhook::Receiver;
 use mek_core::clock::SharedClock;
 use mek_core::retry::{Executor, Policy, Sleeper, Verdict as Retry};
-use mek_runs::{Boot, MemStore, NewRun, Opened, RunId, Scope, Store};
+use mek_runs::{Boot, MainRun, MainRuns, MemMainRuns, MemStore, NewRun, Opened, RunId, Scope, Store};
 use ring::hmac;
 use serde_json::json;
 use std::future::Future;
@@ -31,8 +31,16 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
     let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock };
     let runs: Arc<dyn Store> = Arc::new(MemStore::default());
-    let worker =
-        Worker { queue, github, retry: Executor::new(policy, sleeper), judge: Judge::new(), runs, boot: tokio::sync::OnceCell::new() };
+    let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
+    let worker = Worker {
+        queue,
+        github,
+        retry: Executor::new(policy, sleeper),
+        judge: Judge::new(),
+        runs,
+        main_runs,
+        boot: tokio::sync::OnceCell::new(),
+    };
     (receiver, worker)
 }
 
@@ -52,6 +60,7 @@ pub struct Worker<S> {
     retry: Executor<S>,
     judge: Judge,
     runs: Arc<dyn Store>,
+    main_runs: Arc<dyn MainRuns>,
     /// This start of mek, asked of the store at its first run: an idle mek asks it nothing.
     boot: tokio::sync::OnceCell<Boot>,
 }
@@ -73,7 +82,14 @@ enum Files {
     /// Only mek's verdict, with its id: nothing can run.
     Verdict(Verdict, String),
     /// The pipeline, the target's commit and GitHub's merge into it.
-    Pipeline { source: String, base: Sha, merge: Sha },
+    Pipeline(Pipeline),
+}
+
+/// The pipeline, the target's commit and GitHub's merge into it.
+struct Pipeline {
+    source: String,
+    base: Sha,
+    merge: Sha,
 }
 
 impl<S: Sleeper> Worker<S> {
@@ -81,6 +97,13 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_runs(mut self, store: Arc<dyn Store>) -> Self {
         self.runs = store;
+        self
+    }
+
+    /// Keeps main's runs in `store`, the database's when mek has one.
+    #[must_use]
+    pub fn with_main_runs(mut self, store: Arc<dyn MainRuns>) -> Self {
+        self.main_runs = store;
         self
     }
 
@@ -102,15 +125,22 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
-    /// Looks at one pull request and logs what came of it. The log has nothing the pull request's author
-    /// wrote: what was found is in the check only.
+    /// Looks at one job and logs what came of it. The log has nothing the delivery's author wrote:
+    /// what was found is in the check only.
     async fn look(&self, job: &Job) {
-        let (repository, number) = (&job.repository, job.number);
-        match self.attempts(job).await {
+        match &job.kind {
+            Kind::Pull(number) => self.look_pull(job, *number).await,
+            Kind::Run(run) => self.look_run(job, run).await,
+        }
+    }
+
+    async fn look_pull(&self, job: &Job, number: u64) {
+        let repository = &job.repository;
+        match self.attempts(job, number).await {
             Ok(outcome) => tracing::info!(%repository, number, ?outcome, "looked at a pull request"),
             Err(error) => {
                 tracing::error!(%repository, number, %error, "could not check a pull request");
-                match self.give_up(job).await {
+                match self.give_up(job, number).await {
                     Ok(posted) => tracing::warn!(%repository, number, posted, "gave up on a pull request"),
                     Err(error) => tracing::error!(%repository, number, %error, "could not settle what the pull request shows"),
                 }
@@ -118,13 +148,43 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
-    async fn attempts(&self, job: &Job) -> Result<Outcome, Error> {
-        self.retry.run(|_| self.try_once(job), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
+    /// Records a run of the repository's default branch, if this run is on it, and logs what came of it.
+    async fn look_run(&self, job: &Job, run: &RunEvent) {
+        let result =
+            self.retry.run(|_| self.record_run(job, run), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await;
+        match result {
+            Ok(recorded) => tracing::info!(repository = %job.repository, run = run.run, recorded, "looked at a run"),
+            Err(error) => tracing::error!(repository = %job.repository, run = run.run, %error, "could not record a run"),
+        }
+    }
+
+    /// Asks GitHub which branch is the repository's default, and records the run only when its
+    /// `head_branch` is that branch: the event's word is never believed.
+    async fn record_run(&self, job: &Job, run: &RunEvent) -> Result<bool, Error> {
+        let github = self.github.installation(job.installation, &job.repository).await?;
+        let repository = github.repository().await?;
+        if run.head_branch != repository.default_branch {
+            return Ok(false);
+        }
+        let about = MainRun {
+            repository: mek_runs::Repository { id: repository.id, name: job.repository.to_string() },
+            run: run.run,
+            head_sha: run.head_sha.clone(),
+            status: run.status,
+            conclusion: run.conclusion,
+            attempt: run.attempt,
+        };
+        self.main_runs.record(&about).await.map_err(Error::Runs)?;
+        Ok(true)
+    }
+
+    async fn attempts(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
+        self.retry.run(|_| self.try_once(job, number), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
     }
 
     /// [`Worker::check`], and after a rate limit that ends soon, the wait for its end.
-    async fn try_once(&self, job: &Job) -> Result<Outcome, Error> {
-        let outcome = self.check(job).await;
+    async fn try_once(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
+        let outcome = self.check(job, number).await;
         if let Err(Error::RateLimited { wait, .. }) = &outcome
             && *wait <= MAX_WAIT
         {
@@ -140,9 +200,9 @@ impl<S: Sleeper> Worker<S> {
     ///
     /// Another mek can post its answer between that question and this check. Then it looks at the pull request
     /// once more, which puts an answer back on top.
-    async fn give_up(&self, job: &Job) -> Result<bool, Error> {
+    async fn give_up(&self, job: &Job, number: u64) -> Result<bool, Error> {
         let github = self.github.installation(job.installation, &job.repository).await?;
-        let pull = github.pull(job.number).await?;
+        let pull = github.pull(number).await?;
         if !pull.open || !pull.into_default {
             return Ok(false);
         }
@@ -156,7 +216,7 @@ impl<S: Sleeper> Worker<S> {
         let id = format!("{JUDGE} gave up");
         github.post_check(&pull.head, name, &id, &verdict).await?;
         if github.all_checks(&pull.head, name).await?.iter().any(|other| *other != id) {
-            self.attempts(job).await?;
+            self.attempts(job, number).await?;
         }
         Ok(true)
     }
@@ -165,11 +225,11 @@ impl<S: Sleeper> Worker<S> {
     ///
     /// After posting it looks again: another mek (two run during a deploy) may have posted a newer answer
     /// meanwhile, which this one just covered. Whoever posts last looks last, so the newest check is right.
-    async fn check(&self, job: &Job) -> Result<Outcome, Error> {
+    async fn check(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
         let github = self.github.installation(job.installation, &job.repository).await?;
         let mut posted = None;
         for _ in 0..MAX_ROUNDS {
-            let pull = github.pull(job.number).await?;
+            let pull = github.pull(number).await?;
             if !pull.open {
                 return Ok(posted.unwrap_or(Outcome::Closed));
             }
@@ -179,7 +239,7 @@ impl<S: Sleeper> Worker<S> {
             let conclusion = match files(&github, &pull).await? {
                 Files::Legacy => self.legacy(&github, &pull).await?,
                 Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict).await?,
-                Files::Pipeline { source, base, merge } => self.pipeline(&github, job, &pull, &source, &base, &merge).await?,
+                Files::Pipeline(files) => self.pipeline(&github, job, number, &pull, &files).await?,
             };
             match conclusion {
                 Some(conclusion) => posted = Some(Outcome::Posted(conclusion)),
@@ -208,19 +268,18 @@ impl<S: Sleeper> Worker<S> {
         &self,
         github: &InstallationApi<'_>,
         job: &Job,
+        number: u64,
         pull: &Pull,
-        source: &str,
-        base: &Sha,
-        merge: &Sha,
+        files: &Pipeline,
     ) -> Result<Option<Conclusion>, Error> {
         // The files decide the answer, with mek's version, which fixes the judge's.
-        let id = format!("{JUDGE} pipeline {merge}");
+        let id = format!("{JUDGE} pipeline {}", files.merge);
         let newest = github.newest_checks(&pull.head).await?;
         let posted = |name: &str| newest.iter().any(|(n, i)| n == name && *i == id);
         if posted(VERDICT) {
             return Ok(None);
         }
-        let run = self.open_and_run(github, job, pull, source, base, merge).await?;
+        let run = self.open_and_run(github, job, number, pull, files).await?;
         let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run} is gone")));
         let (run, jobs) = self.runs.look(run).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
@@ -242,15 +301,15 @@ impl<S: Sleeper> Worker<S> {
         &self,
         github: &InstallationApi<'_>,
         job: &Job,
+        number: u64,
         pull: &Pull,
-        source: &str,
-        base: &Sha,
-        merge: &Sha,
+        files: &Pipeline,
     ) -> Result<RunId, Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
         let repository = mek_runs::Repository { id: pull.repository_id, name: job.repository.to_string() };
-        let about = NewRun { repository, scope: Scope::Pull(job.number), files: commit(merge)?, head: Some(commit(&pull.head)?), round: 1 };
+        let about =
+            NewRun { repository, scope: Scope::Pull(number), files: commit(&files.merge)?, head: Some(commit(&pull.head)?), round: 1 };
         let held = match self.runs.open(boot, &about).await.map_err(Error::Runs)? {
             Opened::New(held) | Opened::Mine(held) => held,
             // An earlier start of mek stopped in the middle of it, or it has ended.
@@ -261,20 +320,20 @@ impl<S: Sleeper> Worker<S> {
                 }
             }
         };
-        let change = json!({ "number": job.number, "labels": pull.labels });
+        let change = json!({ "number": number, "labels": pull.labels });
         let context = pipeline::Context {
             github,
             judge: &self.judge,
             store: &*self.runs,
             held,
-            base,
-            merge,
+            base: &files.base,
+            merge: &files.merge,
             change,
             trees: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             rules_file: std::sync::Mutex::new(None),
             changed: std::sync::Mutex::new(None),
         };
-        Ok(context.run(source).await?.id)
+        Ok(context.run(&files.source).await?.id)
     }
 }
 
@@ -308,7 +367,7 @@ async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error
     Ok(match pipeline::source(file) {
         None => Files::Legacy,
         Some(Err(verdict)) => Files::Verdict(verdict, format!("{JUDGE} unread {merge}")),
-        Some(Ok(source)) => Files::Pipeline { source, base: pull.base.clone(), merge: merge.clone() },
+        Some(Ok(source)) => Files::Pipeline(Pipeline { source, base: pull.base.clone(), merge: merge.clone() }),
     })
 }
 
@@ -327,7 +386,7 @@ async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull) -> Result<bool,
 mod tests {
     use super::*;
     use crate::api::MAX_ANSWER;
-    use crate::fake::{FakeGithub, Trouble, delivery, sha, sign};
+    use crate::fake::{FakeGithub, REPOSITORY_ID, Trouble, delivery, run_delivery, sha, sign};
     use crate::lock::{MAX_LOCK, Report};
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::{Clock as _, Fake};
@@ -379,6 +438,12 @@ mod tests {
             let body = delivery(action, number);
             let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
             assert_eq!(self.receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Queued);
+        }
+
+        fn deliver_run(&self, action: &str, run: u64, head_branch: &str, head_sha: &str, conclusion: Option<&str>) {
+            let body = run_delivery(action, run, head_branch, head_sha, conclusion);
+            let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
+            assert_eq!(self.receiver.receive(&signature, Some(b"workflow_run"), &body), Answer::Queued);
         }
 
         async fn work(&self) {
@@ -1348,5 +1413,64 @@ mod tests {
         app.deliver("opened");
         app.work().await;
         assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+    }
+
+    /// A `workflow_run` delivery on the default branch records the run, once, with its head as the
+    /// boundary and no earlier run.
+    #[tokio::test]
+    async fn a_run_on_the_default_branch_is_recorded_once() {
+        let store: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
+        let mut app = app();
+        app.worker = app.worker.with_main_runs(store.clone());
+        app.deliver_run("requested", 1, "trunk", &sha(2), None);
+        app.deliver_run("completed", 1, "trunk", &sha(2), Some("success"));
+        app.deliver_run("completed", 1, "trunk", &sha(2), Some("success"));
+        app.work().await;
+        assert_eq!(store.coverage(REPOSITORY_ID, 1).await, Ok(Some((None, commit(&sha(2))))));
+        assert_eq!(store.coverage(REPOSITORY_ID, 2).await, Ok(None), "no other run");
+    }
+
+    /// A run on another branch is recorded as nothing: the default branch is asked of GitHub, not
+    /// taken from the event.
+    #[tokio::test]
+    async fn a_run_on_another_branch_is_not_recorded() {
+        let store: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
+        let mut app = app();
+        app.worker = app.worker.with_main_runs(store.clone());
+        app.deliver_run("requested", 1, "main", &sha(2), None);
+        app.deliver_run("completed", 1, "main", &sha(2), Some("success"));
+        app.work().await;
+        assert_eq!(store.coverage(REPOSITORY_ID, 1).await, Ok(None));
+    }
+
+    /// The coverage boundary is the previous run's head: R2 after R1 covers (R1.head, R2.head].
+    #[tokio::test]
+    async fn a_run_covers_the_merges_after_the_run_before() {
+        let store: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
+        let mut app = app();
+        app.worker = app.worker.with_main_runs(store.clone());
+        app.deliver_run("requested", 1, "trunk", &sha(1), None);
+        app.deliver_run("completed", 1, "trunk", &sha(1), Some("success"));
+        app.deliver_run("requested", 2, "trunk", &sha(2), None);
+        app.deliver_run("completed", 2, "trunk", &sha(2), Some("failure"));
+        app.work().await;
+        assert_eq!(store.coverage(REPOSITORY_ID, 2).await, Ok(Some((Some(commit(&sha(1))), commit(&sha(2))))));
+    }
+
+    /// A newer `requested` replaces the queued one, so the group is the newest head.
+    #[tokio::test]
+    async fn a_superseded_queued_run_is_replaced_by_its_newer_one() {
+        let store: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
+        let mut app = app();
+        app.worker = app.worker.with_main_runs(store.clone());
+        app.deliver_run("requested", 1, "trunk", &sha(1), None);
+        app.deliver_run("requested", 2, "trunk", &sha(2), None);
+        app.work().await;
+        assert_eq!(store.coverage(REPOSITORY_ID, 1).await, Ok(None), "the older queued run is gone");
+        assert_eq!(store.coverage(REPOSITORY_ID, 2).await, Ok(Some((None, commit(&sha(2))))));
+    }
+
+    fn commit(id: &str) -> mek_runs::Commit {
+        mek_runs::Commit::new(id).expect("a commit")
     }
 }
