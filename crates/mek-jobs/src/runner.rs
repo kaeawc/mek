@@ -392,10 +392,11 @@ impl Runner {
     /// tick when this process wins it, two when another did.
     async fn periodic_loop(self: Arc<Self>, p: Periodic, mut stop: tokio::sync::watch::Receiver<bool>) {
         loop {
-            let now = self.now();
-            let wait = match self.store.tick_periodic(p.name, now + p.every).await {
+            // The store sets the next tick by its own clock, as `next_due` does: a runner whose
+            // clock is ahead or behind still pays one query a tick.
+            let wait = match self.store.tick_periodic(p.name, p.every).await {
                 Ok(true) => {
-                    match (p.make)(now) {
+                    match (p.make)(self.now()) {
                         Ok(job) => {
                             let kind = job.kind.clone();
                             match self.store.insert(job).await {
@@ -470,14 +471,26 @@ impl Runner {
                 if let Some(m) = &self.metrics {
                     m.set_busy(true);
                 }
-                if let Err(e) = self.store.listen().await {
-                    tracing::warn!(error = %e, "jobs: listening for other processes' jobs failed");
-                }
-                let stopped = loop {
-                    tokio::select! {
-                        _ = stop.changed() => break true,
-                        closed = async { activity.wait_for(|a| a.busy == 0).await.is_err() } => break closed,
-                        () = tokio::time::sleep(self.cfg.poll_interval) => self.housekeep().await,
+                // Shutdown doesn't wait for the connection. A failed or cut-off listen is tried
+                // again at the next busy spell; the look every `poll_interval` covers this one.
+                let cut_off = tokio::select! {
+                    _ = stop.changed() => true,
+                    listened = self.store.listen() => {
+                        if let Err(e) = listened {
+                            tracing::warn!(error = %e, "jobs: listening for other processes' jobs failed");
+                        }
+                        false
+                    }
+                };
+                let stopped = if cut_off {
+                    true
+                } else {
+                    loop {
+                        tokio::select! {
+                            _ = stop.changed() => break true,
+                            closed = async { activity.wait_for(|a| a.busy == 0).await.is_err() } => break closed,
+                            () = tokio::time::sleep(self.cfg.poll_interval) => self.housekeep().await,
+                        }
                     }
                 };
                 self.store.unlisten();
@@ -648,17 +661,36 @@ mod tests {
         }
     }
 
+    /// [`TokioClock`] set ahead of or behind the store's by `by`, as another machine's would be.
+    struct Skewed {
+        base: TokioClock,
+        by: Duration,
+        ahead: bool,
+    }
+
+    impl mek_core::clock::Clock for Skewed {
+        fn now(&self) -> std::time::Instant {
+            self.base.now()
+        }
+        fn unix(&self) -> Duration {
+            if self.ahead { self.base.unix() + self.by } else { self.base.unix().saturating_sub(self.by) }
+        }
+    }
+
     /// A `MemStore` that writes down every call that would be a query on Postgres, and when.
     struct Recorder {
         inner: MemStore,
         calls: std::sync::Mutex<Vec<(&'static str, tokio::time::Instant)>>,
         claims: std::sync::Mutex<Vec<tokio::time::Instant>>,
         listening: std::sync::atomic::AtomicBool,
+        /// `listen` never returns, like a connect to a host that doesn't answer.
+        stuck_listen: bool,
     }
 
     impl Recorder {
-        fn new(clock: SharedClock) -> Arc<Recorder> {
+        fn new(clock: SharedClock, stuck_listen: bool) -> Arc<Recorder> {
             Arc::new(Recorder {
+                stuck_listen,
                 inner: MemStore::new(clock),
                 calls: std::sync::Mutex::default(),
                 claims: std::sync::Mutex::default(),
@@ -714,9 +746,9 @@ mod tests {
             self.log("rescue");
             self.inner.rescue(older_than)
         }
-        fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, crate::JobError>> {
+        fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, crate::JobError>> {
             self.log("tick_periodic");
-            self.inner.tick_periodic(name, next)
+            self.inner.tick_periodic(name, every)
         }
         fn clean(&self, older_than: Duration) -> BoxFut<'_, Result<u64, crate::JobError>> {
             self.log("clean");
@@ -742,6 +774,9 @@ mod tests {
         }
         fn listen(&self) -> BoxFut<'_, Result<(), crate::JobError>> {
             self.log("listen");
+            if self.stuck_listen {
+                return Box::pin(std::future::pending());
+            }
             self.listening.store(true, Ordering::SeqCst);
             Box::pin(std::future::ready(Ok(())))
         }
@@ -766,8 +801,19 @@ mod tests {
         /// each message it runs, a periodic job when `every` is given, and a ping due `delayed`
         /// from now queued before it starts.
         async fn new(every: Option<Duration>, delayed: Option<Duration>) -> Running {
-            let clock: SharedClock = Arc::new(TokioClock(tokio::time::Instant::now()));
-            let store = Recorder::new(clock.clone());
+            Running::with(every, delayed, None, false).await
+        }
+
+        /// As [`Running::new`], with the runner's clock `skew` ahead (`true`) or behind of the
+        /// store's, and a `listen` that never returns when `stuck_listen`.
+        async fn with(every: Option<Duration>, delayed: Option<Duration>, skew: Option<(Duration, bool)>, stuck_listen: bool) -> Running {
+            let base = TokioClock(tokio::time::Instant::now());
+            let clock: SharedClock = Arc::new(TokioClock(base.0));
+            let runner_clock: SharedClock = match skew {
+                Some((by, ahead)) => Arc::new(Skewed { base, by, ahead }),
+                None => clock.clone(),
+            };
+            let store = Recorder::new(clock.clone(), stuck_listen);
             let mut registry = prometheus_client::registry::Registry::with_prefix("mek");
             let metrics = JobMetrics::register(&mut registry);
             let client = Client::new(store.clone(), clock.clone()).with_metrics(metrics.clone());
@@ -777,7 +823,7 @@ mod tests {
             }
             let started = tokio::time::Instant::now();
             let (tx, ran) = tokio::sync::mpsc::unbounded_channel();
-            let mut runner = Runner::new(store.clone(), clock.clone(), RunnerConfig::default()).metrics(metrics).worker(Worker::new(
+            let mut runner = Runner::new(store.clone(), runner_clock, RunnerConfig::default()).metrics(metrics).worker(Worker::new(
                 move |args: PingArgs| {
                     let _ = tx.send((args.message, tokio::time::Instant::now()));
                     async { Ok(()) }
@@ -887,5 +933,69 @@ mod tests {
         }
         assert_eq!(ran, 4, "each tick ran its job");
         r.stop().await;
+    }
+
+    /// A runner whose clock is hours off from the store's still costs one query a tick: the store
+    /// sets the next tick by its own clock, so the tick is never found early (a second
+    /// `periodic_due` query) or late (a stretched period).
+    #[tokio::test(start_paused = true)]
+    async fn periodic_ticks_cost_one_query_under_clock_skew() {
+        let hour = Duration::from_hours(1);
+        for ahead in [true, false] {
+            let skew = Some((Duration::from_hours(2) + Duration::from_secs(7), ahead));
+            let mut r = Running::with(Some(hour), None, skew, false).await;
+            let start = r.started;
+            tokio::time::sleep(3 * hour + Duration::from_mins(30)).await;
+            let ticks: Vec<_> = r.store.times("tick_periodic").into_iter().map(|t| t.duration_since(start)).collect();
+            assert_eq!(ticks, vec![Duration::ZERO, hour, 2 * hour, 3 * hour], "runner clock ahead: {ahead}");
+            assert_eq!(r.store.count("periodic_due"), 0, "no second query to find the tick (ahead: {ahead})");
+            let mut ran = 0;
+            while r.ran.try_recv().is_ok() {
+                ran += 1;
+            }
+            assert_eq!(ran, 4, "each tick ran its job (ahead: {ahead})");
+            r.stop().await;
+        }
+    }
+
+    /// Shutdown doesn't wait for a `listen` that never returns (a dead database host).
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_does_not_wait_for_a_stuck_listen() {
+        let mut r = Running::with(None, None, None, true).await;
+        r.client.insert(&PingArgs { message: "work".into() }).await.expect("insert").expect("new job");
+        let (message, _) = tokio::time::timeout(Duration::from_secs(1), r.ran.recv()).await.expect("ran").expect("ran");
+        assert_eq!(message, "work", "jobs run while the listen is stuck");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(r.store.count("listen"), 1, "it is stuck in the listen");
+        let stopped = tokio::time::Instant::now();
+        let store = r.store.clone();
+        r.stop().await;
+        assert!(stopped.elapsed() < Duration::from_secs(1), "stopped in {:?}", stopped.elapsed());
+        assert_eq!(store.count("unlisten"), 1, "and let go of it");
+    }
+
+    /// A job another worker holds is left alone at boot until it is `rescue_after` old, however
+    /// recently it started: with nodes running side by side, `attempted_by` can't tell a crashed
+    /// process from a live one (docs/hosting.md, "crash rescue").
+    #[tokio::test(start_paused = true)]
+    async fn boot_leaves_another_workers_recent_job_running() {
+        let clock: SharedClock = Arc::new(TokioClock(tokio::time::Instant::now()));
+        let store: Arc<dyn Store> = Arc::new(MemStore::new(clock.clone()));
+        let client = Client::new(store.clone(), clock.clone());
+        client.insert(&PingArgs { message: "held".into() }).await.expect("insert").expect("new job");
+        let held = store.fetch("default", 1, "another-process").await.expect("fetch").remove(0);
+        let cfg = RunnerConfig { worker_id: "this-process".into(), ..RunnerConfig::default() };
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(Runner::new(store.clone(), clock.clone(), cfg.clone()).run(async {
+            let _ = stop_rx.await;
+        }));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(client.counts().await.expect("counts").running, 1, "a minute-old job is not rescued at boot");
+        let _ = stop.send(());
+        run.await.expect("joins");
+
+        tokio::time::sleep(cfg.rescue_after).await;
+        assert_eq!(store.rescue(cfg.rescue_after).await, Ok(1), "past rescue_after it is");
+        assert_eq!(held.id, store.fetch("default", 1, "this-process").await.expect("fetch").remove(0).id);
     }
 }

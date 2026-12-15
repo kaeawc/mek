@@ -278,7 +278,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_ping_through_the_internal_route_starts_within_a_second() {
         use mek_jobs::{PingArgs, Runner, RunnerConfig, Worker};
-        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+        // A fixed clock: the duplicate check is per minute of the job's clock, so two pings
+        // can't straddle a minute boundary. Tokio's paused time drives the runner's waits.
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::default());
         let store: Arc<dyn mek_jobs::Store> = Arc::new(mek_jobs::MemStore::new(clock.clone()));
         let (tx, mut ran) = tokio::sync::mpsc::unbounded_channel();
         let runner = Runner::new(store.clone(), clock.clone(), RunnerConfig::default()).worker(Worker::new(move |a: PingArgs| {

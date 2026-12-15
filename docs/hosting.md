@@ -254,14 +254,23 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
 | busy | jobs are running | `LISTEN` on `DATABASE_URL_DIRECT` for other processes' jobs; a look every second; rescue, clean and the counts for `mek_jobs_depth` every second. When the last job ends: the `LISTEN` connection closes, and those run once more |
 
 - At boot it rescues, cleans, counts and looks once, for what an earlier mek left.
-- A periodic job (`mek jobs work --heartbeat`) sleeps until its next tick: one query a tick.
+- A periodic job (`mek jobs work --heartbeat`) sleeps until its next tick: one query a tick. The
+  database sets the next tick by its own clock (`now() + every`), so a mek whose clock is ahead of or
+  behind it neither pays a second query to find the tick nor stretches the period.
+- Shutdown doesn't wait for the database. The `LISTEN` connection gives up after 10 seconds
+  (`LISTEN_CONNECT_TIMEOUT` in `crates/mek-jobs/src/pg.rs`), and the runner races it with shutdown, so
+  an unreachable database can't hold mek past Fly's 30-second kill timeout. A listen that failed or
+  was cut off is tried again at the next busy spell. Running jobs still get `shutdown_grace`
+  (30 seconds by default) to finish, as before.
 - `mek_jobs_busy` on `/metrics` is 1 while busy and 0 otherwise.
 - `mek jobs ping` posts to `POST /jobs/ping` on the internal address (`--server`, else
   `MEK_INTERNAL_ADDR`; on the machine itself: `fly ssh console --app mek -C "/mek jobs ping hi --server [::]:9091"`).
   The server adds the job in its own process, which wakes its runner. Like the rest of port 9091 it
   asks for no secret: Fly's private network is what keeps strangers out.
 - The tests count the store's calls under paused time: none in 10 idle hours, a job added in the
-  process starts within a second, a job an hour out is claimed once, at its time (runner tests in
+  process starts within a second, a job an hour out is claimed once, at its time, a periodic tick
+  costs one query with the runner's clock hours off, shutdown ends while `listen` never returns, and
+  boot leaves another worker's recent job running (runner tests in
   `crates/mek-jobs/src/runner.rs`, `POST /jobs/ping` in `crates/mek-server/src/api.rs`).
 
 What this costs:
@@ -271,7 +280,12 @@ What this costs:
   next wake: a job added here, a scheduled job or periodic tick coming due, or a restart. Add jobs
   through the server, or call `Store::wake` on the runner's store after committing `insert_in`.
 - **A job left running by a mek that crashed** is rescued at the next boot or busy spell after
-  `rescue_after` (an hour), not on a timer. A mek that stops normally puts its running jobs back.
+  `rescue_after` (an hour), not on a timer. A mek that restarts within the hour leaves it `running`
+  until then, and it runs late. Boot doesn't rescue by worker id (`attempted_by`) instead: two meks
+  can run at once (a rolling deploy, a second machine), and the table can't say whether another id is
+  a crashed process or a live one, so rescuing at boot would run a live job twice. Telling them apart
+  needs a heartbeat column, which is a migration and is not built. A mek that stops normally puts its
+  running jobs back at once.
 - **A busy spell can lose its `LISTEN`** if Neon drops the connection; it is opened again at the
   next busy spell. The look every second covers the rest of that spell.
 

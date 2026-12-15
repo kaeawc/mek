@@ -202,11 +202,12 @@ pub async fn claims_under_contention_are_exclusive(h: &impl Harness) {
 pub async fn periodic_tick_runs_exactly_once(h: &impl Harness) {
     const NODES: usize = 8;
     let s = h.fresh().await;
-    let tick = async |next: SystemTime| -> usize {
+    let every = Duration::from_secs(60);
+    let tick = async || -> usize {
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..NODES {
             let s = s.clone();
-            set.spawn(async move { s.tick_periodic("conformance", next).await.expect("tick") });
+            set.spawn(async move { s.tick_periodic("conformance", every).await.expect("tick") });
         }
         let mut won = 0;
         while let Some(w) = set.join_next().await {
@@ -214,12 +215,11 @@ pub async fn periodic_tick_runs_exactly_once(h: &impl Harness) {
         }
         won
     };
-    let next = h.now() + Duration::from_secs(60);
-    assert_eq!(tick(next).await, 1, "the first tick runs on exactly one node");
-    assert_eq!(tick(next).await, 0, "not due again yet");
+    assert_eq!(tick().await, 1, "the first tick runs on exactly one node");
+    assert_eq!(tick().await, 0, "not due again yet");
     h.advance(Duration::from_secs(61)).await;
-    assert_eq!(tick(h.now() + Duration::from_secs(60)).await, 1, "the next tick, once");
-    assert_eq!(s.tick_periodic("conformance-other", next).await, Ok(true), "names are separate");
+    assert_eq!(tick().await, 1, "the next tick, once");
+    assert_eq!(s.tick_periodic("conformance-other", every).await, Ok(true), "names are separate");
 }
 
 pub async fn clean_deletes_only_old_finished_jobs(h: &impl Harness) {
@@ -275,7 +275,7 @@ pub async fn next_due_says_when_the_earliest_job_is(h: &impl Harness) {
 pub async fn periodic_due_says_when_the_next_tick_is(h: &impl Harness) {
     let s = h.fresh().await;
     assert_eq!(s.periodic_due("conformance").await, Ok(None), "never ticked");
-    assert_eq!(s.tick_periodic("conformance", h.now() + Duration::from_secs(60)).await, Ok(true));
+    assert_eq!(s.tick_periodic("conformance", Duration::from_secs(60)).await, Ok(true));
     let d = s.periodic_due("conformance").await.expect("periodic_due").expect("ticked");
     assert!(d > Duration::from_secs(50) && d <= Duration::from_secs(60), "{d:?}");
     h.advance(Duration::from_secs(61)).await;

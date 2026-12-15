@@ -183,8 +183,9 @@ impl Store for MemStore {
         Self::ready(Ok(n))
     }
 
-    fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, JobError>> {
+    fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, JobError>> {
         let now = self.now();
+        let next = after(now, every);
         let mut inner = lock(&self.inner);
         let due = inner.periodic.get(name).is_none_or(|at| *at <= now);
         if due {
@@ -358,11 +359,11 @@ mod tests {
             "args-only key released on finish"
         );
 
-        let next = now(&clock) + Duration::from_secs(60);
-        assert_eq!(block_on(s.tick_periodic("p", next)), Ok(true), "first tick runs");
-        assert_eq!(block_on(s.tick_periodic("p", next)), Ok(false));
-        clock.advance(Duration::from_secs(60));
-        assert_eq!(block_on(s.tick_periodic("p", next + Duration::from_secs(60))), Ok(true));
+        let every = Duration::from_secs(60);
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(true), "first tick runs");
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(false));
+        clock.advance(every);
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(true));
 
         clock.advance(Duration::from_secs(3600));
         assert_eq!(block_on(s.clean(Duration::from_secs(600))), Ok(2));
