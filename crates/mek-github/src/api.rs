@@ -3,7 +3,7 @@
 
 use crate::PERMISSIONS;
 use crate::credentials::{AppKey, Secret};
-use crate::lock::{MAX_LOCK, Verdict};
+use crate::lock::Verdict;
 use crate::settings::Repository;
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, StatusCode, header};
@@ -73,6 +73,11 @@ pub enum Error {
     Key,
     #[error("an earlier Cargo.lock is still being judged")]
     Busy,
+    /// GitHub hasn't made the merge of the pull request into its target yet, or made it for an older commit.
+    #[error("GitHub hasn't merged the pull request into its target yet")]
+    NotMerged,
+    #[error("runs: {0}")]
+    Runs(mek_runs::Error),
 }
 
 impl Error {
@@ -82,7 +87,8 @@ impl Error {
             Error::Transport { source, .. } => !matches!(source, mek_client::Error::TooLarge(_)),
             Error::Status { status, .. } => status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS,
             Error::RateLimited { wait, .. } => *wait <= MAX_WAIT,
-            Error::Busy => true,
+            Error::Busy | Error::NotMerged => true,
+            Error::Runs(error) => matches!(error, mek_runs::Error::Store(_)),
             Error::Answer { .. } | Error::Key => false,
         }
     }
@@ -99,6 +105,12 @@ impl Sha {
     }
 }
 
+impl Sha {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for Sha {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -112,12 +124,21 @@ pub(crate) struct Pull {
     pub(crate) into_default: bool,
     pub(crate) head: Sha,
     pub(crate) base: Sha,
+    /// The commit GitHub made by merging `head` into its target, once it has made one without a conflict.
+    pub(crate) merge: Option<Sha>,
+    /// `None` while GitHub is still working on the merge, `Some(false)` for a conflict.
+    pub(crate) mergeable: Option<bool>,
+    /// Whether its commits come from another repository, as GitHub says now. The event isn't believed.
+    pub(crate) fork: bool,
+    /// The target repository's number, which a name given to another one later can't change.
+    pub(crate) repository_id: u64,
+    pub(crate) labels: Vec<String>,
 }
 
 /// A file at a commit.
 pub(crate) enum File {
     Missing,
-    /// Longer than [`MAX_LOCK`].
+    /// Longer than the most mek reads of it.
     TooLarge,
     Bytes(Bytes),
 }
@@ -192,12 +213,20 @@ impl InstallationApi<'_> {
 
     pub(crate) async fn pull(&self, number: u64) -> Result<Pull, Error> {
         #[derive(Deserialize)]
+        struct Name {
+            full_name: String,
+        }
+        #[derive(Deserialize)]
         struct Commit {
             sha: String,
+            /// GitHub sends `null` when the fork is gone.
+            repo: Option<Name>,
         }
         #[derive(Deserialize)]
         struct Repo {
             default_branch: String,
+            full_name: String,
+            id: u64,
         }
         #[derive(Deserialize)]
         struct Target {
@@ -207,18 +236,34 @@ impl InstallationApi<'_> {
             repo: Repo,
         }
         #[derive(Deserialize)]
+        struct Label {
+            name: String,
+        }
+        #[derive(Deserialize)]
         struct Answer {
             state: String,
             head: Commit,
             base: Target,
+            merge_commit_sha: Option<String>,
+            mergeable: Option<bool>,
+            #[serde(default)]
+            labels: Vec<Label>,
         }
         let what = "reading the pull request";
         let answer: Answer = self.get(what, &format!("/pulls/{number}")).await?;
+        let fork = answer.head.repo.is_none_or(|repo| !repo.full_name.eq_ignore_ascii_case(&answer.base.repo.full_name));
+        // GitHub keeps the id of an earlier merge while it works on the next one.
+        let merge = answer.merge_commit_sha.filter(|_| answer.mergeable == Some(true));
         Ok(Pull {
             open: answer.state == "open",
             into_default: answer.base.branch == answer.base.repo.default_branch,
             head: Sha::parse(answer.head.sha, what)?,
             base: Sha::parse(answer.base.sha, what)?,
+            merge: merge.map(|sha| Sha::parse(sha, what)).transpose()?,
+            mergeable: answer.mergeable,
+            fork,
+            repository_id: answer.base.repo.id,
+            labels: answer.labels.into_iter().map(|label| label.name).collect(),
         })
     }
 
@@ -239,31 +284,57 @@ impl InstallationApi<'_> {
         Sha::parse(answer.merge_base_commit.sha, what)
     }
 
-    /// `Cargo.lock` at the commit. A fork's commit is read through this repository too, which has it
-    /// as the pull request's.
+    /// The parents of a commit, in order: for GitHub's merge of a pull request, its target's commit and then the
+    /// pull request's.
+    pub(crate) async fn parents(&self, at: &Sha) -> Result<Vec<Sha>, Error> {
+        #[derive(Deserialize)]
+        struct Parent {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            parents: Vec<Parent>,
+        }
+        let what = "reading a commit";
+        let answer: Answer = self.get(what, &format!("/git/commits/{at}")).await?;
+        answer.parents.into_iter().map(|parent| Sha::parse(parent.sha, what)).collect()
+    }
+
+    /// `Cargo.lock` at the root, at the commit.
     pub(crate) async fn lockfile(&self, at: &Sha) -> Result<File, Error> {
-        let what = "reading Cargo.lock";
-        let path = format!("/repos/{}/contents/Cargo.lock?ref={at}", self.repository);
+        self.file("reading Cargo.lock", at, "Cargo.lock", crate::lock::MAX_LOCK).await
+    }
+
+    /// The file at `path` at the commit, if it has at most `max` bytes. A fork's commit is read through this
+    /// repository too, which has it as the pull request's. `path` is mek's own, never a stranger's.
+    pub(crate) async fn file(&self, what: &'static str, at: &Sha, path: &'static str, max: usize) -> Result<File, Error> {
+        let path = format!("/repos/{}/contents/{path}?ref={at}", self.repository);
         match self.github.call(what, Method::GET, &path, &self.token, true, None).await {
             Ok(answer) if answer.status == StatusCode::NOT_FOUND => Ok(File::Missing),
-            Ok(answer) if answer.body.len() > MAX_LOCK => Ok(File::TooLarge),
+            Ok(answer) if answer.body.len() > max => Ok(File::TooLarge),
             Ok(answer) => success(what, &answer).map(|()| File::Bytes(answer.body)),
             Err(Error::Transport { source: mek_client::Error::TooLarge(_), .. }) => Ok(File::TooLarge),
             Err(e) => Err(e),
         }
     }
 
-    /// The id of the newest check this App posted on the commit.
-    pub(crate) async fn newest_check(&self, at: &Sha) -> Result<Option<String>, Error> {
-        Ok(self.check_ids(at, "latest").await?.into_iter().next())
+    /// The id of the newest check named `name` that this App posted on the commit.
+    pub(crate) async fn newest_check(&self, at: &Sha, name: &str) -> Result<Option<String>, Error> {
+        Ok(self.newest_checks(at).await?.into_iter().find(|(n, _)| n == name).map(|(_, id)| id))
     }
 
-    /// The ids of every check this App posted on the commit, also of those that a newer one covers.
-    pub(crate) async fn all_checks(&self, at: &Sha) -> Result<Vec<String>, Error> {
-        self.check_ids(at, "all").await
+    /// The newest check of each name that this App posted on the commit, as name and id.
+    pub(crate) async fn newest_checks(&self, at: &Sha) -> Result<Vec<(String, String)>, Error> {
+        self.check_ids(at, "latest").await
     }
 
-    async fn check_ids(&self, at: &Sha, filter: &str) -> Result<Vec<String>, Error> {
+    /// The ids of every check named `name` that this App posted on the commit, also of those that a newer one
+    /// covers.
+    pub(crate) async fn all_checks(&self, at: &Sha, name: &str) -> Result<Vec<String>, Error> {
+        Ok(self.check_ids(at, "all").await?.into_iter().filter(|(n, _)| n == name).map(|(_, id)| id).collect())
+    }
+
+    async fn check_ids(&self, at: &Sha, filter: &str) -> Result<Vec<(String, String)>, Error> {
         #[derive(Deserialize)]
         struct Run {
             name: String,
@@ -275,13 +346,13 @@ impl InstallationApi<'_> {
         }
         let path = format!("/commits/{at}/check-runs?app_id={}&filter={filter}&per_page=100", self.github.app_id);
         let answer: Answer = self.get("listing the commit's checks", &path).await?;
-        Ok(answer.check_runs.into_iter().filter(|run| run.name == CHECK).map(|run| run.external_id.unwrap_or_default()).collect())
+        Ok(answer.check_runs.into_iter().map(|run| (run.name, run.external_id.unwrap_or_default())).collect())
     }
 
-    pub(crate) async fn post_check(&self, at: &Sha, id: &str, verdict: &Verdict) -> Result<(), Error> {
+    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<(), Error> {
         let what = "posting the check";
         let body = json!({
-            "name": CHECK,
+            "name": name,
             "head_sha": at.to_string(),
             "external_id": id,
             "status": "completed",

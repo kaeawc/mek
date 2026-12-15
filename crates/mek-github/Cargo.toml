@@ -1,6 +1,6 @@
 [package]
 name = "mek-github"
-description = "mek's GitHub App: signed webhooks in, one check on a pull request out."
+description = "mek's GitHub App: signed webhooks in, a run of the pipeline and its checks out."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,7 +27,10 @@ http.workspace = true
 lock-rules.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
+mek-runs.workspace = true
 mek-tls.workspace = true
+# Runs a repository's pipeline (docs/design.md).
+psychoscript.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

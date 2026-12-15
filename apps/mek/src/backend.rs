@@ -62,6 +62,17 @@ pub(crate) fn job_store(a: &DbArgs, clock: SharedClock) -> anyhow::Result<Arc<dy
     Ok(Arc::new(MemStore::new(clock)))
 }
 
+/// Where pipelines' runs are kept: Postgres when `DATABASE_URL` is set, otherwise in memory, and lost at a restart.
+/// It connects only when a pull request is looked at.
+pub(crate) fn run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_runs::Store>>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Some(Arc::new(mek_runs::PgStore::new(p))));
+    }
+    Ok(None)
+}
+
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {
     if fake {
         return Ok(Box::new(FakeMigrator::new(MIGRATIONS)));

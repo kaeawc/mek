@@ -49,6 +49,7 @@ mek-core.workspace = true
 mek-db.workspace = true
 mek-github.workspace = true
 mek-jobs.workspace = true
+mek-runs.workspace = true
 mek-server.workspace = true
 mek-tls.workspace = true
 mek-telemetry.workspace = true
@@ -65,11 +66,11 @@ axum.workspace = true
 mek-github = { workspace = true, features = ["fake"] }
 # The Store contract suite, run against PgStore where a test database is set.
 mek-jobs = { workspace = true, features = ["conformance"] }
-# Runs and their jobs: nothing in the server uses them yet, only the tests do.
+# The Store contract suite of runs, run against PgStore where a test database is set.
 mek-runs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 mek-testkit.workspace = true
-# Runs the example pipeline of docs/design.md.
+# Runs the example pipeline of docs/design.md with stand-ins. The server runs pipelines through mek-github.
 psychoscript.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.

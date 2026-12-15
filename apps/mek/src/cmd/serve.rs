@@ -53,7 +53,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
             let http = Arc::new(mek_github::http_client()?);
-            let (receiver, worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
+            let (receiver, mut worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
+            if let Some(runs) = crate::backend::run_store(&a.db)? {
+                worker = worker.with_runs(runs);
+            }
             (Some(receiver), Some(worker))
         }
         None => (None, None),

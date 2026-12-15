@@ -24,6 +24,8 @@ pub const REPOSITORY: &str = "octo/repo";
 /// The webhook secret deliveries are signed with.
 pub const SECRET: &str = "a-webhook-secret-for-tests";
 const DEFAULT_BRANCH: &str = "trunk";
+/// The repository's number.
+pub(crate) const REPOSITORY_ID: u64 = 9001;
 const APP_ID: u64 = 4242;
 const INSTALLATION: u64 = 77;
 
@@ -74,18 +76,32 @@ pub enum Trouble {
     TokenAsText,
 }
 
+/// GitHub's merge of a pull request into its target: made as a commit, a conflict, or not made yet.
+enum Merge {
+    Pending,
+    Conflict,
+    Made(String),
+}
+
 struct Pull {
     open: bool,
     target: String,
     head: String,
     base: String,
     merge_base: String,
+    /// GitHub's merge into the target.
+    merge: Merge,
+    fork: bool,
+    labels: Vec<String>,
 }
 
 #[derive(Default)]
 struct State {
     pulls: BTreeMap<u64, Pull>,
-    locks: BTreeMap<String, String>,
+    /// The files at each commit, by commit and path.
+    files: BTreeMap<(String, String), Vec<u8>>,
+    /// Each commit's parents, for those that tests make.
+    parents: BTreeMap<String, Vec<String>>,
     files_read: Vec<String>,
     checks: Vec<Value>,
     tokens: Vec<String>,
@@ -151,7 +167,42 @@ impl FakeGithub {
     /// [`FakeGithub::pull`] for another branch.
     pub fn pull_into(&self, target: &str, number: u64, head: &str, base: &str, merge_base: &str) {
         let [target, head, base, merge_base] = [target, head, base, merge_base].map(str::to_owned);
-        lock(&self.state).pulls.insert(number, Pull { open: true, target, head, base, merge_base });
+        let pull = Pull { open: true, target, head, base, merge_base, merge: Merge::Pending, fork: false, labels: Vec::new() };
+        lock(&self.state).pulls.insert(number, pull);
+    }
+
+    /// GitHub merges pull request `number` into its target as the commit `merge`, which has the files of `files`:
+    /// a test gives it only those it reads.
+    pub fn merge(&self, number: u64, merge: &str) {
+        let mut state = lock(&self.state);
+        let Some(pull) = state.pulls.get_mut(&number) else { return };
+        pull.merge = Merge::Made(merge.to_owned());
+        let parents = vec![pull.base.clone(), pull.head.clone()];
+        state.parents.insert(merge.to_owned(), parents);
+    }
+
+    /// The pull request can't be merged into its target.
+    pub fn conflict(&self, number: u64) {
+        if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
+            pull.merge = Merge::Conflict;
+        }
+    }
+
+    /// The pull request's commits come from another repository.
+    pub fn fork(&self, number: u64) {
+        if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
+            pull.fork = true;
+        }
+    }
+
+    /// Gives a commit this file.
+    pub fn file_at(&self, at: &str, path: &str, text: &str) {
+        self.file_bytes_at(at, path, text.as_bytes());
+    }
+
+    /// Gives a commit this file, byte for byte: also what isn't text.
+    pub fn file_bytes_at(&self, at: &str, path: &str, bytes: &[u8]) {
+        lock(&self.state).files.insert((at.to_owned(), path.to_owned()), bytes.to_vec());
     }
 
     pub fn close(&self, number: u64) {
@@ -162,11 +213,11 @@ impl FakeGithub {
 
     /// Gives a commit this `Cargo.lock`.
     pub fn lock_at(&self, at: &str, text: &str) {
-        lock(&self.state).locks.insert(at.to_owned(), text.to_owned());
+        self.file_at(at, "Cargo.lock", text);
     }
 
     pub fn remove_lock(&self, at: &str) {
-        lock(&self.state).locks.remove(at);
+        lock(&self.state).files.remove(&(at.to_owned(), "Cargo.lock".to_owned()));
     }
 
     pub fn forget_checks(&self) {
@@ -184,6 +235,13 @@ impl FakeGithub {
     /// Every check posted, oldest first, as it was sent.
     pub fn checks(&self) -> Vec<Value> {
         lock(&self.state).checks.clone()
+    }
+
+    /// Gives the pull request this label.
+    pub fn label(&self, number: u64, name: &str) {
+        if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
+            pull.labels.push(name.to_owned());
+        }
     }
 
     /// The commits whose `Cargo.lock` was read, in order.
@@ -283,27 +341,60 @@ impl State {
         if let Some(number) = path.strip_prefix("/pulls/") {
             let Some(pull) = number.parse().ok().and_then(|n: u64| self.pulls.get(&n)) else { return missing() };
             let state = if pull.open { "open" } else { "closed" };
-            let base = json!({"ref": pull.target, "sha": pull.base, "repo": {"default_branch": DEFAULT_BRANCH}});
-            return ok(&json!({"state": state, "head": {"sha": pull.head}, "base": base}));
+            let repo = json!({"default_branch": DEFAULT_BRANCH, "full_name": REPOSITORY, "id": REPOSITORY_ID});
+            let base = json!({"ref": pull.target, "sha": pull.base, "repo": repo});
+            let from = if pull.fork { "someone/repo" } else { REPOSITORY };
+            let head = json!({"sha": pull.head, "repo": {"full_name": from}});
+            let labels: Vec<Value> = pull.labels.iter().map(|name| json!({"name": name})).collect();
+            let (merge, mergeable) = match &pull.merge {
+                Merge::Pending => (Value::Null, Value::Null),
+                Merge::Conflict => (Value::Null, json!(false)),
+                Merge::Made(merge) => (json!(merge), json!(true)),
+            };
+            return ok(&json!({
+                "state": state,
+                "head": head,
+                "base": base,
+                "merge_commit_sha": merge,
+                "mergeable": mergeable,
+                "labels": labels,
+            }));
+        }
+        if let Some(at) = path.strip_prefix("/git/commits/") {
+            return self.parents.get(at).map_or_else(missing, |parents| {
+                let parents: Vec<Value> = parents.iter().map(|sha| json!({"sha": sha})).collect();
+                ok(&json!({"sha": at, "parents": parents}))
+            });
         }
         if let Some(range) = path.strip_prefix("/compare/").and_then(|p| p.strip_suffix("?per_page=1&page=2")) {
             let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
             return pull.map_or_else(missing, |p| ok(&json!({"merge_base_commit": {"sha": p.merge_base}})));
         }
-        if let Some(at) = path.strip_prefix("/contents/Cargo.lock?ref=") {
-            self.files_read.push(at.to_owned());
+        if let Some((file, at)) = path.strip_prefix("/contents/").and_then(|p| p.split_once("?ref=")) {
+            if file == "Cargo.lock" {
+                self.files_read.push(at.to_owned());
+            }
             let raw = headers.get(header::ACCEPT).is_some_and(|v| v == "application/vnd.github.raw+json");
-            let text = self.locks.get(at).filter(|_| raw);
-            return text.map_or_else(missing, |text| (StatusCode::OK, HeaderMap::new(), text.clone().into_bytes()));
+            let bytes = self.files.get(&(at.to_owned(), file.to_owned())).filter(|_| raw);
+            return bytes.map_or_else(missing, |bytes| (StatusCode::OK, HeaderMap::new(), bytes.clone()));
         }
         let listed = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("&per_page=100"));
         let listed = listed.and_then(|p| p.split_once(&format!("/check-runs?app_id={APP_ID}&filter=")));
-        // `latest` is the latest check of each name; mek has one.
-        let Some((at, most)) = listed.and_then(|(at, filter)| Some((at, *[("latest", 1), ("all", 100)].iter().find(|f| f.0 == filter)?)))
+        // `latest` is the latest check of each name.
+        let Some((at, latest)) =
+            listed.and_then(|(at, filter)| Some((at, *[("latest", true), ("all", false)].iter().find(|f| f.0 == filter)?)))
         else {
             return missing();
         };
-        let runs: Vec<_> = self.checks.iter().rev().filter(|c| c["head_sha"] == at).take(most.1).collect();
+        let mut names = Vec::new();
+        let mut newest = |c: &&Value| {
+            !latest.1
+                || (!names.contains(&c["name"]) && {
+                    names.push(c["name"].clone());
+                    true
+                })
+        };
+        let runs: Vec<_> = self.checks.iter().rev().filter(|c| c["head_sha"] == at).filter(|c| newest(c)).take(100).collect();
         ok(&json!({"total_count": runs.len(), "check_runs": runs}))
     }
 }

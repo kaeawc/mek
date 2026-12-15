@@ -54,7 +54,7 @@ pub(crate) struct Verdict {
 }
 
 impl Verdict {
-    fn new(conclusion: Conclusion, title: impl Into<String>, summary: impl Into<String>) -> Verdict {
+    pub(crate) fn new(conclusion: Conclusion, title: impl Into<String>, summary: impl Into<String>) -> Verdict {
         Verdict { conclusion, title: title.into(), summary: summary.into() }
     }
 
@@ -357,7 +357,7 @@ fn verdict(report: Result<Report, String>) -> Verdict {
 
 /// The findings as Markdown in which none of them can be anything but text: each is one line in a code
 /// block, where GitHub makes no link, mention, image or HTML, and no finding can end the block.
-fn findings(sections: &[(&str, &[String])]) -> String {
+pub(crate) fn findings(sections: &[(&str, &[String])]) -> String {
     let mut room = MAX_FINDINGS;
     let mut out = String::new();
     for (heading, lines) in sections.iter().filter(|(_, lines)| !lines.is_empty()) {
