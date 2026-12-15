@@ -37,7 +37,7 @@ gitGraph
     checkout release-in-progress
     commit id: "lock: child of C, names the run" type: NORMAL
     checkout main
-    commit id: "c11 bump 0.4.1" type: NORMAL
+    commit id: "bump 0.4.1" type: NORMAL
 ```
 
 Key: a square (`HIGHLIGHT`) is green, a crossed circle (`REVERSE`) red, a plain circle (`NORMAL`) cancelled,
@@ -163,7 +163,7 @@ flowchart TD
     LA -- deleted --> P
     P -- tip still running --> W[Wait, up to 45 minutes]
     W -- still running --> P
-    W -- 45 minutes passed --> R
+    W -- 45 minutes passed --> RT[Refuse; an override doesn't help]
     P -- nothing green within 10 commits or 24 hours --> R[Refuse, unless override with a reason]
     P -- C found --> K[Create release-in-progress, a child of C naming the run]
     K -- it exists --> R2[Refuse: another release holds the lock]
@@ -348,10 +348,10 @@ rust-build#255](https://github.com/tinkworks/rust-build/issues/255)):
   a pull request that raised `main` after C keeps its version.
 - **F2, owning the lock:** the lock is a child of C naming the run. Every job after the lock checks that its
   run still owns it, and cleanup deletes only its own lock, by compare-and-set.
-- **F3, a stale lock:** a dispatch that finds a finished run's lock deletes it if there is no tag, then picks
-  and releases as usual; if there is a tag, it re-runs that run's failed jobs instead of releasing the version
-  again. A run still going is never
-  treated as finished.
+- **F3, a stale lock:** a dispatch that finds a finished run's lock re-runs that run's failed jobs if it has a
+  tag, instead of releasing the version again. A run still going is never treated as finished. Without a
+  tag, the comment on #255 had the dispatch refuse; release-plan (`src/lock.rs`) instead deletes the lock,
+  then picks and releases as usual.
 - **F4, the tag step:** "before the tag" means `v<version>` doesn't exist yet, not that the tag job failed.
   The run's own tag at C counts as done, so a re-run finishes.
 - **F5, the bump's check:** the bump pull request's required `ci` judges only its own diff, so a red `main`
