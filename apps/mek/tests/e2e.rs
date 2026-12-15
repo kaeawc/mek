@@ -108,6 +108,26 @@ async fn a_stranger_reaches_the_page_and_the_health_check_only() {
     srv.shutdown().await;
 }
 
+/// An unserved GitHub API shape says 501, not a 404 that looks like a route that doesn't exist;
+/// the template's sample API stays 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unserved_github_api_paths_answer_501() {
+    let srv = Server::start(None).await;
+    let h1 = client(ClientOptions::default());
+
+    let r = h1.get(&srv.url("http", "/repos/octo/repo/pulls")).await.expect("an answer");
+    assert_eq!(r.status, 501);
+    let body = r.json::<Value>().expect("json");
+    assert_eq!(body["error"]["code"], "not_implemented");
+    let message = body["error"]["message"].as_str().expect("a message");
+    assert!(message.contains("/repos/...") && message.contains("docs/github-api.md"), "{message}");
+
+    let r = h1.get(&srv.url("http", "/api/users")).await.expect("no sample API");
+    assert_eq!(r.status, 404);
+    assert_eq!(r.json::<Value>().expect("json")["error"]["code"], "not_found");
+    srv.shutdown().await;
+}
+
 /// Metrics and readiness, on the listener only the operator reaches.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_internal_router_serves_metrics_and_readiness() {
