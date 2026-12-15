@@ -91,7 +91,7 @@ More: [docs/development.md](docs/development.md). CI and what it leaves out:
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option, the Rust ecosystem's usual dual license. Unless you explicitly state otherwise, any
-contribution intentionally submitted for inclusion in this project by you, as defined in the
-Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md)
+(FSL-1.1-ALv2): the source is available, you may use it for anything except a competing service, and
+each version becomes Apache-2.0 two years after its release. Unless you explicitly state otherwise, any
+contribution intentionally submitted for inclusion in this project by you is licensed the same way.
