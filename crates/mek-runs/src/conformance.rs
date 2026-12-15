@@ -3,7 +3,7 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Repository, Run,
-    RunId, Scope, Seen, Store,
+    RunId, Scope, Seen, Store, Timing,
 };
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
@@ -63,6 +63,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
         answers_go_to_whom_they_may(&*s),
         a_run_has_a_limit_of_jobs(&*s),
         work_that_begins_again_has_new_inputs(&*s),
+        timing_round_trips(&*s),
         no_copy_escapes_a_take_back(&s),
     );
     // These take runs over, which takes those of any other check too.
@@ -431,6 +432,26 @@ pub async fn work_that_begins_again_has_new_inputs(s: &dyn Store) {
     s.end(held, Ending::Done, "").await.expect("end");
 }
 
+/// A finished run's timing is stored once and read back whole: a second write (a verdict posted
+/// again) never overwrites the first, and a run that isn't there stores nothing.
+pub async fn timing_round_trips(s: &dyn Store) {
+    let held = opened(s, &about("conformance/timing", Scope::Pull(5), 1)).await;
+    s.end(held, Ending::Done, "").await.expect("end");
+    let timing = Timing {
+        push_to_verdict_ms: Some(700),
+        webhook_ms: Some(300),
+        run_ms: 400,
+        reused_jobs: 1,
+        computed_jobs: 2,
+        open_jobs: 0,
+        computed_ms: 40,
+    };
+    assert_eq!(s.record_timing(held.run(), timing.clone()).await, Ok(true), "the first write stores");
+    assert_eq!(s.record_timing(held.run(), Timing::default()).await, Ok(false), "a later write loses");
+    assert_eq!(s.record_timing(RunId::MAX, timing.clone()).await, Ok(false), "no run, no timing");
+    assert_eq!(seen(s, held.run()).await.0.timing, Some(timing), "the first timing stays");
+}
+
 pub async fn many_at_once_agree(s: &Arc<dyn Store>) {
     async fn all<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         work: impl Fn(Arc<dyn Store>) -> F,
@@ -681,7 +702,10 @@ impl Model<'_> {
         let held = match (opened, known) {
             (Opened::New(held), None) => {
                 self.holders.insert(held.run(), held);
-                self.runs.insert(held.run(), (Run { id: held.run(), about: new.clone(), outcome: None, summary: None }, Vec::new()));
+                self.runs.insert(
+                    held.run(),
+                    (Run { id: held.run(), about: new.clone(), outcome: None, summary: None, timing: None }, Vec::new()),
+                );
                 Some(held)
             }
             (opened, Some(run)) => {

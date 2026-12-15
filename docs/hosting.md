@@ -17,7 +17,7 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | `https://mek.fly.dev/` | a static page that says what this is | anyone |
 | `https://mek.fly.dev/healthz` | `{"status":"ok"}` | anyone |
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
-| port 9091: `/metrics`, `/readyz` | request counts and latency; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
+| port 9091: `/metrics`, `/readyz` | request counts and latency, push-to-verdict timing; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
 | port 9091: `POST /jobs/ping` | adds a `ping` job, deduped per message per minute; only with `MEK_JOBS` | the same |
 
 Every other public path is a 404. Without `MEK_INTERNAL_ADDR`, metrics and readiness aren't served

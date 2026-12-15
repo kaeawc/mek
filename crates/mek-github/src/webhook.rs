@@ -1,8 +1,10 @@
 //! What GitHub sends, and who may send it. The endpoint is public, so a stranger's request gets no
 //! further than [`Receiver::receive`]'s first line.
 
-use crate::queue::{Job, Kind, Queue, RunEvent};
+use crate::queue::{Job, Kind, PullJob, Queue, RunEvent};
 use crate::settings::Repository;
+use crate::time;
+use mek_core::clock::SharedClock;
 use mek_runs::{Commit, RunConclusion, RunStatus};
 use ring::hmac;
 use serde::Deserialize;
@@ -54,8 +56,19 @@ pub enum Answer {
 struct PullRequest {
     action: String,
     number: u64,
+    /// The pull request's own fields, of which mek uses only `updated_at`: GitHub's timestamp for
+    /// the update that fired the event (the push, open, reopen or edit). `None` when the delivery
+    /// has no `pull_request` object: the event still works, just with no push time.
+    #[serde(default, rename = "pull_request")]
+    update: Option<PullRequestUpdate>,
     repository: EventRepository,
     installation: Installation,
+}
+
+#[derive(Deserialize)]
+struct PullRequestUpdate {
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 /// The part of a `workflow_run` event mek uses: the run, and as which installation to record it.
@@ -92,6 +105,7 @@ pub struct Receiver {
     pub(crate) secret: hmac::Key,
     pub(crate) repositories: Vec<Repository>,
     pub(crate) queue: Arc<Queue>,
+    pub(crate) clock: SharedClock,
 }
 
 impl Receiver {
@@ -115,7 +129,13 @@ impl Receiver {
         }
         // From here on the name is the one in mek's settings, not the one that was sent.
         let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
-        let job = Job { repository: repository.clone(), kind: Kind::Pull(event.number), installation: event.installation.id };
+        let receipt = time::unix_ms(&*self.clock);
+        let push_time = event.update.and_then(|update| update.updated_at).as_deref().and_then(time::rfc3339_ms);
+        let job = Job {
+            repository: repository.clone(),
+            kind: Kind::Pull(PullJob { number: event.number, push_time, receipt }),
+            installation: event.installation.id,
+        };
         if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
     }
 
@@ -161,6 +181,7 @@ mod tests {
             secret: hmac::Key::new(hmac::HMAC_SHA256, SECRET.as_bytes()),
             repositories: vec![fake::repository()],
             queue: Arc::default(),
+            clock: Arc::new(mek_core::clock::Fake::default()),
         }
     }
 

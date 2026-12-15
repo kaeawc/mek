@@ -429,6 +429,27 @@ pub struct Job {
     pub taken_back: bool,
 }
 
+/// The timing of a finished run, and how its jobs were answered, as the worker measured it. Every
+/// duration is in milliseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Timing {
+    /// `pull_request.updated_at` → the moment the `mek` verdict was posted. `None` when the push
+    /// time was unknown (the event had no `updated_at`), never zero.
+    pub push_to_verdict_ms: Option<i64>,
+    /// Event time → the delivery's receipt. `None` with an unknown push time.
+    pub webhook_ms: Option<i64>,
+    /// Receipt → the run's end.
+    pub run_ms: i64,
+    /// Jobs answered from an earlier result (`answer_from` set).
+    pub reused_jobs: i64,
+    /// Jobs computed in this run.
+    pub computed_jobs: i64,
+    /// Jobs still open when the run ended.
+    pub open_jobs: i64,
+    /// Time spent computing jobs, the sum of each computed job's duration.
+    pub computed_ms: i64,
+}
+
 /// A run as the store has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -437,6 +458,8 @@ pub struct Run {
     /// `None` while it is open.
     pub outcome: Option<Outcome>,
     pub summary: Option<String>,
+    /// `None` until the worker has recorded the timing (only for a run it posted a verdict for).
+    pub timing: Option<Timing>,
 }
 
 /// A run and its jobs.
@@ -485,6 +508,11 @@ pub trait Store: Send + Sync {
 
     /// The run and its jobs, in the order of their calls.
     fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>>;
+
+    /// Records the timing of a finished run, once: the first write wins, so a verdict posted again
+    /// (a delivery that came twice, or another mek posting an ended run) never overwrites it.
+    /// `Ok(true)` when it stored `timing`, `Ok(false)` when the run already had one.
+    fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>>;
 }
 
 fn no_such_job(job: JobId) -> Error {

@@ -48,16 +48,16 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         let applied = crate::backend::migrator(&a.db, false)?.up_all().await?;
         tracing::info!(?applied, "migrations applied");
     }
+    let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
     let (github, github_worker) = match github {
         Some(settings) => {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
-            let (receiver, worker) = github_worker(settings, &a.db, &clock)?;
+            let (receiver, worker) = github_worker(settings, &a.db, &clock, metrics.clone())?;
             (Some(receiver), Some(worker))
         }
         None => (None, None),
     };
-    let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
     let jobs = if a.jobs { Some(jobs(&a.db, &clock, &metrics)?) } else { None };
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
@@ -138,11 +138,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The App's receiver and worker, with the database's stores when there is one.
+/// The App's receiver and worker, with the database's stores when there is one, and the process
+/// metrics for the push-to-verdict timing.
 fn github_worker(
     settings: mek_github::Settings,
     db: &DbArgs,
     clock: &mek_core::clock::SharedClock,
+    metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>,
 ) -> anyhow::Result<(mek_github::Receiver, mek_github::Worker<mek_client::TokioSleeper>)> {
     let http = Arc::new(mek_github::http_client()?);
     let (receiver, mut worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
@@ -152,6 +154,7 @@ fn github_worker(
     if let Some(main_runs) = crate::backend::main_run_store(db)? {
         worker = worker.with_main_runs(main_runs);
     }
+    worker = worker.with_metrics(metrics);
     Ok((receiver, worker))
 }
 

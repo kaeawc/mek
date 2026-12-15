@@ -2,7 +2,7 @@
 
 use crate::{
     Answer, Boot, Call, Ending, Error, Found, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen,
-    Store, no_such_job, nothing_to_take_back, shown, verdict,
+    Store, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
@@ -65,7 +65,7 @@ impl Inner {
             return if mine { Opened::Mine(held) } else { Opened::Known(held.run) };
         }
         let id = self.runs.last_key_value().map_or(1, |(id, _)| id + 1);
-        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None }, epoch: boot.0, jobs: Vec::new() };
+        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None, timing: None }, epoch: boot.0, jobs: Vec::new() };
         self.runs.insert(id, row);
         Opened::New(Held { run: id, epoch: boot.0 })
     }
@@ -161,6 +161,15 @@ impl Inner {
         };
         Found { runs: open.map(take).collect(), unknown: Vec::new() }
     }
+
+    fn record_timing(&mut self, run: RunId, timing: Timing) -> bool {
+        let Some(row) = self.runs.get_mut(&run) else { return false };
+        if row.run.timing.is_some() {
+            return false;
+        }
+        row.run.timing = Some(timing);
+        true
+    }
 }
 
 fn ready<'a, T: Send + 'a>(value: T) -> BoxFut<'a, T> {
@@ -201,5 +210,9 @@ impl Store for MemStore {
     fn look(&self, run: RunId) -> BoxFut<'_, Result<Option<Seen>, Error>> {
         let inner = lock(&self.inner);
         ready(Ok(inner.runs.get(&run).map(|row| (row.run.clone(), row.jobs.iter().map(|e| e.job.clone()).collect()))))
+    }
+
+    fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>> {
+        ready(Ok(lock(&self.inner).record_timing(run, timing)))
     }
 }
