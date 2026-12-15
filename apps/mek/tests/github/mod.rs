@@ -188,7 +188,8 @@ async fn a_bad_github_setting_turns_the_webhook_off_and_nothing_else() {
     }
 }
 
-/// ci/github-app.html creates the App on GitHub: it asks for what mek uses in this step and no more.
+/// ci/github-app.html is the App-creation template: it asks for what mek uses in this step and no
+/// more, and carries no install-specific name (scripts/github-app.sh substitutes them).
 #[test]
 fn the_app_form_asks_for_what_mek_uses() {
     let page = repo_file("ci/github-app.html");
@@ -199,8 +200,12 @@ fn the_app_form_asks_for_what_mek_uses() {
     assert_eq!(manifest["default_permissions"], Value::Object(permissions.clone()));
     assert_eq!(manifest["default_events"], json!(mek_github::EVENTS));
     assert_eq!(manifest["public"], json!(false), "only its owner can install it");
-    let hook = manifest["hook_attributes"]["url"].as_str().expect("a URL");
-    assert_eq!(hook, "https://mek.fly.dev/github/webhook");
+    // Every name is a placeholder the script substitutes, so a second hoster changes settings, not
+    // this file.
+    assert_eq!(manifest["hook_attributes"]["url"].as_str(), Some("{{URL}}/github/webhook"));
+    for name in ["tinkworks", "mek.fly.dev"] {
+        assert!(!page.contains(name), "ci/github-app.html hardcodes {name}");
+    }
     assert!(repo_file("crates/mek-server/src/api.rs").contains(".route(\"/github/webhook\""));
 
     let hosting = repo_file("docs/hosting.md");
@@ -210,6 +215,18 @@ fn the_app_form_asks_for_what_mek_uses() {
         assert!(script.contains(&format!("\"{name}=\\(")), "scripts/github-app.sh doesn't set {name}");
         assert!(!repo_file("fly.toml").contains(&format!("{name} =")), "{name} is a Fly secret");
     }
+    // The defaults exist and the script substitutes every placeholder, so another install sets
+    // environment variables and edits no file.
+    for default in ["FLY_APP:-mek", "MEK_GITHUB_ORGANIZATION:-tinkworks", "MEK_GITHUB_REPOSITORY:-tinkworks/mek"] {
+        assert!(script.contains(default), "scripts/github-app.sh lost its default {default}");
+    }
+    for name in ["{{APP_NAME}}", "{{ORGANIZATION}}", "{{REPOSITORY}}", "{{URL}}"] {
+        assert!(page.contains(name), "ci/github-app.html has no {name} placeholder");
+        assert!(script.contains(&format!("s|{name}|")), "scripts/github-app.sh doesn't substitute {name}");
+    }
+    assert!(hosting.contains("gh variable set FLY_APP"), "docs/hosting.md doesn't set FLY_APP");
+    assert!(hosting.contains("gh variable set MEK_URL"), "docs/hosting.md doesn't set MEK_URL");
+    assert!(hosting.contains("gh variable set MEK_GITHUB_REPOSITORIES"), "docs/hosting.md doesn't set MEK_GITHUB_REPOSITORIES");
     for name in permissions.keys() {
         let shown = name.replace('_', " ");
         assert!(hosting.to_lowercase().contains(&format!("| {shown} |")), "docs/hosting.md doesn't explain {shown}");

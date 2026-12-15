@@ -45,64 +45,98 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 - Migrations hold a session lock, which Neon's pooler doesn't keep. That is why they need the
   direct URL.
 
+## Settings
+
+Every install-specific name is a setting, with tinkworks' values as the defaults, so the live
+install keeps working untouched and a second hoster sets names once and edits no file. Export these
+in your shell: `scripts/github-app.sh` and the one-time setup commands below read them.
+
+```bash
+export FLY_APP=mek                           # the Fly app (its name is global across Fly)
+export MEK_GITHUB_ORGANIZATION=tinkworks     # the GitHub organization
+export MEK_GITHUB_REPOSITORY=tinkworks/mek   # this repository, org/name
+export MEK_GITHUB_REPOSITORIES=tinkworks/mek # repositories whose pull requests mek acts on
+export MEK_URL=https://mek.fly.dev           # the public address
+```
+
+The deploy workflow reads the Fly app, the public URL and the repositories from the repository's
+Actions variables, falling back to the same defaults; set them once with
+
+```bash
+gh variable set FLY_APP --repo "$MEK_GITHUB_REPOSITORY" --body "$FLY_APP"
+gh variable set MEK_URL --repo "$MEK_GITHUB_REPOSITORY" --body "$MEK_URL"
+gh variable set MEK_GITHUB_REPOSITORIES --repo "$MEK_GITHUB_REPOSITORY" --body "$MEK_GITHUB_REPOSITORIES"
+```
+
+`scripts/github-app.sh` takes its names from environment variables (its first argument overrides the
+Fly app), and derives the public URL from `FLY_APP`:
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `FLY_APP` | `mek` | the Fly app |
+| `MEK_GITHUB_ORGANIZATION` | `tinkworks` | the GitHub organization |
+| `MEK_GITHUB_REPOSITORY` | `tinkworks/mek` | the repository, `org/name` |
+| `MEK_GITHUB_APP_NAME` | `mek-$MEK_GITHUB_ORGANIZATION` | the App's display name |
+
+`ci/github-app.html` is a template: the script substitutes these names into a copy in a scratch
+directory and opens that, never the template.
+
 ## One-time setup
 
-Run these in order, signed in to `gh` and `fly`. None of them prints a secret.
+Run these in order, signed in to `gh` and `fly`, with the [Settings](#settings) variables set. None
+of them prints a secret.
 
 For `tinkworks/mek`, all of it was done on 2026-12-13: mek runs at <https://mek.fly.dev>
-with its database in the Neon project `mek` (AWS us-east-1), and each merge to main deploys. The commands stay here for anyone who hosts
-their own: put your repository and app name in them. Change them in `ci/github-app.html` (the
-organization in the form's action URL, and the App's name and url), in `scripts/github-app.sh` (the
-install URL) and in `MEK_GITHUB_REPOSITORIES` in `fly.toml`.
+with its database in the Neon project `mek` (AWS us-east-1), and each merge to main deploys. The
+commands stay here for anyone who hosts their own.
 
-1. Create the Fly app. The name is global, so this fails if someone else has it; then change it in
-   `fly.toml`, `deploy.yml` and here.
+1. Create the Fly app. Its name is global, so this fails if someone else has it; pick another `APP`.
 
    ```bash
-   fly apps create mek
+   fly apps create "$FLY_APP"
    ```
 
 2. Create the `production` environment, which only main may use.
 
    ```bash
-   printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT repos/tinkworks/mek/environments/production --input - --silent
+   printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' | gh api -X PUT "repos/$MEK_GITHUB_REPOSITORY/environments/production" --input - --silent
    ```
 
    ```bash
-   gh api -X POST repos/tinkworks/mek/environments/production/deployment-branch-policies -f name=main --silent
+   gh api -X POST "repos/$MEK_GITHUB_REPOSITORY/environments/production/deployment-branch-policies" -f name=main --silent
    ```
 
 3. Create a deploy token that can only touch this app, straight into the environment. It lasts a
    year.
 
    ```bash
-   fly tokens create deploy --app mek --expiry 8760h | gh secret set FLY_API_TOKEN --env production -R tinkworks/mek
+   fly tokens create deploy --app "$FLY_APP" --expiry 8760h | gh secret set FLY_API_TOKEN --env production -R "$MEK_GITHUB_REPOSITORY"
    ```
 
 4. Deploy. The next merge to main does it; or re-run the last Deploy run, which had no token:
 
    ```bash
-   gh run rerun -R tinkworks/mek "$(gh run list -R tinkworks/mek -w deploy.yml -L 1 --json databaseId -q '.[0].databaseId')"
+   gh run rerun -R "$MEK_GITHUB_REPOSITORY" "$(gh run list -R "$MEK_GITHUB_REPOSITORY" -w deploy.yml -L 1 --json databaseId -q '.[0].databaseId')"
    ```
 
    When it has finished:
 
    ```bash
-   curl -fsS https://mek.fly.dev/healthz
+   curl -fsS "$MEK_URL/healthz"
    ```
 
 5. Create a Neon project in AWS us-east-1. In its "Connect" dialog turn connection pooling **off**,
    copy the URL, and run this. `pbpaste` reads the macOS clipboard.
 
    ```bash
-   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL_DIRECT=/' | fly secrets import --app mek --stage
+   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL_DIRECT=/' | fly secrets import --app "$FLY_APP" --stage
    ```
 
    Turn connection pooling **on**, copy the URL again, and run this. It restarts the machine with
    both URLs.
 
    ```bash
-   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL=/' | fly secrets import --app mek
+   pbpaste | sed -e 's/&channel_binding=require//' -e 's/^/DATABASE_URL=/' | fly secrets import --app "$FLY_APP"
    ```
 
    Then empty the clipboard:
@@ -117,13 +151,13 @@ install URL) and in `MEK_GITHUB_REPOSITORIES` in `fly.toml`.
 6. Check that it migrated: the log says `migrations applied` and `postgres=true`.
 
    ```bash
-   fly logs --app mek --no-tail
+   fly logs --app "$FLY_APP" --no-tail
    ```
 
 7. Let people report a security problem privately:
 
    ```bash
-   gh api -X PUT repos/tinkworks/mek/private-vulnerability-reporting --silent
+   gh api -X PUT "repos/$MEK_GITHUB_REPOSITORY/private-vulnerability-reporting" --silent
    ```
 
 On GitHub, also require the `ci` check on main (here with a ruleset), and under Settings, Actions,
@@ -133,8 +167,9 @@ Actions are limited to chosen ones, allow `superfly/flyctl-actions`, `tinkworks/
 
 ## The first check
 
-mek can post one check, `mek / Cargo.lock`, on the pull requests of the repositories in `fly.toml`'s
-`MEK_GITHUB_REPOSITORIES` that are for the default branch. It does that as a GitHub App, which needs
+mek can post one check, `mek / Cargo.lock`, on the pull requests of the repositories in
+`MEK_GITHUB_REPOSITORIES` that are for the default branch. At deploy that is the repository variable
+of the same name (`fly.toml`'s value is tinkworks' default). It does that as a GitHub App, which needs
 three secrets. Without them `/github/webhook` is a 404 and everything else works. The same if one of them
 is missing or malformed; then the log also has an error, "the GitHub App is off", with the variable's name
 and never its value.
@@ -195,20 +230,20 @@ mek has to be deployed first (steps 3 and 4 above). No secret is shown, saved in
    webhook secret and gives them to Fly, which restarts mek. Last it asks mek, and says so if mek didn't take
    them.
 
-4. Install the App: on <https://github.com/organizations/tinkworks/settings/apps>, choose it, then
-   "Install App", the tinkworks organization, and "Only select repositories" with the ones in `MEK_GITHUB_REPOSITORIES`.
+4. Install the App: on <https://github.com/organizations/$MEK_GITHUB_ORGANIZATION/settings/apps>, choose it, then
+   "Install App", the $MEK_GITHUB_ORGANIZATION organization, and "Only select repositories" with the ones in `MEK_GITHUB_REPOSITORIES`.
 
 5. Open a pull request, or push to one. Its check appears within seconds, and the log says
    `looked at a pull request`:
 
    ```bash
-   fly logs --app mek --no-tail
+   fly logs --app "$FLY_APP" --no-tail
    ```
 
 To replace the secrets, delete the App on GitHub and start again at step 1. To switch the check off:
 
 ```bash
-fly secrets unset --app mek MEK_GITHUB_APP_ID MEK_GITHUB_APP_KEY MEK_GITHUB_WEBHOOK_SECRET
+fly secrets unset --app "$FLY_APP" MEK_GITHUB_APP_ID MEK_GITHUB_APP_KEY MEK_GITHUB_WEBHOOK_SECRET
 ```
 
 ### What can go wrong

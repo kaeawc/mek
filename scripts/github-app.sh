@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
 # Creates mek's GitHub App and gives its secrets to Fly, without showing or saving one
-# (docs/hosting.md, "The first check").
+# (docs/hosting.md, "The first check"). Every install-specific name is a setting, read from the
+# environment with tinkworks' values as the defaults; the first argument overrides the Fly app:
 #
-#   scripts/github-app.sh [fly-app]    default: mek
+#   scripts/github-app.sh [fly-app]
+#
+#   FLY_APP=mek                       the Fly app (default: mek)
+#   MEK_GITHUB_ORGANIZATION=tinkworks the GitHub organization
+#   MEK_GITHUB_REPOSITORY=tinkworks/mek  the repository, org/name
+#   MEK_GITHUB_APP_NAME=mek-$MEK_GITHUB_ORGANIZATION  the App's display name
 #
 # GitHub hands the secrets out once, for a code that is in the address the browser ends at. So Fly is
 # checked first, only an address with a code in it is used, and Fly is asked again if it fails.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-app=${1:-mek}
+app=${1:-${FLY_APP:-mek}}
+org=${MEK_GITHUB_ORGANIZATION:-tinkworks}
+repo=${MEK_GITHUB_REPOSITORY:-tinkworks/mek}
+app_name=${MEK_GITHUB_APP_NAME:-mek-$org}
+url="https://$app.fly.dev"
+
 fly status --app "$app" >/dev/null || { echo "fly can't reach the app $app: see the error above" >&2; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "gh is not signed in: gh auth login" >&2; exit 1; }
 
+# The manifest form is rendered from ci/github-app.html into a scratch file, never the repository:
+# the browser must open a copy with the placeholders substituted, and it holds no secret.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sed -e "s|{{APP_NAME}}|$app_name|g" \
+    -e "s|{{ORGANIZATION}}|$org|g" \
+    -e "s|{{REPOSITORY}}|$repo|g" \
+    -e "s|{{URL}}|$url|g" \
+    ci/github-app.html >"$tmp/github-app.html"
+
 browser=$(command -v open || command -v xdg-open || true)
-if [[ -z "$browser" ]] || ! "$browser" ci/github-app.html; then
-  echo "Open ci/github-app.html in your browser."
+if [[ -z "$browser" ]] || ! "$browser" "$tmp/github-app.html"; then
+  echo "Open $tmp/github-app.html in your browser."
 fi
 echo "Press the button there and create the App. The browser then goes to an address on localhost that"
 echo "doesn't load. Copy the whole address."
@@ -45,12 +66,11 @@ done
 
 # mek starts without the App when a setting is wrong, so ask it: with the App, a request without a signature is
 # a 401; without it, the address is a 404.
-url="https://$app.fly.dev/github/webhook"
 for _ in {1..20}; do
-  status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url") || true
-  [[ "$status" != 401 ]] || { echo "mek has the App. Now install it: https://github.com/organizations/tinkworks/settings/apps"; exit 0; }
+  status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url/github/webhook") || true
+  [[ "$status" != 401 ]] || { echo "mek has the App. Now install it: https://github.com/organizations/$org/settings/apps"; exit 0; }
   sleep 3
 done
-echo "Fly has the secrets, but $url answers ${status:-nothing}, not 401. The reason is in the log, at" >&2
+echo "Fly has the secrets, but $url/github/webhook answers ${status:-nothing}, not 401. The reason is in the log, at" >&2
 echo "\"the GitHub App is off\": fly logs --app $app --no-tail" >&2
 exit 1

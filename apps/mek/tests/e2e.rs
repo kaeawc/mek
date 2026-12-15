@@ -874,7 +874,18 @@ fn hosting_files_agree() {
     let fly = repo_file("fly.toml");
     let hosting = repo_file("docs/hosting.md");
     let deploy = repo_file(".github/workflows/deploy.yml");
-    assert!(fly.contains("\napp = \"mek\"\n") && deploy.contains("--app mek "), "one Fly app name");
+    assert!(
+        fly.contains("\napp = \"mek\"\n") && deploy.contains("--app \"$FLY_APP\""),
+        "fly.toml's app is the default, deploy overrides it with FLY_APP"
+    );
+    assert!(
+        deploy.contains("vars.FLY_APP") && deploy.contains("vars.MEK_URL") && deploy.contains("vars.MEK_GITHUB_REPOSITORIES"),
+        "the deploy reads its names from repository variables, not fixed ones"
+    );
+    assert!(
+        deploy.contains("-e MEK_GITHUB_REPOSITORIES=\"$REPOSITORIES\""),
+        "deploy passes the repositories, so fly.toml's default never forces tinkworks' on another install"
+    );
     assert!(fly.contains("MEK_ADDR = \"0.0.0.0:8080\"") && fly.contains("internal_port = 8080"), "Fly routes to the port mek listens on");
     assert!(fly.contains("path = \"/healthz\""), "the check Fly polls leaves the database alone");
     // The internal listener is reachable only inside Fly's network: no service maps its port.

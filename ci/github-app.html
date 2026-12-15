@@ -1,14 +1,16 @@
 <!doctype html>
-<!-- Creates mek's GitHub App with the settings mek needs. scripts/github-app.sh opens this file and takes
-     the secrets that GitHub answers with; the manifest holds none. docs/hosting.md, "The first check". -->
+<!-- Creates mek's GitHub App with the settings mek needs. scripts/github-app.sh substitutes
+     {{APP_NAME}}, {{ORGANIZATION}}, {{REPOSITORY}} and {{URL}} from its settings and opens the
+     rendered copy in a scratch directory, never this template; the manifest holds none.
+     docs/hosting.md, "The first check". -->
 <html lang="en">
   <meta charset="utf-8">
   <title>Create mek's GitHub App</title>
-  <form action="https://github.com/organizations/tinkworks/settings/apps/new" method="post">
+  <form action="https://github.com/organizations/{{ORGANIZATION}}/settings/apps/new" method="post">
     <input type="hidden" name="manifest" value='{
-      "name": "mek-tinkworks",
-      "url": "https://github.com/tinkworks/mek",
-      "hook_attributes": {"url": "https://mek.fly.dev/github/webhook"},
+      "name": "{{APP_NAME}}",
+      "url": "https://github.com/{{REPOSITORY}}",
+      "hook_attributes": {"url": "{{URL}}/github/webhook"},
       "redirect_url": "http://localhost/mek-app-created",
       "public": false,
       "default_permissions": {"checks": "write", "contents": "read", "pull_requests": "read"},
