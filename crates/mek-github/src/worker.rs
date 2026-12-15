@@ -1274,11 +1274,97 @@ mod tests {
         }
     }
 
-    /// This repository's own `repo-rules.toml` at the fake's merge commit, with files that satisfy it.
+    /// The real `mek/pull-request.js` runs through the pipeline, and its `plan`'s `rust` answer agrees
+    /// with `ci-verdict.toml`'s rust check for every path a change can touch. The two configs are copied
+    /// by hand, so this test fails when either drifts.
     #[tokio::test]
-    async fn repo_rules_hold_for_this_repository() {
-        let app = pipeline_app("await repoRules();", &lockfile("three"));
-        app.github.file_at(&sha(9), "repo-rules.toml", include_str!("../repo-rules.toml"));
+    async fn the_pipeline_plan_matches_ci_verdict_toml() {
+        let ci = ci_verdict::Config::new(ci_verdict::Settings::parse(include_str!("../ci-verdict.toml")).expect("ci-verdict.toml parses"))
+            .expect("the config");
+        let pipeline = include_str!("../mek-pull-request.js");
+        for path in [
+            // The rows the issue found drifting.
+            "docs/design.md",
+            "docs/hosting.md",
+            ".github/dependabot.yml",
+            ".github/labels.tsv",
+            ".github/CODEOWNERS",
+            "scripts/repo/labels.sh",
+            "scripts/template/init.py",
+            ".claude/anything",
+            "LICENSE",
+            "foo.md",
+            "_typos.toml",
+            // The brief's names.
+            "Cargo.lock",
+            "crates/mek-core/src/lib.rs",
+            "docs/guide.md",
+            "new/thing.bin",
+            // Boundaries around `nothing` and the `rust` paths.
+            ".github/workflows/ci.yml",
+            ".github/workflows/README.md",
+            ".github/ISSUE_TEMPLATE/bug.md",
+            "mek/pull-request.js",
+            "scripts/ci/lock-rules.sh",
+            "scripts/check.sh",
+            "bazel/crate.bzl",
+            ".bazelrc",
+            ".editorconfig",
+            ".shellcheckrc",
+            "README.md",
+            "AGENTS.md",
+            "CONTRIBUTING.md",
+            "Makefile",
+            "BUILD.bazel",
+            "MODULE.bazel",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            "rustfmt.toml",
+            "clippy.toml",
+            "deny.toml",
+            "repo-rules.toml",
+            "fly.toml",
+            "docker-compose.yml",
+            ".dockerignore",
+            ".gitattributes",
+            ".gitignore",
+            ".cargo/config.toml",
+            ".config/foo",
+            ".devcontainer/dev.json",
+            ".githooks/pre-commit",
+            ".template.toml",
+            "apps/mek/src/main.rs",
+            "bacon.toml",
+        ] {
+            let app = pipeline_app(pipeline, &lockfile("three"));
+            app.github.changed(5, &[(path, None)]);
+            app.deliver("opened");
+            app.work().await;
+
+            let jobs = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+            let rust = job_of(&jobs, "plan").answer.as_ref().expect("plan answered").value["rust"].clone();
+            let expected = ci.plan(&[path.to_owned()]).checks["rust"].run;
+            assert_eq!(rust, json!(expected), "{path}: {rust} != {expected}");
+        }
+    }
+
+    /// Only the plan config changed: the real pipeline still passes this repository's rules and skips
+    /// `lockRules` when `plan`'s `rust` is false, so the run stays green on a docs-only change.
+    #[tokio::test]
+    async fn the_real_pipeline_holds_repo_rules_and_gates_lockrules_on_rust() {
+        let app = pipeline_app(include_str!("../mek-pull-request.js"), &lockfile("three"));
+        this_repository_rules(&app.github);
+        app.github.changed(5, &[("docs/guide.md", None)]);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "success", "{}", app.started("mek / repoRules").2);
+        assert_eq!(app.started("mek / lockRules").1, "neutral", "{:?}", app.named());
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
+    }
+
+    /// Places this repository's `repo-rules.toml`, and the files that satisfy it, at the fake's commits.
+    fn this_repository_rules(github: &FakeGithub) {
+        github.file_at(&sha(9), "repo-rules.toml", include_str!("../repo-rules.toml"));
         for (path, text) in [
             ("rust-toolchain.toml", "channel = \"1.99.1\"\n"),
             (
@@ -1297,9 +1383,16 @@ mod tests {
             (".github/workflows/ci.yml", "uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
             ("Makefile", "COVERAGE_FLOOR := 80\n"),
         ] {
-            app.github.file_at(&sha(9), path, text);
+            github.file_at(&sha(9), path, text);
         }
-        app.github.file_at(&sha(3), "Makefile", "COVERAGE_FLOOR := 80\n");
+        github.file_at(&sha(3), "Makefile", "COVERAGE_FLOOR := 80\n");
+    }
+
+    /// This repository's own `repo-rules.toml` at the fake's merge commit, with files that satisfy it.
+    #[tokio::test]
+    async fn repo_rules_hold_for_this_repository() {
+        let app = pipeline_app("await repoRules();", &lockfile("three"));
+        this_repository_rules(&app.github);
         app.deliver("opened");
         app.work().await;
         assert_eq!(app.started("mek / repoRules").1, "success", "{}", app.started("mek / repoRules").2);
