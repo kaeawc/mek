@@ -1416,6 +1416,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-settings"
+version = "0.1.0"
+dependencies = [
+ "tear-pbt",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "mek-telemetry"
 version = "0.1.0"
 dependencies = [
