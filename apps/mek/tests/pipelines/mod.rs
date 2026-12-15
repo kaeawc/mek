@@ -11,8 +11,9 @@ use tokio::sync::watch;
 
 const PIPELINE: &str = "apps/mek/tests/pipelines/rust-build.js";
 
-/// What a pipeline may call, and the options each call takes. `script` and `plan` take one more argument.
+/// What a pipeline may call, and the options each call takes. `plan` takes one more argument.
 const ACTIONS: &[(&str, &[&str])] = &[
+    ("checkUnsafe", &["when"]),
     ("dependencyPolicy", &["when"]),
     ("docs", &["when", "features"]),
     ("format", &["when", "files"]),
@@ -20,11 +21,16 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("lockRules", &["when", "warn", "allowDuplicate", "second"]),
     ("publicApi", &["when"]),
     ("repoRules", &["when"]),
-    ("script", &["when", "args"]),
+    ("shellLint", &["when"]),
+    ("shellTest", &["when"]),
     ("test", &["when", "features", "packages", "env"]),
     ("textLint", &["when"]),
     ("unusedDependencies", &["when"]),
+    ("verify", &["when", "check"]),
 ];
+
+/// The options that name one of a fixed set of things, and the set: `verify` has no default check.
+const CHOICES: &[(&str, &str, &[&str])] = &[("verify", "check", &["loom", "tla"])];
 
 /// docs/design.md, "Limits".
 const MAX_JOBS: usize = 40;
@@ -64,16 +70,17 @@ fn refuse(message: String) -> HostValue {
 
 /// Checks a call the way mek must: an option it doesn't know, or one that is `undefined`, is an error.
 fn check(name: &str, options: &[&str], args: &[HostValue]) -> Result<(), HostValue> {
-    let args = match (name, args) {
-        ("script", [path, rest @ ..]) if path.as_str().is_some() => rest,
-        ("script", _) => return Err(refuse("script: name a file of the repository".to_owned())),
-        _ => args,
-    };
     let fields = match args {
-        [] => return Ok(()),
+        [] => &[][..],
         [HostValue::Object(fields)] => fields,
         _ => return Err(refuse(format!("{name}: takes one object of options"))),
     };
+    for (_, option, choices) in CHOICES.iter().filter(|(function, ..)| *function == name) {
+        let chosen = fields.iter().find(|(key, _)| key == option).and_then(|(_, value)| value.as_str());
+        if !chosen.is_some_and(|c| choices.contains(&c)) {
+            return Err(refuse(format!("{name}: `{option}` is one of {choices:?}")));
+        }
+    }
     for (key, value) in fields {
         if !options.iter().any(|o| *key == **o) {
             return Err(refuse(format!("{name}: there is no option `{key}`")));
@@ -200,12 +207,22 @@ fn pipeline() -> String {
 async fn the_example_runs_every_check_for_a_rust_change() {
     let mek = Mek::new(&["rust", "loom"]);
     let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    mek.until("all 19 jobs are known", |jobs| jobs.len() == 19).await;
     // Every one but TLC, which this change doesn't need: all at once, none waits for another.
     let begun = mek.begun();
-    assert_eq!(begun.len(), 17, "{begun:#?}");
-    for name in ["test ", "docs ", "repoRules ", "lockRules ", "publicApi ", r#"script ["scripts/verify.sh",{"args":["--require","loom"]"#]
-    {
+    assert_eq!(begun.len(), 18, "{begun:#?}");
+    for name in [
+        "test ",
+        "docs ",
+        "repoRules ",
+        "lockRules ",
+        "publicApi ",
+        r#"verify [{"check":"loom""#,
+        "checkUnsafe ",
+        "shellLint ",
+        "shellTest ",
+        "textLint ",
+    ] {
         assert!(begun.iter().any(|key| key.starts_with(name)), "{name} in {begun:#?}");
     }
     assert_eq!(begun.iter().filter(|key| key.starts_with("lint ")).count(), 4);
@@ -219,9 +236,9 @@ async fn the_example_runs_every_check_for_a_rust_change() {
 async fn the_example_compiles_nothing_for_a_docs_change() {
     let mek = Mek::new(&[]);
     let run = mek.run(&pipeline(), &["breaking-change"]);
-    mek.until("all 17 jobs are known", |jobs| jobs.len() == 17).await;
+    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
     let begun = mek.begun();
-    assert_eq!(begun.len(), 9, "{begun:#?}");
+    assert_eq!(begun.len(), 10, "{begun:#?}");
     assert!(!begun.iter().any(|key| ["lint ", "docs ", "test ", "publicApi "].iter().any(|name| key.starts_with(name))), "{begun:#?}");
     mek.finish(true, |_| true);
     assert!(mek.green(&run.await.expect("the run")));
@@ -231,7 +248,7 @@ async fn the_example_compiles_nothing_for_a_docs_change() {
 async fn a_failed_job_is_red_though_the_program_ends_well() {
     let mek = Mek::new(&["rust"]);
     let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    mek.until("all 19 jobs are known", |jobs| jobs.len() == 19).await;
     mek.finish(false, |key| key.starts_with("test "));
     mek.finish(true, |_| true);
     let outcome = run.await.expect("the run");
@@ -244,7 +261,7 @@ async fn a_failed_job_is_red_though_the_program_ends_well() {
 async fn a_restart_begins_no_job_twice() {
     let mek = Mek::new(&["rust"]);
     let run = mek.run(&pipeline(), &[]);
-    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    mek.until("all 19 jobs are known", |jobs| jobs.len() == 19).await;
     mek.finish(true, |key| key.starts_with("format ") || key.starts_with("repoRules "));
 
     mek.stopping.store(true, Ordering::SeqCst);
@@ -259,7 +276,7 @@ async fn a_restart_begins_no_job_twice() {
     let outcome = run.await.expect("the second run");
     assert!(mek.green(&outcome), "{:?}", outcome.result);
     let jobs = mek.jobs.borrow();
-    assert_eq!(jobs.len(), 18);
+    assert_eq!(jobs.len(), 19);
     assert!(jobs.values().all(|job| job.starts <= 1 && !job.cancelled), "{jobs:#?}");
 }
 
@@ -274,12 +291,12 @@ async fn a_pipeline_stays_inside_its_limits() {
         ("await import('fs')", "", ""),
         ("await test({ version: '1.0' })", "ExecutionFailure", "there is no option `version`"),
         ("const needs = await plan({ check: { rust: {} } }); await test({ when: needs.web })", "ExecutionFailure", "`when` has no value"),
-        ("await script({ run: 'curl' })", "ExecutionFailure", "name a file of the repository"),
-        (
-            "await Promise.all(Array.from({ length: 100 }, (_, i) => script('a.sh', { args: [String(i)] })))",
-            "ExecutionFailure",
-            "at most 40 jobs",
-        ),
+        ("await script('scripts/lint.sh')", "ExecutionFailure", "ReferenceError: Unknown identifier 'script'"),
+        ("await verify()", "ExecutionFailure", "`check` is one of"),
+        ("await verify({ check: 'kani' })", "ExecutionFailure", "`check` is one of"),
+        ("await verify({ check: 'tla', args: ['--require'] })", "ExecutionFailure", "there is no option `args`"),
+        ("await textLint({ args: ['--require'] })", "ExecutionFailure", "there is no option `args`"),
+        ("await Promise.all(Array.from({ length: 100 }, (_, i) => format({ files: [String(i)] })))", "ExecutionFailure", "at most 40 jobs"),
     ] {
         let mek = Mek::new(&["rust"]);
         let outcome = mek.run(code, &[]).await.expect("the run");
