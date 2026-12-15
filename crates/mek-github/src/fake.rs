@@ -124,6 +124,8 @@ struct Pull {
 #[derive(Default)]
 struct State {
     pulls: BTreeMap<u64, Pull>,
+    /// Where each branch points now; a pull's remembered `base` can be older.
+    branches: BTreeMap<String, String>,
     /// The files at each commit, by commit and path.
     files: BTreeMap<(String, String), Vec<u8>>,
     /// Each commit's parents, for those that tests make.
@@ -220,6 +222,8 @@ impl FakeGithub {
     /// [`FakeGithub::pull`] for another branch.
     pub fn pull_into(&self, target: &str, number: u64, head: &str, base: &str, merge_base: &str) {
         let [target, head, base, merge_base] = [target, head, base, merge_base].map(str::to_owned);
+        let mut state = lock(&self.state);
+        state.branches.insert(target.clone(), base.clone());
         let pull = Pull {
             open: true,
             target,
@@ -231,16 +235,26 @@ impl FakeGithub {
             labels: Vec::new(),
             changed: Vec::new(),
         };
-        lock(&self.state).pulls.insert(number, pull);
+        state.pulls.insert(number, pull);
+    }
+
+    /// `branch` now points at `sha`, as when main moves after a pull request was opened: the pull's
+    /// remembered `base` is left as it was, as GitHub can leave its `base.sha` behind.
+    pub fn move_branch(&self, branch: &str, sha: &str) {
+        lock(&self.state).branches.insert(branch.to_owned(), sha.to_owned());
     }
 
     /// GitHub merges pull request `number` into its target as the commit `merge`, which has the files of `files`:
-    /// a test gives it only those it reads.
+    /// a test gives it only those it reads. The merge is made on the branch's current tip, which can be
+    /// newer than the pull's remembered base.
     pub fn merge(&self, number: u64, merge: &str) {
         let mut state = lock(&self.state);
-        let Some(pull) = state.pulls.get_mut(&number) else { return };
-        pull.merge = Merge::Made(merge.to_owned());
-        let parents = vec![pull.base.clone(), pull.head.clone()];
+        let Some(pull) = state.pulls.get(&number) else { return };
+        let base = state.branches.get(&pull.target).cloned().unwrap_or_else(|| pull.base.clone());
+        let parents = vec![base, pull.head.clone()];
+        if let Some(pull) = state.pulls.get_mut(&number) {
+            pull.merge = Merge::Made(merge.to_owned());
+        }
         state.parents.insert(merge.to_owned(), parents);
     }
 
@@ -403,6 +417,31 @@ impl State {
         ok(&json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"}))
     }
 
+    /// `GET /pulls/{number}`: the pull request as GitHub shows it, including its (possibly stale) base.
+    fn pull_answer(&self, number: &str) -> Answered {
+        let missing = || refused(StatusCode::NOT_FOUND);
+        let Some(pull) = number.parse().ok().and_then(|n: u64| self.pulls.get(&n)) else { return missing() };
+        let state = if pull.open { "open" } else { "closed" };
+        let repo = json!({"default_branch": DEFAULT_BRANCH, "full_name": REPOSITORY, "id": REPOSITORY_ID});
+        let base = json!({"ref": pull.target, "sha": pull.base, "repo": repo});
+        let from = if pull.fork { "someone/repo" } else { REPOSITORY };
+        let head = json!({"sha": pull.head, "repo": {"full_name": from}});
+        let labels: Vec<Value> = pull.labels.iter().map(|name| json!({"name": name})).collect();
+        let (merge, mergeable) = match &pull.merge {
+            Merge::Pending => (Value::Null, Value::Null),
+            Merge::Conflict => (Value::Null, json!(false)),
+            Merge::Made(merge) => (json!(merge), json!(true)),
+        };
+        ok(&json!({
+            "state": state,
+            "head": head,
+            "base": base,
+            "merge_commit_sha": merge,
+            "mergeable": mergeable,
+            "labels": labels,
+        }))
+    }
+
     fn repository(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: Value) -> Answered {
         let missing = || refused(StatusCode::NOT_FOUND);
         if *method == Method::GET && path.is_empty() {
@@ -418,26 +457,13 @@ impl State {
             return (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec());
         }
         if let Some(number) = path.strip_prefix("/pulls/") {
-            let Some(pull) = number.parse().ok().and_then(|n: u64| self.pulls.get(&n)) else { return missing() };
-            let state = if pull.open { "open" } else { "closed" };
-            let repo = json!({"default_branch": DEFAULT_BRANCH, "full_name": REPOSITORY, "id": REPOSITORY_ID});
-            let base = json!({"ref": pull.target, "sha": pull.base, "repo": repo});
-            let from = if pull.fork { "someone/repo" } else { REPOSITORY };
-            let head = json!({"sha": pull.head, "repo": {"full_name": from}});
-            let labels: Vec<Value> = pull.labels.iter().map(|name| json!({"name": name})).collect();
-            let (merge, mergeable) = match &pull.merge {
-                Merge::Pending => (Value::Null, Value::Null),
-                Merge::Conflict => (Value::Null, json!(false)),
-                Merge::Made(merge) => (json!(merge), json!(true)),
-            };
-            return ok(&json!({
-                "state": state,
-                "head": head,
-                "base": base,
-                "merge_commit_sha": merge,
-                "mergeable": mergeable,
-                "labels": labels,
-            }));
+            return self.pull_answer(number);
+        }
+        if *method == Method::GET
+            && let Some(branch) = path.strip_prefix("/branches/")
+        {
+            let branch = decoded(branch);
+            return self.branches.get(&branch).map_or_else(missing, |sha| ok(&json!({"commit": {"sha": sha}})));
         }
         if let Some(at) = path.strip_prefix("/git/commits/") {
             return self.parents.get(at).map_or_else(missing, |parents| {

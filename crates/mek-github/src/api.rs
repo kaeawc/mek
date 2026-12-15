@@ -124,6 +124,9 @@ pub(crate) struct Pull {
     pub(crate) into_default: bool,
     pub(crate) head: Sha,
     pub(crate) base: Sha,
+    /// The target branch's name. Ask GitHub's branch for its current tip: `base` can lag behind it
+    /// after the branch moves, while GitHub's merge commit is made on the newer tip.
+    pub(crate) base_branch: String,
     /// The commit GitHub made by merging `head` into its target, once it has made one without a conflict.
     pub(crate) merge: Option<Sha>,
     /// `None` while GitHub is still working on the merge, `Some(false)` for a conflict.
@@ -274,6 +277,7 @@ impl InstallationApi<'_> {
             into_default: answer.base.branch == answer.base.repo.default_branch,
             head: Sha::parse(answer.head.sha, what)?,
             base: Sha::parse(answer.base.sha, what)?,
+            base_branch: answer.base.branch,
             merge: merge.map(|sha| Sha::parse(sha, what)).transpose()?,
             mergeable: answer.mergeable,
             fork,
@@ -293,6 +297,25 @@ impl InstallationApi<'_> {
         let what = "reading the repository";
         let answer: Answer = self.get(what, "").await?;
         Ok(Repo { default_branch: answer.default_branch, id: answer.id })
+    }
+
+    /// The commit a branch points to now, from GitHub. A pull request's `base.sha` can lag behind the
+    /// branch tip after the branch moves, while the merge commit is made on the newer tip, so the merge's
+    /// first parent is checked against this (and it is the base the pipeline runs on).
+    pub(crate) async fn branch_sha(&self, branch: &str) -> Result<Sha, Error> {
+        #[derive(Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            commit: Commit,
+        }
+        let what = "reading the target branch";
+        // A branch name is one path segment, so `/` in it is encoded too.
+        let path = format!("/branches/{}", encoded(branch).replace('/', "%2F"));
+        let answer: Answer = self.get(what, &path).await?;
+        Sha::parse(answer.commit.sha, what)
     }
 
     /// The commit where `head` left `base`: comparing with it shows what the pull request changes, and
