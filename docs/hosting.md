@@ -271,10 +271,12 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
   - last, once every queue has ended, one statement puts back everything this worker still holds as
     `running` (`Store::release_worker`: `available` now, `attempt - 1`, where `attempted_by` is this
     worker's id, one value per job). That covers a claim cut off while its statement was in flight
-    and a put-back that timed out;
+    and a put-back that timed out. It also puts back a job whose handler ran but whose
+    `complete`/`fail` failed (a dropped connection), so that job runs again, even on its last
+    attempt: handlers must be idempotent;
   - the two put-backs share **5 seconds** (`RELEASE_TIMEOUT`, counted from the end of the grace
-    period), so the total stays 20 + 5 = 25 seconds: the last step gets what the queues left of the 5,
-    and never more than 5 from its start. What isn't put back in time stays `running` until
+    period), so the total stays 20 + 5 = 25 seconds: the last step gets at most 5 seconds from its own
+    start, and never runs past 5 seconds after the grace period. What isn't put back in time stays `running` until
     `rescue_after` (below), and comes back with that attempt spent: a job on its last attempt is
     discarded by `rescue` without having run.
   - Not bounded, and not needed to be: a job's own `complete`/`fail` is cut off by the grace period

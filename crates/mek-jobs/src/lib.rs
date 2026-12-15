@@ -187,7 +187,8 @@ pub trait Store: Send + Sync + 'static {
     /// this worker's runs any more: a claim cut off while its statement was in flight, or a put-back
     /// that timed out, leaves a job `running` that [`Store::rescue`] would later discard on its last
     /// attempt without it ever having run. One statement; returns how many. Jobs held by other
-    /// workers are untouched.
+    /// workers are untouched. A job whose handler ran but whose `complete`/`fail` then failed is
+    /// still `running` too, and is put back and runs again: handlers must be idempotent.
     fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, JobError>>;
     /// Claims periodic job `name`'s tick if due (or never run), setting the next run `every` from
     /// now. Both are by the store's clock, like [`Store::next_due`], so a runner whose own clock is

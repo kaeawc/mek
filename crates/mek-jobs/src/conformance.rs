@@ -107,9 +107,10 @@ pub async fn run_all(h: &impl Harness) {
     insert_wakes_workers(h).await;
     wake_wakes_workers(h).await;
     next_due_says_when_the_earliest_job_is(h).await;
-    // The host's clock a second off the store's, either way.
-    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK, true)).await;
-    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK, false)).await;
+    // The host's clock half the slack off the store's, either way: the other half is left for
+    // the real drift of a database in a VM, which a skew of the whole slack would fail on.
+    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK / 2, true)).await;
+    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK / 2, false)).await;
     periodic_due_says_when_the_next_tick_is(h).await;
     listening_starts_and_stops_again(h).await;
 }
