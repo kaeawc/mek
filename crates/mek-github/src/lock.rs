@@ -185,15 +185,28 @@ fn moved(old: &[Package], new: &[Package]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// What a pipeline asks lock-rules for: which duplicates to let through, and which kinds of finding
+/// are warnings rather than problems. The defaults are what mek did before a pipeline could ask:
+/// a new duplicate or a new source is a warning, as in rust-build, where cargo-deny judges those by
+/// each repository's own rules.
+#[derive(Clone, Debug)]
+pub(crate) struct LockOptions {
+    pub(crate) allow_duplicate: Vec<String>,
+    pub(crate) warn: Vec<Kind>,
+}
+
+impl Default for LockOptions {
+    fn default() -> LockOptions {
+        LockOptions { allow_duplicate: Vec::new(), warn: vec![Kind::Duplicate, Kind::Source] }
+    }
+}
+
 /// Judges the change between two texts. An error says why they can't be judged, and can quote them.
-///
-/// A new duplicate or a new source is a warning, as in rust-build: cargo-deny judges those by each
-/// repository's own rules.
-fn compare(old: &str, new: &str) -> Result<Report, String> {
+fn compare_with(old: &str, new: &str, allow_duplicate: &[String], warn: &[Kind]) -> Result<Report, String> {
     let why = |e: lock_rules::Error| e.to_string();
     let (old_packages, new_packages) = (packages(old), packages(new));
     let (old, new) = (Lock::parse(old).map_err(why)?, Lock::parse(new).map_err(why)?);
-    let report = lock_rules::compare(&old, &new, &[], &[Kind::Duplicate, Kind::Source]).map_err(why)?;
+    let report = lock_rules::compare(&old, &new, allow_duplicate, warn).map_err(why)?;
     Ok(Report {
         changes: report.changes,
         warnings: report.warnings,
@@ -201,6 +214,13 @@ fn compare(old: &str, new: &str) -> Result<Report, String> {
         commits: moved(&old_packages, &new_packages),
         git: new_packages.iter().any(|p| p.source.starts_with("git+")),
     })
+}
+
+/// [`compare_with`] with mek's defaults, for [`Judge::with`].
+#[cfg(test)]
+fn compare(old: &str, new: &str) -> Result<Report, String> {
+    let options = LockOptions::default();
+    compare_with(old, new, &options.allow_duplicate, &options.warn)
 }
 
 /// The first line that Cargo wouldn't write, if there is one. Every line of a lockfile of version 3 or 4 has
@@ -249,7 +269,7 @@ fn not_cargos(text: &str) -> Option<usize> {
     bad.map(|n| n.saturating_add(1)).or_else(|| in_list.then(|| text.lines().count()))
 }
 
-type Compare = dyn Fn(&str, &str) -> Result<Report, String> + Send + Sync;
+type Compare = dyn Fn(&str, &str, &[String], &[Kind]) -> Result<Report, String> + Send + Sync;
 
 /// Runs [`compare`] within its limits.
 #[derive(Clone)]
@@ -262,43 +282,67 @@ pub(crate) struct Judge {
 
 impl Judge {
     pub(crate) fn new() -> Judge {
-        Judge::with(compare, TIME_LIMIT)
+        Judge { compare: Arc::new(compare_with), limit: TIME_LIMIT, running: Arc::new(Semaphore::new(1)) }
     }
 
+    #[cfg(test)]
     pub(crate) fn with(compare: impl Fn(&str, &str) -> Result<Report, String> + Send + Sync + 'static, limit: Duration) -> Judge {
-        Judge { compare: Arc::new(compare), limit, running: Arc::new(Semaphore::new(1)) }
+        Judge { compare: Arc::new(move |old, new, _, _| compare(old, new)), limit, running: Arc::new(Semaphore::new(1)) }
     }
 
-    /// Judges the change from `old`, where the branch left its target, to `new`. It only fails when an
-    /// earlier comparison that mek gave up on still runs.
+    /// Judges the root `Cargo.lock`, as mek always has.
     pub(crate) async fn judge(&self, old: File, new: File) -> Result<Verdict, Error> {
+        self.judge_with(old, new, &LockOptions::default(), "Cargo.lock").await
+    }
+
+    /// Judges the lockfile at `path` with `options`. `path` is `Cargo.lock` for the root one, whose
+    /// verdict keeps its old words exactly; another path is named as it is.
+    pub(crate) async fn judge_with(&self, old: File, new: File, options: &LockOptions, path: &str) -> Result<Verdict, Error> {
+        let root = path == "Cargo.lock";
+        let what = if root { "root `Cargo.lock`".to_owned() } else { format!("`{path}`") };
         let cannot = |title: &str, why: &str| Ok(Verdict::new(Conclusion::Failure, title, why));
         let (old, new) = match (old, new) {
             (File::TooLarge, _) | (_, File::TooLarge) => {
-                let why = format!("The root `Cargo.lock` is over {} KiB before or after this change, the most mek judges.", MAX_LOCK >> 10);
+                let why = format!("The {what} is over {} KiB before or after this change, the most mek judges.", MAX_LOCK >> 10);
                 return cannot("Too large to judge", &why);
             }
             (File::Missing, File::Missing) => {
-                return Ok(Verdict::new(Conclusion::Neutral, "No root Cargo.lock", "There is no `Cargo.lock` at the root."));
+                let (title, why) = if root {
+                    ("No root Cargo.lock".to_owned(), "There is no `Cargo.lock` at the root.".to_owned())
+                } else {
+                    (format!("No `{path}`"), format!("There is no `{path}`."))
+                };
+                return Ok(Verdict::new(Conclusion::Neutral, title, why));
             }
-            (File::Missing, _) => return cannot("Added, so not judged", "There was no root `Cargo.lock` to compare this one with."),
-            (_, File::Missing) => return cannot("Removed", "This pull request removes the root `Cargo.lock`."),
+            (File::Missing, _) => {
+                let why = format!("There was no {what} to compare this one with.");
+                return cannot("Added, so not judged", &why);
+            }
+            (_, File::Missing) => {
+                let why = format!("This pull request removes the {what}.");
+                return cannot("Removed", &why);
+            }
             (File::Bytes(old), File::Bytes(new)) => (old, new),
         };
         if old == new {
-            return Ok(Verdict::new(
-                Conclusion::Success,
-                "Root Cargo.lock unchanged",
-                "This pull request doesn't change the root `Cargo.lock`. mek looks at no other one.",
-            ));
+            let (title, why) = if root {
+                (
+                    "Root Cargo.lock unchanged".to_owned(),
+                    "This pull request doesn't change the root `Cargo.lock`. mek looks at no other one.".to_owned(),
+                )
+            } else {
+                (format!("`{path}` unchanged"), format!("This pull request doesn't change `{path}`."))
+            };
+            return Ok(Verdict::new(Conclusion::Success, title, why));
         }
         let (Ok(old), Ok(new)) = (String::from_utf8(old.into()), String::from_utf8(new.into())) else {
-            return cannot("Not a lockfile", "The root `Cargo.lock` isn't UTF-8 text.");
+            let why = format!("The {what} isn't UTF-8 text.");
+            return cannot("Not a lockfile", &why);
         };
         for (text, when) in [(&old, "before"), (&new, "after")] {
             if let Some(line) = not_cargos(text) {
                 let why = format!(
-                    "Line {line} of the root `Cargo.lock` {when} this change isn't one that Cargo writes in version 3 or 4, so mek \
+                    "Line {line} of the {what} {when} this change isn't one that Cargo writes in version 3 or 4, so mek \
                      doesn't read the file."
                 );
                 return cannot("Not a lockfile", &why);
@@ -309,18 +353,22 @@ impl Judge {
         let Ok(Ok(running)) = running else { return Err(Error::Busy) };
         let (answer, answered) = oneshot::channel();
         let compare = self.compare.clone();
+        let (allow_duplicate, warn) = (options.allow_duplicate.clone(), options.warn.clone());
         // Not tokio's blocking threads: at shutdown it waits for those, and this one may have long to go.
         let started = std::thread::Builder::new().name("judge".to_owned()).spawn(move || {
             let _running = running;
-            let _ = answer.send(compare(&old, &new));
+            let _ = answer.send(compare(&old, &new, &allow_duplicate, &warn));
         });
         if started.is_err() {
             return Err(Error::Busy);
         }
         match tokio::time::timeout(self.limit, answered).await {
             Ok(Ok(report)) => Ok(verdict(report)),
-            Ok(Err(_)) => cannot("Could not be judged", "mek's judge crashed on the root `Cargo.lock`."),
-            Err(_) => cannot("Too slow to judge", &format!("Judging the root `Cargo.lock` took over {} s.", self.limit.as_secs())),
+            Ok(Err(_)) => {
+                let why = format!("mek's judge crashed on the {what}.");
+                cannot("Could not be judged", &why)
+            }
+            Err(_) => cannot("Too slow to judge", &format!("Judging the {what} took over {} s.", self.limit.as_secs())),
         }
     }
 }
