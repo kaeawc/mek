@@ -96,6 +96,7 @@ async fn a_stranger_reaches_the_page_and_the_health_check_only() {
         "/ws",
         "/metrics",
         "/readyz",
+        "/jobs/ping",
         "/github/webhook",
     ] {
         for method in [http::Method::GET, http::Method::POST] {
@@ -258,6 +259,56 @@ async fn serve_without_a_database_is_healthy_though_told_to_migrate() {
 
     let (_child, log) = serve_with(&[]);
     assert!(log.contains("listening on ") && !log.contains("metrics and readiness at"), "{log}");
+}
+
+/// `mek serve` whose whole log keeps being read: the process, and the log so far.
+fn serve_logged(settings: &[(&str, &str)]) -> (mek_testkit::GroupChild, Arc<std::sync::Mutex<String>>) {
+    use std::io::{BufRead as _, BufReader};
+    let mut cmd = serve_command();
+    cmd.envs(settings.iter().copied()).stderr(std::process::Stdio::piped());
+    let mut child = mek_testkit::spawn_group(&mut cmd).expect("spawn mek serve");
+    let stderr = child.child().stderr.take().expect("stderr");
+    let log = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = log.clone();
+    // Ends when the process does and its stderr closes.
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let mut log = sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            log.push_str(&line);
+            log.push('\n');
+        }
+    });
+    (child, log)
+}
+
+/// Waits until `log` has a line with `marker`; returns the log so far.
+fn wait_for_log(log: &std::sync::Mutex<String>, marker: &str) -> String {
+    let budget = mek_core::wait::Budget::TEST;
+    mek_core::wait::until_blocking(&mek_core::clock::System, std::thread::sleep, marker, budget, || {
+        let log = log.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        log.contains(marker).then(|| log.clone())
+    })
+    .unwrap_or_else(|e| panic!("{e}:\n{}", log.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
+}
+
+/// `mek jobs ping` posts to the internal address of `mek serve --jobs`, which adds the job in its
+/// own process and runs it: no database and no LISTEN in between. A server without jobs says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jobs_ping_goes_through_the_server_that_runs_the_jobs() {
+    let (child, log) = serve_logged(&[("MEK_JOBS", "true"), ("MEK_INTERNAL_ADDR", "127.0.0.1:0")]);
+    let started = wait_for_log(&log, "listening on ");
+    let internal = logged_url(&started, "metrics and readiness at ").unwrap_or_else(|| panic!("no internal listener:\n{started}"));
+    let ping = |server: String| mek_cli(vec!["jobs".into(), "ping".into(), "from the CLI".into(), "--server".into(), server]);
+    assert_eq!(stdout_ok(&ping(internal.clone()).await, "jobs ping").trim(), "enqueued job 1");
+    let ran = tokio::task::spawn_blocking(move || wait_for_log(&log, "jobs.ping")).await.expect("join");
+    assert!(ran.contains("from the CLI"), "{ran}");
+    drop(child);
+
+    let (_child, log) = serve_logged(&[("MEK_INTERNAL_ADDR", "127.0.0.1:0")]);
+    let started = wait_for_log(&log, "listening on ");
+    let internal = logged_url(&started, "metrics and readiness at ").unwrap_or_else(|| panic!("no internal listener:\n{started}"));
+    let out = ping(internal).await;
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("doesn't run jobs"), "{out:?}");
 }
 
 /// A database URL that doesn't work stops the process, so the deploy fails: the health
@@ -479,13 +530,23 @@ async fn postgres_job_store_meets_the_store_contract() {
     let pool = mek_db::pg::pool(&url, 16).expect("pool");
     mek_db::pg::PgMigrator::new(pool.clone()).up_all().await.expect("migrate");
 
-    let store: Arc<dyn Store> = Arc::new(PgStore::new(pool.clone(), Some(&url)).await.expect("store with LISTEN"));
+    let pg = Arc::new(PgStore::new(pool.clone(), Some(&url)));
+    assert!(!pg.is_listening(), "nothing connects until the runner has work");
+    let store: Arc<dyn Store> = pg.clone();
     let h = Pg { pool: pool.clone(), store: store.clone() };
     run_all(&h).await;
+    assert!(!pg.is_listening(), "unlisten closed the connection");
 
-    // insert_in: the job (and its wakeup) exist only if the caller's transaction commits.
+    // insert_in: the job exists only if the caller's transaction commits. Another process that
+    // listens hears of it then; this process's runner hears of it when the caller wakes it.
     h.fresh().await;
     let job = || NewJob::from_args(&PingArgs { message: "tx".into() }, h.now()).expect("job");
+    let other = PgStore::new(pool.clone(), Some(&url));
+    other.listen().await.expect("listen");
+    assert!(other.is_listening());
+    let (mut ours, mut theirs) = (store.wakeups(), other.wakeups());
+    ours.mark_unchanged();
+    theirs.mark_unchanged();
     let mut c = pool.get().await.expect("conn");
     let tx = c.transaction().await.expect("begin");
     assert!(PgStore::insert_in(&*tx, &job()).await.expect("insert_in").is_some());
@@ -496,6 +557,12 @@ async fn postgres_job_store_meets_the_store_contract() {
     tx.commit().await.expect("commit");
     assert!(id.is_some());
     assert_eq!(store.counts().await.expect("counts").available, 1, "committed: one job");
+    tokio::time::timeout(Duration::from_secs(10), theirs.changed()).await.expect("NOTIFY within 10s").expect("alive");
+    assert!(!ours.has_changed().expect("alive"), "nothing listens here: insert_in alone doesn't wake this runner");
+    store.wake();
+    assert!(ours.has_changed().expect("alive"), "wake() after the commit does");
+    other.unlisten();
+    assert!(!other.is_listening(), "drained: the LISTEN connection is closed");
     drop(c);
 }
 
@@ -933,7 +1000,8 @@ fn license_is_one_choice_everywhere() {
         "MIT OR Apache-2.0" => vec!["LICENSE-MIT", "LICENSE-APACHE"],
         "MIT" => vec!["LICENSE-MIT"],
         "Apache-2.0" => vec!["LICENSE-APACHE"],
-        other => panic!("license {other:?}: init.py --license knows MIT, Apache-2.0 and MIT OR Apache-2.0"),
+        "FSL-1.1-ALv2" => vec!["LICENSE-FSL.md"],
+        other => panic!("license {other:?}: this test knows MIT, Apache-2.0, MIT OR Apache-2.0 and FSL-1.1-ALv2"),
     };
 
     let tracked = git(&root, &["ls-files"]);
@@ -959,14 +1027,16 @@ fn license_is_one_choice_everywhere() {
     let readme = repo_file("README.md");
     let section = readme.split("\n## License\n").nth(1).expect("README has a License section");
     let section = section.split("\n## ").next().unwrap_or(section);
-    for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
+    for name in ["LICENSE-MIT", "LICENSE-APACHE", "LICENSE-FSL.md"] {
         let linked = section.contains(&format!("]({name})"));
         assert_eq!(linked, files.contains(&name), "README's License section and {name} for {spdx}");
     }
     let contributing = repo_file("CONTRIBUTING.md").replace('\n', " ");
     assert!(contributing.contains(&format!("licensed under {spdx}, as in")), "CONTRIBUTING.md names {spdx}");
     let deny = repo_file("deny.toml");
-    for id in spdx.split(" OR ") {
+    // FSL-1.1-ALv2 is never an allowed dependency license: mek's own crates are private to cargo-deny.
+    let allowed = if spdx == "FSL-1.1-ALv2" { vec![] } else { spdx.split(" OR ").collect() };
+    for id in allowed {
         assert!(deny.contains(&format!("\"{id}\",")), "deny.toml's license allow list lacks {id}");
     }
 }

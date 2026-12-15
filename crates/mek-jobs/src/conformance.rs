@@ -21,6 +21,37 @@ pub trait Harness: Send + Sync {
     fn advance(&self, d: Duration) -> BoxFut<'_, ()>;
 }
 
+/// How far the host's clock and the store's may disagree and a check still hold: a database in a
+/// VM, or on another machine, runs a few milliseconds off the host, and NTP steps it by more.
+pub const CLOCK_SLACK: Duration = Duration::from_secs(1);
+
+/// A harness whose host clock runs `by` ahead of or behind the store's, to show a check doesn't
+/// depend on the two agreeing. Only [`Harness::now`] moves; the store keeps its own time.
+pub struct Skewed<'a, H> {
+    inner: &'a H,
+    by: Duration,
+    ahead: bool,
+}
+
+impl<'a, H> Skewed<'a, H> {
+    pub fn new(inner: &'a H, by: Duration, ahead: bool) -> Self {
+        Skewed { inner, by, ahead }
+    }
+}
+
+impl<H: Harness> Harness for Skewed<'_, H> {
+    fn fresh(&self) -> BoxFut<'_, Arc<dyn Store>> {
+        self.inner.fresh()
+    }
+    fn now(&self) -> SystemTime {
+        let now = self.inner.now();
+        if self.ahead { now + self.by } else { now - self.by }
+    }
+    fn advance(&self, d: Duration) -> BoxFut<'_, ()> {
+        self.inner.advance(d)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Plain(u32);
 
@@ -67,12 +98,21 @@ pub async fn run_all(h: &impl Harness) {
     priority_scheduling_and_snooze(h).await;
     rescue_makes_stuck_jobs_runnable(h).await;
     rescue_discards_a_job_on_its_last_attempt(h).await;
+    release_worker_puts_back_only_its_own_running_jobs(h).await;
     a_huge_delay_schedules_the_job_far_out(h).await;
     uniqueness_by_args_and_period(h).await;
     claims_under_contention_are_exclusive(h).await;
     periodic_tick_runs_exactly_once(h).await;
     clean_deletes_only_old_finished_jobs(h).await;
     insert_wakes_workers(h).await;
+    wake_wakes_workers(h).await;
+    next_due_says_when_the_earliest_job_is(h).await;
+    // The host's clock half the slack off the store's, either way: the other half is left for
+    // the real drift of a database in a VM, which a skew of the whole slack would fail on.
+    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK / 2, true)).await;
+    next_due_says_when_the_earliest_job_is(&Skewed::new(h, CLOCK_SLACK / 2, false)).await;
+    periodic_due_says_when_the_next_tick_is(h).await;
+    listening_starts_and_stops_again(h).await;
 }
 
 pub async fn retries_with_backoff_then_discards(h: &impl Harness) {
@@ -140,6 +180,37 @@ pub async fn rescue_discards_a_job_on_its_last_attempt(h: &impl Harness) {
     assert_eq!(fetch(&s, 1).await.len(), 0, "nothing to run");
 }
 
+/// What the runner does last at shutdown: a job this worker claimed and never ran (its claim was cut
+/// off, or its put-back timed out) goes back with the attempt refunded, so `rescue` can't discard it
+/// on its last attempt. Other workers' jobs, and finished ones, stay as they are.
+pub async fn release_worker_puts_back_only_its_own_running_jobs(h: &impl Harness) {
+    let s = h.fresh().await;
+    let one = InsertOpts { max_attempts: 1, ..InsertOpts::default() };
+    for n in 0..4 {
+        plain(h, &s, n, one.clone()).await;
+    }
+    let mine = s.fetch(Q, 2, "this-worker").await.expect("fetch");
+    let theirs = s.fetch(Q, 1, "another-worker").await.expect("fetch");
+    assert_eq!((mine.len(), theirs.len()), (2, 1));
+    s.complete(&mine[1]).await.expect("complete");
+    assert_eq!(s.release_worker("this-worker").await, Ok(1), "only the one still running");
+    let c = s.counts().await.expect("counts");
+    assert_eq!((c.available, c.running, c.completed), (2, 1, 1), "the other worker's job is still running");
+    assert_eq!(s.release_worker("this-worker").await, Ok(0), "nothing more to put back");
+    assert_eq!(s.release_worker("nobody").await, Ok(0), "an unknown worker holds nothing");
+
+    // The put-back job is runnable at once, on the attempt it never had.
+    let again = s.fetch(Q, 10, "next-worker").await.expect("fetch");
+    let again = again.iter().find(|j| j.id == mine[0].id).expect("put back");
+    assert_eq!((again.attempt, again.max_attempts), (1, 1), "the cut-off claim didn't use the attempt");
+    // Put back once more, it is not what a later `rescue` discards: only the other worker's job is.
+    h.advance(Duration::from_secs(301)).await;
+    s.release_worker("next-worker").await.expect("release");
+    assert_eq!(s.rescue(Duration::from_secs(300)).await, Ok(1), "the other worker's stale job, as before");
+    let c = s.counts().await.expect("counts");
+    assert_eq!((c.discarded, c.available), (1, 2), "only that one is discarded; the put-back jobs wait");
+}
+
 pub async fn uniqueness_by_args_and_period(h: &impl Harness) {
     let s = h.fresh().await;
     let ping = PingArgs { message: "conformance".into() };
@@ -198,11 +269,12 @@ pub async fn claims_under_contention_are_exclusive(h: &impl Harness) {
 pub async fn periodic_tick_runs_exactly_once(h: &impl Harness) {
     const NODES: usize = 8;
     let s = h.fresh().await;
-    let tick = async |next: SystemTime| -> usize {
+    let every = Duration::from_secs(60);
+    let tick = async || -> usize {
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..NODES {
             let s = s.clone();
-            set.spawn(async move { s.tick_periodic("conformance", next).await.expect("tick") });
+            set.spawn(async move { s.tick_periodic("conformance", every).await.expect("tick") });
         }
         let mut won = 0;
         while let Some(w) = set.join_next().await {
@@ -210,12 +282,11 @@ pub async fn periodic_tick_runs_exactly_once(h: &impl Harness) {
         }
         won
     };
-    let next = h.now() + Duration::from_secs(60);
-    assert_eq!(tick(next).await, 1, "the first tick runs on exactly one node");
-    assert_eq!(tick(next).await, 0, "not due again yet");
+    assert_eq!(tick().await, 1, "the first tick runs on exactly one node");
+    assert_eq!(tick().await, 0, "not due again yet");
     h.advance(Duration::from_secs(61)).await;
-    assert_eq!(tick(h.now() + Duration::from_secs(60)).await, 1, "the next tick, once");
-    assert_eq!(s.tick_periodic("conformance-other", next).await, Ok(true), "names are separate");
+    assert_eq!(tick().await, 1, "the next tick, once");
+    assert_eq!(s.tick_periodic("conformance-other", every).await, Ok(true), "names are separate");
 }
 
 pub async fn clean_deletes_only_old_finished_jobs(h: &impl Harness) {
@@ -233,12 +304,59 @@ pub async fn clean_deletes_only_old_finished_jobs(h: &impl Harness) {
     assert_eq!((c.available, c.completed, c.discarded), (1, 0, 0), "pending jobs stay");
 }
 
+/// An insert through the store wakes this process's runner in memory, with nothing listening.
 pub async fn insert_wakes_workers(h: &impl Harness) {
     let s = h.fresh().await;
     let mut rx = s.wakeups();
     rx.mark_unchanged();
     plain(h, &s, 1, InsertOpts::default()).await;
     tokio::time::timeout(Duration::from_secs(10), rx.changed()).await.expect("a wakeup within 10s").expect("store alive");
+}
+
+/// What `PgStore::insert_in`'s caller does after the commit.
+pub async fn wake_wakes_workers(h: &impl Harness) {
+    let s = h.fresh().await;
+    let mut rx = s.wakeups();
+    rx.mark_unchanged();
+    s.wake();
+    assert!(rx.has_changed().expect("store alive"), "woken at once");
+}
+
+/// A runner sleeps until the earliest scheduled job is due, by the store's clock.
+pub async fn next_due_says_when_the_earliest_job_is(h: &impl Harness) {
+    let s = h.fresh().await;
+    assert_eq!(s.next_due(Q).await, Ok(None), "nothing queued");
+    plain(h, &s, 1, InsertOpts { scheduled_at: Some(h.now() + Duration::from_secs(60)), ..InsertOpts::default() }).await;
+    let d = s.next_due(Q).await.expect("next_due").expect("one scheduled");
+    assert!(d > Duration::from_secs(50) && d <= Duration::from_secs(60) + CLOCK_SLACK, "{d:?}");
+    plain(h, &s, 2, InsertOpts::default()).await;
+    assert_eq!(s.next_due(Q).await, Ok(Some(Duration::ZERO)), "one due now");
+    assert_eq!(fetch(&s, 10).await.len(), 1);
+    let d = s.next_due(Q).await.expect("next_due").expect("the scheduled one");
+    assert!(d > Duration::from_secs(50), "a running job isn't waiting: {d:?}");
+    assert_eq!(s.next_due("other").await, Ok(None), "queues are separate");
+    h.advance(Duration::from_secs(61)).await;
+    assert_eq!(s.next_due(Q).await, Ok(Some(Duration::ZERO)), "past due is due now");
+}
+
+pub async fn periodic_due_says_when_the_next_tick_is(h: &impl Harness) {
+    let s = h.fresh().await;
+    assert_eq!(s.periodic_due("conformance").await, Ok(None), "never ticked");
+    assert_eq!(s.tick_periodic("conformance", Duration::from_secs(60)).await, Ok(true));
+    let d = s.periodic_due("conformance").await.expect("periodic_due").expect("ticked");
+    assert!(d > Duration::from_secs(50) && d <= Duration::from_secs(60), "{d:?}");
+    h.advance(Duration::from_secs(61)).await;
+    assert_eq!(s.periodic_due("conformance").await, Ok(Some(Duration::ZERO)), "due");
+}
+
+/// A runner listens while busy and stops when idle, many times over.
+pub async fn listening_starts_and_stops_again(h: &impl Harness) {
+    let s = h.fresh().await;
+    for _ in 0..2 {
+        s.listen().await.expect("listen");
+        s.listen().await.expect("listening twice is once");
+        s.unlisten();
+    }
 }
 
 #[cfg(test)]

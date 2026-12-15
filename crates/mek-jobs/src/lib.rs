@@ -3,10 +3,11 @@
 //! - [`JobArgs`] types declare a `KIND` and insert options (queue, priority, attempts, uniqueness).
 //! - [`Store`] is the persistence seam: [`MemStore`] (tests, single process, driven by a
 //!   [`Clock`](mek_core::clock::Clock)) and `PgStore` (feature `postgres`: `FOR UPDATE SKIP LOCKED`
-//!   claims, `LISTEN/NOTIFY` wakeups, transactional enqueue).
+//!   claims, `LISTEN/NOTIFY` while busy, transactional enqueue).
 //! - [`Runner`] fetches per queue under a concurrency limit, retries failures with
 //!   [`mek_core::retry::Policy`] backoff, runs periodic jobs, rescues jobs whose worker died, cleans
-//!   finished rows, and drains on shutdown.
+//!   finished rows, and drains on shutdown. Idle, it asks the store nothing: a job added in this
+//!   process wakes it in memory, so Neon can suspend (docs/hosting.md).
 //!
 //! Delivery is at-least-once: workers must be idempotent.
 
@@ -21,8 +22,8 @@ mod runner;
 pub use mem::MemStore;
 pub use metrics::{JobMetrics, KindLabels, StateLabels};
 #[cfg(feature = "postgres")]
-pub use pg::PgStore;
-pub use runner::{Outcome, Periodic, Runner, RunnerConfig, Worker};
+pub use pg::{LISTEN_CONNECT_TIMEOUT, PgStore};
+pub use runner::{Outcome, Periodic, RELEASE_TIMEOUT, Runner, RunnerConfig, Worker};
 
 use mek_core::cache::BoxFut;
 use serde::Serialize;
@@ -159,13 +160,13 @@ pub struct Counts {
     pub cancelled: u64,
 }
 
-/// Persistence for jobs. All methods are idempotent with respect to state checks (e.g. completing
-/// a job that is no longer running does nothing).
 /// The longest retry or snooze delay a store schedules, about 272 years: a longer one (a handler
 /// that snoozes for `Duration::MAX`) is clamped to it. It fits every platform's `SystemTime`
 /// (Windows counts 100 ns ticks in an `i64`) and a Postgres interval.
 pub const NEVER: Duration = Duration::from_secs(1 << 33);
 
+/// Persistence for jobs. All methods are idempotent with respect to state checks (e.g. completing
+/// a job that is no longer running does nothing).
 pub trait Store: Send + Sync + 'static {
     /// Inserts a job; `None` when a unique job already exists.
     fn insert(&self, job: NewJob) -> BoxFut<'_, Result<Option<JobId>, JobError>>;
@@ -181,13 +182,44 @@ pub trait Store: Send + Sync + 'static {
     /// their last attempt; returns how many it changed. There is no heartbeat: a job still running
     /// past `older_than` looks the same as one whose worker died.
     fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>>;
-    /// Claims periodic job `name`'s tick if due (or never run), setting the next run to `next`.
-    fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, JobError>>;
+    /// Puts back every job claimed by `worker` that is still running: `available` now, with the
+    /// attempt refunded as for a zero [`Store::snooze`]. For the end of a shutdown, when nothing of
+    /// this worker's runs any more: a claim cut off while its statement was in flight, or a put-back
+    /// that timed out, leaves a job `running` that [`Store::rescue`] would later discard on its last
+    /// attempt without it ever having run. One statement; returns how many. Jobs held by other
+    /// workers are untouched. A job whose handler ran but whose `complete`/`fail` then failed is
+    /// still `running` too, and is put back and runs again: handlers must be idempotent.
+    fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, JobError>>;
+    /// Claims periodic job `name`'s tick if due (or never run), setting the next run `every` from
+    /// now. Both are by the store's clock, like [`Store::next_due`], so a runner whose own clock is
+    /// ahead or behind still costs one query a tick.
+    fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, JobError>>;
     /// Deletes finished jobs older than `older_than`; returns how many.
     fn clean(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>>;
     fn counts(&self) -> BoxFut<'_, Result<Counts, JobError>>;
+    /// How long until the earliest `available` job on `queue` is due: zero when one is due now,
+    /// `None` when the queue has none. Measured by the store's clock, so a runner sleeps exactly
+    /// that long whatever its own clock says.
+    fn next_due<'a>(&'a self, queue: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>>;
+    /// How long until periodic job `name`'s next tick is due: zero when it is due now, `None` when
+    /// it has never run.
+    fn periodic_due<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>>;
     /// Bumps whenever new work may be available (inserts, notifications).
     fn wakeups(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// Wakes this process's runner. [`Store::insert`] does it itself; call it after committing a
+    /// transaction that enqueued with `PgStore::insert_in`, which can't (its job doesn't exist
+    /// until the commit).
+    fn wake(&self);
+    /// Starts hearing about jobs that other processes add (Postgres `LISTEN`). The runner calls it
+    /// when it gets work and [`Store::unlisten`] when the work is done, so an idle process holds no
+    /// connection. Does nothing for a store that is in one process only, or that already listens.
+    /// It may fail or take a while on a dead database (Postgres gives up after
+    /// `LISTEN_CONNECT_TIMEOUT` with the `postgres` feature); the runner races it with shutdown.
+    fn listen(&self) -> BoxFut<'_, Result<(), JobError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    /// Stops what [`Store::listen`] started and closes its connection.
+    fn unlisten(&self) {}
 }
 
 /// Enqueues typed jobs.

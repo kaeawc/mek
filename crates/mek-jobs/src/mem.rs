@@ -23,6 +23,7 @@ struct Row {
     attempt: i32,
     scheduled_at: SystemTime,
     attempted_at: Option<SystemTime>,
+    attempted_by: Option<String>,
     finalized_at: Option<SystemTime>,
     errors: Vec<String>,
 }
@@ -80,14 +81,23 @@ impl Store for MemStore {
         let scheduled_at = job.scheduled_at.unwrap_or(now);
         inner.rows.insert(
             id,
-            Row { job, state: State::Available, attempt: 0, scheduled_at, attempted_at: None, finalized_at: None, errors: Vec::new() },
+            Row {
+                job,
+                state: State::Available,
+                attempt: 0,
+                scheduled_at,
+                attempted_at: None,
+                attempted_by: None,
+                finalized_at: None,
+                errors: Vec::new(),
+            },
         );
         drop(inner);
         self.wake.send_modify(|n| *n += 1);
         Self::ready(Ok(Some(id)))
     }
 
-    fn fetch<'a>(&'a self, queue: &'a str, limit: u32, _worker: &'a str) -> BoxFut<'a, Result<Vec<RawJob>, JobError>> {
+    fn fetch<'a>(&'a self, queue: &'a str, limit: u32, worker: &'a str) -> BoxFut<'a, Result<Vec<RawJob>, JobError>> {
         let now = self.now();
         let mut inner = lock(&self.inner);
         let mut ready: Vec<(i16, SystemTime, JobId)> = inner
@@ -103,6 +113,7 @@ impl Store for MemStore {
                 r.state = State::Running;
                 r.attempt += 1;
                 r.attempted_at = Some(now);
+                r.attempted_by = Some(worker.to_string());
                 out.push(RawJob {
                     id,
                     kind: r.job.kind.clone(),
@@ -157,6 +168,23 @@ impl Store for MemStore {
         Self::ready(Ok(()))
     }
 
+    fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, JobError>> {
+        let now = self.now();
+        let mut n = 0;
+        for r in lock(&self.inner).rows.values_mut() {
+            if r.state == State::Running && r.attempted_by.as_deref() == Some(worker) {
+                r.state = State::Available;
+                r.attempt = (r.attempt - 1).max(0);
+                r.scheduled_at = now;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.wake.send_modify(|w| *w += 1);
+        }
+        Self::ready(Ok(n))
+    }
+
     fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>> {
         let now = self.now();
         let mut n = 0;
@@ -183,8 +211,9 @@ impl Store for MemStore {
         Self::ready(Ok(n))
     }
 
-    fn tick_periodic<'a>(&'a self, name: &'a str, next: SystemTime) -> BoxFut<'a, Result<bool, JobError>> {
+    fn tick_periodic<'a>(&'a self, name: &'a str, every: Duration) -> BoxFut<'a, Result<bool, JobError>> {
         let now = self.now();
+        let next = after(now, every);
         let mut inner = lock(&self.inner);
         let due = inner.periodic.get(name).is_none_or(|at| *at <= now);
         if due {
@@ -214,8 +243,25 @@ impl Store for MemStore {
         Self::ready(Ok(c))
     }
 
+    fn next_due<'a>(&'a self, queue: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>> {
+        let now = self.now();
+        let at =
+            lock(&self.inner).rows.values().filter(|r| r.state == State::Available && r.job.queue == queue).map(|r| r.scheduled_at).min();
+        Self::ready(Ok(at.map(|t| t.duration_since(now).unwrap_or_default())))
+    }
+
+    fn periodic_due<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<Option<Duration>, JobError>> {
+        let now = self.now();
+        let at = lock(&self.inner).periodic.get(name).copied();
+        Self::ready(Ok(at.map(|t| t.duration_since(now).unwrap_or_default())))
+    }
+
     fn wakeups(&self) -> tokio::sync::watch::Receiver<u64> {
         self.wake.subscribe()
+    }
+
+    fn wake(&self) {
+        self.wake.send_modify(|n| *n += 1);
     }
 }
 
@@ -341,11 +387,11 @@ mod tests {
             "args-only key released on finish"
         );
 
-        let next = now(&clock) + Duration::from_secs(60);
-        assert_eq!(block_on(s.tick_periodic("p", next)), Ok(true), "first tick runs");
-        assert_eq!(block_on(s.tick_periodic("p", next)), Ok(false));
-        clock.advance(Duration::from_secs(60));
-        assert_eq!(block_on(s.tick_periodic("p", next + Duration::from_secs(60))), Ok(true));
+        let every = Duration::from_secs(60);
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(true), "first tick runs");
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(false));
+        clock.advance(every);
+        assert_eq!(block_on(s.tick_periodic("p", every)), Ok(true));
 
         clock.advance(Duration::from_secs(3600));
         assert_eq!(block_on(s.clean(Duration::from_secs(600))), Ok(2));

@@ -19,6 +19,7 @@ with a health check and one static page, a database with migrations, and a backg
 How it will work, what a pipeline looks like, and what comes first: [docs/design.md](docs/design.md).
 Settings (server, repository file, CR trailers): [docs/settings.md](docs/settings.md).
 The platform mek is part of, and what its owner decided about it: [docs/platform.md](docs/platform.md).
+How the tools mek links release, from the newest green `main`: [docs/releasing.md](docs/releasing.md).
 
 How it is hosted, what a stranger can reach, and the one-time setup:
 [docs/hosting.md](docs/hosting.md).
@@ -54,7 +55,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`) |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
-| `mek jobs ping\|counts\|work` | enqueue, count and run background jobs |
+| `mek jobs ping\|counts\|work` | enqueue a ping on a `mek serve --jobs` through its internal address (`--server`, `MEK_INTERNAL_ADDR`); count and run background jobs |
 | `mek get`, `mek loadgen` | HTTP/1.1 + HTTP/2 client, load generator |
 | `mek cert` | self-signed certificates for development |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
@@ -73,6 +74,7 @@ must not be reachable from the internet. Any other path is a 404.
 | `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `GET /readyz` | internal | asks the database; 503 once shutdown starts |
 | `GET /metrics` | internal | Prometheus text: request counts and latency per route (and job counters with `--jobs`) |
+| `POST /jobs/ping` | internal | `{"message": "..."}`: adds a `ping` job and wakes the runner in memory (`mek jobs ping`); only with `--jobs` |
 
 Errors use one envelope: `{"error": {"code": "...", "message": "..."}}`.
 
@@ -91,7 +93,7 @@ More: [docs/development.md](docs/development.md). CI and what it leaves out:
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option, the Rust ecosystem's usual dual license. Unless you explicitly state otherwise, any
-contribution intentionally submitted for inclusion in this project by you, as defined in the
-Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md)
+(FSL-1.1-ALv2): the source is available, you may use it for anything except a competing service, and
+each version becomes Apache-2.0 two years after its release. Unless you explicitly state otherwise, any
+contribution intentionally submitted for inclusion in this project by you is licensed the same way.

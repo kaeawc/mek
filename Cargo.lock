@@ -1404,6 +1404,7 @@ dependencies = [
  "mek-core",
  "mek-db",
  "mek-github",
+ "mek-jobs",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",

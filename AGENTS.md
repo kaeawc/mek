@@ -12,8 +12,8 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
    versions of `Cargo.lock` from GitHub's API, lock-rules as a crate, and its answer posted as a check
    by the GitHub App. No pipeline and no database. Built: `crates/mek-github`.
 2. Pipelines in psychoscript, with the functions that need no machine. Their tables and store are
-   built, `crates/mek-runs`, and nothing uses them yet. The job queue must stop polling Postgres when
-   idle before mek uses it (docs/hosting.md).
+   built, `crates/mek-runs`, and nothing uses them yet. The job queue asks Postgres nothing while
+   idle; the live hour on Neon is still to measure (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. `crates/mek-classify`
    already lists each job's inputs for this repository.
 4. The runner interface, with Fly Machines first, small enough to add another provider. A fork never

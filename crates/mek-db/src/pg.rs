@@ -10,6 +10,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect};
 
@@ -112,7 +113,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> tokio_postgres::tls::TlsStream for Rustl
     }
 }
 
-/// Builds a pool for `url` (`postgres://user:pass@host:port/db?sslmode=...`).
+/// How long a pool checkout waits for a free connection before it fails.
+pub const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long opening a new pooled connection (TCP, TLS, login) may take before it fails. Without
+/// it the operating system's connect timeout (about two minutes on Linux) applies.
+pub const POOL_CREATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long checking that a pooled connection still works may take before it is dropped.
+pub const POOL_RECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Builds a pool for `url` (`postgres://user:pass@host:port/db?sslmode=...`). Getting a
+/// connection fails after [`POOL_WAIT_TIMEOUT`] waiting, [`POOL_CREATE_TIMEOUT`] opening and
+/// [`POOL_RECYCLE_TIMEOUT`] checking; a query on a connection that then stalls has no timeout here.
 pub fn pool(url: &str, max_size: usize) -> Result<Pool, PgError> {
     let cfg: tokio_postgres::Config = url.parse().map_err(|e: tokio_postgres::Error| PgError::Url(e.to_string()))?;
     let mgr = deadpool_postgres::Manager::from_config(
@@ -120,7 +131,14 @@ pub fn pool(url: &str, max_size: usize) -> Result<Pool, PgError> {
         MakeRustls::from_env()?,
         deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
     );
-    Pool::builder(mgr).max_size(max_size).build().map_err(|e| PgError::Pool(e.to_string()))
+    Pool::builder(mgr)
+        .max_size(max_size)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .wait_timeout(Some(POOL_WAIT_TIMEOUT))
+        .create_timeout(Some(POOL_CREATE_TIMEOUT))
+        .recycle_timeout(Some(POOL_RECYCLE_TIMEOUT))
+        .build()
+        .map_err(|e| PgError::Pool(e.to_string()))
 }
 
 /// A dedicated (unpooled) connection, e.g. for `LISTEN`. The returned task drives the
