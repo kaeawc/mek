@@ -82,12 +82,51 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
 
 - **The operator is separate from project owners.** Operator powers (quotas, overrides, abuse, legal) and
   project powers are different permissions in one authorization model that scales to enterprise use: more
-  than roles (attribute- or relationship-based).
+  than roles. **Decided 2026-12-15: Cedar embedded.** Cedar is a Rust crate that runs in-process, so a check
+  costs microseconds and needs no service or network hop; its policies and entities model the operator/project
+  split, the trust ladder and agents acting under grants. Membership and grant data stay in mek's relational
+  tables and are hydrated into Cedar's entity store for each check, with a seam to move relationship checks to
+  a dedicated ReBAC service later if enterprise scale needs it.
 - **The admin surface is part of mek**, and its code is open like the rest; the power is in who holds the
   keys. For now the one operator signs with a private key kept in 1Password; hardware keys later.
 - **Operator actions go in a public transparency log**, redacted only for legal matters.
 - **Anti-abuse models:** code and training method open, the hosted instance's weights and thresholds private,
   later released after a delay. Off-the-shelf models until tot's own are ready.
+
+#### Operator/owner split prototype
+
+A sketch of the Cedar entities and policies hydrated from mek's tables for one check (illustrative, not
+compiled):
+
+```cedar
+// Entities: User::"42" (trust: contributor), Project::"acme" (owner: User::"42"),
+// Operator::"ops" (scopes: quotas, abuse, legal), Grant::"g1" (Agent::"waaagh-1" on behalf of
+// User::"63", action: reviewIssue, project: acme, expires: ...).
+permit (principal, action == Action::"readIssue", resource)
+when { principal == resource.owner || principal in resource.contributors };
+
+permit (principal, action == Action::"reviewIssue", resource)
+when {
+  principal == resource.owner
+  || principal in resource.contributors
+  || (principal is Agent
+      && principal.on_behalf_of in resource.contributors
+      && principal.has_active_grant(resource))
+};
+
+permit (principal is Operator, action in [
+  Action::"setQuota", Action::"suspendProject", Action::"legalTakedown"
+], resource)
+when { principal.scopes.containsAll(action.required_scopes) };
+
+// Operator power never becomes project power: an operator cannot read, review or merge a project's content.
+forbid (principal is Operator, action in [
+  Action::"readIssue", Action::"reviewIssue", Action::"mergeChange"
+], resource);
+```
+
+Each check records its principal (user or agent with the grant on whose behalf it acts), action and
+resource for the audit trail; operator actions also go to the public transparency log.
 
 ### waaagh
 
@@ -106,7 +145,6 @@ All directions proceed at once; agents organize the work.
 
 ## Open, asked as they come up
 
-- The authorization model: relationship-based (Zanzibar style) or attribute-based.
 - The waaagh cloud service: where it runs and what it stores.
 - Which off-the-shelf moderation models to start with.
 - Paid tier pricing.
