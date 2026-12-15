@@ -87,7 +87,11 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   split, the trust ladder and agents acting under grants. Membership and grant data stay in mek's relational
   tables and are hydrated into Cedar's entity store for each check, with a seam to move relationship checks to
   a dedicated ReBAC service later if enterprise scale needs it.
+- **The admin surface is part of mek**, and its code is open like the rest; the power is in who holds the
+  keys. For now the one operator signs with a private key kept in 1Password; hardware keys later.
 - **Operator actions go in a public transparency log**, redacted only for legal matters.
+- **Anti-abuse models:** code and training method open, the hosted instance's weights and thresholds private,
+  later released after a delay. Off-the-shelf models until tot's own are ready.
 
 #### Operator/owner split prototype
 
@@ -123,10 +127,6 @@ forbid (principal is Operator, action in [
 
 Each check records its principal (user or agent with the grant on whose behalf it acts), action and
 resource for the audit trail; operator actions also go to the public transparency log.
-- **The admin surface is part of mek**, and its code is open like the rest; the power is in who holds the
-  keys. For now the one operator signs with a private key kept in 1Password; hardware keys later.
-- **Anti-abuse models:** code and training method open, the hosted instance's weights and thresholds private,
-  later released after a delay. Off-the-shelf models until tot's own are ready.
 
 ### waaagh
 
