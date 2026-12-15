@@ -211,6 +211,20 @@ impl Store for PgStore {
         })
     }
 
+    fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, JobError>> {
+        Box::pin(async move {
+            let c = self.client().await?;
+            // `attempted_by` is one worker id, and `fetch` raised `attempt` by one: undo that.
+            c.execute(
+                "UPDATE mek_job SET state = 'available', attempt = greatest(attempt - 1, 0), scheduled_at = now()
+                 WHERE attempted_by = $1 AND state = 'running'",
+                &[&worker],
+            )
+            .await
+            .map_err(err)
+        })
+    }
+
     fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>> {
         Box::pin(async move {
             let c = self.client().await?;

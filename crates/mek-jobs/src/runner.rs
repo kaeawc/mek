@@ -122,8 +122,9 @@ impl Default for RunnerConfig {
     }
 }
 
-/// How long, after the grace period, putting the cancelled jobs back may take. Shutdown ends within
-/// `shutdown_grace` plus this, however the database answers.
+/// How long, after the grace period, putting the cancelled jobs back may take: the queues' put-back
+/// in parallel, then the last `release_worker`, share it. Shutdown ends within `shutdown_grace`
+/// plus this, however the database answers.
 pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs `f` unless shutdown comes first; `None` then, and `f` is dropped where it stands.
@@ -226,8 +227,27 @@ impl Runner {
         tasks.spawn(this.clone().maintenance_loop(stop_rx.clone()));
         shutdown.await;
         tracing::info!("jobs: shutting down");
+        // The whole of shutdown after this point ends by then: the grace period, and the 5 s that
+        // putting jobs back gets, shared by the queues' put-back and the last step below.
+        let deadline = tokio::time::Instant::now() + this.cfg.shutdown_grace + RELEASE_TIMEOUT;
         let _ = stop_tx.send(true);
         while tasks.join_next().await.is_some() {}
+        this.release_worker(deadline).await;
+    }
+
+    /// The last step of shutdown, once every queue has joined: puts back whatever this worker still
+    /// holds as `running`, with the attempt refunded. That is a claim that shutdown cut off while its
+    /// statement was in flight, or a job whose put-back timed out; left alone, `rescue` would later
+    /// discard one on its last attempt without it having run. It is bounded by `deadline` and by
+    /// [`RELEASE_TIMEOUT`] from now, so it adds nothing to the total.
+    async fn release_worker(&self, deadline: tokio::time::Instant) {
+        let until = deadline.min(tokio::time::Instant::now() + RELEASE_TIMEOUT);
+        match tokio::time::timeout_at(until, self.store.release_worker(&self.cfg.worker_id)).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => tracing::info!(count = n, "jobs: put back what this worker still held at shutdown"),
+            Ok(Err(e)) => tracing::warn!(error = %e, "jobs: putting back this worker's jobs failed (rescue will retry them)"),
+            Err(_) => tracing::warn!("jobs: putting back this worker's jobs timed out (rescue will retry them)"),
+        }
     }
 
     fn now(&self) -> SystemTime {
@@ -582,7 +602,7 @@ fn task_id<T>(done: &Result<(tokio::task::Id, T), tokio::task::JoinError>) -> to
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Client, MemStore, PingArgs};
+    use crate::{Client, InsertOpts, MemStore, PingArgs};
     use mek_core::clock::System;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -706,6 +726,75 @@ mod tests {
         assert_eq!((job.id, job.attempt), (id, 1), "the cancelled attempt doesn't count");
     }
 
+    /// A claim that shutdown cut off leaves a job `running` that nobody holds: `max_attempts: 1`, so
+    /// `rescue` would discard it without it ever having run. The runner puts it back as the last
+    /// step of shutdown, with the attempt refunded, and a runner that starts later runs it. A job
+    /// another worker holds is left alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_cut_off_at_shutdown_runs_after_a_restart() {
+        let clock: SharedClock = Arc::new(TokioClock(tokio::time::Instant::now()));
+        let store: Arc<dyn Store> = Arc::new(MemStore::new(clock.clone()));
+        let client = Client::new(store.clone(), clock.clone());
+        let once = InsertOpts { max_attempts: 1, ..PingArgs::opts() };
+        let cut_off = client.insert_with(&PingArgs { message: "cut off".into() }, once.clone()).await.expect("insert").expect("id");
+        let theirs = client.insert_with(&PingArgs { message: "theirs".into() }, once).await.expect("insert").expect("id");
+        let cfg = RunnerConfig { worker_id: "this-process".into(), ..RunnerConfig::default() };
+        // The claim whose answer the runner never heard, and one that belongs to another process.
+        let claimed = store.fetch("default", 1, "this-process").await.expect("fetch").remove(0);
+        assert_eq!((claimed.id, claimed.attempt, claimed.max_attempts), (cut_off, 1, 1));
+        store.fetch("default", 1, "another-process").await.expect("fetch");
+
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(Runner::new(store.clone(), clock.clone(), cfg.clone()).run(async {
+            let _ = stop_rx.await;
+        }));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let _ = stop.send(());
+        run.await.expect("joins");
+        let c = client.counts().await.expect("counts");
+        assert_eq!((c.available, c.running), (1, 1), "this worker's job is back; the other's is still running");
+
+        // An hour later `rescue` finds only the other worker's job stuck.
+        tokio::time::sleep(cfg.rescue_after + Duration::from_secs(1)).await;
+        assert_eq!(store.rescue(cfg.rescue_after).await, Ok(1));
+        let c = client.counts().await.expect("counts");
+        assert_eq!((c.available, c.discarded), (1, 1), "the cut-off job wasn't discarded: {theirs} was");
+
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = ran.clone();
+        let runner = Runner::new(store.clone(), clock.clone(), cfg).worker(Worker::new(move |PingArgs { message }| {
+            mek_core::clock::lock(&seen).push(message);
+            std::future::ready(Ok::<(), String>(()))
+        }));
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(runner.run(async {
+            let _ = stop_rx.await;
+        }));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let _ = stop.send(());
+        run.await.expect("joins");
+        assert_eq!(*mek_core::clock::lock(&ran), vec!["cut off".to_string()], "it ran after the restart");
+        assert_eq!(client.counts().await.expect("counts").completed, 1);
+    }
+
+    /// The last put-back is inside [`RELEASE_TIMEOUT`], not after it: a database that never answers
+    /// it costs shutdown at most that.
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_last_put_back_ends_shutdown_within_the_release_timeout() {
+        let clock: SharedClock = Arc::new(TokioClock(tokio::time::Instant::now()));
+        let store = Recorder::new(clock.clone(), &["release_worker"]);
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(Runner::new(store.clone(), clock, RunnerConfig::default()).run(async {
+            let _ = stop_rx.await;
+        }));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let stopped = tokio::time::Instant::now();
+        let _ = stop.send(());
+        run.await.expect("joins");
+        assert_eq!(store.count("release_worker"), 1, "the last step ran");
+        assert_eq!(stopped.elapsed(), RELEASE_TIMEOUT, "and was cut off at its budget");
+    }
+
     /// Time that moves with tokio's, so `tokio::time::pause` drives the store's clock too.
     struct TokioClock(tokio::time::Instant);
 
@@ -817,6 +906,13 @@ mod tests {
                 return Box::pin(std::future::pending());
             }
             self.inner.snooze(job, delay)
+        }
+        fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, crate::JobError>> {
+            self.log("release_worker");
+            if self.is_hung("release_worker") {
+                return Box::pin(std::future::pending());
+            }
+            self.inner.release_worker(worker)
         }
         fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, crate::JobError>> {
             self.log("rescue");
@@ -1159,6 +1255,7 @@ mod tests {
             store.hang("rescue");
             if release_hangs {
                 store.hang("snooze");
+                store.hang("release_worker");
             }
             tokio::time::sleep(cfg.poll_interval * 2).await;
             let stopped = tokio::time::Instant::now();
