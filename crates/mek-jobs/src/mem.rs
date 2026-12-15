@@ -23,6 +23,7 @@ struct Row {
     attempt: i32,
     scheduled_at: SystemTime,
     attempted_at: Option<SystemTime>,
+    attempted_by: Option<String>,
     finalized_at: Option<SystemTime>,
     errors: Vec<String>,
 }
@@ -80,14 +81,23 @@ impl Store for MemStore {
         let scheduled_at = job.scheduled_at.unwrap_or(now);
         inner.rows.insert(
             id,
-            Row { job, state: State::Available, attempt: 0, scheduled_at, attempted_at: None, finalized_at: None, errors: Vec::new() },
+            Row {
+                job,
+                state: State::Available,
+                attempt: 0,
+                scheduled_at,
+                attempted_at: None,
+                attempted_by: None,
+                finalized_at: None,
+                errors: Vec::new(),
+            },
         );
         drop(inner);
         self.wake.send_modify(|n| *n += 1);
         Self::ready(Ok(Some(id)))
     }
 
-    fn fetch<'a>(&'a self, queue: &'a str, limit: u32, _worker: &'a str) -> BoxFut<'a, Result<Vec<RawJob>, JobError>> {
+    fn fetch<'a>(&'a self, queue: &'a str, limit: u32, worker: &'a str) -> BoxFut<'a, Result<Vec<RawJob>, JobError>> {
         let now = self.now();
         let mut inner = lock(&self.inner);
         let mut ready: Vec<(i16, SystemTime, JobId)> = inner
@@ -103,6 +113,7 @@ impl Store for MemStore {
                 r.state = State::Running;
                 r.attempt += 1;
                 r.attempted_at = Some(now);
+                r.attempted_by = Some(worker.to_string());
                 out.push(RawJob {
                     id,
                     kind: r.job.kind.clone(),
@@ -155,6 +166,23 @@ impl Store for MemStore {
             r.scheduled_at = after(now, delay);
         }
         Self::ready(Ok(()))
+    }
+
+    fn release_worker<'a>(&'a self, worker: &'a str) -> BoxFut<'a, Result<u64, JobError>> {
+        let now = self.now();
+        let mut n = 0;
+        for r in lock(&self.inner).rows.values_mut() {
+            if r.state == State::Running && r.attempted_by.as_deref() == Some(worker) {
+                r.state = State::Available;
+                r.attempt = (r.attempt - 1).max(0);
+                r.scheduled_at = now;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.wake.send_modify(|w| *w += 1);
+        }
+        Self::ready(Ok(n))
     }
 
     fn rescue(&self, older_than: Duration) -> BoxFut<'_, Result<u64, JobError>> {

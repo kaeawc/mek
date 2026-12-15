@@ -267,9 +267,18 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
     It was 30, equal to `kill_timeout`, so the put-back below could never run before the kill; if you
     raise it, raise `kill_timeout` in `fly.toml` by the same amount;
   - the jobs still running are then cancelled and put back (`snooze` with no delay: `available`, the
-    attempt refunded). That has **5 seconds** in all (`RELEASE_TIMEOUT`, per queue, queues in
-    parallel). What isn't put back in time stays `running` until `rescue_after` (below), and comes back with that
-    attempt spent: a job on its last attempt is discarded by `rescue` without having run.
+    attempt refunded), each queue in parallel;
+  - last, once every queue has ended, one statement puts back everything this worker still holds as
+    `running` (`Store::release_worker`: `available` now, `attempt - 1`, where `attempted_by` is this
+    worker's id, one value per job). That covers a claim cut off while its statement was in flight
+    and a put-back that timed out. It also puts back a job whose handler ran but whose
+    `complete`/`fail` failed (a dropped connection), so that job runs again, even on its last
+    attempt: handlers must be idempotent;
+  - the two put-backs share **5 seconds** (`RELEASE_TIMEOUT`, counted from the end of the grace
+    period), so the total stays 20 + 5 = 25 seconds: the last step gets at most 5 seconds from its own
+    start, and never runs past 5 seconds after the grace period. What isn't put back in time stays `running` until
+    `rescue_after` (below), and comes back with that attempt spent: a job on its last attempt is
+    discarded by `rescue` without having run.
   - Not bounded, and not needed to be: a job's own `complete`/`fail` is cut off by the grace period
     with the job.
 - Bounds on the connections themselves (`crates/mek-db/src/pg.rs`, for every pool): a checkout waits
@@ -288,15 +297,15 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
     A cancelled `listen` leaves no listener and no task (its `Listener` aborts the task on drop).
   - `complete`, `fail` and `snooze` all check `state = 'running'`, so a cancelled one that committed
     anyway is not undone or repeated by `release`.
-  - **Two cases keep a trace.** A claim (`fetch`) cut off after Postgres ran it leaves up to its
-    `limit` jobs `running`, attempted by this worker, with nobody to run them: they come back at the
-    next `rescue` after `rescue_after`, each with an attempt spent, so one on its last attempt is
-    discarded without having run. A periodic tick won and cut off before its insert is spent:
-    that tick's job doesn't run, and the next is a period later. Both need shutdown to arrive in the
-    milliseconds the statement is in flight. (A claim waiting on a dead database never ran.)
-  A follow-up could make the claim case exact by putting back "everything `attempted_by` this worker
-  that is still `running`", with the attempt refunded, as the last step of shutdown: a `Store`
-  method, which isn't built. A lost tick leaves no row to put back, so that case stays.
+  - **One case keeps a trace.** A claim (`fetch`) cut off after Postgres ran it leaves up to its
+    `limit` jobs `running`, attempted by this worker, with nobody to run them. The last step of
+    shutdown (above) puts them back with the attempt refunded, so a job on its last attempt, such as
+    `max_attempts: 1`, still runs after the restart. Only if that statement can't finish in the 5
+    seconds do they come back at the next `rescue` after `rescue_after`, with an attempt spent. A
+    periodic tick won and cut off before its insert is spent: that tick's job doesn't run, and the
+    next is a period later. A lost tick leaves no row to put back, so that case stays. Both need
+    shutdown to arrive in the milliseconds the statement is in flight. (A claim waiting on a dead
+    database never ran.)
 - `mek_jobs_busy` on `/metrics` is 1 while busy and 0 otherwise.
 - `mek jobs ping` posts to `POST /jobs/ping` on the internal address (`--server`, else
   `MEK_INTERNAL_ADDR`; on the machine itself: `fly ssh console --app mek -C "/mek jobs ping hi --server [::]:9091"`).
