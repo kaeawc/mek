@@ -45,10 +45,12 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
 - GitHub stays primary and mek mirrors it for now: code, issues (GitHub's shape, synced both ways, with mek's own
   fields) and changes as stacked CRs, one per commit. The owner decides when mek becomes primary, asked
   again as features land.
-- The $25 covers CI and mek's server. Hosting git data has a budget of its own, not set yet.
+- The $25 covers CI and mek's server, not grotz (#58). Grotz has its own spending alert and sleeps when idle; mek
+  reports the grotz time its own jobs caused (from grotz's history, by client) but does not enforce it. Hosting git
+  data has a budget of its own, not set yet.
 
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
-Fly, its own server included.
+Fly for itself, its own server included.
 
 Everything else is a **proposal**.
 
