@@ -28,11 +28,12 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `POST /github/webhook` takes what GitHub signed, only when the App's secrets are set
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
-/// configured. Metrics and probes go on [`internal_router`]. Anything else is a JSON 404.
+/// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
+/// 501 (docs/github-api.md); anything else is a JSON 404.
 pub fn router(state: AppState) -> Router {
     let ids = Ids(state.clone());
     let timeout = state.0.request_timeout;
-    let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(|| async { ApiError::not_found() });
+    let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(fallback);
     if state.0.github.is_some() {
         app = app.route("/github/webhook", post(github_webhook));
     }
@@ -64,6 +65,35 @@ pub fn internal_router(state: AppState) -> Router {
         app = app.route("/jobs/ping", post(jobs_ping));
     }
     app.fallback(|| async { ApiError::not_found() }).with_state(state)
+}
+
+/// The GitHub API shape a path has, if any: `/repos/...` and the three bare endpoints. The name is
+/// a fixed shape, never the raw path, which a stranger controls.
+fn github_api_shape(path: &str) -> Option<&'static str> {
+    if path.starts_with("/repos/") {
+        Some("/repos/...")
+    } else {
+        match path {
+            "/graphql" => Some("/graphql"),
+            "/user" => Some("/user"),
+            "/rate_limit" => Some("/rate_limit"),
+            _ => None,
+        }
+    }
+}
+
+/// The public fallback: an unserved GitHub API shape answers 501, because mek plans to serve that
+/// API (docs/github-api.md); every other unknown path is a 404.
+async fn fallback(uri: axum::http::Uri) -> Response {
+    match github_api_shape(uri.path()) {
+        Some(shape) => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "not_implemented",
+            format!("the GitHub API shape {shape} is not served yet; see docs/github-api.md"),
+        )
+        .into_response(),
+        None => ApiError::not_found().into_response(),
+    }
 }
 
 /// The page has no script, style or form, so its policy allows nothing.
@@ -269,6 +299,51 @@ mod tests {
     async fn status(app: Router, method: &str, path: &str) -> StatusCode {
         let req = Request::builder().method(method).uri(path).body(Body::empty()).expect("request");
         app.oneshot(req).await.expect("response").status()
+    }
+
+    async fn answer(app: Router, method: &str, path: &str) -> (StatusCode, String) {
+        let req = Request::builder().method(method).uri(path).body(Body::empty()).expect("request");
+        let resp = app.oneshot(req).await.expect("response");
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// Unserved GitHub API shapes answer 501 with the error envelope, naming the shape and the doc,
+    /// never echoing the stranger's path; everything else keeps its old answer.
+    #[tokio::test]
+    async fn github_api_shapes_answer_501_and_other_paths_stay_404() {
+        let state = AppState::new(Config::default());
+        for (path, shape) in [
+            ("/repos/o/r/pulls", "/repos/..."),
+            ("/repos/o/r", "/repos/..."),
+            ("/repos/o/r/actions/runs", "/repos/..."),
+            ("/graphql", "/graphql"),
+            ("/user", "/user"),
+            ("/rate_limit", "/rate_limit"),
+        ] {
+            for method in ["GET", "POST"] {
+                let (code, body) = answer(router(state.clone()), method, path).await;
+                assert_eq!(code, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+                let want = format!(
+                    r#"{{"error":{{"code":"not_implemented","message":"the GitHub API shape {shape} is not served yet; see docs/github-api.md"}}}}"#
+                );
+                assert_eq!(body, want, "{method} {path}");
+                assert!(!body.contains("o/r"), "{method} {path}: echoed the raw path");
+            }
+        }
+        for path in ["/api/users", "/ws", "/metrics", "/repositories", "/repos", "/nope"] {
+            for method in ["GET", "POST"] {
+                let (code, body) = answer(router(state.clone()), method, path).await;
+                assert_eq!(code, StatusCode::NOT_FOUND, "{method} {path}");
+                assert_eq!(body, r#"{"error":{"code":"not_found","message":"no route"}}"#, "{method} {path}");
+            }
+        }
+        // The two static public routes keep their answers, never 501.
+        for path in ["/", "/healthz"] {
+            assert_eq!(status(router(state.clone()), "GET", path).await, StatusCode::OK, "GET {path}");
+            assert_eq!(status(router(state.clone()), "POST", path).await, StatusCode::METHOD_NOT_ALLOWED, "POST {path}");
+        }
     }
 
     /// `mek jobs ping` posts to the internal listener: the server adds the job in its own process

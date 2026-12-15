@@ -65,7 +65,8 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 ### API
 
 The public listener (`--addr`) answers anyone. The internal one (`--internal-addr`, off by default)
-must not be reachable from the internet. Any other path is a 404.
+must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`, `/graphql`, `/user`,
+`/rate_limit`) answer 501, not 404: [docs/github-api.md](docs/github-api.md). Any other path is a 404.
 
 | Route | Listener | |
 | --- | --- | --- |
