@@ -35,5 +35,5 @@ done; the PR template asks how you checked that.
 A security problem doesn't go in an issue: use "Report a vulnerability" on the repository's Security
 tab, which only the maintainers can read.
 
-By contributing you agree that your contribution is dual licensed under MIT OR Apache-2.0, as in
+By contributing you agree that your contribution is licensed under FSL-1.1-ALv2, as in
 the [README](README.md#license).
