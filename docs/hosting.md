@@ -268,7 +268,8 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
     raise it, raise `kill_timeout` in `fly.toml` by the same amount;
   - the jobs still running are then cancelled and put back (`snooze` with no delay: `available`, the
     attempt refunded). That has **5 seconds** in all (`RELEASE_TIMEOUT`, per queue, queues in
-    parallel). What isn't put back in time stays `running` until `rescue_after` (below).
+    parallel). What isn't put back in time stays `running` until `rescue_after` (below), and comes back with that
+    attempt spent: a job on its last attempt is discarded by `rescue` without having run.
   - Not bounded, and not needed to be: a job's own `complete`/`fail` is cut off by the grace period
     with the job.
 - Bounds on the connections themselves (`crates/mek-db/src/pg.rs`, for every pool): a checkout waits
@@ -289,11 +290,13 @@ connecting again wakes it. So the job runner (`crates/mek-jobs`, `Runner`) has t
     anyway is not undone or repeated by `release`.
   - **Two cases keep a trace.** A claim (`fetch`) cut off after Postgres ran it leaves up to its
     `limit` jobs `running`, attempted by this worker, with nobody to run them: they come back at the
-    next `rescue` after `rescue_after`. A periodic tick won and cut off before its insert is spent:
+    next `rescue` after `rescue_after`, each with an attempt spent, so one on its last attempt is
+    discarded without having run. A periodic tick won and cut off before its insert is spent:
     that tick's job doesn't run, and the next is a period later. Both need shutdown to arrive in the
     milliseconds the statement is in flight. (A claim waiting on a dead database never ran.)
-  A follow-up could make both exact by putting back "everything `attempted_by` this worker that is
-  still `running`" as the last step of shutdown: a `Store` method, which isn't built.
+  A follow-up could make the claim case exact by putting back "everything `attempted_by` this worker
+  that is still `running`", with the attempt refunded, as the last step of shutdown: a `Store`
+  method, which isn't built. A lost tick leaves no row to put back, so that case stays.
 - `mek_jobs_busy` on `/metrics` is 1 while busy and 0 otherwise.
 - `mek jobs ping` posts to `POST /jobs/ping` on the internal address (`--server`, else
   `MEK_INTERNAL_ADDR`; on the machine itself: `fly ssh console --app mek -C "/mek jobs ping hi --server [::]:9091"`).
