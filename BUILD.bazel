@@ -50,6 +50,7 @@ filegroup(
         "//crates/mek-jobs:repo_files",
         "//crates/mek-runs:repo_files",
         "//crates/mek-server:repo_files",
+        "//crates/mek-settings:repo_files",
         "//crates/mek-telemetry:repo_files",
         "//crates/mek-testkit:repo_files",
         "//crates/mek-tls:repo_files",

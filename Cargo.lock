@@ -1417,6 +1417,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-settings"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "mek-telemetry"
 version = "0.1.0"
 dependencies = [

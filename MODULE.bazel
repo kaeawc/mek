@@ -30,6 +30,7 @@ crate.from_cargo(
         "//crates/mek-jobs:Cargo.toml",
         "//crates/mek-runs:Cargo.toml",
         "//crates/mek-server:Cargo.toml",
+        "//crates/mek-settings:Cargo.toml",
         "//crates/mek-telemetry:Cargo.toml",
         "//crates/mek-testkit:Cargo.toml",
         "//crates/mek-tls:Cargo.toml",

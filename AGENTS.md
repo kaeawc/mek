@@ -128,6 +128,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a fake GitHub for tests.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer; `MemStore`, `PgStore` (feature `postgres`), the `Store` contract suite and its crash model.
+- `crates/mek-settings` — settings: a server default, `mek.toml`, `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
