@@ -1364,6 +1364,7 @@ dependencies = [
  "tear-pbt",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

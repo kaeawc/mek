@@ -262,7 +262,18 @@ impl<S: Sleeper> Worker<S> {
             }
         };
         let change = json!({ "number": job.number, "labels": pull.labels });
-        let context = pipeline::Context { github, judge: &self.judge, store: &*self.runs, held, base, merge, change };
+        let context = pipeline::Context {
+            github,
+            judge: &self.judge,
+            store: &*self.runs,
+            held,
+            base,
+            merge,
+            change,
+            trees: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            rules_file: std::sync::Mutex::new(None),
+            changed: std::sync::Mutex::new(None),
+        };
         Ok(context.run(source).await?.id)
     }
 }
@@ -908,6 +919,217 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].function, "lockRules");
         assert_eq!(jobs[0].answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Passed));
+    }
+
+    /// The jobs of the run on `files` (a merge commit) for pull request `number` at `head`, read from the store.
+    async fn jobs_of(app: &App, number: u64, files: &str, head: &str) -> Vec<mek_runs::Job> {
+        let store = &*app.worker.runs;
+        let boot = store.boot().await.expect("boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(number),
+            files: mek_runs::Commit::new(files).expect("a commit"),
+            head: Some(mek_runs::Commit::new(head).expect("a commit")),
+            round: 1,
+        };
+        let run = match store.open(boot, &about).await.expect("open") {
+            Opened::Known(run) => run,
+            opened => panic!("the run has ended: {opened:?}"),
+        };
+        store.look(run).await.expect("look").expect("the run").1
+    }
+
+    fn job_of<'a>(jobs: &'a [mek_runs::Job], function: &str) -> &'a mek_runs::Job {
+        jobs.iter().find(|job| job.function == function).expect("the job")
+    }
+
+    /// The same lockfile blobs at a new merge: the passed answer is reused, and no lockfile contents are re-read.
+    #[tokio::test]
+    async fn lockrules_reuses_a_passed_answer_for_the_same_lockfile_blobs() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        let first = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        let first = job_of(&first, "lockRules").clone();
+        assert_eq!(first.answer_from, None);
+        assert!(first.inputs.is_some(), "lockRules declares its inputs");
+        let read = app.github.files_read().len();
+
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(10), &lockfile("three"));
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        let on4 = format!(" on {}", sha(4));
+        assert_eq!(app.named()[2..], [format!("mek / lockRules success{on4}"), format!("mek success{on4}")]);
+        assert_eq!(app.github.files_read().len(), read, "no lockfile contents were re-read: {:?}", app.github.reads());
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        assert_eq!(job_of(&second, "lockRules").answer_from, Some(first.id));
+    }
+
+    /// A changed lockfile blob is other inputs: the job runs and answers from the new contents.
+    #[tokio::test]
+    async fn lockrules_with_a_changed_lockfile_blob_is_not_reused() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        let read = app.github.files_read().len();
+
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(10), &lockfile("two"));
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "failure", "{:?}", app.named());
+        assert!(app.github.files_read().len() > read, "the new contents were read");
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        let job = job_of(&second, "lockRules");
+        assert_eq!(job.answer_from, None);
+        assert_eq!(job.answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Failed));
+    }
+
+    /// Only a passed answer is reused: the same failing inputs run again on another pull request.
+    #[tokio::test]
+    async fn a_failed_lockrules_answer_is_never_reused() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("two"));
+        app.worker = app.worker.with_runs(store);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules failure", "mek failure"]);
+        let read = app.github.files_read().len();
+
+        app.github.pull(6, &sha(5), &sha(3), &sha(1));
+        app.github.file_at(&sha(12), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(12), &lockfile("two"));
+        app.github.merge(6, &sha(12));
+        app.deliver_for("opened", 6);
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "failure", "{:?}", app.named());
+        assert!(app.github.files_read().len() > read, "the job ran again on pull request 6");
+        let jobs = jobs_of(&app, 6, &sha(12), &sha(5)).await;
+        let job = job_of(&jobs, "lockRules");
+        assert_eq!(job.answer_from, None);
+        assert_eq!(job.answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Failed));
+    }
+
+    /// `repoRules`: the same rules and same files it reads are reused without re-reading them; a changed
+    /// file it reads (an `agree` file, which `Rules::scope` does not select) is other inputs and runs again.
+    #[tokio::test]
+    async fn reporules_reuses_the_same_inputs_and_reruns_on_a_changed_file_it_reads() {
+        let rules = "[[agree]]\nid = \"v\"\nwhy = \"same version\"\nat = [\n\
+                     { file = \"a.toml\", pattern = '^v = \"(.+)\"' },\n\
+                     { file = \"b.toml\", pattern = '^v = \"(.+)\"' },\n]\n";
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await repoRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        for at in [&sha(9), &sha(10)] {
+            app.github.file_at(at, "repo-rules.toml", rules);
+            app.github.file_at(at, "a.toml", "v = \"1\"\n");
+            app.github.file_at(at, "b.toml", "v = \"1\"\n");
+        }
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "success", "{}", app.started("mek / repoRules").2);
+        let first = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        let first = job_of(&first, "repoRules").clone();
+        assert!(first.inputs.is_some(), "repoRules declares its inputs");
+        let reads = app.github.reads().len();
+
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, "await repoRules();");
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "success", "{:?}", app.named());
+        let since = &app.github.reads()[reads..];
+        assert!(
+            !since.iter().any(|read| read.starts_with("a.toml@") || read.starts_with("b.toml@")),
+            "no file the rules read was re-read: {since:?}"
+        );
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        assert_eq!(job_of(&second, "repoRules").answer_from, Some(first.id));
+
+        app.github.pull(5, &sha(6), &sha(3), &sha(1));
+        app.github.file_at(&sha(12), crate::pipeline::FILE, "await repoRules();");
+        app.github.file_at(&sha(12), "repo-rules.toml", rules);
+        app.github.file_at(&sha(12), "a.toml", "v = \"1\"\n");
+        app.github.file_at(&sha(12), "b.toml", "v = \"2\"\n");
+        app.github.merge(5, &sha(12));
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "failure", "{:?}", app.named());
+        assert!(app.github.reads().iter().any(|read| read == &format!("a.toml@{}", sha(12))), "the job ran again");
+        let third = jobs_of(&app, 5, &sha(12), &sha(6)).await;
+        assert_eq!(job_of(&third, "repoRules").answer_from, None);
+    }
+
+    /// A missing `repo-rules.toml` is skipped, and a skip is never reused as a pass once the file appears.
+    #[tokio::test]
+    async fn a_skipped_reporules_is_not_reused_once_the_rules_file_appears() {
+        let rules = "[[agree]]\nid = \"v\"\nwhy = \"same version\"\nat = [\n\
+                     { file = \"a.toml\", pattern = '^v = \"(.+)\"' },\n\
+                     { file = \"b.toml\", pattern = '^v = \"(.+)\"' },\n]\n";
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await repoRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "neutral", "{:?}", app.named());
+        let first = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        assert_eq!(job_of(&first, "repoRules").answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Skipped));
+
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, "await repoRules();");
+        app.github.file_at(&sha(10), "repo-rules.toml", rules);
+        app.github.file_at(&sha(10), "a.toml", "v = \"1\"\n");
+        app.github.file_at(&sha(10), "b.toml", "v = \"1\"\n");
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.started("mek / repoRules").1, "success", "{}", app.started("mek / repoRules").2);
+        assert!(app.github.reads().iter().any(|read| read == &format!("a.toml@{}", sha(10))), "the job ran, not reused");
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        let job = job_of(&second, "repoRules");
+        assert_eq!(job.answer_from, None);
+        assert_eq!(job.answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Passed));
+    }
+
+    /// `plan` answers from the changed files: different ones give a different, fresh answer.
+    #[tokio::test]
+    async fn plan_answers_fresh_when_the_changed_files_differ() {
+        let pipeline =
+            "const p = await plan({nothing: ['docs/**'], check: {rust: {paths: ['crates/**']}}}); await lockRules({when: p.rust});";
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app(pipeline, &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.github.changed(5, &[("docs/guide.md", None)]);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "neutral", "{:?}", app.named());
+        let first = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        assert_eq!(job_of(&first, "plan").answer.as_ref().map(|a| a.value["rust"].clone()), Some(json!(false)));
+
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, pipeline);
+        app.github.lock_at(&sha(10), &lockfile("three"));
+        app.github.merge(5, &sha(10));
+        app.github.changed(5, &[("crates/x/src/lib.rs", None)]);
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(app.started("mek / lockRules").1, "success", "{:?}", app.named());
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        let plan = job_of(&second, "plan");
+        assert_eq!(plan.answer_from, None, "other changed files are other inputs");
+        assert_eq!(plan.answer.as_ref().map(|a| a.value["rust"].clone()), Some(json!(true)));
     }
 
     /// A lockfile whose `z` needs each of `packages`: name, version and checksum.

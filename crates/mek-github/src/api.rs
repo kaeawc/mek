@@ -135,6 +135,15 @@ pub(crate) struct Pull {
     pub(crate) labels: Vec<String>,
 }
 
+/// One entry of a commit's tree: where it is, what kind of thing it is, and Git's id for its contents
+/// (a submodule's commit). Enough to name a job's inputs without reading the contents.
+#[derive(Clone, Debug)]
+pub(crate) struct TreeEntry {
+    pub(crate) path: String,
+    pub(crate) kind: mek_runs::Kind,
+    pub(crate) sha: String,
+}
+
 /// A file at a commit.
 pub(crate) enum File {
     Missing,
@@ -339,13 +348,18 @@ impl InstallationApi<'_> {
         Err(Error::Answer { what })
     }
 
-    /// Every blob's path in the tree of `at`, or why that can't be known whole.
-    pub(crate) async fn tree(&self, at: &Sha) -> Result<Vec<String>, Error> {
+    /// Every entry in the tree of `at` that has a kind and a blob id, without reading any contents:
+    /// a job's inputs are these ids, so an earlier answer can be reused without re-reading the files.
+    pub(crate) async fn tree_entries(&self, at: &Sha) -> Result<Vec<TreeEntry>, Error> {
         #[derive(Deserialize)]
         struct Entry {
             path: String,
             #[serde(rename = "type", default)]
             kind: String,
+            #[serde(default)]
+            sha: String,
+            #[serde(default)]
+            mode: String,
         }
         #[derive(Deserialize)]
         struct Answer {
@@ -359,7 +373,18 @@ impl InstallationApi<'_> {
         if answer.truncated || answer.tree.len() > 100_000 {
             return Err(Error::Answer { what });
         }
-        Ok(answer.tree.into_iter().filter(|entry| entry.kind == "blob").map(|entry| entry.path).collect())
+        let mut entries = Vec::new();
+        for entry in answer.tree {
+            // GitHub types a file, symlink or executable `blob` and a submodule `commit`; the mode says which.
+            let typed = matches!(entry.kind.as_str(), "blob" | "commit");
+            if typed
+                && !entry.sha.is_empty()
+                && let Some(kind) = mek_runs::Kind::from_mode(&entry.mode)
+            {
+                entries.push(TreeEntry { path: entry.path, kind, sha: entry.sha });
+            }
+        }
+        Ok(entries)
     }
 
     /// The file at `path` at the commit, if it has at most `max` bytes. A fork's commit is read through this

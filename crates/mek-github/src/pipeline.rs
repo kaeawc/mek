@@ -8,13 +8,19 @@
 //! The program reaches only the functions in [`FUNCTIONS`], and their calls only reach mek through a channel: the
 //! work, with GitHub's token, is done by the worker that runs the program.
 
-use crate::api::{Error, File, InstallationApi, Sha};
-use crate::lock::{Conclusion, Judge, LockOptions, Verdict, findings};
-use mek_runs::{Answer, Call, Ending, Held, Job, JobId, Outcome, Run, Store};
+use crate::api::{Error, File, InstallationApi, Sha, TreeEntry};
+use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
+use mek_core::clock::lock;
+use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Store};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use tokio::sync::{mpsc, oneshot};
+
+/// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
+const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where a repository has its pipeline.
 pub(crate) const FILE: &str = "mek/pull-request.js";
@@ -320,6 +326,51 @@ fn when_false(job: &Job) -> bool {
     options_of(&job.arguments).and_then(|fields| fields.get("when")) == Some(&Value::Bool(false))
 }
 
+fn when_false_args(arguments: &Value) -> bool {
+    options_of(arguments).and_then(|fields| fields.get("when")) == Some(&Value::Bool(false))
+}
+
+/// `repo-rules.toml` as fetched once for a run: naming a job's inputs takes the same read its check does.
+#[derive(Clone)]
+pub(crate) enum RulesFile {
+    Missing,
+    TooLarge,
+    NotText,
+    Text(String),
+}
+
+/// The files an `agree` rule reads, named in the rules text. `Rules::scope` does not select them (they are
+/// read by name, whenever the check runs), so a job's inputs must name them another way: they are what the
+/// answer depends on besides the scoped files. A text this cannot read gives no inputs, and nothing is reused.
+fn agree_files(text: &str) -> Option<Vec<String>> {
+    #[derive(Deserialize)]
+    struct At {
+        file: String,
+    }
+    #[derive(Deserialize)]
+    struct Agree {
+        #[serde(default)]
+        at: Vec<At>,
+    }
+    #[derive(Deserialize)]
+    struct Rules {
+        #[serde(default)]
+        agree: Vec<Agree>,
+    }
+    let rules: Rules = toml::from_str(text).ok()?;
+    Some(rules.agree.iter().flat_map(|agree| agree.at.iter().map(|at| at.file.clone())).collect())
+}
+
+/// [`Inputs::new`] over owned facts and files, as naming a job's inputs gathers them.
+fn digest(function: &str, arguments: &Value, facts: &[(String, String)], files: &[(String, Kind, String)]) -> Inputs {
+    Inputs::new(
+        function,
+        arguments,
+        facts.iter().map(|(name, value)| (name.as_str(), value.as_str())),
+        files.iter().map(|(path, kind, id)| InputFile { path: path.as_str(), kind: *kind, id: id.as_str() }),
+    )
+}
+
 /// What a run needs from the worker.
 pub(crate) struct Context<'a> {
     pub(crate) github: &'a InstallationApi<'a>,
@@ -332,6 +383,12 @@ pub(crate) struct Context<'a> {
     pub(crate) merge: &'a Sha,
     /// What the program gets as `change`.
     pub(crate) change: Value,
+    /// Trees already listed in this run, by commit: naming inputs and doing the job list the same tree once.
+    pub(crate) trees: Mutex<BTreeMap<String, Vec<TreeEntry>>>,
+    /// `repo-rules.toml` as first read in this run, so naming `repoRules` inputs and checking them read it once.
+    pub(crate) rules_file: Mutex<Option<RulesFile>>,
+    /// The changed files, as first listed in this run: `plan` is named by them, and then answered from them.
+    pub(crate) changed: Mutex<Option<Vec<String>>>,
 }
 
 /// What the worker learned while the program ran.
@@ -387,9 +444,18 @@ impl Context<'_> {
 
     async fn start(&self, function: &str, given: Option<Value>, ran: &mut Ran) -> Result<JobId, String> {
         let options = FUNCTIONS.iter().find(|(name, _)| *name == function).map_or(&[][..], |(_, options)| *options);
-        let call = arguments(function, options, given)
-            .and_then(|a| validate_call(function, &a).map(|()| a))
-            .and_then(|a| Call::new(function, a, false, None).map_err(|e| e.to_string()));
+        let checked = arguments(function, options, given).and_then(|a| validate_call(function, &a).map(|()| a));
+        let call = match checked {
+            Ok(args) => match self.inputs(function, &args).await {
+                Ok(inputs) => Call::new(function, args, false, inputs).map_err(|e| e.to_string()),
+                Err(error) => {
+                    // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.
+                    ran.failure.get_or_insert(error);
+                    return Err(MEK_FAILED.to_owned());
+                }
+            },
+            Err(refused) => Err(refused),
+        };
         let job = match call {
             Ok(call) => self.store.call(self.held, &call).await,
             Err(refused) => Err(mek_runs::Error::Refused(refused)),
@@ -445,6 +511,124 @@ impl Context<'_> {
         }
     }
 
+    /// The inputs a call's answer depends on, named before the job is made so the store can reuse an
+    /// earlier passed answer with the same ones. `None` is honest when they cannot be named (a skipped
+    /// call, or rules that cannot be read as rules): then nothing is reused. Naming them reads trees and,
+    /// for `repoRules`, the rules file — never the contents a reused answer would have made work.
+    async fn inputs(&self, function: &str, arguments: &Value) -> Result<Option<Inputs>, Error> {
+        if when_false_args(arguments) {
+            return Ok(None);
+        }
+        match function {
+            "lockRules" => self.lock_inputs(arguments).await,
+            "repoRules" => self.repo_inputs(arguments).await,
+            // `plan`'s answer is ci-verdict on its config (already in the arguments) and the pull request's
+            // changed files, which are names only. They are facts here: `changed_files` bounds them (100
+            // pages of 100, each page within the largest answer mek reads), and the digest streams them.
+            "plan" => {
+                let mut facts: Vec<(String, String)> = vec![("mek".to_owned(), MEK_VERSION.to_owned())];
+                for name in self.changed_files().await? {
+                    facts.push(("changed".to_owned(), name));
+                }
+                Ok(Some(digest(function, arguments, &facts, &[])))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `lockRules` inputs: each judged lockfile at the target's commit and at the merge, by slot, path,
+    /// kind and blob id — slots, because the judge compares old with new, so the same two blobs swapped
+    /// are other inputs. A lockfile that is not there is a fact of its slot: the judge answers for missing
+    /// files, so a reused passed answer must be the same situation. Plus who judges: [`JUDGE`], which already
+    /// pins lock-rules and git, so mek's own version adds nothing there.
+    async fn lock_inputs(&self, arguments: &Value) -> Result<Option<Inputs>, Error> {
+        let checked = lock_options("lockRules", arguments).ok();
+        let Some((_, second)) = checked else { return Ok(None) };
+        let mut paths = vec!["Cargo.lock"];
+        if let Some(second) = &second {
+            paths.push(second);
+        }
+        let mut slots: Vec<(String, Kind, String)> = Vec::new();
+        let mut facts: Vec<(String, String)> = vec![("judge".to_owned(), JUDGE.to_owned())];
+        for (slot, at) in [("base", self.base), ("merge", self.merge)] {
+            let entries = self.tree_entries(at).await?;
+            for path in &paths {
+                let named = format!("{slot}:{path}");
+                match entries.iter().find(|entry| entry.path == *path) {
+                    Some(entry) => slots.push((named, entry.kind, entry.sha.clone())),
+                    None => facts.push((named, "missing".to_owned())),
+                }
+            }
+        }
+        Ok(Some(digest("lockRules", arguments, &facts, &slots)))
+    }
+
+    /// `repoRules` inputs: `repo-rules.toml`'s blob at the merge, every file in the rules' scope at the
+    /// merge by path, kind and blob id, and the files an `agree` rule reads by name (its scope does not
+    /// select them, but the check reads them). The base commit is a fact, because a ratchet compares with
+    /// it: its id fixes everything read there. No rules file: its absence is the fact, and the job is
+    /// skipped — a skipped answer is not passed, so the store reuses nothing from it.
+    async fn repo_inputs(&self, arguments: &Value) -> Result<Option<Inputs>, Error> {
+        let entries = self.tree_entries(self.merge).await?;
+        let mut facts: Vec<(String, String)> =
+            vec![("mek".to_owned(), MEK_VERSION.to_owned()), ("base".to_owned(), self.base.as_str().to_owned())];
+        let text = match self.rules_file().await? {
+            RulesFile::Text(text) => text,
+            RulesFile::Missing => {
+                facts.push(("repo-rules.toml".to_owned(), "missing".to_owned()));
+                return Ok(Some(digest("repoRules", arguments, &facts, &[])));
+            }
+            RulesFile::TooLarge | RulesFile::NotText => return Ok(None),
+        };
+        let Ok(rules) = repo_rules::Rules::parse(&text) else { return Ok(None) };
+        let Ok(scope) = rules.scope(&[]) else { return Ok(None) };
+        let Some(agree) = agree_files(&text) else { return Ok(None) };
+        let mut slots: Vec<(String, Kind, String)> = Vec::new();
+        for entry in &entries {
+            if entry.path == "repo-rules.toml" || scope.has(&entry.path) || agree.contains(&entry.path) {
+                slots.push((entry.path.clone(), entry.kind, entry.sha.clone()));
+            }
+        }
+        Ok(Some(digest("repoRules", arguments, &facts, &slots)))
+    }
+
+    /// The tree of `at`, listed once in this run.
+    async fn tree_entries(&self, at: &Sha) -> Result<Vec<TreeEntry>, Error> {
+        if let Some(entries) = lock(&self.trees).get(at.as_str()).cloned() {
+            return Ok(entries);
+        }
+        let entries = self.github.tree_entries(at).await?;
+        lock(&self.trees).insert(at.as_str().to_owned(), entries.clone());
+        Ok(entries)
+    }
+
+    /// The changed files, listed once in this run.
+    async fn changed_files(&self) -> Result<Vec<String>, Error> {
+        if let Some(changed) = lock(&self.changed).clone() {
+            return Ok(changed);
+        }
+        let changed = self.github.changed_files(self.base, self.merge).await?;
+        *lock(&self.changed) = Some(changed.clone());
+        Ok(changed)
+    }
+
+    /// `repo-rules.toml` at the merge, read once in this run.
+    async fn rules_file(&self) -> Result<RulesFile, Error> {
+        if let Some(file) = lock(&self.rules_file).clone() {
+            return Ok(file);
+        }
+        let file = match self.github.file("reading repo-rules.toml", self.merge, "repo-rules.toml", MAX_TEXT).await? {
+            File::Missing => RulesFile::Missing,
+            File::TooLarge => RulesFile::TooLarge,
+            File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
+                Ok(text) => RulesFile::Text(text),
+                Err(_) => RulesFile::NotText,
+            },
+        };
+        *lock(&self.rules_file) = Some(file.clone());
+        Ok(file)
+    }
+
     /// The root `Cargo.lock` of the target, and of the merge, and the `second` one when asked: each
     /// judged the same way, in its own section. With no options this is exactly the verdict as before.
     async fn lock_rules(&self, job: &Job) -> Result<Answer, Error> {
@@ -494,7 +678,7 @@ impl Context<'_> {
     async fn plan(&self, job: &Job) -> Result<Answer, Error> {
         let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
         let config = plan_config(&job.arguments).map_err(refused)?;
-        let changed = self.github.changed_files(self.base, self.merge).await?;
+        let changed = self.changed_files().await?;
         let plan = config.plan(&changed);
         let mut value = Map::new();
         let mut why = Map::new();
@@ -518,22 +702,20 @@ impl Context<'_> {
             let value = json!({"ok": false, "conclusion": "failure", "title": title});
             Answer::new(Outcome::Failed, value, &summary).map_err(Error::Runs)
         };
-        let text = match self.github.file("reading repo-rules.toml", self.merge, "repo-rules.toml", MAX_TEXT).await? {
-            File::Missing => {
+        let text = match self.rules_file().await? {
+            RulesFile::Missing => {
                 let value = json!({"skipped": true, "conclusion": "neutral", "title": "No repo-rules.toml"});
                 return Answer::new(Outcome::Skipped, value, "There is no `repo-rules.toml`, so there are no rules to check.")
                     .map_err(Error::Runs);
             }
-            File::TooLarge => {
+            RulesFile::TooLarge => {
                 return failed(
                     "Too large to check",
                     &[format!("`repo-rules.toml` is over {} KiB, the most mek reads of it.", MAX_TEXT >> 10)],
                 );
             }
-            File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
-                Ok(text) => text,
-                Err(_) => return failed("Not text", &["`repo-rules.toml` isn't UTF-8 text.".to_owned()]),
-            },
+            RulesFile::Text(text) => text,
+            RulesFile::NotText => return failed("Not text", &["`repo-rules.toml` isn't UTF-8 text.".to_owned()]),
         };
         let rules = match repo_rules::Rules::parse(&text) {
             Ok(rules) => rules,
@@ -543,8 +725,9 @@ impl Context<'_> {
             Ok(scope) => scope,
             Err(error) => return failed("Rules can't be checked", &[format!("{error:#}")]),
         };
-        let listed = self.github.tree(self.merge).await?;
-        let paths: Vec<String> = listed.into_iter().filter(|path| scope.has(path)).collect();
+        let listed = self.tree_entries(self.merge).await?;
+        let paths: Vec<String> =
+            listed.into_iter().filter(|entry| entry.kind != Kind::Submodule && scope.has(&entry.path)).map(|entry| entry.path).collect();
         if paths.len() > MAX_REPO_FILES {
             return failed("Too many files to check", &[format!("The rules look at over {MAX_REPO_FILES} files, more than mek checks.")]);
         }

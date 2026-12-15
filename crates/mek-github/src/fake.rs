@@ -60,6 +60,12 @@ pub fn sign(body: &[u8]) -> String {
     format!("sha256={}", tag.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
+/// Git's id for a blob is a digest of its contents; the fake needs only that equal contents give equal ids.
+fn blob_id(bytes: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Something to go wrong with a later request.
 pub enum Trouble {
     /// The next request gets this status and has no effect.
@@ -423,7 +429,11 @@ impl State {
             let mut entries: Vec<(&String, &Vec<u8>)> =
                 self.files.iter().filter(|((at, _), _)| at == tree).map(|((_, file), bytes)| (file, bytes)).collect();
             entries.sort();
-            let listed: Vec<Value> = entries.iter().map(|(file, _)| json!({"path": *file, "type": "blob"})).collect();
+            // The blob id is a digest of the contents, as Git's is: the same contents, the same id.
+            let listed: Vec<Value> = entries
+                .iter()
+                .map(|(file, bytes)| json!({"path": *file, "type": "blob", "mode": "100644", "sha": blob_id(bytes)}))
+                .collect();
             return ok(&json!({"sha": tree, "tree": listed, "truncated": false}));
         }
         if let Some((range, query)) = path.strip_prefix("/compare/").and_then(|p| p.split_once('?')) {
