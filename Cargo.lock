@@ -1419,7 +1419,6 @@ dependencies = [
 name = "mek-settings"
 version = "0.1.0"
 dependencies = [
- "tear-pbt",
  "thiserror",
  "toml",
 ]
