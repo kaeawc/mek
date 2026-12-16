@@ -1157,3 +1157,132 @@ fn mek_bin() -> std::path::PathBuf {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_mek"));
     if bin.is_absolute() { bin.to_path_buf() } else { std::env::current_dir().expect("cwd").join(bin) }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The daemon intake. `mek daemon` against a live server with a real store, and the store contract
+// on both backends.
+// ---------------------------------------------------------------------------------------------
+
+/// A git repository in a scratch directory, with one committed file `a`.
+fn daemon_repo(tag: &str) -> mek_testkit::Scratch {
+    let s = mek_testkit::Scratch::new(tag);
+    git(&s, &["init", "-q"]);
+    git(&s, &["config", "user.email", "t@example.com"]);
+    git(&s, &["config", "user.name", "t"]);
+    git(&s, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(s.join("a"), "a1").expect("write");
+    git(&s, &["add", "."]);
+    git(&s, &["commit", "-q", "-m", "initial"]);
+    s
+}
+
+/// The `mek daemon` command, with the token from the environment only.
+fn daemon_command(worktree: &std::path::Path, server: &str, token: &str, extra: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(mek_bin());
+    cmd.args(["daemon", "--server", server, "--repo", "o/r", "--worktree"])
+        .arg(worktree)
+        .args(extra)
+        .env("MEK_DAEMON_TOKEN", token)
+        .env_remove("DATABASE_URL")
+        .env_remove("MEK_URL")
+        .stdin(std::process::Stdio::null());
+    cmd
+}
+
+/// A server whose daemon intake is on, with an in-memory store the test can inspect.
+fn daemon_server(store: Arc<dyn mek_server::unpushed::Unpushed>) -> impl std::future::Future<Output = Server> {
+    let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+    let daemon = mek_server::Daemon::new(mek_server::DaemonToken::new("token".into()), store, clock);
+    let state = AppState::new(Config { daemon: Some(daemon), ..Config::default() });
+    async move { Server::start_app(mek_server::router(state.clone()), state, None).await }
+}
+
+/// The store contract runs on the in-memory store always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unpushed_on_test_backend() {
+    mek_server::unpushed::conformance::run(|limits| Arc::new(mek_server::unpushed::MemUnpushed::with_limits(limits))).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            mek_server::unpushed::conformance::run(|limits| Arc::new(mek_server::unpushed::PgUnpushed::with_limits(pool.clone(), limits)))
+                .await;
+        }
+    }
+}
+
+/// `mek daemon --once` sends a tracked change to a live server: the blob and the manifest land in the
+/// store, and the process exits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_sends_a_change_once() {
+    let s = daemon_repo("e2e-daemon-once");
+    std::fs::write(s.join("a"), "a2").expect("modify a");
+
+    let store: Arc<dyn mek_server::unpushed::Unpushed> = Arc::new(mek_server::unpushed::MemUnpushed::new());
+    let srv = daemon_server(store.clone()).await;
+    let out = daemon_command(&s, &srv.url("http", ""), "token", &["--once"]).output().expect("run mek daemon --once");
+    assert!(out.status.success(), "daemon --once: {:?}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+
+    let hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(b"a2"));
+    assert_eq!(store.missing(&[hash]).await.expect("missing"), Vec::<String>::new(), "the blob reached the server");
+    srv.shutdown().await;
+}
+
+/// The real poll loop: a running `mek daemon` sends an edit within a second of it landing on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_reaches_the_server_within_a_second() {
+    let s = daemon_repo("e2e-daemon-poll");
+    let store: Arc<dyn mek_server::unpushed::Unpushed> = Arc::new(mek_server::unpushed::MemUnpushed::new());
+    let srv = daemon_server(store.clone()).await;
+
+    let child =
+        mek_testkit::spawn_group(&mut daemon_command(&s, &srv.url("http", ""), "token", &["--poll", "100ms"])).expect("spawn mek daemon");
+
+    std::fs::write(s.join("a"), "a2").expect("modify a");
+    let hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(b"a2"));
+
+    // Wait on the event (the blob stored), not on wall time; wall time is only the cap.
+    let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let poller = {
+        let (store, hash, seen) = (store.clone(), hash.clone(), seen.clone());
+        tokio::spawn(async move {
+            loop {
+                if store.missing(std::slice::from_ref(&hash)).await.expect("missing").is_empty() {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    mek_core::wait::until(
+        &mek_core::clock::System,
+        &mek_client::TokioSleeper,
+        "the daemon to send the edit",
+        mek_core::wait::Budget::TEST,
+        || seen.load(std::sync::atomic::Ordering::SeqCst).then_some(()),
+    )
+    .await
+    .expect("the edit reached the server");
+    poller.abort();
+    drop(child);
+    srv.shutdown().await;
+}
+
+/// Without `MEK_DAEMON_TOKEN` the boot log names it, and the daemon routes answer 404 like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_daemon_token_the_routes_are_404_and_the_log_names_it() {
+    let (child, log) = serve_with(&[("MEK_INTERNAL_ADDR", "127.0.0.1:0")]);
+    assert!(log.contains("MEK_DAEMON_TOKEN"), "the boot log names the variable: {log}");
+    assert!(log.contains("listening on "), "{log}");
+    let public = logged_url(&log, "listening on ").unwrap_or_else(|| panic!("never listened:\n{log}"));
+    let c = client(ClientOptions::default());
+    for path in ["/daemon/blobs/missing", "/daemon/changes"] {
+        let r = c.send(http::Method::POST, &format!("{public}{path}"), &[], None).await.expect("an answer");
+        assert_eq!(r.status, 404, "{path}");
+        assert_eq!(r.json::<Value>().expect("json")["error"]["code"], "not_found", "{path}");
+    }
+    drop(child);
+}

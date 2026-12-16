@@ -59,6 +59,15 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         None => (None, None),
     };
     let jobs = if a.jobs { Some(jobs(&a.db, &clock, &metrics)?) } else { None };
+    let daemon_token = std::env::var("MEK_DAEMON_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let daemon = if let Some(token) = daemon_token {
+        let store = crate::backend::unpushed_store(&a.db)?;
+        tracing::info!("daemon intake on /daemon/*, authorized by MEK_DAEMON_TOKEN");
+        Some(mek_server::Daemon::new(mek_server::DaemonToken::new(token), store, clock.clone()))
+    } else {
+        tracing::info!("MEK_DAEMON_TOKEN is not set: the daemon routes are off, and answer 404");
+        None
+    };
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
@@ -67,6 +76,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         github,
         metrics: metrics.clone(),
         jobs: jobs.as_ref().map(|(client, _)| client.clone()),
+        daemon,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.

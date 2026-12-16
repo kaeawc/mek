@@ -1,4 +1,5 @@
 pub(crate) mod cert;
+pub(crate) mod daemon;
 pub(crate) mod devup;
 pub(crate) mod get;
 pub(crate) mod inspect;

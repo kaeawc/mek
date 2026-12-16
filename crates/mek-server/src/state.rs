@@ -1,4 +1,5 @@
 use crate::bodies::Bodies;
+use crate::daemon::Daemon;
 use crate::health::{Probe, ProbeResult, run_all};
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
@@ -21,6 +22,8 @@ pub struct Config {
     /// Adds jobs for this process's runner (`mek serve --jobs`), which it wakes in memory.
     /// `None`: there is no runner, and `/jobs/ping` is a 404 as any other path.
     pub jobs: Option<mek_jobs::Client>,
+    /// The daemon intake (token, store and rate limiter). `None`: the daemon routes are a 404.
+    pub daemon: Option<Daemon>,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             github: None,
             metrics: Arc::new(Metrics::new("mek", env!("CARGO_PKG_VERSION"))),
             jobs: None,
+            daemon: None,
         }
     }
 }
@@ -50,6 +54,7 @@ pub(crate) struct Inner {
     pub webhook_bodies: Bodies,
     pub metrics: Arc<Metrics>,
     pub jobs: Option<mek_jobs::Client>,
+    pub daemon: Option<Daemon>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -65,6 +70,7 @@ impl AppState {
             webhook_bodies: Bodies::new(),
             metrics: cfg.metrics,
             jobs: cfg.jobs,
+            daemon: cfg.daemon,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,
