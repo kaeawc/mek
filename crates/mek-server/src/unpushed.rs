@@ -398,13 +398,13 @@ pub mod conformance {
         idempotent_and_missing(&*make(limits(1 << 20, 1000))).await;
         change_count_cap(&*make(limits(1 << 20, 1))).await;
         byte_quota(&*make(limits(64, 1000))).await;
-        total_blob_cap(&*make(Limits { max_blob_bytes_total: 64, ..limits(1 << 20, 1000) })).await;
         retention(&*make(Limits::default())).await;
     }
 
     /// Uploading blobs nothing references is capped too: two distinct 64-byte blobs don't fit a
-    /// 64-byte total, and storing the same blob again still succeeds.
-    async fn total_blob_cap(store: &dyn Unpushed) {
+    /// 64-byte total, and storing the same blob again still succeeds. Run on a fresh store (memory
+    /// always; Postgres after clearing the unpushed tables, since blobs are global across repositories).
+    pub async fn total_blob_cap(store: &dyn Unpushed) {
         let (a, bytes_a) = blob(1);
         let (b, bytes_b) = blob(2);
         let (ha, hb) = (hex(&a), hex(&b));
@@ -501,6 +501,12 @@ pub mod conformance {
         #[tokio::test]
         async fn mem_store_meets_the_contract() {
             run(|limits| Arc::new(MemUnpushed::with_limits(limits))).await;
+        }
+
+        #[tokio::test]
+        async fn mem_total_blob_cap_refuses_a_second_distinct_blob() {
+            let store = MemUnpushed::with_limits(Limits { max_blob_bytes_total: 64, ..Limits::default() });
+            total_blob_cap(&store).await;
         }
     }
 }

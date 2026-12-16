@@ -1209,6 +1209,15 @@ async fn unpushed_on_test_backend() {
             let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
             mek_server::unpushed::conformance::run(|limits| Arc::new(mek_server::unpushed::PgUnpushed::with_limits(pool.clone(), limits)))
                 .await;
+            // The total blob cap needs an empty blob table: blobs are global across repositories,
+            // and the shared suite just stored others.
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_unpushed_ref, mek_unpushed_change, mek_blob", &[]).await.expect("truncate unpushed tables");
+            let limited = mek_server::unpushed::PgUnpushed::with_limits(
+                pool.clone(),
+                mek_server::unpushed::Limits { max_blob_bytes_total: 64, ..mek_server::unpushed::Limits::default() },
+            );
+            mek_server::unpushed::conformance::total_blob_cap(&limited).await;
         }
     }
 }
