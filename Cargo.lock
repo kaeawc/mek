@@ -294,9 +294,9 @@ dependencies = [
 
 [[package]]
 name = "ci-verdict"
-version = "0.4.0"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d73be35a272152f295f701f46bcded2a68784ba5f16868676275645c4172fca0"
+checksum = "e9d089efa7ceaef15ed68d0b7aefa5a9cb3f1664c3ec0f17f75fc2bb0ca95498"
 dependencies = [
  "globset",
  "regex-automata",
