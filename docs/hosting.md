@@ -199,16 +199,16 @@ The App has these permissions and one event, `Pull request`:
 GitHub adds Metadata, read, to every App. mek asks for each token with exactly these, for one repository.
 Writing to Actions comes with the step that starts `ci.yml`.
 
-Watching main's Actions runs (milestone 2, #39) needs more, which the owner adds by hand in the App's
-settings — mek must not ask for them until they are there, or GitHub refuses every token:
+Watching main's Actions runs (milestone 2, #39) needs more, which the owner added by hand in the App's
+settings on 2026-12-15 and accepted on the organization's installation — mek must not ask for them until
+they are there, or GitHub refuses every token:
 
 | Permission | Level | For |
 | --- | --- | --- |
 | Actions | read | the `workflow_run` event, and later reading a run's jobs and logs |
 
-and the event `Workflow run`, subscribed in the App's settings. Until the owner adds these, main's runs
-are not recorded (docs/design.md, red main). The code handles `workflow_run` already; only the App's
-settings are missing.
+and the event `Workflow run`, subscribed in the App's settings. The code handles `workflow_run`; that a
+delivery is recorded for a run on main is still to be seen (redeliver one from the App's Advanced tab).
 
 ### Switching it on
 
