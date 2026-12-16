@@ -22,20 +22,13 @@ Left for the owner: step 1, and the choice of key type if not Ed25519.
 
 ## Homebrew token (reseetz)
 
-`release.yml` in tinkworks/reseetz publishes the formula for stable versions with the secret
-`HOMEBREW_TAP_TOKEN` in the `release` environment.
+Done 2026-12-16: `tinkworks/homebrew-tap` exists (public, created 2026-12-15) and the secret
+`HOMEBREW_TAP_TOKEN` is in reseetz's `release` environment (`gh api
+repos/tinkworks/reseetz/environments/release/secrets` lists it; the value was never seen). It is a
+fine-grained token, resource owner `tinkworks`, `homebrew-tap` only, Contents read and write.
 
-Ready: the workflow, and `HOMEBREW_TAP=false` skips the job meanwhile.
-Not found on 2026-12-15 (`gh api repos/tinkworks/homebrew-tap`: 404): the repository
-`tinkworks/homebrew-tap`. Create it first, or the token has nothing to point at.
-
-Left for the owner:
-
-1. Create `tinkworks/homebrew-tap` if it doesn't exist.
-2. Settings → Developer settings → Fine-grained tokens: resource owner `tinkworks`, only the
-   repository `homebrew-tap`, permission Contents: read and write, the shortest expiry you will renew.
-3. Add it as `HOMEBREW_TAP_TOKEN` in reseetz's `release` environment (Settings → Environments →
-   release → Environment secrets). Paste it there and nowhere else.
+Left: it expires, so renew it before then. Whether it works is first known on reseetz's next stable
+release, when `release.yml`'s `homebrew` job pushes `Formula/reseetz.rb`.
 
 ## Terms of service (#66)
 
