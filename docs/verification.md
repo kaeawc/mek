@@ -10,7 +10,8 @@ either don't finish or need a proof project nobody maintains.
 | Tool | Aim it at | Example here | Pull requests | By hand |
 | --- | --- | --- | --- | --- |
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
-| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): mek-jobs' claim, rescue and finish | safety config, when a spec changes | every config, liveness included |
+| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): mek-jobs' claim, rescue and finish; [`Provenance.tla`](verification/Provenance.tla): which lines an agent wrote | safety config, when a spec changes | every config, liveness included |
+| Lean 4 | one small lemma a design's soundness rests on, in a single file with no dependencies | [`Provenance.lean`](verification/provenance-lean/Provenance.lean): replaying proven edits | not run | `lean <file>` |
 | loom | a lock-free protocol's atomic steps, in one dependency-free module | `mek_core::quota`: `mek loadgen`'s request budget | when that module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
@@ -97,6 +98,13 @@ model (three workers, up to ten claims), though `snooze` makes attempt numbers r
 column would be needed. mek-jobs does not have that fence yet; the spec records the gap rather than
 failing a check on it.
 
+### Provenance
+
+[`Provenance.tla`](verification/Provenance.tla) checks a proposal before its code: which lines of a
+push mek may call an agent's, against a user's machine that lies. `Provenance.cfg` runs on PRs,
+`Provenance.deep.cfg` by hand. [provenance.md](verification/provenance.md) has the design, the gap
+analysis, the bounds and results, and the Lean proof beside it.
+
 ## loom: lock-free protocols
 
 Code that shares state through atomics, not a lock or a channel, is correct only under every
@@ -142,7 +150,9 @@ cargo install --locked "kani-verifier@$(scripts/ci/tools.sh version kani-verifie
 
 ## Not worth it here
 
-- **Lean 4**: a separate proof project, in another language, that nobody maintains beside the code.
+- **Lean 4 projects**: a proof project with its own dependencies (Mathlib), in another language, that
+  nobody maintains beside the code. One core-Lean file for one lemma, as
+  [provenance.md](verification/provenance.md) has, is the exception the owner asked for.
 - **Verus, Creusot, Prusti**: each needs its own toolchain or accepts only a subset of Rust, and
   Prusti has gone stale.
 - **Miri where the `unsafe` is FFI or mmap**: it can't execute foreign calls. Miri stays on the
