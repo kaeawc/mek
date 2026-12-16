@@ -17,6 +17,7 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | `https://mek.fly.dev/` | a static page that says what this is | anyone |
 | `https://mek.fly.dev/healthz` | `{"status":"ok"}` | anyone |
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
+| `https://mek.fly.dev/daemon/*` | takes a local `mek daemon`'s blobs and change manifests; a 404 before `MEK_DAEMON_TOKEN` is set | whoever has the daemon token. Others get a 401 |
 | port 9091: `/metrics`, `/readyz` | request counts and latency, push-to-verdict timing; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
 | port 9091: `POST /jobs/ping` | adds a `ping` job, deduped per message per minute; only with `MEK_JOBS` | the same |
 
@@ -35,6 +36,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `MEK_MIGRATE_ON_BOOT` | apply pending migrations before listening | no migrations |
 | `DATABASE_URL` | the app's queries: Neon's **pooled** URL | no database |
 | `DATABASE_URL_DIRECT` | migrations and the job queue's `LISTEN`: Neon's **direct** URL | `DATABASE_URL` |
+| `MEK_DAEMON_TOKEN` | the bearer token the `/daemon/*` routes ask for; no default | the daemon routes are off, and the boot log names `MEK_DAEMON_TOKEN` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can
   come before the database.
@@ -264,6 +266,35 @@ fly secrets unset --app "$FLY_APP" MEK_GITHUB_APP_ID MEK_GITHUB_APP_KEY MEK_GITH
   been unfinished longest gives way, so requests that stall can't keep GitHub out. It takes more than 128
   new requests in the moment in which GitHub's body arrives, again and again. Such a flood can lose
   deliveries, or make the whole server slow; mek has nothing of its own against that.
+
+## The daemon intake
+
+A local `mek daemon` watches a worktree and sends each tracked change to `/daemon/*` (slice 1 of
+#44/#45; docs/cli.md, "Before the push"). The routes are off unless `MEK_DAEMON_TOKEN` is set, and ask
+for it as `Authorization: Bearer <token>` on every request, compared in constant time before the body
+is read. The token is a secret: it never appears in a log, error or response, and the client takes it
+from `MEK_DAEMON_TOKEN` only, never a flag.
+
+- **Transport.** The public listener is behind Fly's TLS proxy. The client requires `https://` for any
+  server URL whose host isn't loopback (`localhost`, `127.0.0.1`, `[::1]`), and refuses plain `http://`
+  elsewhere.
+- **Limits** (checked arithmetic, rejected early from `Content-Length` and again on the read): a blob
+  is at most 4 MiB; the `missing` request is at most 64 KiB and 1000 hashes; a manifest is at most
+  1 MiB and 1000 files, with a path at most 1024 bytes.
+- **Rate limit.** The three routes share one token bucket, 10 requests a second with a burst of 20;
+  over it they answer 429.
+- **Quota and retention.** The store is content-addressed (one blob per SHA-256) and records are
+  idempotent by `(repository, manifest hash)`. Per repository, changes are capped at 1000 and the blobs
+  they reference at 64 MiB; over either, a new change is refused (422). All stored blobs, referenced or
+  not, are capped at 256 MiB together, so uploads no change records can't grow the store. On an
+  authenticated write, changes older than 24 hours are pruned with the blobs they leave unreferenced.
+  Nothing asks the database on a timer while idle, so these numbers are enforced on the daemon's own
+  writes.
+- **What a manifest records.** The base commit (`HEAD`), the branch or detached `ref`, a worktree id
+  that is a SHA-256 of the canonical path (never the path itself), each changed tracked path with its
+  action, git mode and blob hash, and tracked files left out with a reason. The daemon verifies the base
+  is a commit in the repository (`git cat-file -e`); the server validates the manifest's shape. Matching
+  the base against GitHub and running the pipeline on the files is slice 2 (#45).
 
 ## Deploys
 

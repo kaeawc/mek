@@ -15,6 +15,7 @@ mod answer;
 mod backend;
 mod budget;
 mod change;
+pub mod daemon;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;

@@ -1,4 +1,5 @@
 use crate::bodies::Unread;
+use crate::daemon;
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::Json;
@@ -26,6 +27,8 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `GET /` is a static page that says what mek is
 /// - `GET /healthz` says the process is up, and nothing else
 /// - `POST /github/webhook` takes what GitHub signed, only when the App's secrets are set
+/// - `POST /daemon/blobs/missing`, `POST /daemon/blobs/{hash}` and `POST /daemon/changes` take what a
+///   local `mek daemon` sends, only when `MEK_DAEMON_TOKEN` is set
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -36,6 +39,12 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(fallback);
     if state.0.github.is_some() {
         app = app.route("/github/webhook", post(github_webhook));
+    }
+    if state.0.daemon.is_some() {
+        app = app
+            .route("/daemon/blobs/missing", post(daemon::missing))
+            .route("/daemon/blobs/{hash}", post(daemon::put_blob))
+            .route("/daemon/changes", post(daemon::change));
     }
     app.layer(
         ServiceBuilder::new()

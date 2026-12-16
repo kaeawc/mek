@@ -104,11 +104,20 @@ push then finds them ready, because the same inputs have the same answer. For co
 else can bring the wait after a push down to about a second. That is the goal, not a measurement, and it
 makes this the tool's most valuable command. So from the start:
 
+**Built (slice 1): `mek daemon`.** It watches a worktree and sends each tracked change to mek, so the
+server has the files before the push: content hashes first, then only the files the server lacks, then a
+change manifest keyed by the base commit and the blobs. Untracked and ignored files are left out, and
+their names never leave the machine — the local output says only their counts. What is still slice 2
+(#45): running the pipeline on the unpushed files and reusing those answers at the push.
+
 - **A run is for a set of files.** A commit or a pull request is one way to name them. In the trait and
   the JSON a run may have neither.
-- **It says what it left out:** every ignored and every untracked file, by name. An untracked file can be
-  a secret, or the new file that the change needs.
-- **Only the signed-in owner may send one.** An agent gets it as a tool only if the owner says so.
+- **It leaves out every untracked and ignored file, and their names stay on the machine:** the local
+  output says only how many, and the server sees neither their names nor their contents. An untracked file
+  can be a secret, or the new file that the change needs.
+- **Only the owner may send one.** Slice 1 authenticates the daemon with the server's
+  `MEK_DAEMON_TOKEN` secret (docs/hosting.md); an agent gets the daemon tool only if the owner says so,
+  and sign-in for programs comes later.
 - **GitHub's backends can't,** and say why: GitHub runs only what was pushed.
 
 ## Backends

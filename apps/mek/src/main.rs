@@ -41,6 +41,8 @@ enum Command {
     /// Background jobs: enqueue, counts, run workers.
     #[command(subcommand)]
     Jobs(cmd::jobs::Command),
+    /// Watch a worktree and send each tracked change to mek, before the push.
+    Daemon(cmd::daemon::Args),
     /// Local stack via docker compose: up, down, ps, logs, env.
     Devup(cmd::devup::Args),
     /// Generate a crate or an `mek` subcommand.
@@ -82,6 +84,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             Command::Loadgen(a) => cmd::loadgen::run(a).await?,
             Command::Migrate(a) => cmd::migrate::run(a).await?,
             Command::Jobs(c) => cmd::jobs::run(c).await?,
+            Command::Daemon(a) => cmd::daemon::run(a).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
             Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {
                 unreachable!("handled above")

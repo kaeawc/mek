@@ -6,12 +6,15 @@
 
 mod api;
 mod bodies;
+mod daemon;
 mod error;
 mod health;
 mod serve;
 mod state;
+pub mod unpushed;
 
 pub use api::{internal_router, router};
+pub use daemon::{Daemon, DaemonToken};
 pub use error::{ApiError, ErrorDetail, ErrorEnvelope};
 #[cfg(feature = "postgres")]
 pub use health::PgProbe;

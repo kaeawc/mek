@@ -4,6 +4,8 @@ exports_files(["Cargo.toml"])
 
 mek_library(
     name = "mek-server",
+    # The e2e suite runs the unpushed store contract; Cargo turns this on for test builds too.
+    crate_features = ["conformance"],
     compile_data = ["src/index.html"],
     dev_deps = ["//crates/mek-testkit"],
     deps = [

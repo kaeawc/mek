@@ -84,6 +84,17 @@ pub(crate) fn main_run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_ru
     Ok(None)
 }
 
+/// Where the daemon's content-addressed blobs and change manifests are kept: Postgres when
+/// `DATABASE_URL` is set, otherwise in memory. It connects only when a daemon request arrives.
+pub(crate) fn unpushed_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::unpushed::Unpushed>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_server::unpushed::PgUnpushed::new(p)));
+    }
+    Ok(Arc::new(mek_server::unpushed::MemUnpushed::new()))
+}
+
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {
     if fake {
         return Ok(Box::new(FakeMigrator::new(MIGRATIONS)));
