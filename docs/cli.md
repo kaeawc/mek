@@ -120,6 +120,19 @@ their names never leave the machine — the local output says only their counts.
   and sign-in for programs comes later.
 - **GitHub's backends can't,** and say why: GitHub runs only what was pushed.
 
+**Scrubbed before anything leaves (#69).** The daemon scans every changed tracked file's content and
+the manifest's path and ref strings with [erk](https://github.com/tinkworks/erk) (`erk-scan`), a fresh
+scanner for each change. A finding holds the whole change: no request at all, not even the missing
+hashes, and the safe report JSON is printed (version 1: `version`, `source`, `findings` with `kind`,
+`placeholder`, `start`, `end`, `count`; never the secret). For `--once` that is a non-zero exit; the
+poll loop reports a held change once, not every poll. To proceed, redact the working tree (for example
+with `erk redact`) and run again with `--send-redacted`: it sends the working tree's bytes unchanged,
+marks the manifest `"redacted": true` and refuses, sending nothing, while any finding remains. A
+finding in a path or ref is always refused: rename it, since redaction can't fix a name. A scan that
+fails holds too: nothing partly scanned is ever sent. `--erk-state-dir DIR` also matches the secrets
+you enrolled with `erk known` (the store at `DIR/known.json` and `DIR/key`; nothing is created without
+the flag).
+
 ## Backends
 
 Each is behind one trait, `Backend`.

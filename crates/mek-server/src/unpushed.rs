@@ -152,6 +152,8 @@ pub struct Manifest {
     pub reference: String,
     /// The worktree's stable id (SHA-256 hex of the canonical path), never the path itself.
     pub worktree: String,
+    /// Whether the change was reviewed and redacted by the user (`--send-redacted`).
+    pub redacted: bool,
     pub files: Vec<File>,
     pub skipped: Vec<Skipped>,
     /// The canonical JSON (sorted paths, stable field names), which is the slice-2 contract.
@@ -190,6 +192,13 @@ impl Manifest {
         if !is_lower_hex(worktree, 64) {
             return Err(Error::Refused("worktree isn't a 64-digit lowercase id".into()));
         }
+        // A client that predates `redacted` omits it; the canonical JSON always emits it, so hashes
+        // still agree between the two sides.
+        let redacted = match obj.get("redacted") {
+            None => false,
+            Some(Value::Bool(redacted)) => *redacted,
+            Some(_) => return Err(Error::Refused("redacted isn't true or false".into())),
+        };
 
         let files = obj.get("files").and_then(Value::as_array).ok_or_else(|| Error::Refused("files is missing".into()))?;
         if files.len() > MAX_FILES {
@@ -209,7 +218,7 @@ impl Manifest {
         }
         skipped.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.reason.cmp(&b.reason)));
 
-        let json = canonical_json(repository, base, reference, worktree, &parsed, &skipped);
+        let json = canonical_json(repository, base, reference, worktree, redacted, &parsed, &skipped);
         let hash = sha256(&serde_json::to_vec(&json).expect("a JSON value serializes"));
         let mut referenced: Vec<String> = parsed.iter().filter(|f| f.action == Action::Upsert).filter_map(|f| f.sha256.clone()).collect();
         referenced.sort();
@@ -220,6 +229,7 @@ impl Manifest {
             base: base.to_owned(),
             reference: reference.to_owned(),
             worktree: worktree.to_owned(),
+            redacted,
             files: parsed,
             skipped,
             json,
@@ -295,7 +305,7 @@ pub fn valid_path(path: &str) -> bool {
 }
 
 /// Whether `text` is `owner/name`, as GitHub writes repository names.
-fn valid_repository(text: &str) -> bool {
+pub fn valid_repository(text: &str) -> bool {
     let Some((owner, name)) = text.split_once('/') else { return false };
     let ok = |part: &str| {
         !part.is_empty()
@@ -312,7 +322,15 @@ fn is_lower_hex(text: &str, len: usize) -> bool {
 
 /// The canonical manifest JSON: sorted paths, stable field names. The client builds the same shape with
 /// the same field order, so the server's hash matches the client's (crates/mek-cli/src/daemon.rs).
-fn canonical_json(repository: &str, base: &str, reference: &str, worktree: &str, files: &[File], skipped: &[Skipped]) -> Value {
+fn canonical_json(
+    repository: &str,
+    base: &str,
+    reference: &str,
+    worktree: &str,
+    redacted: bool,
+    files: &[File],
+    skipped: &[Skipped],
+) -> Value {
     let files = files.iter().map(|f| serde_json::json!({"path": f.path, "action": f.action.as_str(), "mode": f.mode, "sha256": f.sha256}));
     let skipped = skipped.iter().map(|s| serde_json::json!({"path": s.path, "reason": s.reason}));
     serde_json::json!({
@@ -321,6 +339,7 @@ fn canonical_json(repository: &str, base: &str, reference: &str, worktree: &str,
         "base": base,
         "ref": reference,
         "worktree": worktree,
+        "redacted": redacted,
         "files": files.collect::<Vec<_>>(),
         "skipped": skipped.collect::<Vec<_>>(),
     })
@@ -331,6 +350,19 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut out = [0; 32];
     out.copy_from_slice(ring::digest::digest(&SHA256, data).as_ref());
     out
+}
+
+/// One quarantine row: content a scan found a secret in, by reference only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quarantine {
+    pub repository: String,
+    /// A safe reference to where it came from: `blob sha256:<hash>` or `change sha256:<manifest-hash>`.
+    pub source: String,
+    /// erk's safe report JSON v1, or `None` when the scan itself failed.
+    pub report: Option<String>,
+    /// For a failed scan, a safe reason; `None` when there is a report.
+    pub reason: Option<String>,
+    pub created_at: Duration,
 }
 
 /// Where blobs and changes are. Each method happens whole or not at all, and sending the same request
@@ -347,9 +379,16 @@ pub trait Unpushed: Send + Sync {
     /// cap and byte quota, and that every referenced blob is stored. `now` stamps the change's age.
     fn record<'a>(&'a self, manifest: &'a Manifest, now: Duration) -> BoxFut<'a, Result<ChangeId, Error>>;
 
-    /// Prunes changes older than `now - older_than`, and the blobs they leave unreferenced (which are
-    /// themselves older than the cutoff). Returns how many changes were pruned. The caller runs this on
-    /// an authenticated write, never on a timer.
+    /// Quarantines content by reference (`quarantine.repository` and `.source`), under the same
+    /// per-repository change-count cap as a change. A `(repository, source)` quarantined again
+    /// changes nothing. Returns whether a new row was added.
+    fn quarantine(&self, quarantine: &Quarantine) -> BoxFut<'_, Result<bool, Error>>;
+
+    /// The quarantine rows, oldest first, for the conformance suite and tests.
+    fn quarantined(&self) -> BoxFut<'_, Result<Vec<Quarantine>, Error>>;
+
+    /// Prunes changes, quarantines and blobs older than `now - older_than`. Returns how many changes
+    /// and quarantines were pruned. The caller runs this on an authenticated write, never on a timer.
     fn prune(&self, now: Duration, older_than: Duration) -> BoxFut<'_, Result<usize, Error>>;
 }
 
@@ -358,7 +397,7 @@ pub mod conformance {
     //! The [`Unpushed`] contract as one suite, run on [`MemUnpushed`](super::MemUnpushed) here and on
     //! `PgUnpushed` in the e2e suite. `now` is passed in explicitly, so the two stores run identically.
 
-    use super::{Error, Limits, Manifest, Unpushed, sha256};
+    use super::{Error, Limits, Manifest, Quarantine, Unpushed, sha256};
     use serde_json::{Value, json};
     use std::sync::Arc;
     use std::time::Duration;
@@ -399,6 +438,8 @@ pub mod conformance {
         change_count_cap(&*make(limits(1 << 20, 1))).await;
         byte_quota(&*make(limits(64, 1000))).await;
         retention(&*make(Limits::default())).await;
+        quarantine_counts_against_the_same_cap(&*make(limits(1 << 20, 1))).await;
+        quarantine_is_by_reference_and_pruned(&*make(Limits::default())).await;
     }
 
     /// Uploading blobs nothing references is capped too: two distinct 64-byte blobs don't fit a
@@ -496,6 +537,63 @@ pub mod conformance {
         assert_ne!(store.record(&old, base + Duration::from_secs(30)).await, Ok(old_id), "the pruned change records afresh");
     }
 
+    /// A safe report, exactly erk's report JSON v1 shape.
+    fn report(source: &str) -> String {
+        json!({
+            "version": 1,
+            "source": source,
+            "findings": [{"kind": "github-pat", "placeholder": "[ERK:github-pat:3f9a0c21]", "start": 4, "end": 44}],
+            "count": 1,
+        })
+        .to_string()
+    }
+
+    fn quarantine_row(repository: &str, source: &str, at: Duration) -> Quarantine {
+        Quarantine {
+            repository: repository.to_owned(),
+            source: source.to_owned(),
+            report: Some(report(source)),
+            reason: None,
+            created_at: at,
+        }
+    }
+
+    /// A quarantine counts against the repository's change-count cap, as a change does, and comes
+    /// back as stored: by reference, with its report and no input bytes.
+    async fn quarantine_counts_against_the_same_cap(store: &dyn Unpushed) {
+        let now = Duration::from_secs(1000);
+        let row = quarantine_row("conformance/quarantine-cap", "blob sha256:aa", now);
+        assert_eq!(store.quarantine(&row).await, Ok(true), "the first fits");
+        assert_eq!(store.quarantine(&row).await, Ok(false), "the same source is not a second row");
+        let second = quarantine_row("conformance/quarantine-cap", "change sha256:bb", now);
+        assert!(matches!(store.quarantine(&second).await, Err(Error::Quota(_))), "a second row is over the cap");
+
+        let (a, bytes_a) = blob(6);
+        let ha = hex(&a);
+        store.put_blob(&ha, &bytes_a, now).await.expect("store a");
+        let change = manifest("conformance/quarantine-cap", &"1".repeat(40), json!([upsert("f", &ha)]));
+        assert!(matches!(store.record(&change, now).await, Err(Error::Quota(_))), "a change is over the cap a quarantine filled");
+
+        let stored: Vec<Quarantine> =
+            store.quarantined().await.expect("rows").into_iter().filter(|q| q.repository == "conformance/quarantine-cap").collect();
+        assert_eq!(stored, vec![row], "the row is kept by reference, with its report");
+    }
+
+    /// A quarantine is pruned by the same retention as a change, and a re-quarantine after that is a
+    /// new row.
+    async fn quarantine_is_by_reference_and_pruned(store: &dyn Unpushed) {
+        let base = Duration::from_secs(2000);
+        let row = quarantine_row("conformance/quarantine-prune", "blob sha256:cc", base);
+        assert_eq!(store.quarantine(&row).await, Ok(true));
+        let mine = |rows: Vec<Quarantine>| -> Vec<Quarantine> {
+            rows.into_iter().filter(|q| q.repository == "conformance/quarantine-prune").collect()
+        };
+        assert_eq!(mine(store.quarantined().await.expect("rows")), vec![row.clone()]);
+        let _ = store.prune(base + Duration::from_secs(20), Duration::from_secs(15)).await.expect("prune");
+        assert!(mine(store.quarantined().await.expect("rows")).is_empty(), "the quarantine is older than the cutoff");
+        assert_eq!(store.quarantine(&row).await, Ok(true), "after pruning, the same source is a new row");
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -544,6 +642,19 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_always_carries_redacted_and_defaults_it_to_false() {
+        let plain = Manifest::parse(&serde_json::to_vec(&manifest(json!([]))).expect("JSON")).expect("a manifest");
+        assert!(!plain.redacted);
+        assert_eq!(plain.json["redacted"], false, "the canonical JSON always emits it, so hashes agree");
+        let mut value = manifest(json!([]));
+        value["redacted"] = json!(true);
+        let marked = Manifest::parse(&serde_json::to_vec(&value).expect("JSON")).expect("a manifest");
+        assert!(marked.redacted);
+        assert_eq!(marked.json["redacted"], true);
+        assert_ne!(marked.hash, plain.hash, "the marker is part of the idempotency hash");
+    }
+
+    #[test]
     fn a_wrong_shape_is_refused() {
         let wrong = |edit: &dyn Fn(&mut Value)| {
             let mut value = manifest(json!([]));
@@ -557,6 +668,7 @@ mod tests {
             (wrong(&|m| m["base"] = json!("A".repeat(40))), "uppercase base"),
             (wrong(&|m| m["worktree"] = json!("short")), "worktree"),
             (wrong(&|m| m["ref"] = json!("a\u{1}b")), "control ref"),
+            (wrong(&|m| m["redacted"] = json!("yes")), "redacted not a bool"),
         ];
         for (value, why) in cases {
             assert!(Manifest::parse(&value).is_err(), "{why}");

@@ -42,6 +42,7 @@ workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 clap.workspace = true
+erk-store.workspace = true
 http.workspace = true
 mek-cli.workspace = true
 mek-client.workspace = true

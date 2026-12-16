@@ -7,6 +7,12 @@
 //! same canonical JSON the server records ([`canonical_manifest`]); its SHA-256 is what makes a replay
 //! (the same manifest sent again) free. The transport and the sleeper are injected, so tests drive time
 //! with a fake clock and the network with a fake transport.
+//!
+//! Every change is scrubbed with erk before any request leaves (#69): each upsert's content and the
+//! manifest's path and ref strings are scanned with a fresh [`erk_scan::Scanner`]. A finding holds the
+//! whole change (nothing is sent, the safe report is printed) until the working tree is redacted and
+//! the daemon runs with `--send-redacted`, which sends the working tree's bytes unchanged only when a
+//! re-scan finds nothing. A scan error holds too: nothing unscanned is ever sent.
 
 use crate::backend::BoxFut;
 use crate::error::Error;
@@ -99,8 +105,17 @@ pub fn server_url(url: &str) -> Result<String, Error> {
 
 /// The canonical manifest JSON, matching `mek-server`'s `unpushed::Manifest` (sorted paths, stable field
 /// names; the slice-2 contract). `files` and `skipped` are sorted here, so the server and client hash
-/// the same bytes.
-pub fn canonical_manifest(repository: &str, base: &str, reference: &str, worktree: &str, files: &[File], skipped: &[Skipped]) -> Value {
+/// the same bytes. `redacted` marks a change the user reviewed and redacted (#69); the server always
+/// reads it, and a client that predates it is the same as `false`.
+pub fn canonical_manifest(
+    repository: &str,
+    base: &str,
+    reference: &str,
+    worktree: &str,
+    redacted: bool,
+    files: &[File],
+    skipped: &[Skipped],
+) -> Value {
     let mut files: Vec<&File> = files.iter().collect();
     files.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| action_order(a.action).cmp(&action_order(b.action))));
     let mut skipped: Vec<&Skipped> = skipped.iter().collect();
@@ -113,6 +128,7 @@ pub fn canonical_manifest(repository: &str, base: &str, reference: &str, worktre
         "base": base,
         "ref": reference,
         "worktree": worktree,
+        "redacted": redacted,
         "files": files.collect::<Vec<_>>(),
         "skipped": skipped.collect::<Vec<_>>(),
     })
@@ -128,7 +144,14 @@ fn action_order(action: Action) -> u8 {
 /// Sends the three daemon requests. The real one is [`HttpTransport`]; tests use a fake.
 pub trait Transport: Send + Sync {
     fn missing<'a>(&'a self, server: &'a str, hashes: &'a [String], token: &'a str) -> BoxFut<'a, Result<Vec<String>, Error>>;
-    fn put_blob<'a>(&'a self, server: &'a str, hash: &'a str, bytes: &'a [u8], token: &'a str) -> BoxFut<'a, Result<(), Error>>;
+    fn put_blob<'a>(
+        &'a self,
+        server: &'a str,
+        hash: &'a str,
+        repository: &'a str,
+        bytes: &'a [u8],
+        token: &'a str,
+    ) -> BoxFut<'a, Result<(), Error>>;
     fn change<'a>(&'a self, server: &'a str, manifest: &'a Value, token: &'a str) -> BoxFut<'a, Result<(), Error>>;
 }
 
@@ -174,11 +197,19 @@ impl Transport for HttpTransport {
         })
     }
 
-    fn put_blob<'a>(&'a self, server: &'a str, hash: &'a str, bytes: &'a [u8], token: &'a str) -> BoxFut<'a, Result<(), Error>> {
+    fn put_blob<'a>(
+        &'a self,
+        server: &'a str,
+        hash: &'a str,
+        repository: &'a str,
+        bytes: &'a [u8],
+        token: &'a str,
+    ) -> BoxFut<'a, Result<(), Error>> {
         Box::pin(async move {
+            let url = format!("{server}/daemon/blobs/{hash}?repository={repository}");
             let answer = self
                 .http
-                .send(Method::POST, &format!("{server}/daemon/blobs/{hash}"), &Self::headers(token), Some(bytes.to_vec().into()))
+                .send(Method::POST, &url, &Self::headers(token), Some(bytes.to_vec().into()))
                 .await
                 .map_err(|e| Error::Unreachable { what: "uploading a blob", host: server.to_owned(), why: e.to_string() })?;
             if answer.status.is_success() {
@@ -387,6 +418,27 @@ fn is_executable(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// What one step did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The change was sent.
+    Sent,
+    /// Nothing changed since the last step, or the same held change was already reported.
+    Unchanged,
+    /// A finding, or a scan that failed: nothing was sent; the safe report is on stderr.
+    Held,
+}
+
+/// The safe findings of one change: report JSON v1 lines, and whether a path or ref itself holds one
+/// (which the user can only fix by renaming, never by redacting content).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Findings {
+    /// One report JSON v1 per scanned input that had a finding, each with a safe source label.
+    pub reports: Vec<String>,
+    /// A path or the ref string itself had a finding.
+    pub in_name: bool,
+}
+
 /// The daemon: scans `worktree` on each poll and sends each new manifest, hashes first, then only the
 /// blobs the server lacks. The sleeper is injected so tests drive time without waiting.
 pub struct Daemon {
@@ -398,15 +450,73 @@ pub struct Daemon {
     pub worktree_id: String,
     pub poll: Duration,
     pub once: bool,
+    /// Send a change whose working tree is already redacted, marking the manifest `redacted: true`.
+    pub send_redacted: bool,
+    /// erk's known-secret store; `None`: only the built-in detectors.
+    pub known: Option<erk_store::Store>,
     pub sleeper: Arc<dyn Sleep>,
 }
 
 impl Daemon {
-    /// The canonical manifest for `scan`, and its SHA-256 (the replay key).
-    pub fn manifest(&self, scan: &Scan) -> (Value, [u8; 32]) {
-        let manifest = canonical_manifest(&self.repository, &scan.base, &scan.reference, &self.worktree_id, &scan.files, &scan.skipped);
+    /// The canonical manifest for `scan`, and its SHA-256 (the replay key). `redacted` is the
+    /// `--send-redacted` marker: the change's content was reviewed and redacted by the user.
+    pub fn manifest(&self, scan: &Scan, redacted: bool) -> (Value, [u8; 32]) {
+        let manifest =
+            canonical_manifest(&self.repository, &scan.base, &scan.reference, &self.worktree_id, redacted, &scan.files, &scan.skipped);
         let hash = sha256(&serde_json::to_vec(&manifest).expect("a JSON value serializes"));
         (manifest, hash)
+    }
+
+    /// A scanner for one change: erk's built-ins, plus the enrolled known secrets when a store was
+    /// opened. One scanner is one run: it is never kept across changes or shared.
+    fn scanner(&self) -> Result<erk_scan::Scanner, String> {
+        let mut detectors = erk_scan::builtin();
+        if let Some(store) = &self.known {
+            detectors.push(Box::new(store.matcher().map_err(|e| e.to_string())?));
+        }
+        Ok(erk_scan::Scanner::new(detectors))
+    }
+
+    /// Scans every upsert's content and the manifest's path and ref strings of `scan`. The reports
+    /// name each input by a redacted label, so neither a secret nor a path holding one is printed.
+    /// `Err` is a safe scan-error message: the change is held, never sent partly scanned.
+    pub fn findings(&self, scan: &Scan) -> Result<Findings, String> {
+        let scanner = self.scanner()?;
+        let mut findings = Findings::default();
+        for file in &scan.files {
+            let path = scanner.scan(file.path.as_bytes()).map_err(|e| format!("couldn't scan a path: {e}"))?;
+            let safe_path = String::from_utf8_lossy(&path.redacted).into_owned();
+            if !path.report.is_empty() {
+                findings.in_name = true;
+                findings.reports.push(path.report.to_json(Some(&format!("{safe_path} (path)"))));
+            }
+            if file.action != Action::Upsert {
+                continue;
+            }
+            let content = file.content.as_deref().unwrap_or_default();
+            let content = scanner.scan(content).map_err(|e| format!("couldn't scan {safe_path}: {e}"))?;
+            if !content.report.is_empty() {
+                findings.reports.push(content.report.to_json(Some(&safe_path)));
+            }
+        }
+        let reference = scanner.scan(scan.reference.as_bytes()).map_err(|e| format!("couldn't scan the ref: {e}"))?;
+        if !reference.report.is_empty() {
+            findings.in_name = true;
+            let safe = String::from_utf8_lossy(&reference.redacted).into_owned();
+            findings.reports.push(reference.report.to_json(Some(&format!("{safe} (ref)"))));
+        }
+        Ok(findings)
+    }
+
+    /// Says what was held and what to do about it, from the safe report only.
+    fn held(findings: &Findings) {
+        for report in &findings.reports {
+            eprintln!("held: {report}");
+        }
+        if findings.in_name {
+            eprintln!("held: a path or ref has a possible secret in its name; rename it (redaction can't fix a name)");
+        }
+        eprintln!("held: nothing was sent. Redact the working tree (for example with `erk redact`), then run again with --send-redacted");
     }
 
     /// Sends one scan: announce the hashes, upload only the missing blobs, then record the manifest.
@@ -419,32 +529,55 @@ impl Daemon {
         for (file, hash) in &upserts {
             if missing.contains(hash) {
                 let content = file.content.as_deref().unwrap_or_default();
-                self.transport.put_blob(&self.server, hash, content, &self.token).await?;
+                self.transport.put_blob(&self.server, hash, &self.repository, content, &self.token).await?;
             }
         }
         self.transport.change(&self.server, manifest, &self.token).await?;
         Ok(())
     }
 
-    /// Scans once and, if the manifest has changed since `last`, sends it. Returns whether it sent, and
-    /// the scan (for the caller's counts).
-    pub async fn step(&self, last: &mut Option<[u8; 32]>) -> Result<(bool, Scan), Error> {
+    /// Scans once and, if the manifest has changed since `last`, either sends it or holds it. A held
+    /// change is remembered like a sent one, so the poll loop reports it once, not every poll.
+    pub async fn step(&self, last: &mut Option<[u8; 32]>) -> Result<(Step, Scan), Error> {
         let scan = scan(&self.worktree)?;
-        let (manifest, hash) = self.manifest(&scan);
+        let (manifest, hash) = self.manifest(&scan, self.send_redacted);
         if *last == Some(hash) {
-            return Ok((false, scan));
+            return Ok((Step::Unchanged, scan));
+        }
+        match self.findings(&scan) {
+            Ok(findings) if findings.reports.is_empty() => {}
+            Ok(findings) => {
+                if self.send_redacted {
+                    Self::held(&findings);
+                    return Err(Error::Usage(
+                        "--send-redacted sends only a redacted tree, and a finding is still there: redact it first".into(),
+                    ));
+                }
+                Self::held(&findings);
+                *last = Some(hash);
+                return Ok((Step::Held, scan));
+            }
+            Err(reason) => {
+                if self.send_redacted {
+                    return Err(Error::Usage(format!("{reason}; nothing was sent")));
+                }
+                eprintln!("held: {reason}; nothing was sent");
+                *last = Some(hash);
+                return Ok((Step::Held, scan));
+            }
         }
         self.send(&scan, &manifest).await?;
         *last = Some(hash);
-        Ok((true, scan))
+        Ok((Step::Sent, scan))
     }
 
     /// Scans and sends until `--once`, or forever: a manifest that hasn't changed isn't sent again.
-    pub async fn run(&self) -> Result<(), Error> {
+    /// With `--once`, a held change is reported as held, not as a failure: the caller decides.
+    pub async fn run(&self) -> Result<Step, Error> {
         let mut last: Option<[u8; 32]> = None;
         loop {
-            let (sent, scan) = self.step(&mut last).await?;
-            if sent {
+            let (step, scan) = self.step(&mut last).await?;
+            if step == Step::Sent {
                 eprintln!(
                     "sent {} change: {} files, {} skipped; {} untracked and {} ignored left out",
                     self.repository,
@@ -455,11 +588,10 @@ impl Daemon {
                 );
             }
             if self.once {
-                break;
+                return Ok(step);
             }
             self.sleeper.sleep_for(self.poll).await;
         }
-        Ok(())
     }
 }
 
@@ -476,7 +608,7 @@ mod tests {
     struct Fake {
         missing: Mutex<VecDeque<Vec<String>>>,
         missing_asked: Mutex<Vec<Vec<String>>>,
-        put_blobs: Mutex<Vec<(String, Vec<u8>)>>,
+        put_blobs: Mutex<Vec<(String, String, Vec<u8>)>>,
         changes: Mutex<Vec<Value>>,
     }
 
@@ -484,6 +616,11 @@ mod tests {
         fn missing_answer(&self, answer: Vec<String>) -> &Self {
             lock(&self.missing).push_back(answer);
             self
+        }
+
+        /// Every request the fake was asked to send, in any form.
+        fn calls(&self) -> usize {
+            lock(&self.missing_asked).len() + lock(&self.put_blobs).len() + lock(&self.changes).len()
         }
     }
 
@@ -494,8 +631,15 @@ mod tests {
             Box::pin(async move { Ok(answer) })
         }
 
-        fn put_blob<'a>(&'a self, _server: &'a str, hash: &'a str, bytes: &'a [u8], _token: &'a str) -> BoxFut<'a, Result<(), Error>> {
-            lock(&self.put_blobs).push((hash.to_owned(), bytes.to_vec()));
+        fn put_blob<'a>(
+            &'a self,
+            _server: &'a str,
+            hash: &'a str,
+            repository: &'a str,
+            bytes: &'a [u8],
+            _token: &'a str,
+        ) -> BoxFut<'a, Result<(), Error>> {
+            lock(&self.put_blobs).push((hash.to_owned(), repository.to_owned(), bytes.to_vec()));
             Box::pin(async move { Ok(()) })
         }
 
@@ -538,6 +682,8 @@ mod tests {
             worktree_id: "a".repeat(64),
             poll: Duration::from_millis(250),
             once: false,
+            send_redacted: false,
+            known: None,
             sleeper: Arc::new(Instant::default()),
         }
     }
@@ -604,7 +750,7 @@ mod tests {
 
         let scan = scan(&s).expect("scan");
         assert_eq!((scan.untracked, scan.ignored), (1, 1));
-        let manifest = canonical_manifest("o/r", &scan.base, &scan.reference, &"a".repeat(64), &scan.files, &scan.skipped);
+        let manifest = canonical_manifest("o/r", &scan.base, &scan.reference, &"a".repeat(64), false, &scan.files, &scan.skipped);
         let text = manifest.to_string();
         assert!(!text.contains("secret.txt") && !text.contains("untracked secret"), "untracked content/name leaked: {text}");
         assert!(!text.contains("ignored.txt") && !text.contains("ignored secret"), "ignored content/name leaked: {text}");
@@ -652,12 +798,13 @@ mod tests {
         let a_hash = scan.files.iter().find(|f| f.path == "a").expect("a").sha256.clone().expect("hash");
         transport.missing_answer(vec![a_hash.clone()]);
         let d = daemon(&s, transport.clone());
-        let (manifest, _) = d.manifest(&scan);
+        let (manifest, _) = d.manifest(&scan, false);
         d.send(&scan, &manifest).await.expect("send");
 
         let put = lock(&transport.put_blobs).clone();
         assert_eq!(put.len(), 1, "only the missing blob is uploaded");
         assert_eq!(put[0].0, a_hash);
+        assert_eq!(put[0].1, "o/r", "the blob names its repository");
         assert_eq!(lock(&transport.changes).len(), 1, "the manifest is recorded last");
         assert_eq!(lock(&transport.missing_asked).len(), 1);
     }
@@ -669,12 +816,166 @@ mod tests {
         let transport = Arc::new(Fake::default());
         let d = daemon(&s, transport.clone());
         let mut last = None;
-        assert!(d.step(&mut last).await.expect("step").0, "the first scan sends");
-        assert!(!d.step(&mut last).await.expect("step").0, "the same manifest isn't sent again");
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Sent, "the first scan sends");
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Unchanged, "the same manifest isn't sent again");
         assert_eq!(lock(&transport.changes).len(), 1);
         // An edit changes the content, so it sends again.
         std::fs::write(s.join("a"), "a3").expect("edit again");
-        assert!(d.step(&mut last).await.expect("step").0, "a content change sends a new manifest");
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Sent, "a content change sends a new manifest");
         assert_eq!(lock(&transport.changes).len(), 2);
+    }
+
+    /// A fake provider key, made at run time so no key of any shape is written in the source.
+    fn fake_key() -> String {
+        const BODY: &str = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5kL7";
+        format!("ghp_{}", &BODY[..36])
+    }
+
+    /// A transcript-shaped file holding `key`, as an agent's session log would.
+    fn transcript(key: &str) -> String {
+        format!("{{\"role\":\"assistant\",\"content\":\"here it is: {key}\"}}\n")
+    }
+
+    #[test]
+    fn the_fake_key_is_actually_found() {
+        let key = fake_key();
+        let scan = erk_scan::Scanner::default().scan(transcript(&key).as_bytes()).expect("scans");
+        assert!(!scan.report.is_empty(), "the fixture must be a finding, or the hold tests prove nothing");
+        let report = scan.report.to_json(Some("t.jsonl"));
+        assert!(!report.contains(&key), "the report never holds the key: {report}");
+        assert!(report.contains("[ERK:"), "a placeholder names it: {report}");
+    }
+
+    #[tokio::test]
+    async fn a_finding_holds_the_change_and_sends_nothing() {
+        let s = repo("held", &[("a", "a1")]);
+        let key = fake_key();
+        std::fs::write(s.join("t.jsonl"), transcript(&key)).expect("a transcript-shaped file");
+        git(&s, &["add", "t.jsonl"]);
+        let transport = Arc::new(Fake::default());
+        let d = daemon(&s, transport.clone());
+        let mut last = None;
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Held);
+        assert_eq!(transport.calls(), 0, "nothing at all reaches the server");
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Unchanged, "the hold isn't reported every poll");
+
+        let scan = scan(&s).expect("scan");
+        let findings = d.findings(&scan).expect("findings");
+        assert!(!findings.in_name);
+        let reports: Vec<Value> = findings.reports.iter().map(|r| serde_json::from_str(r).expect("report JSON")).collect();
+        let report = reports.iter().find(|r| r["source"] == "t.jsonl").unwrap_or_else(|| panic!("a report for the file: {reports:?}"));
+        assert_eq!(report["version"], 1);
+        assert_eq!(report["count"], report["findings"].as_array().expect("findings").len());
+        let mut keys: Vec<&String> = report.as_object().expect("object").keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["count", "findings", "source", "version"], "exactly the v1 keys");
+        assert!(report["findings"].as_array().expect("findings").iter().any(|f| f["kind"] == "github-pat"), "{report}");
+        let all = findings.reports.join("\n");
+        assert!(!all.contains(&key), "no report holds the key: {all}");
+    }
+
+    #[tokio::test]
+    async fn send_redacted_refuses_while_a_finding_remains() {
+        let s = repo("refuse", &[("a", "a1")]);
+        let key = fake_key();
+        std::fs::write(s.join("t.jsonl"), transcript(&key)).expect("a transcript-shaped file");
+        git(&s, &["add", "t.jsonl"]);
+        let transport = Arc::new(Fake::default());
+        let d = Daemon { send_redacted: true, ..daemon(&s, transport.clone()) };
+        let mut last = None;
+        assert!(d.step(&mut last).await.is_err(), "the key is still there, so it refuses");
+        assert_eq!(transport.calls(), 0, "a refusal sends nothing");
+    }
+
+    #[tokio::test]
+    async fn send_redacted_sends_the_redacted_tree_unchanged_and_marks_the_manifest() {
+        let s = repo("redacted", &[("a", "a1")]);
+        let key = fake_key();
+        std::fs::write(s.join("t.jsonl"), transcript(&key)).expect("a transcript-shaped file");
+        git(&s, &["add", "t.jsonl"]);
+        let transport = Arc::new(Fake::default());
+        let d = daemon(&s, transport.clone());
+        let mut last = None;
+        assert_eq!(d.step(&mut last).await.expect("a hold").0, Step::Held);
+        let findings = d.findings(&scan(&s).expect("scan")).expect("findings");
+        let placeholder = findings
+            .reports
+            .iter()
+            .find_map(|report| {
+                let report: Value = serde_json::from_str(report).expect("report");
+                report["findings"].as_array()?.iter().find_map(|f| f["placeholder"].as_str().map(str::to_owned))
+            })
+            .expect("a placeholder to redact with");
+
+        // The user applies the same redaction to the working tree, then says so.
+        let redacted = transcript(&key).replace(&key, &placeholder);
+        std::fs::write(s.join("t.jsonl"), &redacted).expect("redacted in place");
+        let d = Daemon { send_redacted: true, ..daemon(&s, transport.clone()) };
+        let mut last = None;
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Sent);
+
+        let changes = lock(&transport.changes).clone();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["redacted"], true, "the manifest says the user reviewed it");
+        let put = lock(&transport.put_blobs).clone();
+        assert_eq!(put.len(), 1);
+        assert_eq!(put[0].2, redacted.as_bytes(), "the working tree's bytes, not a rewrite");
+        assert_eq!(put[0].0, hex(&sha256(redacted.as_bytes())), "the hash matches those bytes");
+        assert!(!String::from_utf8_lossy(&put[0].2).contains(&key), "the key never left");
+    }
+
+    #[tokio::test]
+    async fn a_finding_in_a_path_is_held_and_refused_even_when_sending_redacted() {
+        let s = repo("path-name", &[("a", "a1")]);
+        let name = format!("{}.jsonl", fake_key());
+        std::fs::write(s.join(&name), "nothing secret here\n").expect("a file with a secret in its name");
+        git(&s, &["add", &name]);
+        let transport = Arc::new(Fake::default());
+        let d = daemon(&s, transport.clone());
+        let mut last = None;
+        assert_eq!(d.step(&mut last).await.expect("step").0, Step::Held);
+        assert_eq!(transport.calls(), 0);
+        let findings = d.findings(&scan(&s).expect("scan")).expect("findings");
+        assert!(findings.in_name, "a path finding is named as one");
+        assert!(findings.reports.iter().all(|r| !r.contains("ghp_")), "no report holds the path's key: {findings:?}");
+        assert!(findings.reports.iter().any(|r| r.contains("(path)")), "{findings:?}");
+
+        let d = Daemon { send_redacted: true, ..daemon(&s, transport.clone()) };
+        let mut last = None;
+        assert!(d.step(&mut last).await.is_err(), "a path can't be redacted, so it refuses");
+        assert_eq!(transport.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_known_secret_store_adds_a_detector_and_holds_what_the_builtins_miss() {
+        let state = mek_testkit::Scratch::new("erk-state");
+        let secret = "abcdefabcdefabcdefabcdef";
+        erk_store::Store::open(state.join("known.json"), state.join("key"))
+            .expect("open the store")
+            .add("test", secret.as_bytes())
+            .expect("enroll");
+
+        let s = repo("known", &[("a", "a1")]);
+        std::fs::write(s.join("a"), format!("value {secret}\n")).expect("write the known secret");
+
+        // Without the store, the built-in detectors don't know this secret: it sends.
+        let transport = Arc::new(Fake::default());
+        let plain = daemon(&s, transport.clone());
+        let mut last = None;
+        assert_eq!(plain.step(&mut last).await.expect("step").0, Step::Sent, "the builtins don't know it");
+
+        // With it, the matcher is one more detector, and a still-finding scan refuses.
+        let transport = Arc::new(Fake::default());
+        let known = Daemon {
+            known: Some(erk_store::Store::open(state.join("known.json"), state.join("key")).expect("reopen")),
+            ..daemon(&s, transport.clone())
+        };
+        let mut last = None;
+        assert_eq!(known.step(&mut last).await.expect("step").0, Step::Held);
+        assert_eq!(transport.calls(), 0);
+        let refused = Daemon { send_redacted: true, ..known };
+        let mut last = None;
+        assert!(refused.step(&mut last).await.is_err());
+        assert_eq!(transport.calls(), 0);
     }
 }

@@ -291,10 +291,29 @@ from `MEK_DAEMON_TOKEN` only, never a flag.
   Nothing asks the database on a timer while idle, so these numbers are enforced on the daemon's own
   writes.
 - **What a manifest records.** The base commit (`HEAD`), the branch or detached `ref`, a worktree id
-  that is a SHA-256 of the canonical path (never the path itself), each changed tracked path with its
-  action, git mode and blob hash, and tracked files left out with a reason. The daemon verifies the base
-  is a commit in the repository (`git cat-file -e`); the server validates the manifest's shape. Matching
+  that is a SHA-256 of the canonical path (never the path itself), `redacted` (a change the user
+  reviewed and redacted, sent with `--send-redacted`), each changed tracked path with its action, git
+  mode and blob hash, and tracked files left out with a reason. The daemon verifies the base is a
+  commit in the repository (`git cat-file -e`); the server validates the manifest's shape. Matching
   the base against GitHub and running the pipeline on the files is slice 2 (#45).
+- **Scanning and quarantine (#68).** After the token and the limits, before storing, the server scans
+  every blob's bytes and the raw manifest JSON (so a secret in a path string or the ref counts too)
+  with `erk-scan`. Clean content is stored exactly as above. A finding stores nothing of it: the blob
+  or manifest is quarantined **by reference** in `mek_quarantine` (migration 7) as
+  `blob sha256:<hash>` or `change sha256:<manifest hash>`, with the repository, the safe report JSON
+  v1 and a timestamp: never the bytes, the manifest contents or the secret. The answer is 422 with
+  code `quarantined`. A scan that fails stores nothing either and answers 503 `scan_failed`, so a
+  client retries instead of reading it as a quarantine.
+- **Repository attribution.** A blob upload carries `?repository=OWNER/NAME` (400 without it or when
+  it isn't a repository); only a quarantine is attributed to it, since a blob is shared by content.
+  A manifest's quarantines use its own repository.
+- **Quota and retention for quarantines.** A quarantine counts against the repository's 1000-change
+  cap, and pruning on an authenticated write removes quarantines older than 24 hours with the changes
+  and blobs. They hold no bytes, so the byte quota is unchanged.
+- **Owner alert.** A quarantine logs one warning with the repository, the source reference and the report's
+  count and kinds (never a placeholder or an input byte), and a failed scan logs one with its safe
+  reason. The alert is rate-limited (a token bucket, 1 a minute with a burst of 5), so a noisy client
+  can't flood the log. Fly's logs are the owner's alert channel: `fly logs --app mek`.
 
 ## Deploys
 

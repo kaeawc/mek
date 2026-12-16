@@ -7,13 +7,18 @@
 //! (one bounded token bucket for all three), and rejects oversized bodies early from `Content-Length`
 //! and again on the read. The store is content-addressed and idempotent; quota and retention are
 //! enforced there and pruned opportunistically on a recorded change, never on a timer.
+//!
+//! Every blob and manifest is scanned with erk (#68) before anything is stored. A finding quarantines
+//! it by reference only (never the bytes, the manifest contents or the secret) and answers 422
+//! `quarantined`; a scan that fails stores nothing and answers 503 `scan_failed`, so a client retries
+//! instead of reading it as a quarantine. The owner alert is one rate-limited log line.
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::unpushed::{self, MAX_BLOB, MAX_FILES, Manifest, RETENTION, Unpushed};
+use crate::unpushed::{self, MAX_BLOB, MAX_FILES, Manifest, Quarantine, RETENTION, Unpushed, valid_repository};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mek_core::ratelimit::Bucket;
@@ -31,6 +36,11 @@ const MAX_CHANGE_JSON: usize = 1 << 20;
 /// How many requests a second the daemon routes allow, and how many at once (one bucket for all three).
 const RATE: f64 = 10.0;
 const BURST: u32 = 20;
+
+/// How many owner alerts a second are logged, and how many at once: a noisy client gets a prompt
+/// alert on its first hits, then the rest are suppressed until the bucket refills.
+const ALERT_RATE: f64 = 1.0 / 60.0;
+const ALERT_BURST: u32 = 5;
 
 /// The bearer token the daemon routes ask for. It never appears in a log, error, `Debug` or response.
 pub struct DaemonToken(String);
@@ -58,13 +68,72 @@ pub struct Daemon {
     pub(crate) token: DaemonToken,
     pub(crate) store: Arc<dyn Unpushed>,
     pub(crate) limiter: Bucket,
+    /// The owner alert's own bucket, so a client that keeps sending secrets can't flood the log.
+    pub(crate) alerts: Bucket,
+    pub(crate) scan: Arc<dyn Scan>,
 }
 
 impl Daemon {
     /// Builds the routes' state from a token and a store, with a rate limiter on `clock`.
     pub fn new(token: DaemonToken, store: Arc<dyn Unpushed>, clock: mek_core::clock::SharedClock) -> Self {
-        Daemon { token, store, limiter: Bucket::new(RATE, BURST, clock) }
+        Daemon {
+            token,
+            store,
+            limiter: Bucket::new(RATE, BURST, clock.clone()),
+            alerts: Bucket::new(ALERT_RATE, ALERT_BURST, clock),
+            scan: Arc::new(Erk),
+        }
     }
+}
+
+/// What scans the daemon's intake. The real one is [`Erk`]; a test can put another in its place.
+pub(crate) trait Scan: Send + Sync {
+    /// The safe report of `input`, or why it couldn't be scanned (a message that never holds input bytes).
+    fn scan(&self, input: &[u8]) -> Result<erk_scan::Report, String>;
+}
+
+/// erk's scanner, built fresh for every input: one scanner is one run or user, never shared across
+/// the daemon's many senders.
+pub(crate) struct Erk;
+
+impl Scan for Erk {
+    fn scan(&self, input: &[u8]) -> Result<erk_scan::Report, String> {
+        erk_scan::Scanner::default().scan(input).map(|scan| scan.report).map_err(|error| error.to_string())
+    }
+}
+
+impl Daemon {
+    /// Logs one owner alert about `source`, rate-limited: the first hits prompt, repeats are dropped
+    /// until the bucket refills. The line names the repository, the source and the report's count and
+    /// kinds: never a placeholder, an input byte or a secret.
+    pub(crate) fn alert(&self, repository: &str, source: &str, found: &Alert) {
+        if !self.alerts.allow() {
+            return;
+        }
+        match found {
+            Alert::Findings(report) => {
+                let mut kinds: Vec<&str> = report.findings().iter().map(|finding| finding.kind().name()).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                tracing::warn!(
+                    repository,
+                    source,
+                    count = report.findings().len(),
+                    kinds = ?kinds,
+                    "daemon: quarantined content with a possible secret; the owner should rotate it if it was real"
+                );
+            }
+            Alert::Failed(reason) => {
+                tracing::warn!(repository, source, reason, "daemon: scanning failed, so nothing was stored");
+            }
+        }
+    }
+}
+
+/// What an alert says: the safe report of findings, or why the scan failed.
+pub(crate) enum Alert<'a> {
+    Findings(&'a erk_scan::Report),
+    Failed(&'a str),
 }
 
 fn unauthorized() -> Response {
@@ -97,6 +166,50 @@ fn store_error(error: unpushed::Error) -> Response {
             ApiError::internal("the unpushed store failed; see the log").into_response()
         }
     }
+}
+
+/// A finding: nothing of the content is stored, and the answer says it is held, with no secret in it.
+fn quarantined(source: &str) -> Response {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "quarantined",
+        format!("the content was quarantined as {source}: a possible secret was found. Rotate it, redact it, and send it again"),
+    )
+    .into_response()
+}
+
+/// A scan that failed: distinct from a quarantine, so a client retries.
+fn scan_failed() -> Response {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "scan_failed", "the content couldn't be scanned, so nothing was stored; try again")
+        .into_response()
+}
+
+/// Scans `input` for `repository`, under the safe reference `source`. A finding or a failed scan is
+/// quarantined by reference and answered; `Ok(())` is clean content, which the caller stores.
+async fn guard(daemon: &Daemon, repository: &str, source: &str, input: &[u8], now: std::time::Duration) -> Result<(), Response> {
+    let (report, reason) = match daemon.scan.scan(input) {
+        Ok(report) if report.is_empty() => return Ok(()),
+        Ok(report) => (Some(report), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let alert = match (&report, &reason) {
+        (Some(report), _) => Alert::Findings(report),
+        (_, Some(reason)) => Alert::Failed(reason),
+        (None, None) => unreachable!("a guard has a report or a reason"),
+    };
+    daemon.alert(repository, source, &alert);
+    let row = Quarantine {
+        repository: repository.to_owned(),
+        source: source.to_owned(),
+        report: report.as_ref().map(|report| report.to_json(Some(source))),
+        reason,
+        created_at: now,
+    };
+    let refused = if report.is_some() { quarantined(source) } else { scan_failed() };
+    if let Err(error) = daemon.store.quarantine(&row).await {
+        tracing::warn!(error = %error, "daemon: storing the quarantine failed");
+    }
+    Err(refused)
 }
 
 /// Checks the token before anything else, returning the daemon state. The route isn't registered without
@@ -159,8 +272,15 @@ pub(crate) async fn missing(State(state): State<AppState>, headers: HeaderMap, b
     }
 }
 
-/// `POST /daemon/blobs/{hash}`: stores the raw bytes, addressed by their SHA-256, idempotently.
-pub(crate) async fn put_blob(State(state): State<AppState>, Path(hash): Path<String>, headers: HeaderMap, body: Body) -> Response {
+/// `POST /daemon/blobs/{hash}?repository=OWNER/NAME`: stores the raw bytes, addressed by their SHA-256,
+/// idempotently. The repository is only for attributing a quarantine; it isn't stored with the blob.
+pub(crate) async fn put_blob(
+    State(state): State<AppState>,
+    Path(hash): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let daemon = match daemon(&state, &headers) {
         Ok(daemon) => daemon,
         Err(response) => return response,
@@ -171,6 +291,10 @@ pub(crate) async fn put_blob(State(state): State<AppState>, Path(hash): Path<Str
     if !is_hex64(&hash) {
         return malformed("the blob hash in the path isn't 64 lowercase hex digits");
     }
+    let repository = match repository_query(query.as_deref()) {
+        Ok(repository) => repository,
+        Err(response) => return response,
+    };
     if content_length(&headers).is_some_and(|length| length > MAX_BLOB) {
         return too_large("the blob");
     }
@@ -181,10 +305,29 @@ pub(crate) async fn put_blob(State(state): State<AppState>, Path(hash): Path<Str
         return unprocessable("the bytes' SHA-256 isn't the hash");
     }
     let now = state.0.clock.unix();
+    let source = format!("blob sha256:{hash}");
+    if let Err(response) = guard(daemon, &repository, &source, &bytes, now).await {
+        return response;
+    }
     match daemon.store.put_blob(&hash, &bytes, now).await {
         Ok(()) => Json(json!({"stored": true})).into_response(),
         Err(error) => store_error(error),
     }
+}
+
+/// The `?repository=OWNER/NAME` of a blob upload, or the 400 to answer.
+fn repository_query(query: Option<&str>) -> Result<String, Response> {
+    let found = query.unwrap_or_default().split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == "repository").then(|| value.to_owned())
+    });
+    let Some(repository) = found else {
+        return Err(malformed("a blob upload needs ?repository=OWNER/NAME"));
+    };
+    if !valid_repository(&repository) {
+        return Err(malformed("repository isn't owner/name"));
+    }
+    Ok(repository)
 }
 
 /// `POST /daemon/changes`: validates and records a versioned manifest, idempotently.
@@ -207,6 +350,12 @@ pub(crate) async fn change(State(state): State<AppState>, headers: HeaderMap, bo
         Err(error) => return malformed(error.to_string()),
     };
     let now = state.0.clock.unix();
+    // The raw manifest, as parsed: its path strings, ref and every other field, not only the bytes
+    // it names.
+    let source = format!("change sha256:{}", hex(&manifest.hash));
+    if let Err(response) = guard(daemon, &manifest.repository, &source, &bytes, now).await {
+        return response;
+    }
     match daemon.store.record(&manifest, now).await {
         Ok(id) => {
             // Prune old changes and their orphaned blobs on a write, never on a timer.
@@ -257,6 +406,14 @@ mod tests {
             Box::pin(async move { Ok(i64::try_from(self.calls.fetch_add(1, Ordering::SeqCst)).expect("a test's id") + 1) })
         }
 
+        fn quarantine(&self, _quarantine: &Quarantine) -> mek_core::cache::BoxFut<'_, Result<bool, unpushed::Error>> {
+            Box::pin(async move { Ok(true) })
+        }
+
+        fn quarantined(&self) -> mek_core::cache::BoxFut<'_, Result<Vec<Quarantine>, unpushed::Error>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
         fn prune(&self, _now: Duration, _older_than: Duration) -> mek_core::cache::BoxFut<'_, Result<usize, unpushed::Error>> {
             Box::pin(async move { Ok(0) })
         }
@@ -277,6 +434,46 @@ mod tests {
         let daemon = Daemon::new(DaemonToken::new("secret".into()), store, clock.clone());
         let state = AppState::new(Config { daemon: Some(daemon), clock: clock.clone(), ..Config::default() });
         (crate::router(state), clock)
+    }
+
+    /// A router over a real in-memory store, with `scan` as the scanner, so a test can inspect what
+    /// was stored and inject a failing scan.
+    fn scanned_app(scan: Arc<dyn Scan>) -> (Router, Arc<MemUnpushed>, mek_core::clock::SharedClock) {
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::default());
+        let store = Arc::new(MemUnpushed::new());
+        let daemon = Daemon { scan, ..Daemon::new(DaemonToken::new("secret".into()), store.clone(), clock.clone()) };
+        let state = AppState::new(Config { daemon: Some(daemon), clock: clock.clone(), ..Config::default() });
+        (crate::router(state), store, clock)
+    }
+
+    /// A scanner that always fails, as an unreadable input or an over-limit one would.
+    struct Failing;
+
+    impl Scan for Failing {
+        fn scan(&self, _input: &[u8]) -> Result<erk_scan::Report, String> {
+            Err("injected scan failure".into())
+        }
+    }
+
+    /// A fake provider key, made at run time so no key of any shape is written in the source.
+    fn fake_key() -> String {
+        const BODY: &str = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5kL7";
+        format!("ghp_{}", &BODY[..36])
+    }
+
+    /// The report JSON v1 contract: exactly these keys, version 1, and a count that matches.
+    fn assert_report_v1(report: &str) {
+        let report: Value = serde_json::from_str(report).expect("report JSON");
+        let mut keys: Vec<&String> = report.as_object().expect("an object").keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["count", "findings", "source", "version"], "the v1 keys: {report}");
+        assert_eq!(report["version"], 1);
+        assert_eq!(report["count"], report["findings"].as_array().expect("findings").len());
+    }
+
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("body");
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     fn manifest_body(repository: &str, files: Value) -> String {
@@ -357,7 +554,7 @@ mod tests {
         // Upload the blob, then the change records and replays as the same id.
         let bytes = vec![b'x'; 4];
         let real_hash = hex(&crate::unpushed::sha256(&bytes));
-        let put_path = format!("/daemon/blobs/{real_hash}");
+        let put_path = format!("/daemon/blobs/{real_hash}?repository=o/r");
         let resp =
             app.clone().oneshot(request("POST", &put_path, &String::from_utf8_lossy(&bytes), Some("secret"))).await.expect("response");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -378,7 +575,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a bad path hash is 400");
         let resp = app
             .clone()
-            .oneshot(request("POST", &format!("/daemon/blobs/{}", "a".repeat(64)), "bytes", Some("secret")))
+            .oneshot(request("POST", &format!("/daemon/blobs/{}?repository=o/r", "a".repeat(64)), "bytes", Some("secret")))
             .await
             .expect("response");
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "bytes whose SHA-256 isn't the hash are 422");
@@ -398,5 +595,137 @@ mod tests {
             }
         }
         assert!(limited.is_some(), "after the burst, a request is 429");
+    }
+
+    #[tokio::test]
+    async fn a_blob_with_a_secret_is_quarantined_by_reference_and_never_stored() {
+        let (app, store, _clock) = scanned_app(Arc::new(Erk));
+        let key = fake_key();
+        let bytes = format!("key = {key}\n").into_bytes();
+        let hash = hex(&crate::unpushed::sha256(&bytes));
+        let path = format!("/daemon/blobs/{hash}?repository=o/r");
+        let resp = app.clone().oneshot(request("POST", &path, &String::from_utf8_lossy(&bytes), Some("secret"))).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let answer = body_text(resp).await;
+        assert!(answer.contains("\"quarantined\""), "{answer}");
+        assert!(!answer.contains(&key), "the answer holds no key: {answer}");
+
+        assert_eq!(store.missing(std::slice::from_ref(&hash)).await.expect("missing"), vec![hash.clone()], "the blob isn't stored");
+        let rows = store.quarantined().await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].repository, "o/r");
+        assert_eq!(rows[0].source, format!("blob sha256:{hash}"), "the source is a reference, not the content");
+        let report = rows[0].report.as_deref().expect("a report");
+        assert_report_v1(report);
+        assert!(!report.contains(&key), "the report holds no key: {report}");
+        assert_eq!(rows[0].reason, None);
+
+        // The same bytes again: one quarantine row, not two.
+        let resp = app.clone().oneshot(request("POST", &path, &String::from_utf8_lossy(&bytes), Some("secret"))).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(store.quarantined().await.expect("rows").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_manifest_with_a_secret_in_a_path_is_quarantined_without_the_path() {
+        let (app, store, _clock) = scanned_app(Arc::new(Erk));
+        let key = fake_key();
+        let path = format!("{key}.jsonl");
+        let body = manifest_body("o/r", json!([{"path": path, "action": "upsert", "mode": "100644", "sha256": "c".repeat(64)}]));
+        let resp = app.clone().oneshot(request("POST", "/daemon/changes", &body, Some("secret"))).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "the path names a secret");
+        assert!(body_text(resp).await.contains("\"quarantined\""));
+
+        let rows = store.quarantined().await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].repository, "o/r");
+        assert!(rows[0].source.starts_with("change sha256:"), "{}", rows[0].source);
+        let report = rows[0].report.as_deref().expect("a report");
+        assert_report_v1(report);
+        assert!(!report.contains(&key) && !report.contains(&path), "no path text, no key: {report}");
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_fails_is_503_and_stores_nothing() {
+        let (app, store, _clock) = scanned_app(Arc::new(Failing));
+        let bytes = b"harmless".to_vec();
+        let hash = hex(&crate::unpushed::sha256(&bytes));
+        let path = format!("/daemon/blobs/{hash}?repository=o/r");
+        let resp = app.clone().oneshot(request("POST", &path, &String::from_utf8_lossy(&bytes), Some("secret"))).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "a failed scan is retried, not quarantined");
+        assert!(body_text(resp).await.contains("\"scan_failed\""));
+        assert_eq!(store.missing(std::slice::from_ref(&hash)).await.expect("missing"), vec![hash], "nothing is stored");
+        let rows = store.quarantined().await.expect("rows");
+        assert_eq!(rows.len(), 1, "the failure is kept by reference too");
+        assert_eq!(rows[0].report, None, "no report for a failed scan");
+        assert_eq!(rows[0].reason.as_deref(), Some("injected scan failure"));
+
+        let body = manifest_body("o/r", json!([]));
+        let resp = app.clone().oneshot(request("POST", "/daemon/changes", &body, Some("secret"))).await.expect("response");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_blob_upload_needs_its_repository() {
+        let (app, _store, _clock) = scanned_app(Arc::new(Erk));
+        let hash = hex(&crate::unpushed::sha256(b"bytes"));
+        for path in [format!("/daemon/blobs/{hash}"), format!("/daemon/blobs/{hash}?repository=not-a-repo")] {
+            let resp = app.clone().oneshot(request("POST", &path, "bytes", Some("secret"))).await.expect("response");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+
+    thread_local! {
+        static LOG: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    struct ThisThread;
+
+    impl std::io::Write for ThisThread {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            LOG.with_borrow_mut(|log| log.extend_from_slice(bytes));
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Keeps what this thread logs, for that thread: the subscriber is the whole process's.
+    fn keep_logs() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(|| ThisThread).finish();
+            tracing::subscriber::set_global_default(subscriber).expect("the only one");
+            tracing::callsite::rebuild_interest_cache();
+        });
+    }
+
+    #[test]
+    fn the_owner_alert_is_rate_limited_and_holds_no_secret() {
+        keep_logs();
+        let fake = mek_core::clock::Fake::default();
+        let clock: mek_core::clock::SharedClock = Arc::new(fake.clone());
+        let daemon = Daemon::new(DaemonToken::new("secret".into()), Arc::new(MemUnpushed::new()), clock);
+        let key = fake_key();
+        let report = erk_scan::Scanner::default().scan(format!("x {key}").as_bytes()).expect("scans").report;
+        let placeholder = report.findings()[0].placeholder().as_str().to_owned();
+
+        for _ in 0..=ALERT_BURST {
+            daemon.alert("o/r", "blob sha256:aa", &Alert::Findings(&report));
+        }
+        let log = String::from_utf8(LOG.take()).expect("text");
+        assert_eq!(
+            log.matches("quarantined content").count(),
+            usize::try_from(ALERT_BURST).expect("burst"),
+            "the burst logs, repeats don't: {log}"
+        );
+        assert!(!log.contains(&key), "no key in the alert: {log}");
+        assert!(!log.contains(&placeholder), "no placeholder in the alert: {log}");
+        assert!(log.contains("o/r") && log.contains("blob sha256:aa"), "it names the repo and the source: {log}");
+
+        fake.advance(Duration::from_secs(60));
+        daemon.alert("o/r", "blob sha256:aa", &Alert::Findings(&report));
+        assert_eq!(String::from_utf8(LOG.take()).expect("text").matches("quarantined content").count(), 1, "one refills after a minute");
     }
 }
