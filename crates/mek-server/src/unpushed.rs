@@ -469,11 +469,14 @@ pub mod conformance {
     }
 
     /// Retention prunes old changes and the blobs they leave unreferenced, and keeps what is still named.
+    /// Its synthetic timestamps start before the other subtests' 1000 s so a shared store (Postgres)
+    /// prunes only this test's old change, not changes earlier subtests left behind.
     async fn retention(store: &dyn Unpushed) {
-        let (a, bytes_a) = blob(1);
-        let (b, bytes_b) = blob(2);
+        // Blobs of their own: earlier subtests already stored 1 and 2 (with their own, newer, ages).
+        let (a, bytes_a) = blob(4);
+        let (b, bytes_b) = blob(5);
         let (ha, hb) = (hex(&a), hex(&b));
-        let base = Duration::from_secs(1000);
+        let base = Duration::from_secs(10);
 
         store.put_blob(&ha, &bytes_a, base).await.expect("store a");
         store.put_blob(&hb, &bytes_b, base).await.expect("store b");
