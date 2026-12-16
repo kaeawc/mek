@@ -25,6 +25,7 @@ conformance = []
 
 [dependencies]
 axum.workspace = true
+erk-scan.workspace = true
 futures-util.workspace = true
 http.workspace = true
 hyper.workspace = true
@@ -50,6 +51,8 @@ mek-github = { workspace = true, features = ["fake"] }
 mek-testkit.workspace = true
 # `tokio::time::pause`: a job added through the route runs within a second of an idle hour.
 tokio = { workspace = true, features = ["test-util"] }
+# Keeps a test's log lines to assert on them (the owner alert).
+tracing-subscriber.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

@@ -58,7 +58,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek jobs ping\|counts\|work` | enqueue a ping on a `mek serve --jobs` through its internal address (`--server`, `MEK_INTERNAL_ADDR`); count and run background jobs |
 | `mek get`, `mek loadgen` | HTTP/1.1 + HTTP/2 client, load generator |
 | `mek cert` | self-signed certificates for development |
-| `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`) |
+| `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`, `--send-redacted`, `--erk-state-dir`) |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
 | `mek scaffold crate\|command <name>` | generate a new crate or subcommand (`--dry-run`; never overwrites) |
 | `mek inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
@@ -75,8 +75,10 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /healthz` | public | the process answers; it never asks the database |
 | `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `POST /daemon/blobs/missing` | public | `{"hashes": ["<64hex>", ...]}`: which of the hashes aren't stored; a 404 until `MEK_DAEMON_TOKEN` is set |
-| `POST /daemon/blobs/{hash}` | public | raw bytes, addressed by their SHA-256; a 404 until `MEK_DAEMON_TOKEN` is set |
+| `POST /daemon/blobs/{hash}` | public | raw bytes, addressed by their SHA-256, with `?repository=OWNER/NAME` (the repository only attributes a quarantine); a 404 until `MEK_DAEMON_TOKEN` is set |
 | `POST /daemon/changes` | public | a change manifest; a 404 until `MEK_DAEMON_TOKEN` is set |
+
+A blob or manifest erk finds a secret in is quarantined by reference and answered 422 `quarantined`; one it can't scan is answered 503 `scan_failed`. Nothing of either is stored ([docs/hosting.md](docs/hosting.md#the-daemon-intake)).
 | `GET /readyz` | internal | asks the database; 503 once shutdown starts |
 | `GET /metrics` | internal | Prometheus text: request counts and latency per route (and job counters with `--jobs`) |
 | `POST /jobs/ping` | internal | `{"message": "..."}`: adds a `ping` job and wakes the runner in memory (`mek jobs ping`); only with `--jobs` |

@@ -2,7 +2,7 @@
 //! quota check and its insert happen as one, and pruning can't race a record. `now` is Unix seconds from
 //! the caller's clock, so the in-memory and Postgres stores prune identically.
 
-use super::{ChangeId, Error, Limits, Manifest, Unpushed};
+use super::{ChangeId, Error, Limits, Manifest, Quarantine, Unpushed};
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::Transaction;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -65,7 +65,11 @@ impl PgUnpushed {
         }
 
         let count: i64 = tx
-            .query_one("SELECT count(*) FROM mek_unpushed_change WHERE repository = $1", &[&manifest.repository])
+            .query_one(
+                "SELECT (SELECT count(*) FROM mek_unpushed_change WHERE repository = $1) \
+                        + (SELECT count(*) FROM mek_quarantine WHERE repository = $1)",
+                &[&manifest.repository],
+            )
             .await
             .map_err(store)?
             .get(0);
@@ -171,6 +175,66 @@ impl Unpushed for PgUnpushed {
         Box::pin(self.record_pg(manifest, now))
     }
 
+    fn quarantine(&self, quarantine: &Quarantine) -> BoxFut<'_, Result<bool, Error>> {
+        // Copied out before the future: the future borrows `self`, not the caller's row.
+        let (repository, source, report, reason, created_at) = (
+            quarantine.repository.clone(),
+            quarantine.source.clone(),
+            quarantine.report.clone(),
+            quarantine.reason.clone(),
+            quarantine.created_at,
+        );
+        Box::pin(async move {
+            let now = i64::try_from(created_at.as_secs()).map_err(store)?;
+            let mut client = self.client().await?;
+            let tx = client.transaction().await.map_err(store)?;
+            Self::lock(&tx).await?;
+            let again = "SELECT 1 FROM mek_quarantine WHERE repository = $1 AND source = $2";
+            if tx.query_opt(again, &[&repository, &source]).await.map_err(store)?.is_some() {
+                tx.commit().await.map_err(store)?;
+                return Ok(false);
+            }
+            let count: i64 = tx
+                .query_one(
+                    "SELECT (SELECT count(*) FROM mek_unpushed_change WHERE repository = $1) \
+                            + (SELECT count(*) FROM mek_quarantine WHERE repository = $1)",
+                    &[&repository],
+                )
+                .await
+                .map_err(store)?
+                .get(0);
+            if usize::try_from(count).map_err(store)? >= self.limits.max_changes_per_repo {
+                return Err(Error::Quota(format!("the repository keeps at most {} changes", self.limits.max_changes_per_repo)));
+            }
+            let report: Option<serde_json::Value> =
+                report.as_deref().map(serde_json::from_str).transpose().map_err(|e| Error::Refused(e.to_string()))?;
+            let insert = "INSERT INTO mek_quarantine (repository, source, report, reason, created_at) VALUES ($1, $2, $3, $4, $5)";
+            tx.execute(insert, &[&repository, &source, &report, &reason, &now]).await.map_err(store)?;
+            tx.commit().await.map_err(store)?;
+            Ok(true)
+        })
+    }
+
+    fn quarantined(&self) -> BoxFut<'_, Result<Vec<Quarantine>, Error>> {
+        Box::pin(async move {
+            let client = self.client().await?;
+            let rows = client
+                .query("SELECT repository, source, report, reason, created_at FROM mek_quarantine ORDER BY created_at, id", &[])
+                .await
+                .map_err(store)?;
+            Ok(rows
+                .iter()
+                .map(|row| Quarantine {
+                    repository: row.get("repository"),
+                    source: row.get("source"),
+                    report: row.get::<_, Option<serde_json::Value>>("report").map(|v| v.to_string()),
+                    reason: row.get("reason"),
+                    created_at: Duration::from_secs(u64::try_from(row.get::<_, i64>("created_at")).unwrap_or_default()),
+                })
+                .collect())
+        })
+    }
+
     fn prune(&self, now: Duration, older_than: Duration) -> BoxFut<'_, Result<usize, Error>> {
         Box::pin(async move {
             let cutoff = i64::try_from(now.saturating_sub(older_than).as_secs()).map_err(store)?;
@@ -178,6 +242,7 @@ impl Unpushed for PgUnpushed {
             let tx = client.transaction().await.map_err(store)?;
             Self::lock(&tx).await?;
             let pruned = tx.execute("DELETE FROM mek_unpushed_change WHERE created_at < $1", &[&cutoff]).await.map_err(store)?;
+            let held = tx.execute("DELETE FROM mek_quarantine WHERE created_at < $1", &[&cutoff]).await.map_err(store)?;
             tx.execute(
                 "DELETE FROM mek_blob b WHERE b.created_at < $1 AND NOT EXISTS (SELECT 1 FROM mek_unpushed_ref r WHERE r.hash = b.hash)",
                 &[&cutoff],
@@ -185,7 +250,7 @@ impl Unpushed for PgUnpushed {
             .await
             .map_err(store)?;
             tx.commit().await.map_err(store)?;
-            usize::try_from(pruned).map_err(store)
+            usize::try_from(pruned.saturating_add(held)).map_err(store)
         })
     }
 }

@@ -23,6 +23,8 @@ fake = []
 [dependencies]
 bytes.workspace = true
 clap.workspace = true
+erk-scan.workspace = true
+erk-store.workspace = true
 http.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true

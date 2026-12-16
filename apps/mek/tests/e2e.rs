@@ -1210,14 +1210,18 @@ async fn unpushed_on_test_backend() {
             // The suite starts from empty unpushed tables (a local run against a persistent database
             // may have rows from an earlier run; CI's service container is fresh).
             let conn = pool.get().await.expect("conn");
-            conn.execute("TRUNCATE mek_unpushed_ref, mek_unpushed_change, mek_blob", &[]).await.expect("truncate unpushed tables");
+            conn.execute("TRUNCATE mek_unpushed_ref, mek_unpushed_change, mek_blob, mek_quarantine", &[])
+                .await
+                .expect("truncate unpushed tables");
             drop(conn);
             mek_server::unpushed::conformance::run(|limits| Arc::new(mek_server::unpushed::PgUnpushed::with_limits(pool.clone(), limits)))
                 .await;
             // The total blob cap needs an empty blob table: blobs are global across repositories,
             // and the shared suite just stored others.
             let conn = pool.get().await.expect("conn");
-            conn.execute("TRUNCATE mek_unpushed_ref, mek_unpushed_change, mek_blob", &[]).await.expect("truncate unpushed tables");
+            conn.execute("TRUNCATE mek_unpushed_ref, mek_unpushed_change, mek_blob, mek_quarantine", &[])
+                .await
+                .expect("truncate unpushed tables");
             drop(conn);
             let limited = mek_server::unpushed::PgUnpushed::with_limits(
                 pool.clone(),
@@ -1243,6 +1247,89 @@ async fn the_daemon_sends_a_change_once() {
     let hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(b"a2"));
     assert_eq!(store.missing(&[hash]).await.expect("missing"), Vec::<String>::new(), "the blob reached the server");
     srv.shutdown().await;
+}
+
+/// A fake provider key, made at run time so no key of any shape is written in the source.
+fn fake_key() -> String {
+    const BODY: &str = "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5kL7";
+    format!("ghp_{}", &BODY[..36])
+}
+
+/// A transcript-shaped file holding `key`, as an agent's session log would.
+fn transcript(key: &str) -> String {
+    format!("{{\"role\":\"assistant\",\"content\":\"here it is: {key}\"}}\n")
+}
+
+/// The placeholder of the first finding in `text`'s report JSON lines (each after a `held: ` prefix).
+fn held_placeholder(text: &str) -> String {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("held: "))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|report| report["findings"].as_array()?.first()?.get("placeholder")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no held report in {text}"))
+}
+
+/// `mek daemon --once` holds a transcript with a fake key: nothing reaches the server, the safe report
+/// is printed, and the key is nowhere. Then the working tree is redacted and `--send-redacted` sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_holds_a_transcript_with_a_key_then_sends_it_redacted() {
+    let s = daemon_repo("e2e-daemon-held");
+    let key = fake_key();
+    let text = transcript(&key);
+    std::fs::write(s.join("t.jsonl"), &text).expect("a transcript-shaped file");
+    git(&s, &["add", "t.jsonl"]);
+
+    let store: Arc<dyn mek_server::unpushed::Unpushed> = Arc::new(mek_server::unpushed::MemUnpushed::new());
+    let srv = daemon_server(store.clone()).await;
+
+    let out = daemon_command(&s, &srv.url("http", ""), "token", &["--once"]).output().expect("run mek daemon --once");
+    assert!(!out.status.success(), "a held change fails --once: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("\"version\":1"), "the report JSON v1 is printed: {stderr}");
+    assert!(!stderr.contains(&key), "the key is nowhere in the output: {stderr}");
+    let hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(text.as_bytes()));
+    assert_eq!(store.missing(std::slice::from_ref(&hash)).await.expect("missing"), vec![hash], "nothing reached the server");
+
+    // The user applies the same redaction to the working tree, then says so.
+    let placeholder = held_placeholder(&stderr);
+    let redacted = text.replace(&key, &placeholder);
+    std::fs::write(s.join("t.jsonl"), &redacted).expect("redacted in place");
+    let out = daemon_command(&s, &srv.url("http", ""), "token", &["--once", "--send-redacted"]).output().expect("run --send-redacted");
+    assert!(out.status.success(), "the redacted tree is sent: {out:?}\n{}", String::from_utf8_lossy(&out.stderr));
+    let redacted_hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(redacted.as_bytes()));
+    assert_eq!(store.missing(&[redacted_hash]).await.expect("missing"), Vec::<String>::new(), "the redacted blob reached the server");
+    srv.shutdown().await;
+}
+
+/// A child `mek serve` with the daemon intake on quarantines a blob with a fake key: the answer is a
+/// 422 that names no key, and the owner alert in the log names the source and no key either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_server_quarantines_a_blob_and_alerts_without_the_secret() {
+    let (child, log) = serve_logged(&[("MEK_DAEMON_TOKEN", "token")]);
+    let started = wait_for_log(&log, "listening on ");
+    let public = logged_url(&started, "listening on ").expect("the public address");
+    let key = fake_key();
+    let bytes = format!("key = {key}\n");
+    let hash = mek_cli::daemon::hex(&mek_cli::daemon::sha256(bytes.as_bytes()));
+    let auth = http::HeaderValue::from_static("Bearer token");
+    let c = client(ClientOptions::default());
+    let answer = c
+        .send(
+            http::Method::POST,
+            &format!("{public}/daemon/blobs/{hash}?repository=o/r"),
+            &[(http::header::AUTHORIZATION, auth)],
+            Some(bytes.into()),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(answer.status, 422, "a finding is quarantined");
+    let body = answer.text();
+    assert!(body.contains("\"quarantined\"") && !body.contains(&key), "{body}");
+
+    let logged = wait_for_log(&log, "quarantined content");
+    assert!(logged.contains("blob sha256:"), "the alert names the source: {logged}");
+    assert!(!logged.contains(&key), "the log holds no key: {logged}");
+    drop(child);
 }
 
 /// The real poll loop: a running `mek daemon` sends an edit within a second of it landing on disk.

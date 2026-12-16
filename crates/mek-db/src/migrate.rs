@@ -35,6 +35,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(3, "main_runs", "000003_main_runs"),
     migration!(4, "run_timing", "000004_run_timing"),
     migration!(6, "unpushed", "000006_unpushed"),
+    migration!(7, "quarantine", "000007_quarantine"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

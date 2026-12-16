@@ -23,6 +23,14 @@ pub(crate) struct Args {
     /// The repository, OWNER/NAME. Default: the git remote (upstream, else origin, else the only one).
     #[arg(long)]
     repo: Option<String>,
+    /// The working tree is already redacted (reviewed by you): send it, marking the manifest
+    /// `redacted: true`. It refuses, sending nothing, while a scan still finds anything.
+    #[arg(long)]
+    send_redacted: bool,
+    /// erk's known-secret store directory, shared with `erk known`: secrets enrolled there are matched
+    /// too. Without it, no store is read and no file is created.
+    #[arg(long)]
+    erk_state_dir: Option<PathBuf>,
 }
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
@@ -38,6 +46,15 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         None => mek_cli::daemon::remote_repo(&worktree)?,
     };
     let worktree_id = mek_cli::daemon::worktree_id(&worktree)?;
+    // Only with the flag: opening the store creates its key file, and `mek daemon` leaves no files
+    // behind unless asked.
+    let known = match a.erk_state_dir {
+        Some(dir) => Some(
+            erk_store::Store::open(dir.join("known.json"), dir.join("key"))
+                .with_context(|| format!("opening erk's known-secret store in {}", dir.display()))?,
+        ),
+        None => None,
+    };
 
     let daemon = mek_cli::daemon::Daemon {
         transport: Arc::new(mek_cli::daemon::HttpTransport::new()?),
@@ -48,7 +65,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         worktree_id,
         poll: a.poll,
         once: a.once,
+        send_redacted: a.send_redacted,
+        known,
         sleeper: Arc::new(mek_client::TokioSleeper),
     };
-    daemon.run().await.context("the daemon stopped")
+    let step = daemon.run().await.context("the daemon stopped")?;
+    if step == mek_cli::daemon::Step::Held {
+        anyhow::bail!("the change was held for review; nothing was sent");
+    }
+    Ok(())
 }

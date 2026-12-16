@@ -1,6 +1,6 @@
 //! In-memory [`Unpushed`], for tests and for a server without a database: the same rules as Postgres.
 
-use super::{ChangeId, Error, Limits, Manifest, Unpushed};
+use super::{ChangeId, Error, Limits, Manifest, Quarantine, Unpushed};
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,7 @@ struct Inner {
     blobs: BTreeMap<String, Blob>,
     changes: BTreeMap<ChangeId, Row>,
     by_repo_hash: BTreeMap<(String, [u8; 32]), ChangeId>,
+    quarantines: BTreeMap<(String, String), Quarantine>,
     next: ChangeId,
 }
 
@@ -63,7 +64,8 @@ fn record(inner: &mut Inner, manifest: &Manifest, now: Duration, limits: Limits)
     // The change-count cap, then the byte quota over the distinct blobs the repository's changes
     // reference: a blob is stored once, so it counts once however many changes name it.
     let count = inner.changes.values().filter(|row| row.manifest.repository == manifest.repository).count();
-    if count >= limits.max_changes_per_repo {
+    let held = inner.quarantines.keys().filter(|(repo, _)| *repo == manifest.repository).count();
+    if count.saturating_add(held) >= limits.max_changes_per_repo {
         return Err(Error::Quota(format!("the repository keeps at most {} changes", limits.max_changes_per_repo)));
     }
     let mut hashes: BTreeSet<&String> = inner
@@ -91,8 +93,15 @@ fn prune(inner: &mut Inner, cutoff: Duration) -> usize {
         let row = inner.changes.remove(id).expect("a change that was there");
         inner.by_repo_hash.remove(&(row.manifest.repository, row.manifest.hash));
     }
+    let old_keys: Vec<(String, String)> =
+        inner.quarantines.iter().filter(|(_, row)| row.created_at < cutoff).map(|(key, _)| key.clone()).collect();
+    // A quarantined source follows the same retention as a change.
+    for key in &old_keys {
+        inner.quarantines.remove(key);
+    }
+    let pruned = gone.len().saturating_add(old_keys.len());
     if gone.is_empty() {
-        return 0;
+        return pruned;
     }
     // A blob goes only if it is no longer referenced by any remaining change, and is itself old.
     let referenced: BTreeSet<&String> = inner.changes.values().flat_map(|row| row.manifest.referenced.iter()).collect();
@@ -105,7 +114,7 @@ fn prune(inner: &mut Inner, cutoff: Duration) -> usize {
     for hash in orphaned {
         inner.blobs.remove(&hash);
     }
-    gone.len()
+    pruned
 }
 
 fn ready<'a, T: Send + 'a>(value: T) -> BoxFut<'a, T> {
@@ -134,6 +143,26 @@ impl Unpushed for MemUnpushed {
 
     fn record<'a>(&'a self, manifest: &'a Manifest, now: Duration) -> BoxFut<'a, Result<ChangeId, Error>> {
         ready(record(&mut lock(&self.inner), manifest, now, self.limits))
+    }
+
+    fn quarantine(&self, quarantine: &Quarantine) -> BoxFut<'_, Result<bool, Error>> {
+        let mut inner = lock(&self.inner);
+        let key = (quarantine.repository.clone(), quarantine.source.clone());
+        if inner.quarantines.contains_key(&key) {
+            return ready(Ok(false));
+        }
+        let count = inner.changes.values().filter(|row| row.manifest.repository == quarantine.repository).count();
+        let held = inner.quarantines.keys().filter(|(repo, _)| *repo == quarantine.repository).count();
+        if count.saturating_add(held) >= self.limits.max_changes_per_repo {
+            return ready(Err(Error::Quota(format!("the repository keeps at most {} changes", self.limits.max_changes_per_repo))));
+        }
+        inner.quarantines.insert(key, quarantine.clone());
+        ready(Ok(true))
+    }
+
+    fn quarantined(&self) -> BoxFut<'_, Result<Vec<Quarantine>, Error>> {
+        let inner = lock(&self.inner);
+        ready(Ok(inner.quarantines.values().cloned().collect()))
     }
 
     fn prune(&self, now: Duration, older_than: Duration) -> BoxFut<'_, Result<usize, Error>> {

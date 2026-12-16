@@ -33,6 +33,9 @@ exceptions = [
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
     # A sibling tinkworks tool; v0.4.3 moved it to mek's own license (FSL-1.1-ALv2), from MIT/Apache.
     { crate = "ci-verdict", allow = ["FSL-1.1-ALv2"] },
+    # Sibling tinkworks tools (erk #69/#68); the report format is the cross-repo contract.
+    { crate = "erk-scan", allow = ["FSL-1.1-ALv2"] },
+    { crate = "erk-store", allow = ["FSL-1.1-ALv2"] },
 ]
 
 # mek's own crates are FSL-1.1-ALv2, which isn't in `allow`: they set `publish = false`, so they are
