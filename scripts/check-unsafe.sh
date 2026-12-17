@@ -33,7 +33,7 @@ done
 
 # unsafe blocks, fns, impls, traits, extern blocks, unsafe attributes and lint opt-outs.
 pattern='\bunsafe[[:space:]]*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\(|\bunsafe_code\b'
-excludes=(--exclude-dir=target --exclude-dir=node_modules --exclude-dir=.git)
+excludes=(--exclude-dir=target --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.lake)
 while IFS= read -r hit; do
     file=${hit%%:*}
     file=${file#./}

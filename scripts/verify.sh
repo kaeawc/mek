@@ -7,11 +7,15 @@
 #   scripts/verify.sh [--require] tla-all           every config, the slow <Spec>.<name>.cfg too
 #   scripts/verify.sh [--require] loom              each crate's `loom_tests`, under --cfg loom
 #   scripts/verify.sh [--require] kani [crate...]   Kani harnesses (default: every crate with one)
+#   scripts/verify.sh [--require] aeneas            matching.rs translated again, and its proofs
 #
 # TLC needs java; the pinned tla2tools.jar (ci/tools.txt, SHA-256 in ci/tools.sha256) is
 # downloaded to target/tools/ on first use, or set TLA2TOOLS to a jar. Kani: `cargo install
 # --locked kani-verifier@<ci/tools.txt version> && cargo kani setup`. Everything they write goes
-# under target/: TLC's state in target/tlc, builds in target/loom and target/kani.
+# under target/: TLC's state in target/tlc, builds in target/loom and target/kani. Aeneas: the pinned
+# release (ci/tools.txt, SHA-256 in ci/tools.sha256) is downloaded to target/tools/aeneas, or set
+# AENEAS_DIR to an unpacked one; Charon needs its rust-toolchain, which rustup installs. The
+# proofs need lake (elan), and lake fetches the Aeneas library and Mathlib's cache.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -49,6 +53,47 @@ tla_jar() {
     mv "$jar.part" "$jar"
   fi
   echo "$jar"
+}
+
+# The pinned Aeneas release, unpacked: $AENEAS_DIR, or a checked download into target/tools/aeneas.
+aeneas_dir() {
+  local v os arch name tgz want got dir=target/tools/aeneas
+  [[ -n "${AENEAS_DIR:-}" ]] && { echo "$AENEAS_DIR"; return; }
+  v=$(scripts/ci/tools.sh version aeneas) || return 1
+  if [[ ! -x "$dir/$v/aeneas" ]]; then
+    case "$(uname -s)" in Darwin) os=macos ;; *) os=linux ;; esac
+    arch=$(uname -m)
+    [[ "$arch" == arm64 ]] && arch=aarch64
+    name="aeneas-$v-$os-$arch.tar.gz"
+    want=$(awk -v n="$name" '$2 == n { print $1 }' ci/tools.sha256)
+    [[ -n "$want" ]] || { echo "no SHA-256 for $name in ci/tools.sha256" >&2; return 1; }
+    mkdir -p "$dir/$v"
+    tgz="$dir/$name"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$tgz.part" \
+      "https://github.com/AeneasVerif/aeneas/releases/download/$v/aeneas-$os-$arch.tar.gz" || return 1
+    got=$(sha256sum "$tgz.part" | cut -d' ' -f1)
+    [[ "$got" == "$want" ]] || { echo "$name: SHA-256 $got, expected $want" >&2; rm -f "$tgz.part"; return 1; }
+    tar -xzf "$tgz.part" -C "$dir/$v" && rm -f "$tgz.part"
+  fi
+  echo "$dir/$v"
+}
+
+# Translates matching.rs again, fails if the committed translation differs, then checks the proofs.
+aeneas() {
+  local dir out=target/aeneas lean=docs/verification/provenance-aeneas
+  command -v lake >/dev/null || missing aeneas lake
+  dir=$(aeneas_dir) || { echo "aeneas: no Aeneas release" >&2; exit 1; }
+  mkdir -p "$out"
+  "$dir/charon" rustc --preset=aeneas --dest-file "$out/matching.llbc" -- --crate-type=lib \
+    --crate-name=matching --edition=2024 crates/mek-provenance/src/matching.rs || return 1
+  "$dir/aeneas" -backend lean -dest "$out/lean" "$out/matching.llbc" >"$out/aeneas.log" 2>&1 ||
+    { cat "$out/aeneas.log"; return 1; }
+  if ! diff -u "$lean/Matching.lean" "$out/lean/Matching.lean"; then
+    echo "aeneas: $lean/Matching.lean is stale: copy $out/lean/Matching.lean over it, update" \
+      "matching.rs.sha256 (the e2e test prints it) and fix the proofs" >&2
+    return 1
+  fi
+  (cd "$lean" && lake exe cache get >/dev/null && lake build)
 }
 
 # TLC on each config; its exit status is non-zero on a violation, a deadlock or a bad spec.
@@ -105,8 +150,11 @@ case "$cmd" in
       cargo kani -p "$c" --target-dir target/kani --output-format terse || exit 1
     done
     ;;
+  aeneas)
+    aeneas
+    ;;
   *)
-    sed -n '2,14s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,18s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 esac

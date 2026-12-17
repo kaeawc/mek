@@ -793,6 +793,22 @@ fn msrv_matches_the_pinned_toolchain() {
     assert_eq!(clippy_msrv, rust_version, "clippy.toml msrv vs Cargo.toml rust-version");
 }
 
+/// The Lean proofs in docs/verification/provenance-aeneas are about the translation of
+/// `matching.rs` committed beside them. Changing its code (not its tests) without translating it
+/// again (`scripts/verify.sh aeneas`) would leave them about other code: this test sees that.
+#[test]
+fn the_aeneas_proofs_are_of_the_current_matching_rs() {
+    let source = repo_file("crates/mek-provenance/src/matching.rs");
+    let code = source.split("#[cfg(test)]").next().expect("a split has a first part");
+    let hash = mek_provenance::hex(&mek_provenance::sha256(code.as_bytes()));
+    let pinned = repo_file("docs/verification/provenance-aeneas/matching.rs.sha256");
+    assert_eq!(
+        pinned.trim(),
+        hash,
+        "matching.rs changed: run scripts/verify.sh aeneas, then write {hash} to docs/verification/provenance-aeneas/matching.rs.sha256"
+    );
+}
+
 /// The Bazel build (docs/bazel.md) names every crate and the toolchain a second time.
 #[test]
 fn bazel_names_every_crate_and_the_pinned_toolchain() {

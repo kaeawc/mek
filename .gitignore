@@ -17,3 +17,5 @@ __pycache__/
 /docs/verification/states/
 /docs/verification/*_TTrace_*
 /docs/verification/*.out
+# Lean projects: lake's dependencies and build output.
+.lake/
