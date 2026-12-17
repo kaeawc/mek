@@ -2,9 +2,9 @@
 
 pub(crate) const FIRST: &[&str] = &[
     "Aiko", "Amara", "Ana", "Arjun", "Bea", "Bilal", "Camila", "Chen", "Dara", "Diego", "Elif", "Emeka", "Femi", "Freya", "Hana",
-    "Ibrahim", "Ines", "Ivan", "Jae", "Jonas", "Kai", "Kemal", "Lars", "Leila", "Lucia", "Mateo", "Mei", "Milan", "Nadia", "Nia", "Noor",
-    "Olu", "Omar", "Pia", "Priya", "Quinn", "Ravi", "Rosa", "Sami", "Sana", "Sofia", "Tariq", "Tomas", "Uma", "Vera", "Wen", "Yara",
-    "Yusuf", "Zane", "Zoe",
+    "Ibrahim", "Ivan", "Jae", "Jonas", "Kai", "Kemal", "Lars", "Leila", "Lucia", "Mateo", "Mei", "Milan", "Nadia", "Nia", "Noor", "Olu",
+    "Omar", "Pia", "Priya", "Quinn", "Ravi", "Rosa", "Sami", "Sana", "Sofia", "Tariq", "Tomas", "Uma", "Vera", "Wen", "Yara", "Yusuf",
+    "Zane", "Zoe",
 ];
 
 pub(crate) const LAST: &[&str] = &[

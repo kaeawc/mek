@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn what_cant_be_simulated_is_refused() {
         assert!(matches!(Config::from_toml("seed = \"x\""), Err(Error::Toml(_))));
-        assert!(matches!(Config::from_toml("colour = 1"), Err(Error::Toml(_))));
+        assert!(matches!(Config::from_toml("shade = 1"), Err(Error::Toml(_))));
         assert_eq!(Config { tenants: vec![], ..Config::default() }.validate(), Err(Error::NoTenants));
         let mut big = Config::profile(Profile::Enterprise);
         big.volume.scale = u32::MAX;
