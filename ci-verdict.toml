@@ -62,6 +62,7 @@ paths = [
     "docker-compose.yml",
     "docs/design.md",
     "docs/hosting.md",
+    "docs/verification/provenance-aeneas/matching.rs.sha256",
     "fly.toml",
     "mek/**",
     "repo-rules.toml",

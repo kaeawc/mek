@@ -22,6 +22,7 @@
 pub mod key;
 pub mod label;
 pub mod log;
+pub mod matching;
 pub mod merkle;
 pub mod proof;
 pub mod record;

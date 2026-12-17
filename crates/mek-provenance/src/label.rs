@@ -15,6 +15,7 @@
 use crate::proof::{Change, ProvenCall};
 use crate::record::Edit;
 use crate::{hex, sha256};
+use std::collections::HashMap;
 
 /// The largest comparison table, in cells: about 16 MB.
 pub const MAX_CELLS: usize = 1 << 22;
@@ -122,45 +123,21 @@ fn retag(prev: &[Line], next: &str, fresh: &Tag) -> Vec<Line> {
         .collect()
 }
 
-/// For each line of `b`, the index of the line of `a` it matches in a longest common subsequence.
+/// For each line of `b`, the index of the line of `a` it matches in a longest common subsequence
+/// ([`crate::matching::matches`], over ids: equal lines get equal ids).
 fn lcs(a: &[&str], b: &[&str]) -> Vec<Option<usize>> {
-    let mut out = vec![None; b.len()];
-    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    for (i, slot) in out.iter_mut().enumerate().take(prefix) {
-        *slot = Some(i);
-    }
-    let (a_rest, b_rest) = (&a[prefix..], &b[prefix..]);
-    let suffix = a_rest.iter().rev().zip(b_rest.iter().rev()).take_while(|(x, y)| x == y).count();
-    for k in 1..=suffix {
-        out[b.len() - k] = Some(a.len() - k);
-    }
-    let (am, bm) = (&a_rest[..a_rest.len() - suffix], &b_rest[..b_rest.len() - suffix]);
-    let (n, m) = (am.len(), bm.len());
-    if n == 0 || m == 0 || (n + 1).saturating_mul(m + 1) > MAX_CELLS {
-        return out;
-    }
-    // table[i][j]: the LCS length of am[i..] and bm[j..].
-    let w = m + 1;
-    let mut table = vec![0u32; (n + 1) * w];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            table[i * w + j] =
-                if am[i] == bm[j] { table[(i + 1) * w + j + 1] + 1 } else { table[(i + 1) * w + j].max(table[i * w + j + 1]) };
+    let mut ids: HashMap<&str, u32> = HashMap::new();
+    let (mut a_ids, mut b_ids) = (Vec::with_capacity(a.len()), Vec::with_capacity(b.len()));
+    for (lines, out) in [(a, &mut a_ids), (b, &mut b_ids)] {
+        for &line in lines {
+            let Ok(next) = u32::try_from(ids.len()) else {
+                // More distinct lines than ids: match nothing, which is wrong only towards unaccounted.
+                return vec![None; b.len()];
+            };
+            out.push(*ids.entry(line).or_insert(next));
         }
     }
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if am[i] == bm[j] {
-            out[prefix + j] = Some(prefix + i);
-            i += 1;
-            j += 1;
-        } else if table[(i + 1) * w + j] >= table[i * w + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    out
+    crate::matching::matches(&a_ids, &b_ids, MAX_CELLS)
 }
 
 #[cfg(test)]

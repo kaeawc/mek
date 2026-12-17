@@ -12,6 +12,7 @@ either don't finish or need a proof project nobody maintains.
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): mek-jobs' claim, rescue and finish; [`Provenance.tla`](verification/Provenance.tla): which lines an agent wrote | safety config, when a spec changes | every config, liveness included |
 | Lean 4 | one small lemma a design's soundness rests on, in a single file with no dependencies | [`Provenance.lean`](verification/provenance-lean/Provenance.lean): replaying proven edits | not run | `lean <file>` |
+| Aeneas (Rust to Lean) | a pure core of shipped code, written in the subset Aeneas translates | [`matching.rs`](../crates/mek-provenance/src/matching.rs): the line matching under provenance labels ([provenance.md](verification/provenance.md#aeneas-the-code-that-ships-proved)) | an e2e test fails if the code changed without a new translation | `scripts/verify.sh aeneas` |
 | loom | a lock-free protocol's atomic steps, in one dependency-free module | `mek_core::quota`: `mek loadgen`'s request budget | when that module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
@@ -103,7 +104,8 @@ failing a check on it.
 [`Provenance.tla`](verification/Provenance.tla) checks a proposal before its code: which lines of a
 push mek may call an agent's, against a user's machine that lies. `Provenance.cfg` runs on PRs,
 `Provenance.deep.cfg` by hand. [provenance.md](verification/provenance.md) has the design, the gap
-analysis, the bounds and results, and the Lean proof beside it.
+analysis, the bounds and results, the Lean proof beside it, and the Aeneas proofs about the
+matching `label.rs` ships.
 
 ## loom: lock-free protocols
 
@@ -150,9 +152,10 @@ cargo install --locked "kani-verifier@$(scripts/ci/tools.sh version kani-verifie
 
 ## Not worth it here
 
-- **Lean 4 projects**: a proof project with its own dependencies (Mathlib), in another language, that
-  nobody maintains beside the code. One core-Lean file for one lemma, as
-  [provenance.md](verification/provenance.md) has, is the exception the owner asked for.
+- **Lean 4 projects** in general: a proof project with its own dependencies (Mathlib), in another
+  language, that nobody maintains beside the code. Two exceptions the owner asked for, both in
+  [provenance.md](verification/provenance.md): one core-Lean file for one design lemma, and the
+  Aeneas proofs of `matching.rs`, kept from drifting by an e2e test on its hash.
 - **Verus, Creusot, Prusti**: each needs its own toolchain or accepts only a subset of Rust, and
   Prusti has gone stale.
 - **Miri where the `unsafe` is FFI or mmap**: it can't execute foreign calls. Miri stays on the

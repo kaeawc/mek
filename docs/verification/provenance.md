@@ -175,13 +175,52 @@ uses core Lean only. Theorems, all proved with no `sorry` and no axiom beyond Le
 
 Checked 2026-12-16 with Lean 4.37.0 (elan, `leanprover/lean4:stable`):
 `lean docs/verification/provenance-lean/Provenance.lean`, under 2 s. Lean is not in CI;
-[verification.md](../verification.md) had judged a Lean project not worth maintaining, and this one is a
-single file with no dependencies so that it stays cheap to keep.
+this file has no dependencies so that it stays cheap to keep. The proofs about the code that ships
+are below, under Aeneas.
 
 **Assumed, in both models:** unforgeable signatures; a provider proof that verifies only for bytes
 the provider sent (an honest notary, sound TLS, collision-free SHA-256); an unforgeable witness
 cosignature; a line stands for its content, so the same text typed by a person after the agent wrote
 it is labeled the agent's.
+
+## Aeneas: the code that ships, proved
+
+The models above are about a design; the code that labels lines is
+`crates/mek-provenance/src/label.rs`. Its core, which line of one version matches which line of
+the next, is [`matching.rs`](../../crates/mek-provenance/src/matching.rs): line ids in, one
+`Option<usize>` per line of the new version out. It is written in the subset of Rust that
+[Aeneas](https://github.com/AeneasVerif/aeneas) translates (loops, slices, `Vec`, no iterators or
+closures), and `label.rs` turns lines into ids (equal text, equal id) and calls it.
+
+[`Matching.lean`](provenance-aeneas/Matching.lean) is Aeneas's translation of that file, committed
+as generated. [`MatchingProofs.lean`](provenance-aeneas/MatchingProofs.lean) proves `matches_spec`
+about it, for every input whose slices are shorter than `usize::MAX` (a slice of `u32` always is):
+
+| Part | Says |
+| --- | --- |
+| total | `matches` returns: no panic, no overflow, no index out of bounds, every loop ends |
+| `out.length = b.length` | one entry per line of the new version |
+| `Sound` | a match is between equal ids: a line keeps a tag only from a line with the same text |
+| `Mono` | matched indices increase: no old line's tag is copied to two new lines, and matches never cross |
+| `a = b → …` | the same file matches itself line for line: replaying the push itself leaves nothing unaccounted |
+
+These are the code's half of `agent_sound` and `honest_all_accounted`: a tag moves only along a
+match, so an agent's tag on a pushed line came from the same text in the replay. That the match is
+a *longest* common subsequence is not proved; it changes how many lines keep their tag, never
+which tag a line can get.
+
+Still modeled, not proved on code: splitting text into lines and the ids (`label.rs`'s `lcs`), the
+hash chain and `apply` in `label`, and Aeneas itself (its translation is trusted, as is Lean's
+kernel). Axioms: `propext`, `Classical.choice`, `Quot.sound` (`#print axioms matching.matches_spec`).
+
+`scripts/verify.sh aeneas` translates `matching.rs` again with the release pinned in `ci/tools.txt`,
+fails if `Matching.lean` differs, and builds the proofs. It is not in CI: it needs Charon's nightly
+toolchain and Mathlib. The e2e test `the_aeneas_proofs_are_of_the_current_matching_rs` is: it pins
+the SHA-256 of `matching.rs`'s code, so changing it without translating it again fails `rust`.
+
+Measured 2026-12-17 on an Apple M3 Max, Aeneas and Charon `nightly-2026.12.17-ab0f217`, Lean
+4.36.0 with Mathlib 4.36.0: `scripts/verify.sh aeneas` 15 s with Mathlib's cache present; the first
+`lake exe cache get` took 2 min 42 s.
 
 ## Questions for the owner
 
