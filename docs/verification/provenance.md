@@ -1,9 +1,13 @@
 # Provenance: which lines of a push an agent wrote
 
-A spike, and a proposal: nothing here is built. It asks what mek can honestly claim about who wrote
-the lines of a change, with what evidence, against whom, and it checks the design with TLA+ and Lean
-before any code exists ([verification.md](../verification.md)). Written 2026-12-16 for the owner's
-request to verify inputs, hook runs and evidence provenance.
+A spike, and a proposal. Built since: the logic of steps 1, 2 and 4 in `crates/mek-provenance`
+(signed records, the log, receipts, witnesses, the replay), with no provider trusted, so no line is
+labeled an agent's until reseetz's proof exists. What follows is the spike as written.
+
+It asks what mek can honestly claim about who wrote the lines of a change, with what evidence,
+against whom, and it checks the design with TLA+ and Lean before any code exists
+([verification.md](../verification.md)). Written 2026-12-16 for the owner's request to verify
+inputs, hook runs and evidence provenance.
 
 ## The design under test
 

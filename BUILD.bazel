@@ -48,6 +48,7 @@ filegroup(
         "//crates/mek-db:repo_files",
         "//crates/mek-github:repo_files",
         "//crates/mek-jobs:repo_files",
+        "//crates/mek-provenance:repo_files",
         "//crates/mek-runs:repo_files",
         "//crates/mek-server:repo_files",
         "//crates/mek-settings:repo_files",
