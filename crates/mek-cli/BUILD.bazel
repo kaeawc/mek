@@ -10,6 +10,7 @@ mek_library(
     deps = [
         "//crates/mek-client",
         "//crates/mek-core",
+        "//crates/mek-provenance",
         "//crates/mek-tls",
     ],
 )

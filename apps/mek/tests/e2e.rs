@@ -1388,3 +1388,167 @@ async fn without_the_daemon_token_the_routes_are_404_and_the_log_names_it() {
     }
     drop(child);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The provenance intake: `mek hook` against a live server, the routes, and the record store
+// contract on both backends.
+// ---------------------------------------------------------------------------------------------
+
+/// A server with the daemon token `token` and a provenance log over `records`; its log's public key.
+fn provenance_server(
+    records: Arc<dyn mek_server::provenance::Records>,
+    notaries: Vec<mek_provenance::key::PublicKey>,
+) -> (impl std::future::Future<Output = Server>, mek_provenance::key::PublicKey) {
+    let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+    let unpushed: Arc<dyn mek_server::unpushed::Unpushed> = Arc::new(mek_server::unpushed::MemUnpushed::new());
+    let daemon = mek_server::Daemon::new(mek_server::DaemonToken::new("token".into()), unpushed, clock);
+    let (_, pkcs8) = mek_provenance::key::SigningKey::generate().expect("key");
+    let config = mek_server::provenance::LogConfig::new("mek.e2e".into(), pkcs8, notaries).expect("a key");
+    let key = config.public();
+    let provenance = mek_server::provenance::Provenance::new(config, records);
+    let state = AppState::new(Config { daemon: Some(daemon), provenance: Some(provenance), ..Config::default() });
+    (async move { Server::start_app(mek_server::router(state.clone()), state, None).await }, key)
+}
+
+async fn provenance_post(srv: &Server, token: &str, body: Vec<u8>) -> mek_client::Response {
+    let mut auth = http::HeaderValue::try_from(format!("Bearer {token}")).expect("header");
+    auth.set_sensitive(true);
+    client(ClientOptions::default())
+        .send(http::Method::POST, &srv.url("http", "/daemon/provenance/records"), &[(http::header::AUTHORIZATION, auth)], Some(body.into()))
+        .await
+        .expect("an answer")
+}
+
+/// The record store contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provenance_records_on_test_backend() {
+    mek_server::provenance::conformance::run(&mek_server::provenance::MemRecords::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_provenance_record", &[]).await.expect("truncate");
+            drop(conn);
+            mek_server::provenance::conformance::run(&mek_server::provenance::PgRecords::new(pool)).await;
+        }
+    }
+}
+
+/// A signed record gets a receipt that verifies against the log's key; a proven one says so; a
+/// forged signature and a wrong token are refused, and nothing is stored for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_provenance_intake_gives_receipts_that_verify() {
+    use mek_provenance::key::SigningKey;
+    use mek_provenance::proof::{Change, Notarization, Statement};
+    use mek_provenance::record::{Edit, Signed};
+
+    let notary = SigningKey::generate().expect("key").0;
+    let records: Arc<dyn mek_server::provenance::Records> = Arc::new(mek_server::provenance::MemRecords::new());
+    let (start, log_key) = provenance_server(records.clone(), vec![notary.public()]);
+    let srv = start.await;
+    let user = SigningKey::generate().expect("key").0;
+    let statement = Statement {
+        provider: "api.anthropic.com".into(),
+        response: "msg_1".into(),
+        tool: "Write".into(),
+        tool_use_id: "toolu_1".into(),
+        change: Change::Write { content: "hi\n".into() },
+    };
+    let edit = Edit {
+        repository: "o/r".into(),
+        base: "a".repeat(40),
+        path: "f".into(),
+        before: None,
+        after: Some(mek_provenance::hex(&mek_provenance::sha256(b"hi\n"))),
+        tool: "Write".into(),
+        tool_use_id: "toolu_1".into(),
+        proof: Some(Notarization::sign(&statement, &notary).to_proof()),
+    };
+    let signed = Signed::sign(&edit, &user);
+
+    let r = provenance_post(&srv, "token", signed.to_json()).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let answer: Value = r.json().expect("json");
+    assert_eq!((answer["index"].as_u64(), answer["proven"].as_bool()), (Some(0), Some(true)));
+    let receipt: mek_provenance::log::Receipt = serde_json::from_value(answer["receipt"].clone()).expect("a receipt");
+    assert!(receipt.verify(&signed, &log_key, &[], 0));
+
+    // The same call again is logged, but proves nothing a second time.
+    let again: Value = provenance_post(&srv, "token", signed.to_json()).await.json().expect("json");
+    assert_eq!((again["index"].as_u64(), again["proven"].as_bool()), (Some(1), Some(false)));
+
+    let forged = Signed { key: SigningKey::generate().expect("key").0.public(), ..signed.clone() };
+    assert_eq!(provenance_post(&srv, "token", forged.to_json()).await.status, 422);
+    assert_eq!(provenance_post(&srv, "wrong", signed.to_json()).await.status, 401);
+    assert_eq!(provenance_post(&srv, "token", b"{}".to_vec()).await.status, 400);
+
+    // A proof whose tool call holds a key is quarantined like any daemon upload: nothing is logged.
+    let leaky = Statement { tool_use_id: "toolu_2".into(), change: Change::Write { content: fake_key() }, ..statement };
+    let leaky = Edit { tool_use_id: "toolu_2".into(), proof: Some(Notarization::sign(&leaky, &notary).to_proof()), ..edit };
+    let r = provenance_post(&srv, "token", Signed::sign(&leaky, &user).to_json()).await;
+    assert_eq!(
+        (r.status, r.json::<Value>().expect("json")["error"]["code"].as_str().map(str::to_owned)),
+        (http::StatusCode::UNPROCESSABLE_ENTITY, Some("quarantined".into()))
+    );
+    assert_eq!(records.all().await.expect("rows").len(), 2);
+    srv.shutdown().await;
+}
+
+/// `mek hook keygen`, then `pre` and `post` around an edit, send a signed record mek logs. The key file
+/// is the user's only, and a second keygen won't overwrite it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hook_records_an_edit() {
+    let s = daemon_repo("e2e-hook");
+    git(&s, &["remote", "add", "origin", "https://github.com/o/r.git"]);
+    let records: Arc<dyn mek_server::provenance::Records> = Arc::new(mek_server::provenance::MemRecords::new());
+    let (start, _) = provenance_server(records.clone(), vec![]);
+    let srv = start.await;
+    let key = s.join("provenance.key");
+
+    let hook = |args: &[&str], stdin: &str| {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new(mek_bin())
+            .arg("hook")
+            .args(args)
+            .env("MEK_HOOK_KEY", &key)
+            .env("MEK_DAEMON_TOKEN", "token")
+            .env("MEK_URL", srv.url("http", ""))
+            .current_dir(&*s)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run mek hook");
+        child.stdin.take().expect("stdin").write_all(stdin.as_bytes()).expect("write stdin");
+        child.wait_with_output().expect("mek hook")
+    };
+    let out = hook(&["keygen"], "");
+    assert!(out.status.success(), "keygen: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(mek_tls::keyfile::exposed(&key).expect("mode"), None, "the key is the owner's only");
+    assert!(!hook(&["keygen"], "").status.success(), "a second keygen refuses to overwrite the key");
+
+    let input = serde_json::json!({
+        "tool_name": "Edit",
+        "tool_use_id": "toolu_e2e",
+        "tool_input": {"file_path": s.join("a")},
+        "cwd": &*s,
+    })
+    .to_string();
+    let pre = hook(&["pre"], &input);
+    assert!(pre.status.success() && pre.stderr.is_empty(), "pre: {}", String::from_utf8_lossy(&pre.stderr));
+    std::fs::write(s.join("a"), "a2").expect("the agent's edit");
+    let post = hook(&["post"], &input);
+    assert!(post.status.success() && post.stderr.is_empty(), "post: {}", String::from_utf8_lossy(&post.stderr));
+
+    let rows = records.all().await.expect("rows");
+    assert_eq!(rows.len(), 1, "one record logged");
+    let edit = mek_provenance::record::Signed::parse(rows[0].1.as_bytes()).expect("signed").open().expect("opens");
+    assert_eq!((edit.repository.as_str(), edit.path.as_str(), edit.tool_use_id.as_str()), ("o/r", "a", "toolu_e2e"));
+    assert_eq!(edit.before, Some(mek_provenance::hex(&mek_provenance::sha256(b"a1"))));
+    assert_eq!(edit.after, Some(mek_provenance::hex(&mek_provenance::sha256(b"a2"))));
+    assert_eq!(edit.base, git(&s, &["rev-parse", "HEAD"]));
+    srv.shutdown().await;
+}

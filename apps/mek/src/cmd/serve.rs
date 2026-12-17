@@ -60,6 +60,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     let jobs = if a.jobs { Some(jobs(&a.db, &clock, &metrics)?) } else { None };
     let daemon_token = std::env::var("MEK_DAEMON_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let provenance = if daemon_token.is_some() { provenance(&a.db)? } else { None };
     let daemon = if let Some(token) = daemon_token {
         let store = crate::backend::unpushed_store(&a.db)?;
         tracing::info!("daemon intake on /daemon/*, authorized by MEK_DAEMON_TOKEN");
@@ -77,6 +78,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         metrics: metrics.clone(),
         jobs: jobs.as_ref().map(|(client, _)| client.clone()),
         daemon,
+        provenance,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -191,4 +193,35 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
     if let Err(e) = mek_server::serve(listener, mek_server::internal_router(state), opts, stopped).await {
         tracing::error!(error = %e, "the internal listener stopped");
     }
+}
+
+/// The provenance intake, when `MEK_PROVENANCE_KEY` holds the log's key (base64 PKCS#8 Ed25519, as
+/// `mek hook keygen` writes it). Without it, or with a malformed one, the routes are off and the log
+/// says which variable. `MEK_PROVENANCE_NOTARIES` (comma-separated hex public keys) names the notaries
+/// whose proofs count; none by default, so nothing is proven (docs/verification/provenance.md).
+fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::provenance::Provenance>> {
+    use base64::Engine as _;
+    let Some(text) = std::env::var("MEK_PROVENANCE_KEY").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {
+        tracing::info!("MEK_PROVENANCE_KEY is not set: the provenance routes are off, and answer 404");
+        return Ok(None);
+    };
+    let origin = std::env::var("MEK_PROVENANCE_ORIGIN").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "mek".to_owned());
+    let mut notaries = Vec::new();
+    for part in std::env::var("MEK_PROVENANCE_NOTARIES").unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some(key) = mek_provenance::key::PublicKey::parse(part) else {
+            tracing::warn!("MEK_PROVENANCE_NOTARIES has an entry that isn't a hex Ed25519 public key: the provenance routes are off");
+            return Ok(None);
+        };
+        notaries.push(key);
+    }
+    let config = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()
+        .and_then(|pkcs8| mek_server::provenance::LogConfig::new(origin, pkcs8, notaries));
+    let Some(config) = config else {
+        tracing::warn!("MEK_PROVENANCE_KEY isn't a base64 Ed25519 PKCS#8 key: the provenance routes are off");
+        return Ok(None);
+    };
+    tracing::info!(key = %config.public(), "provenance intake on /daemon/provenance/*");
+    Ok(Some(mek_server::provenance::Provenance::new(config, crate::backend::provenance_records(db)?)))
 }

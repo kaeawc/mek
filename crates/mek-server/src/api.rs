@@ -1,6 +1,7 @@
 use crate::bodies::Unread;
 use crate::daemon;
 use crate::error::ApiError;
+use crate::provenance;
 use crate::state::AppState;
 use axum::Json;
 use axum::Router;
@@ -29,6 +30,9 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `POST /github/webhook` takes what GitHub signed, only when the App's secrets are set
 /// - `POST /daemon/blobs/missing`, `POST /daemon/blobs/{hash}` and `POST /daemon/changes` take what a
 ///   local `mek daemon` sends, only when `MEK_DAEMON_TOKEN` is set
+/// - `POST /daemon/provenance/records`, `GET /daemon/provenance/checkpoint` and
+///   `GET /daemon/provenance/receipts/{index}` take a hook's signed edit records and answer with
+///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -45,6 +49,12 @@ pub fn router(state: AppState) -> Router {
             .route("/daemon/blobs/missing", post(daemon::missing))
             .route("/daemon/blobs/{hash}", post(daemon::put_blob))
             .route("/daemon/changes", post(daemon::change));
+        if state.0.provenance.is_some() {
+            app = app
+                .route("/daemon/provenance/records", post(provenance::record))
+                .route("/daemon/provenance/checkpoint", get(provenance::checkpoint))
+                .route("/daemon/provenance/receipts/{index}", get(provenance::receipt));
+        }
     }
     app.layer(
         ServiceBuilder::new()

@@ -258,7 +258,7 @@ fn git(worktree: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     Ok(out.stdout)
 }
 
-fn git_text(worktree: &Path, args: &[&str]) -> Result<String, Error> {
+pub(crate) fn git_text(worktree: &Path, args: &[&str]) -> Result<String, Error> {
     let out = git(worktree, args)?;
     Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
