@@ -128,7 +128,8 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
-- `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a repository's pipeline (`mek/pull-request.js`, run on the merged files) with a check per job and `mek` as the verdict, main's Actions runs (which merges each covers), a fake GitHub for tests.
+- `crates/mek-fake` — the twin.
+- `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a repository's pipeline (`mek/pull-request.js`, run on the merged files) with a check per job and `mek` as the verdict, main's Actions runs, a fake GitHub.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, provider-proof verifiers (none trusted yet), the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer, and main's Actions runs (which merges each covers); `MemStore`/`MemMainRuns`, `PgStore`/`PgMainRuns` (feature `postgres`), the `Store` contract suite and its crash model.

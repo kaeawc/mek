@@ -1373,6 +1373,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-fake"
+version = "0.1.0"
+dependencies = [
+ "mek-core",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "mek-github"
 version = "0.1.0"
 dependencies = [
