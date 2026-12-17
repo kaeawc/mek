@@ -1406,7 +1406,7 @@ fn provenance_server(
     let config = mek_server::provenance::LogConfig::new("mek.e2e".into(), pkcs8, notaries).expect("a key");
     let key = config.public();
     let provenance = mek_server::provenance::Provenance::new(config, records);
-    let state = AppState::new(Config { daemon: Some(daemon), provenance: Some(provenance), ..Config::default() });
+    let state = AppState::new(Config { daemon: Some(daemon), provenance: Some(Arc::new(provenance)), ..Config::default() });
     (async move { Server::start_app(mek_server::router(state.clone()), state, None).await }, key)
 }
 

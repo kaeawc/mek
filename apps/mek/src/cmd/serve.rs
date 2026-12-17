@@ -60,7 +60,12 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     let jobs = if a.jobs { Some(jobs(&a.db, &clock, &metrics)?) } else { None };
     let daemon_token = std::env::var("MEK_DAEMON_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-    let provenance = if daemon_token.is_some() { provenance(&a.db)? } else { None };
+    let provenance = if daemon_token.is_some() { provenance(&a.db)?.map(Arc::new) } else { None };
+    // The pipeline's `provenance()` reads the log the intake writes.
+    let github_worker = match (github_worker, &provenance) {
+        (Some(worker), Some(log)) => Some(worker.with_provenance(log.clone())),
+        (worker, _) => worker,
+    };
     let daemon = if let Some(token) = daemon_token {
         let store = crate::backend::unpushed_store(&a.db)?;
         tracing::info!("daemon intake on /daemon/*, authorized by MEK_DAEMON_TOKEN");

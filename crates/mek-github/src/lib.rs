@@ -22,6 +22,7 @@ mod credentials;
 pub mod fake;
 mod lock;
 mod pipeline;
+mod provenance;
 mod queue;
 mod settings;
 mod time;
@@ -30,6 +31,7 @@ mod worker;
 
 pub use api::{Error, Http, http_client};
 pub use lock::Conclusion;
+pub use provenance::{Logged, ProvenanceLog};
 pub use settings::{Repository, Settings, SettingsError};
 pub use webhook::{Answer, MAX_DELIVERY, Receiver, Signature};
 pub use worker::{Worker, start};

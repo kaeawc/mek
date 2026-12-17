@@ -45,6 +45,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         boot: tokio::sync::OnceCell::new(),
         clock,
         metrics: None,
+        provenance: None,
     };
     (receiver, worker)
 }
@@ -72,6 +73,8 @@ pub struct Worker<S> {
     clock: SharedClock,
     /// The process metrics, when [`Worker::with_metrics`] was given them.
     metrics: Option<Arc<Metrics>>,
+    /// The provenance log a pipeline's `provenance()` reads, when mek keeps one.
+    provenance: Option<Arc<dyn crate::provenance::ProvenanceLog>>,
 }
 
 /// What a look at a pull request came to.
@@ -120,6 +123,13 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    /// Lets a pipeline's `provenance()` read `log`.
+    #[must_use]
+    pub fn with_provenance(mut self, log: Arc<dyn crate::provenance::ProvenanceLog>) -> Self {
+        self.provenance = Some(log);
         self
     }
 
@@ -384,6 +394,8 @@ impl<S: Sleeper> Worker<S> {
             push_time,
             receipt,
             clock: &*self.clock,
+            repository: job.repository.to_string(),
+            provenance: self.provenance.as_deref(),
         };
         context.run(&files.source).await.map(|(run, timing)| (run.id, Some(timing)))
     }
@@ -1287,6 +1299,56 @@ mod tests {
         assert!(app.github.reads().iter().any(|read| read == &format!("a.toml@{}", sha(12))), "the job ran again");
         let third = jobs_of(&app, 5, &sha(12), &sha(6)).await;
         assert_eq!(job_of(&third, "repoRules").answer_from, None);
+    }
+
+    /// A provenance log for tests: every record it was given, for any repository.
+    struct Logged(Vec<crate::provenance::Logged>);
+
+    impl crate::provenance::ProvenanceLog for Logged {
+        fn records<'a>(
+            &'a self,
+            _repository: &'a str,
+            path: &'a str,
+        ) -> mek_core::cache::BoxFut<'a, Result<Vec<crate::provenance::Logged>, String>> {
+            Box::pin(async move { Ok(self.0.iter().filter(|(edit, _)| edit.path == path).cloned().collect()) })
+        }
+    }
+
+    /// `provenance()`: a line a proven tool call wrote is an agent's, the line after it nobody proved is
+    /// unaccounted, and the check is neutral either way. Without a log, it is skipped.
+    #[tokio::test]
+    async fn provenance_labels_the_lines_a_proven_call_wrote() {
+        use mek_provenance::proof::{Change, ProvenCall};
+        let hash = |t: &str| Some(mek_provenance::hex(&mek_provenance::sha256(t.as_bytes())));
+        let edit = mek_provenance::record::Edit {
+            repository: "o/r".into(),
+            base: sha(3),
+            path: "src/a.rs".into(),
+            before: hash("a\n"),
+            after: hash("a\nb\n"),
+            tool: "Write".into(),
+            tool_use_id: "toolu_1".into(),
+            proof: None,
+        };
+        let call =
+            ProvenCall { response: "msg_1".into(), tool_use_id: "toolu_1".into(), change: Change::Write { content: "a\nb\n".into() } };
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await provenance();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store).with_provenance(Arc::new(Logged(vec![(edit, Some(call))])));
+        app.github.changed(5, &[("src/a.rs", None)]);
+        app.github.file_at(&sha(3), "src/a.rs", "a\n");
+        app.github.file_at(&sha(9), "src/a.rs", "a\nb\nc\n");
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.started("mek / provenance").1, "neutral", "{:?}", app.named());
+        let jobs = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        let value = job_of(&jobs, "provenance").answer.as_ref().map(|a| a.value.clone()).expect("answered");
+        assert_eq!((value["agent"].clone(), value["unaccounted"].clone(), value["proven"].clone()), (json!(1), json!(1), json!(1)));
+
+        let bare = pipeline_app("await provenance();", &lockfile("three"));
+        bare.deliver("opened");
+        bare.work().await;
+        assert_eq!(bare.started("mek / provenance").1, "neutral", "{:?}", bare.named());
     }
 
     /// A missing `repo-rules.toml` is skipped, and a skip is never reused as a pass once the file appears.

@@ -37,6 +37,7 @@ pub(crate) const MAX_SOURCE: usize = 64 << 10;
 const FUNCTIONS: &[(&str, &[&str])] = &[
     ("lockRules", &["allowDuplicate", "second", "warn", "when"]),
     ("plan", &["check", "full", "nothing", "strict"]),
+    ("provenance", &["when"]),
     ("repoRules", &["when"]),
 ];
 
@@ -396,6 +397,10 @@ pub(crate) struct Context<'a> {
     pub(crate) receipt: i64,
     /// The process clock, for measuring the run and its jobs.
     pub(crate) clock: &'a dyn Clock,
+    /// `owner/name`, as the delivery named it and the settings allowed.
+    pub(crate) repository: String,
+    /// The provenance log `provenance()` reads; `None` when mek keeps none.
+    pub(crate) provenance: Option<&'a dyn crate::provenance::ProvenanceLog>,
 }
 
 /// What the worker learned while the program ran.
@@ -520,6 +525,7 @@ impl Context<'_> {
                 "lockRules" => self.lock_rules(&job).await,
                 "plan" => self.plan(&job).await,
                 "repoRules" => self.repo_rules().await,
+                "provenance" => self.provenance().await,
                 _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
             };
             let elapsed = self.clock.now().saturating_duration_since(started);
@@ -790,6 +796,92 @@ impl Context<'_> {
             Answer::new(Outcome::Failed, value, &findings(&sections)).map_err(Error::Runs)
         }
     }
+}
+
+impl Context<'_> {
+    /// Which changed lines of the merge a proven tool call wrote: for each changed file, the proven edits
+    /// in mek's log are replayed on the target's file (`mek_provenance::label`); their lines are an
+    /// agent's, and every other changed line is unaccounted, never assumed a person's. Neutral always:
+    /// whether it should gate a merge is the owner's open question. Never reused: the log grows.
+    async fn provenance(&self) -> Result<Answer, Error> {
+        let Some(log) = self.provenance else {
+            let value = json!({"skipped": true, "conclusion": "neutral", "title": "No provenance log"});
+            return Answer::new(Outcome::Skipped, value, "This mek keeps no provenance log, so no line can be accounted for.")
+                .map_err(Error::Runs);
+        };
+        let changed = self.changed_files().await?;
+        let mut lines = Vec::new();
+        let mut notes = Vec::new();
+        let (mut agent, mut unaccounted, mut records, mut proven) = (0usize, 0usize, 0usize, 0usize);
+        for path in changed.iter().take(MAX_PROVENANCE_FILES) {
+            let base = self.text_at(self.base, path).await?;
+            let merged = match self.text_at(self.merge, path).await? {
+                Text::Missing => continue,
+                Text::Unreadable(why) => {
+                    notes.push(format!("`{path}`: {why}, so it isn't labeled"));
+                    continue;
+                }
+                Text::Read(text) => text,
+            };
+            let base = match base {
+                Text::Read(text) => Some(text),
+                Text::Missing => None,
+                Text::Unreadable(why) => {
+                    notes.push(format!("`{path}`: {why} at the target, so it isn't labeled"));
+                    continue;
+                }
+            };
+            let logged = log.records(&self.repository, path).await.map_err(|e| Error::Runs(mek_runs::Error::Store(e)))?;
+            records = records.saturating_add(logged.len());
+            proven = proven.saturating_add(logged.iter().filter(|(_, call)| call.is_some()).count());
+            let steps: Vec<mek_provenance::label::Step<'_>> =
+                logged.iter().map(|(edit, call)| mek_provenance::label::Step { edit, proven: call.as_ref() }).collect();
+            let counts = mek_provenance::label::count(&mek_provenance::label::label(base.as_deref(), &steps, Some(&merged)));
+            agent = agent.saturating_add(counts.agent);
+            unaccounted = unaccounted.saturating_add(counts.unaccounted);
+            if counts.agent > 0 || counts.unaccounted > 0 {
+                lines.push(format!("`{path}`: {} an agent's, {} unaccounted", counts.agent, counts.unaccounted));
+            }
+        }
+        if changed.len() > MAX_PROVENANCE_FILES {
+            notes.push(format!("Only the first {MAX_PROVENANCE_FILES} of {} changed files are labeled.", changed.len()));
+        }
+        notes.push(format!("{records} edit records are logged for these files; {proven} carry a proof of their tool call."));
+        let title = format!("{agent} lines an agent's, {unaccounted} unaccounted");
+        let value = json!({
+            "ok": true,
+            "conclusion": "neutral",
+            "title": title,
+            "agent": agent,
+            "unaccounted": unaccounted,
+            "records": records,
+            "proven": proven,
+        });
+        let summary = findings(&[("Changed lines", &lines), ("Notes", &notes)]);
+        Answer::new(Outcome::Passed, value, &summary).map_err(Error::Runs)
+    }
+
+    /// A file's text at `at`, within [`MAX_TEXT`].
+    async fn text_at(&self, at: &Sha, path: &str) -> Result<Text, Error> {
+        Ok(match self.github.file("reading a changed file", at, path, MAX_TEXT).await? {
+            File::Missing => Text::Missing,
+            File::TooLarge => Text::Unreadable(format!("it is over {} KiB", MAX_TEXT >> 10)),
+            File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
+                Ok(text) => Text::Read(text),
+                Err(_) => Text::Unreadable("it isn't UTF-8 text".to_owned()),
+            },
+        })
+    }
+}
+
+/// The most changed files `provenance()` labels in one call.
+const MAX_PROVENANCE_FILES: usize = 300;
+
+/// A changed file as `provenance()` reads it.
+enum Text {
+    Missing,
+    Unreadable(String),
+    Read(String),
 }
 
 /// One file `repoRules()` asked for, from the blocking checker to the async worker that fetches it.

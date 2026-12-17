@@ -1383,6 +1383,7 @@ dependencies = [
  "lock-rules",
  "mek-client",
  "mek-core",
+ "mek-provenance",
  "mek-runs",
  "mek-telemetry",
  "mek-testkit",
