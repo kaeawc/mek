@@ -274,6 +274,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock` | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
+| `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
 | `format({ files })` | rustfmt | the repository's toolchain |
 | `lint({ features, target })` | clippy, warnings fail | the toolchain |
 | `docs({ features })` | rustdoc, broken links fail | the toolchain |

@@ -2,7 +2,7 @@
 
 A self-hosted CI service: a GitHub App backend that decides which checks a change needs, reuses
 earlier results and runs the rest on machines it starts. Steps 1 to 3 below exist, and of step 2 only
-the functions that need no machine (`plan`, `lockRules`, `repoRules`), from the
+the functions that need no machine (`plan`, `lockRules`, `repoRules`, `provenance`), from the
 [rust-build template](docs/template.md). How it is hosted: [docs/hosting.md](docs/hosting.md).
 
 ## Next
@@ -15,8 +15,7 @@ In this order, as [docs/design.md](docs/design.md) explains; its "Decided" list 
 2. Pipelines in psychoscript, with the functions that need no machine. Built: a repository's
    `mek/pull-request.js` runs on each pull request, on the files as they would be after the merge, and
    its run and jobs are in `crates/mek-runs` (in memory without a database, in Postgres with one),
-   which `crates/mek-github` now uses. `plan(config)`, `lockRules(options)` and `repoRules()` are the
-   functions so far. The job queue asks
+   which `crates/mek-github` now uses, with the functions named above. The job queue asks
    Postgres nothing while idle; the live hour on Neon is still to measure (docs/hosting.md).
 3. Result reuse: answer from an earlier result when the inputs are the same. Built: `pipeline.rs`
    names a job's inputs (docs/design.md); `crates/mek-runs` reuses a passed answer.

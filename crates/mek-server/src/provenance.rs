@@ -170,6 +170,21 @@ impl Provenance {
     }
 }
 
+impl mek_github::ProvenanceLog for Provenance {
+    fn records<'a>(&'a self, repository: &'a str, path: &'a str) -> BoxFut<'a, Result<Vec<mek_github::Logged>, String>> {
+        Box::pin(async move {
+            let mut slot = self.log.lock().await;
+            let log = self.loaded(&mut slot).await.map_err(|e| e.to_string())?;
+            Ok(log
+                .entries()
+                .iter()
+                .filter(|e| e.edit.repository == repository && e.edit.path == path)
+                .map(|e| (e.edit.clone(), e.proven.clone()))
+                .collect())
+        })
+    }
+}
+
 /// Why a record wasn't appended.
 #[derive(Debug, thiserror::Error)]
 pub enum AppendError {

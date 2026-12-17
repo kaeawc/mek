@@ -26,7 +26,7 @@ pub struct Config {
     /// The daemon intake (token, store and rate limiter). `None`: the daemon routes are a 404.
     pub daemon: Option<Daemon>,
     /// The provenance intake (needs the daemon's token too). `None`: its routes are a 404.
-    pub provenance: Option<Provenance>,
+    pub provenance: Option<Arc<Provenance>>,
 }
 
 impl Default for Config {
@@ -59,7 +59,7 @@ pub(crate) struct Inner {
     pub metrics: Arc<Metrics>,
     pub jobs: Option<mek_jobs::Client>,
     pub daemon: Option<Daemon>,
-    pub provenance: Option<Provenance>,
+    pub provenance: Option<Arc<Provenance>>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,

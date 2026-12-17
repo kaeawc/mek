@@ -334,6 +334,8 @@ share its rate limit.
 - **What counts.** A record proves its tool call only with a proof a configured notary signed
   (`MEK_PROVENANCE_NOTARIES`), once per tool call. None is configured, so every record is unproven and
   no line is labeled an agent's until reseetz's provider proof exists.
+- **Labels.** A pipeline that calls `provenance()` gets a neutral check: for each changed file, the
+  lines a proven tool call wrote and the lines nobody accounted for. It reads the same log.
 - **Receipts.** Each answer carries a receipt: the record's place in a checkpoint the log signed.
   No witness cosigns checkpoints yet, so a receipt shows a later rewrite only to whoever kept an
   earlier checkpoint (docs/verification/provenance.md, "Who witnesses").

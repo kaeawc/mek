@@ -2,8 +2,9 @@
 
 A spike, and a proposal. Built since: the logic of steps 1, 2 and 4 in `crates/mek-provenance`
 (signed records, the log, receipts, witnesses, the replay); `mek hook pre` and `post`, which sign and
-send each edit; and the server's intake, which logs them (docs/hosting.md, "The provenance log"). No
-provider is trusted, so no line is labeled an agent's until reseetz's proof exists. What follows is the spike as written.
+send each edit; the server's intake, which logs them (docs/hosting.md, "The provenance log"); and a
+pipeline's `provenance()`, which labels a pull request's changed lines from the log in a neutral check.
+No provider is trusted, so no line is labeled an agent's until reseetz's proof exists. What follows is the spike as written.
 
 It asks what mek can honestly claim about who wrote the lines of a change, with what evidence,
 against whom, and it checks the design with TLA+ and Lean before any code exists
