@@ -117,9 +117,9 @@ one-unit test <crate>::<target> <test name> --range <last green sha>..<red sha> 
 
 ## Unsafe boundaries
 
-The only paths allowed to use `unsafe`; a new one follows docs/unsafe-boundaries.md.
+The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 
-None yet: no crate may use `unsafe`.
+- `app`: the shim `#[rune::split]` generates.
 
 ## Map
 

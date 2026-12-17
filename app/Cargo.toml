@@ -44,9 +44,17 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "abf904d277189c0c11681
 ] }
 wasm-bindgen = "=0.2.129"
 
+# An unsafe boundary (AGENTS.md, docs/unsafe-boundaries.md): `#[rune::split]` emits
+# `#[allow(unsafe_code)]` on the shim it generates, which is the only unsafe here. So `deny`, not
+# `forbid`, and the boundary lints, should this crate ever write unsafe of its own.
 [lints.rust]
-# `deny`, not `forbid`: `#[rune::split]` emits `#[allow(unsafe_code)]` on its generated shim.
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
 
 [profile.dev]
 debug = "line-tables-only"
