@@ -417,6 +417,27 @@ only. mek ran them itself, so it trusts nobody's laptop. Only the owner can send
 ignores or doesn't track, because if the push differs nothing is reused. It costs extra only for work that
 is never pushed, and no machine waits for the next change.
 
+### Which lines an agent wrote
+
+A proposal ([#71](https://github.com/tinkworks/mek/issues/71)). mek can't see what ran on a laptop, so it
+doesn't take a hook's word for who wrote a line. It checks a chain instead, and a line counts as an agent's
+only when every link holds:
+
+1. **Signed.** After each edit, the agent's hook signs `{repository, base commit, path, the file's hash
+   before and after, the tool call}` with the user's private key. mek checks it with the public key.
+2. **Sent at the time.** The hook sends the signed record at once, on the daemon's intake (hashes, never
+   the file, as `crates/mek-server/src/unpushed.rs` does now). mek stamps the time it arrived, signs a
+   receipt and appends it to a log it can't rewrite, so nobody can build a history later to fit a
+   different push.
+3. **Proven.** The record carries reseetz's proof that the tool call came from the model's response. Without
+   it, a modified hook could sign edits a person typed as the agent's: the chain would agree and be false.
+4. **Matched.** At the push, mek replays the proven edits on the base commit. Lines they produce are the
+   agent's. Every other line is **unaccounted**, never "human": a shell command, a formatter, a person, or a
+   hook that didn't run.
+
+A push that differs from the last state the hooks sent is shown with the files that differ. None of this
+changes a verdict on its own; a repository's settings may ask for provenance on what it merges.
+
 ## What Fly bills
 
 From its [price list](https://fly.io/pricing.md) and, for the server, its

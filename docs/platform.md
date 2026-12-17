@@ -28,14 +28,75 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   GitHub, 3 repositories by default (the operator can raise it at once for a big user), one CI worker at a
   time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
   per tenant may come to the free tier if there is income.
+- **Pricing is linear** (owner, 2026-12-16): paid plans scale with the concurrency bought, and with every
+  other cost mek incurs for the tenant, at one markup over mek's cost. The markup is lower than GitHub's and
+  covers mek's operations. Plans differ in how much they get, not in what mek does.
+- **The interface** (owner, 2026-12-16): a web app and a desktop app first, both Rune, with the same
+  features; mobile last.
+- **Notifications** (owner, 2026-12-16): one inbox on mek's server that every device reads. Desktop and
+  browser notifications only for items that are important and actionable, never a firehose; email, Slack,
+  Discord and Microsoft Teams optional. A user may delegate items to their agent through an integration
+  (Hive, for example). tot's models route and group items; fixed rules come first.
+- **Review** (owner, 2026-12-16): the reviewer chooses the scope, from part of a change to several
+  changes, and may approve any of it. Approving part of a change may land that part, or, if the repository
+  says so, only count toward the whole. Deterministic policy, never a model, recognizes high-risk code
+  (billing, security, personal data, legal liability, network routing and more) and requires one or more
+  people for it. Everything else is decided by tot from evals, pushed as far as it goes before a larger
+  model is considered. tot runs in shadow mode until, on unseen changes, it agrees with upheld human
+  decisions at least as often as an agent reviewer and misses nothing that later broke main. Policy
+  matches paths, dependencies, config files and type markers; the repository names who approves policy
+  changes, else the tenant admin's setting decides. A rule can't require more people than can approve
+  (a solo developer's own approval is the human one). Approvals drop only on hunks whose content
+  changed. A part lands only after the pipeline passes on main plus that part alone. The review
+  screen opens on what needs the reviewer, shows agent findings distinct and merged by source, zooms
+  by breadcrumb and keyboard, marks test coverage per line, shows presence with follow mode, and folds
+  mechanical changes only when mek can reproduce them.
+- **CI view** (owner, 2026-12-16): a change opens on its verdict and why; reused jobs show their source
+  run and matching inputs; failures lead with the failing lines and whether main fails too; flaky tests
+  are named with evidence and never retried to green; a repository opens on main's health, then the
+  queue, machines and spend; every job and change shows its cost beside GitHub's; the pipeline's
+  structure has its own page rendered from the script.
+- **Billing** (owner, 2026-12-16): a base plan plus metered use through Stripe. At a limit new jobs
+  queue, never billed past it; billing admins raise it, and agents may only request a raise. The page
+  leads with spend, forecast and limit, and shows mek's cost and markup per unit. Repositories and agent
+  grants can have their own limits. Free tier: up to 10 public repositories per account, Fly's smallest
+  machine, concurrency 1, lowest queue priority, raisable per account by mek's operators.
+- **Security** (owner, 2026-12-16): alerts for vulnerable dependencies, secrets and policy drift; only
+  leaked secrets and reachable (or unmapped high and critical) vulnerabilities interrupt. Agents may be
+  delegated fixes, which go through review and policy. Private vulnerability reports open a private
+  advisory whose reporter text never reaches an agent; embargoed fixes run private CI until published.
+  A push with a secret is refused, and secrets in logs are scrubbed before they are stored.
+- **Change requests** (owner, 2026-12-16): a change is a commit with a stable change ID, and a branch is
+  a stack. Stacks land bottom-up, each when ready. Every landing goes through the merge queue. A
+  change's page leads with its state and what is left; the author's description is labeled and mek's
+  computed facts sit apart from it. Stale changes are surfaced, never closed automatically.
+- **Issues** (owner, 2026-12-16): work items for operators and their agents, with outside reports
+  untrusted until accepted. An issue closes on landing or on its acceptance checks passing on main,
+  set per repository and per issue; by default it is verified if it names checks. Sub-issues,
+  blocked-by across repositories, milestones, and a "ready" view. Agent claims lapse without activity.
+  A one-time import from GitHub; while GitHub is primary, mek reads its issues.
+- **Browsing code** (owner, 2026-12-16): a repository opens on its state, then its code. Navigation is
+  precise, from an index built as a reused pipeline job. Coverage, provenance blame, owners, policy and
+  open changes overlay the code by default. Search covers the repositories you can read; tot decides
+  when to widen to public code and runs a small public search anyway. Discovery views (yours first,
+  explore, tot's suggestions) are all built and compared. GitHub repositories are browsed from mek's
+  mirror, with GitHub's read permissions.
+- **Managing repositories** (owner, 2026-12-16): settings live on mek's server, edited in the app, CLI
+  or API with an audit log; `mek.toml` is dropped, replacing the repository layer decided on 2026-12-13
+  ([settings.md](settings.md)). `Mek-*` trailers keep working as they do. Access is fixed roles for
+  people and scoped grants for agents, checked by Cedar. A repository starts with the App's install and
+  an immediate run on main. Removal archives for 30 days with an export, then purges. Reviewers can split scope, review in pairs and hand a review on.
 - **When mek becomes primary over GitHub** is the owner's call, asked again as features land.
 - **License: FSL-1.1-ALv2** (Functional Source License, becoming Apache-2.0 after two years), the same
   for every tinkworks repository (owner, 2026-12-14).
 
 ### Provenance
 
-- Every change says which human or agent wrote what. Line authorship comes from the agent's tool calls,
-  recorded by hooks: a line an agent's edit wrote is the agent's, the rest is human.
+- Every change says which credential pushed it: a person, or an agent under a grant. A line is an agent's
+  only when mek can prove it: signed edit records sent as they happen, reseetz's proof that the model
+  produced each edit, and a replay that matches the push. Any other line is unaccounted, never assumed
+  human. A hook's word alone counts for nothing (owner, 2026-12-16;
+  [design.md](design.md#which-lines-an-agent-wrote)).
 - A change carries its inference source, the conversation that made it, gathered by plugin hooks. Only
   maintainers, collaborators and reviewers may read it.
 - Where the source is multiplayer (a Slack code channel, delta.dev), review happens there, and mek links to
@@ -147,4 +208,4 @@ All directions proceed at once; agents organize the work.
 
 - The waaagh cloud service: where it runs and what it stores.
 - Which off-the-shelf moderation models to start with.
-- Paid tier pricing.
+- The markup, and the price of each unit.

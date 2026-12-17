@@ -5,6 +5,9 @@
 **Decided by the owner:**
 
 - mek has a command line tool of its own, like `gh`.
+- Its commands mimic `gh`'s as far as they can (owner, 2026-12-16): the same nouns, verbs, flags, `--json`
+  fields and exit codes, so a person or agent who knows `gh` knows `mek`. mek differs only where it has
+  more to say, and says so in the command's help.
 - It talks to mek, to GitHub or to a GitHub Enterprise backend.
 - It is an MCP server over stdio too, adapted from the rust-build template's.
 - Only the owner reads mek's results, for now.
@@ -40,9 +43,10 @@ whether it changes anything, and becomes a command and an MCP tool.
 | `mek run cancel RUN [--attempt]` | `run_cancel` | changes: stops it | 2 |
 | `mek run try` | `run_try` | changes: [checks what isn't committed](#before-the-push) | later |
 
-**Left to `gh`:** making, reviewing and merging pull requests, issues, releases, repositories, secrets,
-starting workflows, and `gh api`. mek adds no command that `gh` already does as well: these differ in
-the first error, in one verdict, and in a wait that spends little of the request limit.
+**Left to `gh` while GitHub is the backend:** making, reviewing and merging pull requests, issues,
+releases, repositories, secrets, starting workflows, and `gh api`. mek adds no command that `gh` already
+does as well: these differ in the first error, in one verdict, and in a wait that spends little of the
+request limit. On mek's own backend, `mek` has those commands too, shaped like `gh`'s.
 
 ```text
 $ mek run view 49097292329
