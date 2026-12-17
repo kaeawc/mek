@@ -1,0 +1,10 @@
+load("//bazel:crate.bzl", "mek_library")
+
+exports_files(["Cargo.toml"])
+
+mek_library(
+    name = "mek-ux",
+    # The unit tests read the app's surfaces with include_str!.
+    compile_data = ["//app:surfaces"],
+    dev_deps = ["//crates/mek-cli"],
+)

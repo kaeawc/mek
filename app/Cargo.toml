@@ -1,0 +1,66 @@
+[package]
+name = "mek-app"
+description = "mek's app on the web and the desktop, built with Rune: every surface and action of mek-ux."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "FSL-1.1-ALv2"
+publish = false
+
+# A workspace of its own: Rune is a large git dependency with a GPU stack. Keeping it out of the
+# root workspace means `cargo check` and `cargo test` at the root never fetch or build it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "mek-app"
+path = "src/main.rs"
+
+[dependencies]
+mek-ux = { path = "../crates/mek-ux" }
+
+# One URL and one rev for every Rune dependency (crates/rune/README.md, "Depending on Rune").
+# The desktop takes Rune's default features, which leave out `tooling`: a release build carries no
+# agent tooling (debug builds keep `--snap`).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "abf904d277189c0c11681fec3a14cd919b852e62", features = ["split"] }
+
+# The web takes only what the app uses, so `main` stays under the split check's ceiling: no
+# devtools, media, PDF, spellcheck or image decoders.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "abf904d277189c0c11681fec3a14cd919b852e62", default-features = false, features = [
+    "a11y-tree",
+    "accessibility",
+    "cpu-boot",
+    "embedded-fonts",
+    "jspi",
+    "split",
+    "text-edit",
+    "text-selection",
+    "virtual-list",
+    "web-browser",
+] }
+wasm-bindgen = "=0.2.129"
+
+[lints.rust]
+# `deny`, not `forbid`: `#[rune::split]` emits `#[allow(unsafe_code)]` on its generated shim.
+unsafe_code = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Rune's renderer, text shaping and wgpu build once and are cached; optimizing them keeps a debug
+# window smooth without slowing the edit and run loop of this crate.
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+# Tests are headless: they render nothing, so optimizing Rune's GPU stack for them is wasted CPU.
+[profile.test.package."*"]
+opt-level = 0
+
+[profile.release]
+codegen-units = 16
+incremental = true

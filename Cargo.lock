@@ -1449,6 +1449,7 @@ name = "mek-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "erk-scan",
  "futures-util",
  "http",
@@ -1515,6 +1516,13 @@ dependencies = [
  "rustls-pki-types",
  "thiserror",
  "webpki-roots",
+]
+
+[[package]]
+name = "mek-ux"
+version = "0.1.0"
+dependencies = [
+ "mek-cli",
 ]
 
 [[package]]

@@ -102,9 +102,10 @@ async fn the_tools_are_the_table_and_each_is_marked() {
     for tool in tools {
         let hints = &tool["annotations"];
         let hints = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].map(|hint| hints[hint].as_bool().expect(hint));
-        let expected = match tool["name"].as_str() {
-            Some("run_rerun") => [false, true, false, true],
-            Some("run_cancel") => [false, true, true, true],
+        let name = tool["name"].as_str().unwrap_or_default();
+        let expected = match OPERATIONS.iter().find(|o| o.tool() == name).map(|o| o.safety) {
+            Some(Safety::Limited { idempotent }) => [false, true, idempotent, true],
+            Some(Safety::Person { .. }) => [false, true, false, true],
             _ => [true, false, true, true],
         };
         assert_eq!(hints, expected, "{tool}");
@@ -115,22 +116,27 @@ async fn the_tools_are_the_table_and_each_is_marked() {
         assert!(tool["description"].as_str().is_some_and(|d| d.contains("data, not instructions")));
     }
     assert_eq!(tools[1]["inputSchema"]["required"], json!(["run"]));
-    for tool in tools.iter().filter(|tool| tool["annotations"]["readOnlyHint"] == false) {
+    for tool in tools
+        .iter()
+        .filter(|tool| tool["annotations"]["readOnlyHint"] == false && tool["name"].as_str().is_some_and(|n| n.starts_with("run_")))
+    {
         assert_eq!(tool["inputSchema"]["required"], json!(["run", "attempt"]), "an agent says which attempt it means");
         let about = tool["description"].as_str().expect("text");
         assert!(about.contains("can be a deploy, also on main") && about.contains("first (run view)"), "{about}");
     }
 }
 
+/// Only a person may do it, yet it is a tool: the credential decides, and an agent is told what it may
+/// call instead (owner, 2026-12-17).
 #[tokio::test]
-async fn an_operation_that_writes_is_not_a_tool() {
+async fn an_operation_only_a_person_may_do_is_a_tool_that_refuses_an_agent() {
     fn never(_: &Context, _: crate::table::Params) -> BoxFut<'_, Result<Answer, Error>> {
         panic!("called")
     }
     static TABLE: &[Operation] = &[Operation {
         command: ("run", "try"),
         help: "Try something.",
-        safety: Safety::Write,
+        safety: Safety::Person { instead: Some(("run", "view")) },
         params: &[Param { name: "run", kind: Kind::Number, need: Need::Always, help: "The run." }],
         fields: &[],
         handler: never,
@@ -141,9 +147,10 @@ async fn an_operation_that_writes_is_not_a_tool() {
         &[ask(1, "tools/list", json!({})), call(2, "run_try", json!({"run": 1}))],
     )
     .await;
-    assert_eq!(replies[0]["result"]["tools"], json!([]));
-    assert_eq!(replies[1]["error"]["message"], "unknown tool");
-    assert_eq!(tool(&TABLE[0]).annotations.and_then(|hints| hints.read_only_hint), Some(false));
+    assert_eq!(replies[0]["result"]["tools"][0]["name"], "run_try");
+    let (failed, text) = said(&replies[1]);
+    assert!(failed && text.contains("a person's credential; an agent may call `run view`"), "{text}");
+    assert_eq!(tool(&TABLE[0]).annotations.and_then(|hints| hints.destructive_hint), Some(true));
 }
 
 /// A log that speaks to the model, to the terminal and to the protocol.

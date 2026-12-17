@@ -1,0 +1,179 @@
+//! The app: the files of a Rune web build (`app/`, `scripts/web-build.sh --split`), served under
+//! `/app/` only when `mek serve --app-dir` names them. Off by default, so off on Fly until the owner
+//! turns it on. Its surfaces show sample data until their operations are served (PRODUCT.md).
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use std::path::PathBuf;
+
+use crate::error::ApiError;
+use crate::state::AppState;
+
+/// Rune draws on a canvas from WebAssembly: scripts and wasm from here only, and nothing framed. The
+/// page's own inline scripts are allowed by their hash, so nothing else inline runs.
+fn policy(page: Option<&[u8]>) -> String {
+    let hashes: String = page.map_or_else(Vec::new, inline_scripts).iter().map(|h| format!(" 'sha256-{h}'")).collect();
+    format!(
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'{hashes}; connect-src 'self'; img-src 'self' data: blob:; \
+         style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
+
+/// The page with `<base href="/app/">`, so its relative scripts and chunks load from the build at any
+/// route of the app, `/app/northwind/ledger/review` as well as `/app/`.
+fn based(page: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&page);
+    if text.contains("<base ") {
+        return page;
+    }
+    // After `<head>`, or after `<html …>` in a page that leaves `<head>` out, as Rune's does.
+    let end = text.find("<head>").map(|at| at + "<head>".len()).or_else(|| {
+        let at = text.find("<html")?;
+        Some(at + text[at..].find('>')? + 1)
+    });
+    match end {
+        Some(end) => format!("{}\n<base href=\"/app/\">{}", &text[..end], &text[end..]).into_bytes(),
+        None => page,
+    }
+}
+
+/// The base64 SHA-256 of each `<script>` in the page that has no `src`, as CSP wants it.
+fn inline_scripts(page: &[u8]) -> Vec<String> {
+    use base64::Engine as _;
+    let text = String::from_utf8_lossy(page);
+    let mut found = Vec::new();
+    for opening in text.split("<script").skip(1) {
+        let Some((attributes, rest)) = opening.split_once('>') else { continue };
+        if attributes.contains("src=") {
+            continue;
+        }
+        let Some((body, _)) = rest.split_once("</script>") else { continue };
+        let digest = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
+        found.push(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()));
+    }
+    found
+}
+
+/// What a file is served as, by its extension. Any other file is a 404.
+fn content_type(name: &str) -> Option<&'static str> {
+    let (_, extension) = name.rsplit_once('.')?;
+    Some(match extension {
+        "css" => "text/css; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "ico" => "image/x-icon",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "ttf" => "font/ttf",
+        "wasm" => "application/wasm",
+        "woff2" => "font/woff2",
+        _ => return None,
+    })
+}
+
+/// A path inside the build, or `None` for one that could leave it or names a hidden file.
+fn inside(path: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let fine = parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains('\\') && !p.contains(':'));
+    fine.then_some(parts)
+}
+
+/// Whether the file's name holds its content's hash, as Rune's split chunks do: `review.0123456789ab.wasm`.
+fn hashed(name: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.split('.').any(|part| part.len() == 12 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The one hidden file served: the build stamp that a watch build (`web-build.sh --watch`) rewrites
+/// after each build, and that its `reload.js` polls to reload the page. Absent outside watch builds.
+const STAMP: &str = ".stamp";
+
+async fn stamp(root: PathBuf) -> Response {
+    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(root.join(STAMP))).await else {
+        return ApiError::not_found().into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    ];
+    (StatusCode::OK, headers, bytes.into_iter().take(64).collect::<Vec<u8>>()).into_response()
+}
+
+pub(crate) async fn index(state: State<AppState>) -> Response {
+    file(state, Path(String::new())).await
+}
+
+/// A file of the build. A path without an extension is a route of the app, which `index.html` draws.
+pub(crate) async fn file(State(state): State<AppState>, Path(path): Path<String>) -> Response {
+    let Some(root) = state.0.app.clone() else { return ApiError::not_found().into_response() };
+    if path == STAMP {
+        return stamp(root).await;
+    }
+    let route = path.is_empty() || !path.rsplit('/').next().is_some_and(|last| last.contains('.'));
+    let name = if route { "index.html".to_owned() } else { path };
+    let (Some(parts), Some(kind)) = (inside(&name), content_type(&name)) else { return ApiError::not_found().into_response() };
+    let full: PathBuf = parts.iter().fold(root, |at, part| at.join(part));
+    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(full)).await else {
+        return ApiError::not_found().into_response();
+    };
+    // A chunk named by its hash never changes; everything else, the page and the manifests included, may.
+    let cache = if !route && hashed(&name) { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let bytes = if kind.starts_with("text/html") { based(bytes) } else { bytes };
+    let page = kind.starts_with("text/html").then_some(bytes.as_slice());
+    let Ok(policy) = HeaderValue::from_str(&policy(page)) else { return ApiError::not_found().into_response() };
+    let headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static(kind)),
+        (header::CONTENT_SECURITY_POLICY, policy),
+        (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+    ];
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_paths_inside_the_build_are_served() {
+        assert_eq!(inside("app_bg.wasm"), Some(vec!["app_bg.wasm"]));
+        assert_eq!(inside("chunks/review.0123456789ab.wasm"), Some(vec!["chunks", "review.0123456789ab.wasm"]));
+        for bad in ["../secret", "a/../../b", ".env", "a//b", "a\\b", "c:x", ""] {
+            assert_eq!(inside(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_page_may_run_its_own_inline_scripts_and_no_others() {
+        let page = b"<script type=\"module\">go()</script><script src=\"./app.js\"></script>";
+        // printf 'go()' | openssl dgst -sha256 -binary | base64
+        assert_eq!(inline_scripts(page), ["5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw="]);
+        assert!(policy(Some(page)).contains("'wasm-unsafe-eval' 'sha256-5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw='"));
+        assert!(!policy(None).contains("sha256"));
+    }
+
+    #[test]
+    fn the_page_loads_its_files_from_the_build_at_any_route() {
+        let page = based(b"<html><head><script src=\"./app.js\"></script></head></html>".to_vec());
+        assert!(String::from_utf8_lossy(&page).starts_with("<html><head>\n<base href=\"/app/\"><script"));
+        assert_eq!(based(page.clone()), page, "once only");
+        let headless = based(b"<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">".to_vec());
+        assert!(String::from_utf8_lossy(&headless).contains("<html lang=\"en\">\n<base href=\"/app/\">\n<meta"));
+        assert!(policy(None).contains("base-uri 'self'"));
+    }
+
+    #[test]
+    fn only_hashed_files_are_cached_for_good() {
+        assert!(hashed("review.0123456789ab.wasm") && hashed("x/shared.abcdef012345.wasm"));
+        assert!(!hashed("app_bg.wasm") && !hashed("split-manifest.json") && !hashed("index.html"));
+    }
+
+    #[test]
+    fn only_known_kinds_are_served() {
+        assert_eq!(content_type("app_bg.wasm"), Some("application/wasm"));
+        assert_eq!(content_type("index.html"), Some("text/html; charset=utf-8"));
+        assert_eq!(content_type("key.pem"), None);
+        assert_eq!(content_type("README"), None);
+    }
+}

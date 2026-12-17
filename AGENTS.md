@@ -68,6 +68,9 @@ in docs/design.md: red main, agents and review, the local daemon, and the forge.
 - Line coverage has a floor (`COVERAGE_FLOOR`, `make coverage`): raise it, never lower it.
 - No `unsafe` outside the crates in "Unsafe boundaries" below (`scripts/check-unsafe.sh`).
 - A number in a doc was measured: say when, where and with which command.
+- Every action in the app is a `mek-cli` operation, so a `mek` command and an MCP tool, and every
+  operation is an action in the app (`crates/mek-ux` tests it). Every surface is its own Rune split
+  chunk from the start, and follows Rune's performance rules (app/README.md).
 
 ## Layout
 
@@ -122,6 +125,7 @@ None yet: no crate may use `unsafe`.
 
 ## Map
 
+- `app` — the app in Rune, web (one WebAssembly chunk per surface) and desktop; a workspace of its own. `mek serve --app-dir` serves its web build under `/app/`.
 - `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
 - `crates/mek-classify` — which CI jobs a change needs (`ci-verdict.toml`), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
 - `crates/mek-cli` — `mek run`, `pr`, `mcp` and `hook` (signed edit records for provenance): one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
@@ -132,6 +136,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, provider-proof verifiers (none trusted yet), the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer, and main's Actions runs (which merges each covers); `MemStore`/`MemMainRuns`, `PgStore`/`PgMainRuns` (feature `postgres`), the `Store` contract suite and its crash model.
+- `crates/mek-ux` — the app's surfaces and actions as data: each action a `mek` command and MCP tool, each surface a split chunk.
 - `crates/mek-settings` — settings: a server default, values stored on the server for a tenant and a repository with an audit log (`MemStore`, `PgStore`), `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.

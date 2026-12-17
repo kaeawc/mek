@@ -28,8 +28,12 @@ pub enum Safety {
         /// Whether asking twice does no more than asking once.
         idempotent: bool,
     },
-    /// Changes something and is no tool.
-    Write,
+    /// Changes something only a person may do, such as approving or raising a limit. It is a tool as
+    /// well: the caller's credential decides, and an agent is refused with `instead`, the operation it
+    /// may call, such as a request that reaches a person's inbox (owner, 2026-12-17).
+    Person {
+        instead: Option<(&'static str, &'static str)>,
+    },
 }
 
 /// What a parameter takes.
@@ -133,7 +137,24 @@ pub struct Operation {
 }
 
 /// The first words of the commands.
-pub(crate) const GROUPS: &[(&str, &str)] = &[("pr", "A pull request's checks"), ("run", "Runs of a repository's CI")];
+pub(crate) const GROUPS: &[(&str, &str)] = &[
+    ("access", "Who and which agents may do what"),
+    ("advisory", "Private vulnerability reports and advisories"),
+    ("alert", "Security alerts"),
+    ("billing", "Spend, limits and the bill"),
+    ("code", "Files and symbols"),
+    ("flaky", "Tests that fail by chance, with the evidence"),
+    ("inbox", "What needs you"),
+    ("issue", "Issues"),
+    ("pipeline", "A repository's pipeline"),
+    ("pr", "Changes and their checks"),
+    ("queue", "Main's health, the queue and machines"),
+    ("repo", "Repositories"),
+    ("review", "Reviewing a change"),
+    ("run", "Runs of a repository's CI"),
+    ("search", "Code and repositories"),
+    ("settings", "A repository's settings"),
+];
 
 const RUN_FIELDS: &[&str] = &[
     "attempt",
@@ -270,6 +291,60 @@ pub static OPERATIONS: &[Operation] = &[
         ],
         handler: pr_checks,
     },
+    forge::ACCESS_AGENTS,
+    forge::ACCESS_GRANT,
+    forge::ACCESS_LIST,
+    forge::ACCESS_REVOKE,
+    forge::ADVISORY_LIST,
+    forge::ADVISORY_PUBLISH,
+    forge::ADVISORY_REPORT,
+    forge::ADVISORY_VIEW,
+    forge::ALERT_DELEGATE,
+    forge::ALERT_DISMISS,
+    forge::ALERT_LIST,
+    forge::ALERT_VIEW,
+    forge::BILLING_LIMIT,
+    forge::BILLING_REQUEST,
+    forge::BILLING_VIEW,
+    forge::CODE_REFS,
+    forge::CODE_VIEW,
+    forge::FLAKY_LIST,
+    forge::INBOX_DELEGATE,
+    forge::INBOX_DONE,
+    forge::INBOX_LIST,
+    forge::INBOX_SNOOZE,
+    forge::ISSUE_CLAIM,
+    forge::ISSUE_CLOSE,
+    forge::ISSUE_CREATE,
+    forge::ISSUE_IMPORT,
+    forge::ISSUE_LIST,
+    forge::ISSUE_VIEW,
+    forge::PIPELINE_VIEW,
+    forge::PR_CLOSE,
+    forge::PR_CREATE,
+    forge::PR_DIFF,
+    forge::PR_LIST,
+    forge::PR_MERGE,
+    forge::PR_VIEW,
+    forge::QUEUE_LIST,
+    forge::QUEUE_TRENDS,
+    forge::REPO_ADD,
+    forge::REPO_ARCHIVE,
+    forge::REPO_DIR,
+    forge::REPO_EXPORT,
+    forge::REPO_ORG,
+    forge::REPO_RESTORE,
+    forge::REPO_VIEW,
+    forge::REVIEW_APPROVE,
+    forge::REVIEW_CLAIM,
+    forge::REVIEW_COMMENT,
+    forge::REVIEW_HANDOFF,
+    forge::REVIEW_RESOLVE,
+    forge::REVIEW_VIEW,
+    forge::SEARCH_CODE,
+    forge::SEARCH_REPOS,
+    forge::SETTINGS_LIST,
+    forge::SETTINGS_SET,
 ];
 
 impl Operation {
@@ -314,6 +389,14 @@ impl Operation {
                 }
                 Need::Agent | Need::Never => {}
             }
+        }
+        if let Safety::Person { instead } = self.safety
+            && ctx.writes.is_some()
+        {
+            let needs = instead.map_or("a person's credential".to_owned(), |(group, verb)| {
+                format!("a person's credential; an agent may call `{group} {verb}`")
+            });
+            return Err(Error::Forbidden { host: "mek".to_owned(), needs: Some(needs) });
         }
         // A change has limits of its own, see `change`.
         if !matches!(self.safety, Safety::Limited { .. }) {
@@ -546,6 +629,8 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
         Ok(Answer::Checks(view))
     })
 }
+
+mod forge;
 
 #[cfg(test)]
 mod tests;

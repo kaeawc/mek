@@ -5,6 +5,7 @@
 //! detected from the h2c preface in plaintext), with bounded graceful shutdown.
 
 mod api;
+mod app;
 mod bodies;
 mod daemon;
 mod error;

@@ -32,7 +32,15 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   other cost mek incurs for the tenant, at one markup over mek's cost. The markup is lower than GitHub's and
   covers mek's operations. Plans differ in how much they get, not in what mek does.
 - **The interface** (owner, 2026-12-16): a web app and a desktop app first, both Rune, with the same
-  features; mobile last.
+  features; native mobile last. The web app is responsive from the start: phone, tablet and small
+  desktop windows (owner, 2026-12-17).
+- **Directories** (owner, 2026-12-17): organization, then optional nested directories, then
+  repository. A directory's settings and rules apply to the repositories under it; each person may
+  hide directories and navigate by search instead (PRODUCT.md).
+- **Activity** (owner, 2026-12-17): mek adopts the Program Status Protocol (OSC 7501, revision
+  0.4) as its model of activity: records at paths, the states `idle`, `working`, `blocked`, `done`
+  and `error`, and `blocked` kinds `permission`, `question` and `auth`. `mek` reports OSC 7501 in a
+  terminal, and the local daemon brings agents' records from the terminal into the inbox (PRODUCT.md).
 - **Notifications** (owner, 2026-12-16): one inbox on mek's server that every device reads. Desktop and
   browser notifications only for items that are important and actionable, never a firehose; email, Slack,
   Discord and Microsoft Teams optional. A user may delegate items to their agent through an integration

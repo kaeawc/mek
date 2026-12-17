@@ -38,6 +38,17 @@ whether it changes anything, and becomes a command and an MCP tool.
 | `mek run log JOB [--tail]` | `run_log` | one job's log | 1 |
 | `mek pr checks NUMBER` | `pr_checks` | every check on the newest commit, and one verdict | 1 |
 | `mek mcp` | | all of these as tools | 1 |
+
+**Every action in the app is one of these, and every one of these is in the app** (owner, 2026-12-17).
+The app's surfaces and actions are a table too, `crates/mek-ux`, whose tests fail when an action has
+no command and tool, or a command has no action. The commands of mek's own surfaces (`inbox`, `review`,
+`pr`, `queue`, `flaky`, `pipeline`, `issue`, `alert`, `advisory`, `repo`, `code`, `search`, `billing`,
+`settings`, `access`) are designed and answer that they aren't served yet.
+
+**Every operation is a tool, also one only a person may do,** such as `review approve` or `billing
+limit`: the caller's credential decides, not whether the tool exists. Until mek has credentials, every
+MCP caller counts as an agent there, and is refused with the operation it may call instead, such as
+`billing request`, which reaches a person's inbox (owner, 2026-12-17).
 | `mek pr view [NUMBER]` | `pr_view` | may it merge, and what is in the way; the branch's own without a number | 2 |
 | `mek run rerun RUN [--attempt] [--failed]` | `run_rerun` | changes: runs all its jobs again, or the failed ones | 2 |
 | `mek run cancel RUN [--attempt]` | `run_cancel` | changes: stops it | 2 |
