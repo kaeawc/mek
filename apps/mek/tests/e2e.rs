@@ -1044,9 +1044,11 @@ fn readme_route_table_matches_the_routers() {
     let mut table: Vec<String> = readme
         .lines()
         .filter_map(|l| {
-            let mut cells = l.strip_prefix("| `GET ").or_else(|| l.strip_prefix("| `POST "))?.split('|').map(str::trim);
-            let path = cells.next()?.trim_end_matches('`').to_owned();
-            Some(format!("{} {path}", cells.next()?))
+            // `GET /path`, or for a route with several methods `GET, PUT, DELETE /path`.
+            let mut cells = l.strip_prefix("| `")?.split('|').map(str::trim);
+            let (methods, path) = cells.next()?.trim_end_matches('`').rsplit_once(' ')?;
+            let methods = methods.split(", ").all(|m| ["GET", "POST", "PUT", "DELETE"].contains(&m));
+            methods.then(|| Some(format!("{} {path}", cells.next()?)))?
         })
         .collect();
     routers.sort();
@@ -1567,4 +1569,100 @@ async fn the_hook_records_an_edit() {
     assert_eq!(edit.after, Some(mek_provenance::hex(&mek_provenance::sha256(b"a2"))));
     assert_eq!(edit.base, git(&s, &["rev-parse", "HEAD"]));
     srv.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings stored on the server: the store contract on both backends, `mek settings` against a live
+// server, and a `mek serve` whose `MEK_API_TOKENS` doesn't read.
+// ---------------------------------------------------------------------------------------------
+
+/// The settings store contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_on_test_backend() {
+    mek_settings::store::conformance::run(&mek_settings::store::MemStore::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_setting, mek_setting_audit", &[]).await.expect("truncate");
+            drop(conn);
+            mek_settings::store::conformance::run(&mek_settings::store::PgStore::new(pool)).await;
+        }
+    }
+}
+
+const SETTINGS_ADMIN: &str = "e2e-admin-token-aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SETTINGS_READER: &str = "e2e-reader-token-bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `mek settings` with the token from the environment only.
+fn settings_command(server: &str, token: &str, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(mek_bin())
+        .arg("settings")
+        .args(args)
+        .args(["--server", server])
+        .env("MEK_TOKEN", token)
+        .env_remove("MEK_URL")
+        .env_remove("DATABASE_URL")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run mek settings")
+}
+
+/// `mek settings` against a live server: set, read, list, log and delete, and a read-only token refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mek_settings_changes_a_repository_and_logs_who() {
+    let tokens =
+        mek_server::settings::ApiTokens::parse(&format!("user:alice acme admin {SETTINGS_ADMIN}\nuser:bob acme read {SETTINGS_READER}"))
+            .expect("tokens");
+    let api = mek_server::settings::SettingsApi::new(tokens, Arc::new(mek_settings::store::MemStore::new()));
+    let state = AppState::new(Config { settings: Some(api), ..Config::default() });
+    let srv = Server::start_app(mek_server::router(state.clone()), state, None).await;
+    let server = srv.url("http", "");
+    let ok = |out: std::process::Output| {
+        assert!(out.status.success(), "{out:?}\n{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    assert_eq!(ok(settings_command(&server, SETTINGS_READER, &["get", "trust", "-R", "acme/widgets"])), "remote\n");
+    let set = ok(settings_command(&server, SETTINGS_ADMIN, &["set", "trust", "local", "--owner", "acme"]));
+    assert_eq!(set, "acme: trust unset -> local; trust is local (from tenant)\n");
+    let list = ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets"]));
+    assert_eq!(list, "trust  local  tenant\n");
+    let json: Value =
+        serde_json::from_str(&ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets", "--json"]))).expect("json");
+    assert_eq!(json["settings"][0]["source"], "tenant");
+
+    let refused = settings_command(&server, SETTINGS_READER, &["set", "trust", "remote", "-R", "acme/widgets"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("403"), "{refused:?}");
+    let bad = settings_command(&server, SETTINGS_ADMIN, &["set", "trust", "maybe", "-R", "acme/widgets"]);
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("can't be `maybe`"), "{bad:?}");
+
+    let deleted = ok(settings_command(&server, SETTINGS_ADMIN, &["delete", "trust", "--owner", "acme"]));
+    assert_eq!(deleted, "acme: trust local -> unset; trust is remote (from server)\n");
+    let log = ok(settings_command(&server, SETTINGS_READER, &["log", "--owner", "acme"]));
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(lines.iter().all(|l| l.contains("  user:alice  acme  trust ")), "{log}");
+    assert!(lines[0].ends_with("local -> unset") && lines[1].ends_with("unset -> local"), "{log}");
+    srv.shutdown().await;
+}
+
+/// A `MEK_API_TOKENS` that doesn't read leaves the settings routes off, and the boot log says which
+/// entry, never its text. The server still starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
+    let (child, log) = serve_with(&[("MEK_API_TOKENS", "user:alice acme admin short-secret-value")]);
+    assert!(log.contains("MEK_API_TOKENS entry 1"), "the boot log names the variable: {log}");
+    assert!(!log.contains("short-secret-value"), "the log holds no token: {log}");
+    let public = logged_url(&log, "listening on ").unwrap_or_else(|| panic!("never listened:\n{log}"));
+    let r = client(ClientOptions::default())
+        .send(http::Method::GET, &format!("{public}/api/owners/acme/settings"), &[], None)
+        .await
+        .expect("an answer");
+    assert_eq!(r.status, 404);
+    drop(child);
 }

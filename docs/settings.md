@@ -1,33 +1,117 @@
 # Settings
 
-Decided by the owner on 2026-12-13 ([design.md](design.md)): a setting such as trust in local results has
-a default on mek's server for every repository, a file in the repository overrides it, and a CR overrides
-both. One model, `crates/mek-settings`, read by every feature that has a setting.
+Decided by the owner on 2026-12-16: a repository's settings live on mek's server, edited in the app, the
+CLI or the API, with an audit log. A setting such as trust in local results has a default on the server
+for every repository, values stored for a tenant and for one of its repositories override it, and a CR
+overrides those. One model, `crates/mek-settings`, read by every feature that has a setting.
+
+This replaces the decision of 2026-12-13 ([design.md](design.md)), where a file in the repository,
+`mek.toml`, overrode the server. mek no longer reads `mek.toml`.
 
 ## The layers
 
 | Layer | Where | Wins over |
 | --- | --- | --- |
 | `server` | mek's own defaults: every setting has one | nothing |
-| `repository` | `mek.toml` in the repository's root | the server |
-| `CR` | `Mek-*` trailers of the CR's commit message | both |
+| `tenant` | stored on mek's server for a GitHub owner, for all of its repositories | the server |
+| `repository` | stored on mek's server for one repository | the tenant and the server |
+| `CR` | `Mek-*` trailers of the CR's commit message | all three |
 
 `Settings::get(key)` returns the value and its source: `Resolved { value, source }`. A feature asks for
-the setting and may show where it came from. `Settings::read` builds the layers for one change.
+the setting and may show where it came from. `Settings::read` builds the layers for one change from the
+stored values (`Store::stored`) and the CR's message.
+
+A tenant is a GitHub owner. Owner and repository names are GitHub's, which ignores their case, so mek
+keeps them lowercased.
 
 ## Scope
 
-Each setting says which layers may set it (`Key::scope`). A value from a layer outside the scope is
-ignored and reported as a warning (`Settings::warnings`); the rest is still read. Trust may be set by any
-layer, a CR either way (decided in #98). A setting added later may leave the CR out.
+Each setting says which layers may set it (`Key::scope`). A stored value outside the scope can't be
+written (the API answers 422); a trailer outside it is ignored and reported as a warning
+(`Settings::warnings`); the rest is still read. Trust may be set by any layer, a CR either way (decided in
+#98). A setting added later may leave the CR or the tenant out.
 
-## `mek.toml`
+## Stored values
 
-TOML, like the repository's other files (`ci-verdict.toml`, `repo-rules.toml`), at the root:
+`mek_settings::store`: a `Store` holds `(tenant, repository, key) → value` and the audit log. `MemStore`
+keeps them in memory (a server without a database, and tests); `PgStore` keeps them in Postgres
+(migration `000009_settings`: `mek_setting` and `mek_setting_audit`). The same contract suite
+(`store::conformance`) runs on both, on Postgres in CI (`settings_on_test_backend`).
 
-```toml
-[settings]
-trust = "local"
+- A write (`store::Write`) is checked when it is made: a known key, one of its choices, a layer in the
+  key's scope, and an actor. Unsetting is always allowed, so a value another version of mek left can be
+  cleared.
+- A store changes the value and appends the log entry in one transaction: both or neither. Postgres
+  takes an advisory lock per tenant, so two writers never log the same old value.
+- A write that changes nothing (the same value, or unsetting what isn't set) writes nothing, the log
+  included.
+- A stored row is checked again when it is read. One this build doesn't read (a key it doesn't know, or a
+  value since removed), left by a newer mek before a rollback, is skipped with a warning, never an error.
+  So a migration that adds a key needs nothing from the version before it.
+
+### The audit log
+
+Every write that changes a value is an entry: an increasing id, the time (milliseconds, from
+`mek_core::clock::Clock`), the actor, the tenant or repository, the key, the value before and after
+(`null`: unset). mek never updates or deletes an entry. A tenant's log includes its repositories'; a
+repository's has its own only. A read returns at most 100 (`MAX_LOG`), newest first.
+
+The actor is the principal of the token the write came with, never something the request says:
+`user:alice`, or `agent:waaagh for user:alice` for an agent acting under a person's grant.
+
+## Who may change them
+
+Access is checked by Cedar once mek has it (decided 2026-12-15, [platform.md](platform.md)): fixed roles
+for people, scoped grants for agents. Until then `mek_server::settings::allows` holds the same rule:
+
+| Principal | Grant | Read | Change |
+| --- | --- | --- | --- |
+| a person | `read`, `triage` or `write` | yes | no |
+| a person | `maintain` or `admin` | yes | yes |
+| an agent, for a person | `settings:read` | yes | no |
+| an agent, for a person | `settings:write` | yes | yes |
+
+A grant covers one tenant and its repositories, never another tenant. The principals and their grants
+come from the Fly secret `MEK_API_TOKENS` ([hosting.md](hosting.md)): entries separated by commas or
+newlines, each `PRINCIPAL TENANT GRANT TOKEN`:
+
+```
+user:alice acme maintain <token>
+agent:waaagh@alice acme settings:write <token>
+```
+
+A token is at least 32 characters and belongs to one entry. A malformed entry turns the routes off and
+the boot log names it by its place, never its text. Without the variable the routes are off and answer
+404. Once mek has accounts, the tokens move to its tables and Cedar decides; the routes stay.
+
+## The API
+
+On the public router, each behind a bearer token from `MEK_API_TOKENS`, which is checked before anything
+else (401), then the names (400), then the grant (403):
+
+| Route | |
+| --- | --- |
+| `GET /api/owners/{owner}/settings` | every setting of a tenant: `key`, `value`, `source`, `choices`, `layers`; and `warnings` |
+| `GET /api/repos/{owner}/{repo}/settings` | the same for a repository, over its tenant's values |
+| `GET .../settings/{key}` | one setting |
+| `PUT .../settings/{key}` | `{"value": "local"}`: stores it at this layer. Answers the setting as it now resolves and the log `entry` (`null` if nothing changed) |
+| `DELETE .../settings/{key}` | removes the stored value, so the layer below decides |
+| `GET .../settings/log` | the audit log, newest first: `?limit=` 1 to 100 |
+
+The values resolve without a CR: what a CR's trailers would change is the CR's own.
+
+## The CLI
+
+`mek settings`, shaped like `gh config` and `gh variable`. `-R OWNER/NAME` names a repository,
+`--owner OWNER` a tenant; one of them is required. The token is `MEK_TOKEN`, never an argument; the
+server is `--server` or `MEK_URL`. `--json` prints the server's answer.
+
+```
+mek settings list -R tinkworks/mek
+mek settings get trust -R tinkworks/mek
+mek settings set trust local --owner tinkworks
+mek settings delete trust --owner tinkworks
+mek settings log -R tinkworks/mek --limit 10
 ```
 
 ## Trailers
@@ -49,26 +133,25 @@ Any line of that paragraph that starts with `mek-` and has a colon is read as ou
 
 ## Forks
 
-`mek.toml` is read from the repository's base branch, never from the change: a fork's pull request could
-edit its own copy (`Change::repository_file`). The message of a change from a fork is its author's, so
-`Change { fork: true }` drops its trailers with a warning: a fork sets nothing for itself.
+The message of a change from a fork is its author's, so `Change { fork: true }` drops its trailers with a
+warning: a fork sets nothing for itself. The stored values are the base repository's and count for a
+fork's change as for any other; a fork can't reach them.
 
 ## Limits
 
 | Input | Limit | Over it |
 | --- | --- | --- |
-| `mek.toml` | 16 KiB (`MAX_FILE_BYTES`) | an error |
 | CR description | 64 KiB (`MAX_MESSAGE_BYTES`) | the CR layer is ignored, with a warning |
 | `mek-*` lines in the last paragraph | 32 (`MAX_TRAILERS`) | the CR layer is ignored, with a warning |
+| a `PUT` body | 1 KiB | 413 |
+| a log read | 100 entries (`MAX_LOG`) | a `?limit=` over it is a 400 |
+| an owner, a repository | GitHub's: 39 and 100 characters | 400 |
 
 ## Errors and warnings
 
-`mek.toml` is the maintainers' own, so a mistake in it is an error naming the layer, the key and what is
-allowed, and the read fails, falling back to nothing:
-
-- an unknown key (`trsut`), an unknown table or key outside `[settings]`;
-- a value that isn't one of the setting's choices, or isn't a string;
-- a TOML syntax error, a file over the limit.
+A write through the API is the maintainer's own, so a mistake is refused and says what is allowed: an
+unknown key is a 404 naming the known ones; a value that isn't one of the choices, or a layer outside the
+key's scope, is a 422 naming the layer, the key and what is allowed. Nothing is written.
 
 The CR is the author's text, so a `mek-*` trailer that is unknown, malformed (a value outside the choices,
 none, or a name with spaces) or set twice (the first stands) is skipped with a warning, and so is one
@@ -76,20 +159,21 @@ outside its setting's scope. It never fails the read.
 
 ## Settings
 
-| `mek.toml` | Trailer | Choices | Server default | Set by | Meaning |
+| Name | Trailer | Choices | Server default | Set by | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `trust` | `Mek-Trust` | `remote`, `local` | `remote` | server, repository, CR | Whether a result from the owner's own machine counts. |
+| `trust` | `Mek-Trust` | `remote`, `local` | `remote` | server, tenant, repository, CR | Whether a result from the owner's own machine counts. |
 
 Choices are listed most restrictive first; the first is the server's default and what a read falls back to.
 
 Only this one exists: it is the example the tests use, and nothing reads it yet. The agent engine and how
 a CR lands ([design.md](design.md)) are settings to add the same way: a `Key` variant, its name, trailer,
-choices and scope.
+choices and scope. No key may be named `log`: the routes use that word.
 
 ## Not here yet
 
 - The server's defaults are built in (`Settings::builtin_server`); loading them from the server's
   configuration comes with the first feature that needs to change one without a deploy.
-- Fetching `mek.toml` from the repository and the CR's message from GitHub (`mek-github`).
-- Fetching the base branch's `mek.toml` and the CR's message from GitHub, and whether a change is from a
-  fork (`mek-github`). `Settings::read` enforces the fork rule once they are passed in.
+- The app's settings page. It uses the same routes.
+- Fetching the CR's message from GitHub and whether a change is from a fork (`mek-github`), and passing
+  them with the stored values to `Settings::read`.
+- Accounts and Cedar: until then `MEK_API_TOKENS` holds the principals and their grants.

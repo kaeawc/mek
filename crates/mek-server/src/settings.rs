@@ -1,0 +1,642 @@
+//! Settings stored on mek's server (docs/settings.md): read and changed through the API, each change
+//! in an audit log with who made it.
+//!
+//! Every route checks its bearer token first, against `MEK_API_TOKENS`: without that secret the routes
+//! aren't registered and answer 404 like any unknown path. A token names its principal (a person, or an
+//! agent acting for one), one tenant, and what it may do there ([`Grant`]). [`allows`] decides; it is
+//! where Cedar goes once mek has it (docs/platform.md, decided 2026-12-15), and it says the same: a person
+//! with any role may read settings, only `maintain` or `admin` may change them, and an agent may do what
+//! its grant names.
+//!
+//! - `GET /api/owners/{owner}/settings`, `GET /api/repos/{owner}/{repo}/settings`: every setting, its
+//!   value and the layer that decided it, without a CR's trailers.
+//! - `GET`, `PUT` (`{"value": "..."}`) and `DELETE` `.../settings/{key}`: one setting; set or unset it.
+//! - `GET .../settings/log`: the newest entries of the audit log (`?limit=`, at most 100).
+#![deny(clippy::arithmetic_side_effects)]
+
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use mek_settings::store::{Actor, Entry, MAX_LOG, Scope, Store, Write};
+use mek_settings::{Change, Key, Layer, Settings, Source};
+use serde_json::{Value as JsonValue, json};
+use std::fmt;
+use std::sync::Arc;
+
+/// The largest `PUT` body read.
+const MAX_BODY: usize = 1024;
+
+/// The shortest token accepted: 32 bytes, as `openssl rand -hex 16` makes.
+const MIN_TOKEN: usize = 32;
+
+/// The longest principal name.
+const MAX_NAME: usize = 64;
+
+/// What a person may do in a tenant: GitHub's fixed repository roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Read,
+    Triage,
+    Write,
+    Maintain,
+    Admin,
+}
+
+/// What a principal may do in its tenant: a person's role, or the actions an agent's grant names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Role(Role),
+    /// An agent may read settings.
+    ReadSettings,
+    /// An agent may read and change settings.
+    WriteSettings,
+}
+
+/// What a request asks to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    ReadSettings,
+    WriteSettings,
+}
+
+/// Who holds a token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Principal {
+    User(String),
+    /// An agent acting on behalf of a person.
+    Agent {
+        agent: String,
+        user: String,
+    },
+}
+
+impl fmt::Display for Principal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Principal::User(name) => write!(f, "user:{name}"),
+            Principal::Agent { agent, user } => write!(f, "agent:{agent} for user:{user}"),
+        }
+    }
+}
+
+/// Whether `grant` in `tenant` lets its holder do `action` at `scope`. A grant never reaches another
+/// tenant.
+pub fn allows(tenant: &Scope, grant: Grant, action: Action, scope: &Scope) -> bool {
+    if scope.owner() != *tenant {
+        return false;
+    }
+    match (grant, action) {
+        (Grant::Role(role), Action::WriteSettings) => role >= Role::Maintain,
+        (Grant::ReadSettings, Action::WriteSettings) => false,
+        (_, Action::ReadSettings) | (Grant::WriteSettings, Action::WriteSettings) => true,
+    }
+}
+
+struct Token {
+    secret: String,
+    principal: Principal,
+    tenant: Scope,
+    grant: Grant,
+}
+
+/// The API's tokens, from `MEK_API_TOKENS`. A token never appears in a log, error, `Debug` or response.
+pub struct ApiTokens(Vec<Token>);
+
+impl fmt::Debug for ApiTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ApiTokens({} tokens)", self.0.len())
+    }
+}
+
+/// Why `MEK_API_TOKENS` was refused. It names the entry by its place, never by its text.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TokensError {
+    #[error("MEK_API_TOKENS is empty")]
+    Empty,
+    #[error("MEK_API_TOKENS entry {0}: expected `PRINCIPAL TENANT GRANT TOKEN`")]
+    Shape(usize),
+    #[error(
+        "MEK_API_TOKENS entry {0}: the principal is `user:NAME` or `agent:NAME@USER`, names up to {MAX_NAME} letters, digits, `.`, `-`, `_`"
+    )]
+    Principal(usize),
+    #[error("MEK_API_TOKENS entry {0}: the tenant isn't a GitHub owner")]
+    Tenant(usize),
+    #[error(
+        "MEK_API_TOKENS entry {0}: a user's grant is a role (read, triage, write, maintain, admin), an agent's `settings:read` or `settings:write`"
+    )]
+    Grant(usize),
+    #[error("MEK_API_TOKENS entry {0}: the token is shorter than {MIN_TOKEN} characters")]
+    Short(usize),
+    #[error("MEK_API_TOKENS entry {0}: the token is also another entry's")]
+    Repeated(usize),
+}
+
+fn name(text: &str) -> Option<String> {
+    let ok =
+        !text.is_empty() && text.len() <= MAX_NAME && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    ok.then(|| text.to_owned())
+}
+
+impl ApiTokens {
+    /// Reads `MEK_API_TOKENS`: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT
+    /// TOKEN`, such as `user:alice acme maintain <token>` or `agent:waaagh@alice acme settings:write <token>`.
+    pub fn parse(text: &str) -> Result<ApiTokens, TokensError> {
+        let mut tokens: Vec<Token> = Vec::new();
+        for (at, entry) in text.split([',', '\n']).map(str::trim).filter(|e| !e.is_empty()).enumerate() {
+            let n = at.saturating_add(1);
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let [principal, tenant, grant, secret] = fields[..] else { return Err(TokensError::Shape(n)) };
+            let principal = if let Some(user) = principal.strip_prefix("user:") {
+                Principal::User(name(user).ok_or(TokensError::Principal(n))?)
+            } else if let Some((agent, user)) = principal.strip_prefix("agent:").and_then(|a| a.split_once('@')) {
+                Principal::Agent {
+                    agent: name(agent).ok_or(TokensError::Principal(n))?,
+                    user: name(user).ok_or(TokensError::Principal(n))?,
+                }
+            } else {
+                return Err(TokensError::Principal(n));
+            };
+            let tenant = Scope::tenant(tenant).map_err(|_| TokensError::Tenant(n))?;
+            let grant = match (&principal, grant) {
+                (Principal::User(_), "read") => Grant::Role(Role::Read),
+                (Principal::User(_), "triage") => Grant::Role(Role::Triage),
+                (Principal::User(_), "write") => Grant::Role(Role::Write),
+                (Principal::User(_), "maintain") => Grant::Role(Role::Maintain),
+                (Principal::User(_), "admin") => Grant::Role(Role::Admin),
+                (Principal::Agent { .. }, "settings:read") => Grant::ReadSettings,
+                (Principal::Agent { .. }, "settings:write") => Grant::WriteSettings,
+                _ => return Err(TokensError::Grant(n)),
+            };
+            if secret.len() < MIN_TOKEN {
+                return Err(TokensError::Short(n));
+            }
+            if tokens.iter().any(|t| t.secret == secret) {
+                return Err(TokensError::Repeated(n));
+            }
+            tokens.push(Token { secret: secret.to_owned(), principal, tenant, grant });
+        }
+        if tokens.is_empty() { Err(TokensError::Empty) } else { Ok(ApiTokens(tokens)) }
+    }
+
+    /// The token `presented` is, compared in constant time with every one.
+    #[expect(deprecated, reason = "ring's constant-time comparison, as the daemon's token; ring 0.17 has no replacement yet")]
+    fn find(&self, presented: &[u8]) -> Option<&Token> {
+        let mut found = None;
+        for token in &self.0 {
+            if ring::constant_time::verify_slices_are_equal(token.secret.as_bytes(), presented).is_ok() {
+                found = Some(token);
+            }
+        }
+        found
+    }
+}
+
+/// The settings routes' state: the tokens, the store, and the server's defaults.
+pub struct SettingsApi {
+    tokens: ApiTokens,
+    store: Arc<dyn Store>,
+    server: Layer,
+}
+
+impl SettingsApi {
+    pub fn new(tokens: ApiTokens, store: Arc<dyn Store>) -> Self {
+        SettingsApi { tokens, store, server: Settings::builtin_server() }
+    }
+}
+
+fn refuse(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    ApiError::new(status, code, message).into_response()
+}
+
+fn store_failed(e: &dyn fmt::Display) -> Response {
+    tracing::error!(error = %e, "the settings store failed");
+    refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "the settings store failed; try again")
+}
+
+/// A request that passed its checks: who asks, and where.
+struct Asked<'a> {
+    api: &'a SettingsApi,
+    actor: Actor,
+    scope: Scope,
+}
+
+/// Checks, in order: the token (401), the names (400), the grant (403).
+fn ask<'a>(state: &'a AppState, headers: &HeaderMap, owner: &str, repo: Option<&str>, action: Action) -> Result<Asked<'a>, Response> {
+    let Some(api) = &state.0.settings else { return Err(ApiError::not_found().into_response()) };
+    let presented = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let Some(token) = presented.and_then(|p| api.tokens.find(p.as_bytes())) else {
+        return Err(refuse(StatusCode::UNAUTHORIZED, "unauthorized", "the bearer token is missing or wrong"));
+    };
+    let scope = match repo {
+        Some(repo) => Scope::repository(owner, repo),
+        None => Scope::tenant(owner),
+    }
+    .map_err(|e| refuse(StatusCode::BAD_REQUEST, "bad_name", e.to_string()))?;
+    if !allows(&token.tenant, token.grant, action, &scope) {
+        let what = if action == Action::WriteSettings { "change" } else { "read" };
+        return Err(refuse(StatusCode::FORBIDDEN, "forbidden", format!("this token may not {what} the settings of {scope}")));
+    }
+    let actor = Actor::new(&token.principal.to_string()).map_err(|e| ApiError::internal(e.to_string()).into_response())?;
+    Ok(Asked { api, actor, scope })
+}
+
+fn key(name: &str) -> Result<Key, Response> {
+    Key::named(name).ok_or_else(|| {
+        let known: Vec<&str> = Key::ALL.iter().map(|k| k.name()).collect();
+        refuse(StatusCode::NOT_FOUND, "unknown_setting", format!("no setting `{name}` (known: {})", known.join(", ")))
+    })
+}
+
+fn source(source: Source) -> &'static str {
+    match source {
+        Source::Server => "server",
+        Source::Tenant => "tenant",
+        Source::Repository => "repository",
+        Source::Cr => "cr",
+    }
+}
+
+/// What the stored layers resolve to at `scope`, without a CR.
+async fn resolve(asked: &Asked<'_>) -> Result<Settings, Response> {
+    let stored = asked.api.store.stored(&asked.scope).await.map_err(|e| store_failed(&e))?;
+    Settings::read(asked.api.server.clone(), stored, Change { message: "", fork: false })
+        .map_err(|e| ApiError::internal(e.to_string()).into_response())
+}
+
+fn setting(settings: &Settings, key: Key) -> JsonValue {
+    let r = settings.get(key);
+    json!({
+        "key": key.name(),
+        "value": r.value.as_str(),
+        "source": source(r.source),
+        "choices": key.choices(),
+        "layers": key.scope().iter().map(|s| source(*s)).collect::<Vec<_>>(),
+    })
+}
+
+fn entry(e: &Entry) -> JsonValue {
+    json!({ "id": e.id, "at_ms": e.at_ms, "actor": e.actor, "scope": e.scope.to_string(), "key": e.key, "old": e.old, "new": e.new })
+}
+
+async fn list(state: &AppState, headers: &HeaderMap, owner: &str, repo: Option<&str>) -> Response {
+    let asked = match ask(state, headers, owner, repo, Action::ReadSettings) {
+        Ok(asked) => asked,
+        Err(r) => return r,
+    };
+    let settings = match resolve(&asked).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let values: Vec<JsonValue> = Key::ALL.iter().map(|k| setting(&settings, *k)).collect();
+    let warnings: Vec<String> = settings.warnings().map(ToString::to_string).collect();
+    Json(json!({ "scope": asked.scope.to_string(), "settings": values, "warnings": warnings })).into_response()
+}
+
+async fn one(state: &AppState, headers: &HeaderMap, owner: &str, repo: Option<&str>, name: &str) -> Response {
+    let asked = match ask(state, headers, owner, repo, Action::ReadSettings) {
+        Ok(asked) => asked,
+        Err(r) => return r,
+    };
+    let key = match key(name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    match resolve(&asked).await {
+        Ok(settings) => Json(setting(&settings, key)).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// The body of a `PUT`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Put {
+    value: String,
+}
+
+/// `PUT` with a value, `DELETE` without. The token is checked before a byte of the body is read.
+async fn change(state: &AppState, headers: &HeaderMap, owner: &str, repo: Option<&str>, name: &str, body: Option<Body>) -> Response {
+    let asked = match ask(state, headers, owner, repo, Action::WriteSettings) {
+        Ok(asked) => asked,
+        Err(r) => return r,
+    };
+    let key = match key(name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let at_ms = u64::try_from(state.0.clock.unix().as_millis()).unwrap_or(u64::MAX);
+    let write = match body {
+        None => Write::unset(asked.scope.clone(), key, asked.actor.clone(), at_ms),
+        Some(body) => {
+            let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("the body is over {MAX_BODY} bytes"));
+            };
+            let Ok(put) = serde_json::from_slice::<Put>(&bytes) else {
+                return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"value\": \"...\"}`");
+            };
+            match Write::set(asked.scope.clone(), key, &put.value, asked.actor.clone(), at_ms) {
+                Ok(w) => w,
+                Err(e) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "bad_value", e.to_string()),
+            }
+        }
+    };
+    let logged = match asked.api.store.write(&write).await {
+        Ok(logged) => logged,
+        Err(e) => return store_failed(&e),
+    };
+    if let Some(e) = &logged {
+        tracing::info!(id = e.id, actor = %e.actor, scope = %e.scope, key = %e.key, "setting changed");
+    }
+    match resolve(&asked).await {
+        Ok(settings) => Json(json!({ "setting": setting(&settings, key), "entry": logged.as_ref().map(entry) })).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn log(state: &AppState, headers: &HeaderMap, owner: &str, repo: Option<&str>, query: Option<&str>) -> Response {
+    let asked = match ask(state, headers, owner, repo, Action::ReadSettings) {
+        Ok(asked) => asked,
+        Err(r) => return r,
+    };
+    let mut limit = MAX_LOG;
+    for pair in query.unwrap_or_default().split('&').filter(|p| !p.is_empty()) {
+        match pair.split_once('=') {
+            Some(("limit", n)) => match n.parse::<usize>() {
+                Ok(n) if (1..=MAX_LOG).contains(&n) => limit = n,
+                _ => return refuse(StatusCode::BAD_REQUEST, "bad_limit", format!("`limit` is 1 to {MAX_LOG}")),
+            },
+            _ => return refuse(StatusCode::BAD_REQUEST, "bad_query", "the only parameter is `limit`"),
+        }
+    }
+    match asked.api.store.log(&asked.scope, limit).await {
+        Ok(entries) => {
+            Json(json!({ "scope": asked.scope.to_string(), "entries": entries.iter().map(entry).collect::<Vec<_>>() })).into_response()
+        }
+        Err(e) => store_failed(&e),
+    }
+}
+
+pub(crate) async fn owner_list(State(s): State<AppState>, headers: HeaderMap, Path(owner): Path<String>) -> Response {
+    list(&s, &headers, &owner, None).await
+}
+
+pub(crate) async fn repo_list(State(s): State<AppState>, headers: HeaderMap, Path((owner, repo)): Path<(String, String)>) -> Response {
+    list(&s, &headers, &owner, Some(&repo)).await
+}
+
+pub(crate) async fn owner_get(State(s): State<AppState>, headers: HeaderMap, Path((owner, name)): Path<(String, String)>) -> Response {
+    one(&s, &headers, &owner, None, &name).await
+}
+
+pub(crate) async fn repo_get(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, name)): Path<(String, String, String)>,
+) -> Response {
+    one(&s, &headers, &owner, Some(&repo), &name).await
+}
+
+pub(crate) async fn owner_put(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    body: Body,
+) -> Response {
+    change(&s, &headers, &owner, None, &name, Some(body)).await
+}
+
+pub(crate) async fn repo_put(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, name)): Path<(String, String, String)>,
+    body: Body,
+) -> Response {
+    change(&s, &headers, &owner, Some(&repo), &name, Some(body)).await
+}
+
+pub(crate) async fn owner_delete(State(s): State<AppState>, headers: HeaderMap, Path((owner, name)): Path<(String, String)>) -> Response {
+    change(&s, &headers, &owner, None, &name, None).await
+}
+
+pub(crate) async fn repo_delete(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, name)): Path<(String, String, String)>,
+) -> Response {
+    change(&s, &headers, &owner, Some(&repo), &name, None).await
+}
+
+pub(crate) async fn owner_log(State(s): State<AppState>, headers: HeaderMap, Path(owner): Path<String>, RawQuery(q): RawQuery) -> Response {
+    log(&s, &headers, &owner, None, q.as_deref()).await
+}
+
+pub(crate) async fn repo_log(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo)): Path<(String, String)>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    log(&s, &headers, &owner, Some(&repo), q.as_deref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Config;
+    use axum::Router;
+    use mek_settings::store::MemStore;
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    const ALICE: &str = "alice-token-aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const BOB: &str = "bob-token-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const BOT: &str = "bot-token-cccccccccccccccccccccccccccccccc";
+    const READER: &str = "reader-token-dddddddddddddddddddddddddddd";
+    const OTHER: &str = "other-token-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+    fn tokens() -> ApiTokens {
+        ApiTokens::parse(&format!(
+            "user:alice acme maintain {ALICE}\nuser:bob acme write {BOB}, agent:waaagh@alice acme settings:write {BOT}\n\
+             agent:scout@alice acme settings:read {READER}\nuser:carol other admin {OTHER}"
+        ))
+        .expect("tokens")
+    }
+
+    fn app() -> (Router, Arc<mek_core::clock::Fake>) {
+        let clock = Arc::new(mek_core::clock::Fake::at_unix(1_000));
+        let api = SettingsApi::new(tokens(), Arc::new(MemStore::new()));
+        let state = AppState::new(Config { settings: Some(api), clock: clock.clone(), ..Config::default() });
+        (crate::router(state), clock)
+    }
+
+    async fn call(app: &Router, method: &str, path: &str, token: Option<&str>, body: &str) -> (StatusCode, JsonValue) {
+        let mut builder = axum::http::Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        let resp = app.clone().oneshot(builder.body(Body::from(body.to_owned())).expect("request")).await.expect("response");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+        (status, serde_json::from_slice(&bytes).unwrap_or(JsonValue::Null))
+    }
+
+    #[tokio::test]
+    async fn without_tokens_the_routes_are_not_there() {
+        let state = AppState::new(Config::default());
+        let app = crate::router(state);
+        let (status, _) = call(&app, "GET", "/api/owners/acme/settings", Some(ALICE), "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn every_route_asks_for_the_token_before_anything_else() {
+        let (app, _) = app();
+        let routes = [
+            ("GET", "/api/owners/acme/settings"),
+            ("GET", "/api/owners/acme/settings/log"),
+            ("GET", "/api/owners/acme/settings/trust"),
+            ("PUT", "/api/owners/acme/settings/trust"),
+            ("DELETE", "/api/owners/acme/settings/trust"),
+            ("GET", "/api/repos/acme/widgets/settings"),
+            ("GET", "/api/repos/acme/widgets/settings/log"),
+            ("GET", "/api/repos/acme/widgets/settings/nope"),
+            ("PUT", "/api/repos/bad%20name/widgets/settings/trust"),
+            ("DELETE", "/api/repos/acme/widgets/settings/trust"),
+        ];
+        for (method, path) in routes {
+            for token in [None, Some("wrong"), Some(&ALICE[1..])] {
+                let (status, body) = call(&app, method, path, token, "not json").await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} {token:?}");
+                assert_eq!(body["error"]["code"], "unauthorized");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_maintainer_sets_and_unsets_and_the_log_says_who() {
+        let (app, clock) = app();
+        let (status, body) = call(&app, "GET", "/api/repos/acme/widgets/settings/trust", Some(BOB), "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((body["value"].as_str(), body["source"].as_str()), (Some("remote"), Some("server")));
+
+        let (status, body) = call(&app, "PUT", "/api/owners/acme/settings/trust", Some(ALICE), r#"{"value":"local"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["setting"]["source"], "tenant");
+        assert_eq!(body["entry"]["actor"], "user:alice");
+        assert_eq!(body["entry"]["at_ms"], 1_000_000);
+        // The same value again changes nothing and logs nothing.
+        let (_, body) = call(&app, "PUT", "/api/owners/acme/settings/trust", Some(ALICE), r#"{"value":"local"}"#).await;
+        assert_eq!(body["entry"], JsonValue::Null);
+
+        clock.advance(Duration::from_secs(5));
+        let (status, body) = call(&app, "PUT", "/api/repos/Acme/Widgets/settings/trust", Some(BOT), r#"{"value":"remote"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["setting"]["source"], "repository");
+        assert_eq!(body["entry"]["actor"], "agent:waaagh for user:alice");
+        assert_eq!(body["entry"]["scope"], "acme/widgets");
+
+        let (_, body) = call(&app, "GET", "/api/repos/acme/widgets/settings", Some(READER), "").await;
+        assert_eq!(body["scope"], "acme/widgets");
+        assert_eq!(body["settings"][0]["key"], "trust");
+        assert_eq!(body["settings"][0]["value"], "remote");
+        let (_, body) = call(&app, "GET", "/api/repos/acme/gadgets/settings/trust", Some(READER), "").await;
+        assert_eq!((body["value"].as_str(), body["source"].as_str()), (Some("local"), Some("tenant")));
+
+        let (status, body) = call(&app, "DELETE", "/api/repos/acme/widgets/settings/trust", Some(ALICE), "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((body["entry"]["old"].as_str(), &body["entry"]["new"]), (Some("remote"), &JsonValue::Null));
+        assert_eq!(body["setting"]["source"], "tenant");
+
+        let (status, body) = call(&app, "GET", "/api/owners/acme/settings/log", Some(BOB), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let actors: Vec<&str> = body["entries"].as_array().expect("entries").iter().filter_map(|e| e["actor"].as_str()).collect();
+        assert_eq!(actors, ["user:alice", "agent:waaagh for user:alice", "user:alice"]);
+        let (_, body) = call(&app, "GET", "/api/repos/acme/widgets/settings/log?limit=1", Some(BOB), "").await;
+        assert_eq!(body["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(body["entries"][0]["at_ms"], 1_005_000);
+    }
+
+    #[tokio::test]
+    async fn only_maintain_admin_or_a_write_grant_changes_settings() {
+        let (app, _) = app();
+        for token in [BOB, READER] {
+            let (status, body) = call(&app, "PUT", "/api/owners/acme/settings/trust", Some(token), r#"{"value":"local"}"#).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            let (status, _) = call(&app, "DELETE", "/api/repos/acme/w/settings/trust", Some(token), "").await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        // A grant never reaches another tenant, for reading either.
+        let (status, _) = call(&app, "GET", "/api/owners/other/settings", Some(ALICE), "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&app, "PUT", "/api/repos/acme/w/settings/trust", Some(OTHER), r#"{"value":"local"}"#).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (_, body) = call(&app, "GET", "/api/owners/acme/settings/log", Some(ALICE), "").await;
+        assert_eq!(body["entries"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn bad_input_is_refused_and_says_why() {
+        let (app, _) = app();
+        let put = |path: &'static str, body: &'static str| {
+            let app = app.clone();
+            async move { call(&app, "PUT", path, Some(ALICE), body).await }
+        };
+        let (status, body) = put("/api/owners/acme/settings/trust", r#"{"value":"maybe"}"#).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["message"], "tenant: `trust` can't be `maybe` (allowed: remote, local)");
+        let (status, body) = put("/api/owners/acme/settings/trsut", r#"{"value":"local"}"#).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body["error"]["message"].as_str().is_some_and(|m| m.contains("known: trust")), "{body}");
+        let (status, _) = put("/api/owners/acme/settings/trust", r#"{"value":"local","x":1}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = put("/api/owners/acme/settings/trust", "local").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(&app, "PUT", "/api/owners/acme/settings/trust", Some(ALICE), &"x".repeat(MAX_BODY + 1)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let (status, _) = call(&app, "GET", "/api/repos/acme/a%20b/settings", Some(ALICE), "").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        for query in ["limit=0", "limit=101", "limit=x", "other=1"] {
+            let (status, _) = call(&app, "GET", &format!("/api/owners/acme/settings/log?{query}"), Some(ALICE), "").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        }
+        let (_, body) = call(&app, "GET", "/api/owners/acme/settings/log", Some(ALICE), "").await;
+        assert_eq!(body["entries"], json!([]), "nothing refused was written");
+    }
+
+    #[test]
+    fn the_tokens_variable_is_read_strictly_and_never_echoed() {
+        let long = "t".repeat(MIN_TOKEN);
+        let parse = |text: &str| ApiTokens::parse(text).map(|t| t.0.len());
+        assert_eq!(parse(&format!("user:alice acme admin {long}")), Ok(1));
+        assert_eq!(parse(""), Err(TokensError::Empty));
+        assert_eq!(parse(" , \n"), Err(TokensError::Empty));
+        assert_eq!(parse(&format!("user:alice acme {long}")), Err(TokensError::Shape(1)));
+        assert_eq!(parse(&format!("alice acme admin {long}")), Err(TokensError::Principal(1)));
+        assert_eq!(parse(&format!("agent:bot acme settings:read {long}")), Err(TokensError::Principal(1)));
+        assert_eq!(parse(&format!("user:alice -acme admin {long}")), Err(TokensError::Tenant(1)));
+        assert_eq!(parse(&format!("user:alice acme settings:write {long}")), Err(TokensError::Grant(1)));
+        assert_eq!(parse(&format!("agent:bot@alice acme admin {long}")), Err(TokensError::Grant(1)));
+        assert_eq!(parse("user:alice acme admin short"), Err(TokensError::Short(1)));
+        assert_eq!(parse(&format!("user:alice acme admin {long}\nuser:bob acme read {long}")), Err(TokensError::Repeated(2)));
+        let e = ApiTokens::parse(&format!("user:alice acme nope {long}")).map(drop).expect_err("an error");
+        assert!(!e.to_string().contains(&long), "{e}");
+        assert_eq!(format!("{:?}", tokens()), "ApiTokens(5 tokens)");
+    }
+
+    #[test]
+    fn a_role_below_maintain_reads_only() {
+        let acme = Scope::tenant("acme").expect("ok");
+        let widgets = Scope::repository("acme", "widgets").expect("ok");
+        for role in [Role::Read, Role::Triage, Role::Write, Role::Maintain, Role::Admin] {
+            assert!(allows(&acme, Grant::Role(role), Action::ReadSettings, &widgets));
+            assert_eq!(allows(&acme, Grant::Role(role), Action::WriteSettings, &widgets), role >= Role::Maintain, "{role:?}");
+        }
+        assert!(!allows(&acme, Grant::ReadSettings, Action::WriteSettings, &acme));
+        assert!(allows(&acme, Grant::WriteSettings, Action::WriteSettings, &acme));
+        assert!(!allows(&acme, Grant::Role(Role::Admin), Action::ReadSettings, &Scope::tenant("other").expect("ok")));
+    }
+}

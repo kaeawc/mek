@@ -2,6 +2,7 @@ use crate::bodies::Bodies;
 use crate::daemon::Daemon;
 use crate::health::{Probe, ProbeResult, run_all};
 use crate::provenance::Provenance;
+use crate::settings::SettingsApi;
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
 use mek_telemetry::metrics::Metrics;
@@ -27,6 +28,8 @@ pub struct Config {
     pub daemon: Option<Daemon>,
     /// The provenance intake (needs the daemon's token too). `None`: its routes are a 404.
     pub provenance: Option<Arc<Provenance>>,
+    /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
+    pub settings: Option<SettingsApi>,
 }
 
 impl Default for Config {
@@ -42,6 +45,7 @@ impl Default for Config {
             jobs: None,
             daemon: None,
             provenance: None,
+            settings: None,
         }
     }
 }
@@ -60,6 +64,7 @@ pub(crate) struct Inner {
     pub jobs: Option<mek_jobs::Client>,
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
+    pub settings: Option<SettingsApi>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -77,6 +82,7 @@ impl AppState {
             jobs: cfg.jobs,
             daemon: cfg.daemon,
             provenance: cfg.provenance,
+            settings: cfg.settings,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

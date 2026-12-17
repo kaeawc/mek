@@ -106,6 +106,17 @@ pub(crate) fn provenance_records(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_serve
     Ok(Arc::new(mek_server::provenance::MemRecords::new()))
 }
 
+/// Where the settings stored on the server and their audit log are kept: Postgres when `DATABASE_URL`
+/// is set, otherwise in memory (lost on a restart). It connects only when a settings request arrives.
+pub(crate) fn settings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_settings::store::Store>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_settings::store::PgStore::new(p)));
+    }
+    Ok(Arc::new(mek_settings::store::MemStore::new()))
+}
+
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {
     if fake {
         return Ok(Box::new(FakeMigrator::new(MIGRATIONS)));

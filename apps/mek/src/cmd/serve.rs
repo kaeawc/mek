@@ -74,6 +74,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::info!("MEK_DAEMON_TOKEN is not set: the daemon routes are off, and answer 404");
         None
     };
+    let settings = settings_api(&a.db)?;
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
@@ -84,6 +85,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         jobs: jobs.as_ref().map(|(client, _)| client.clone()),
         daemon,
         provenance,
+        settings,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -204,6 +206,25 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `mek hook keygen` writes it). Without it, or with a malformed one, the routes are off and the log
 /// says which variable. `MEK_PROVENANCE_NOTARIES` (comma-separated hex public keys) names the notaries
 /// whose proofs count; none by default, so nothing is proven (docs/verification/provenance.md).
+/// The settings API, when `MEK_API_TOKENS` is set and reads. A malformed one leaves it off and says why,
+/// by the entry's place, never its text: a wrong secret costs the routes, not the server.
+fn settings_api(db: &DbArgs) -> anyhow::Result<Option<mek_server::settings::SettingsApi>> {
+    let Some(text) = std::env::var("MEK_API_TOKENS").ok().filter(|v| !v.trim().is_empty()) else {
+        tracing::info!("MEK_API_TOKENS is not set: the settings routes are off, and answer 404");
+        return Ok(None);
+    };
+    match mek_server::settings::ApiTokens::parse(&text) {
+        Ok(tokens) => {
+            tracing::info!("settings API on /api/owners/* and /api/repos/*, authorized by MEK_API_TOKENS");
+            Ok(Some(mek_server::settings::SettingsApi::new(tokens, crate::backend::settings_store(db)?)))
+        }
+        Err(error) => {
+            tracing::error!(%error, "the settings routes are off, and answer 404, until this is corrected");
+            Ok(None)
+        }
+    }
+}
+
 fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::provenance::Provenance>> {
     use base64::Engine as _;
     let Some(text) = std::env::var("MEK_PROVENANCE_KEY").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {

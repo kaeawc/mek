@@ -25,6 +25,7 @@ postgres = [
     "mek-jobs/postgres",
     "mek-runs/postgres",
     "mek-server/postgres",
+    "mek-settings/postgres",
 ]
 # The Valkey cache in mek-db. The server has nothing to cache yet: only the tests use it.
 valkey = ["mek-db/valkey"]
@@ -54,6 +55,7 @@ mek-jobs.workspace = true
 mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-server.workspace = true
+mek-settings.workspace = true
 mek-tls.workspace = true
 mek-telemetry.workspace = true
 serde_json.workspace = true
@@ -73,6 +75,8 @@ mek-jobs = { workspace = true, features = ["conformance"] }
 mek-runs = { workspace = true, features = ["conformance"] }
 # The unpushed store's contract suite, run against PgUnpushed where a test database is set.
 mek-server = { workspace = true, features = ["conformance"] }
+# The settings store's contract suite, run against PgStore where a test database is set.
+mek-settings = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 mek-testkit.workspace = true
 # Runs the example pipeline of docs/design.md with stand-ins. The server runs pipelines through mek-github.

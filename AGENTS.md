@@ -132,7 +132,7 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, provider-proof verifiers (none trusted yet), the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer, and main's Actions runs (which merges each covers); `MemStore`/`MemMainRuns`, `PgStore`/`PgMainRuns` (feature `postgres`), the `Store` contract suite and its crash model.
-- `crates/mek-settings` — settings: a server default, `mek.toml`, `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
+- `crates/mek-settings` — settings: a server default, values stored on the server for a tenant and a repository with an audit log (`MemStore`, `PgStore`), `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.

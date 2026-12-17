@@ -1,6 +1,6 @@
 [package]
 name = "mek-settings"
-description = "Settings: a default on the server, a file in the repository, a CR's trailers, and which of them won."
+description = "Settings: a default on the server, values stored on it for a tenant and a repository with an audit log, a CR's trailers, and which of them won."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,9 +13,19 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+# `PgStore`, the stored values and their audit log on Postgres.
+postgres = ["dep:mek-db", "mek-db/postgres"]
+# `store::conformance`: the Store contract suite, for running against other stores (e2e).
+conformance = []
+
 [dependencies]
+mek-core.workspace = true
+mek-db = { workspace = true, optional = true }
 thiserror.workspace = true
-toml.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true
