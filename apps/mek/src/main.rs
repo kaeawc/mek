@@ -46,6 +46,9 @@ enum Command {
     /// Record an agent's edits for mek's provenance log: the harness's pre and post hooks.
     #[command(subcommand)]
     Hook(cmd::hook::Command),
+    /// Settings stored on mek's server for a tenant or a repository: list, get, set, delete, log.
+    #[command(subcommand)]
+    Settings(cmd::settings::Command),
     /// Local stack via docker compose: up, down, ps, logs, env.
     Devup(cmd::devup::Args),
     /// Generate a crate or an `mek` subcommand.
@@ -89,6 +92,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             Command::Jobs(c) => cmd::jobs::run(c).await?,
             Command::Daemon(a) => cmd::daemon::run(a).await?,
             Command::Hook(c) => cmd::hook::run(c).await?,
+            Command::Settings(c) => cmd::settings::run(c).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
             Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {
                 unreachable!("handled above")

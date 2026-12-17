@@ -11,6 +11,7 @@ mod error;
 mod health;
 pub mod provenance;
 mod serve;
+pub mod settings;
 mod state;
 pub mod unpushed;
 

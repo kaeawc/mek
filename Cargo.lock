@@ -1282,6 +1282,7 @@ dependencies = [
  "mek-provenance",
  "mek-runs",
  "mek-server",
+ "mek-settings",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
@@ -1458,6 +1459,7 @@ dependencies = [
  "mek-github",
  "mek-jobs",
  "mek-provenance",
+ "mek-settings",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
@@ -1477,8 +1479,10 @@ dependencies = [
 name = "mek-settings"
 version = "0.1.0"
 dependencies = [
+ "mek-core",
+ "mek-db",
  "thiserror",
- "toml",
+ "tokio",
 ]
 
 [[package]]

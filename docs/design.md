@@ -28,8 +28,10 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
   unpushed work, so the push finds its answer ready.
 - Whether a result from the owner's own machine counts is a setting: a default per repository, and any
   change or CR can override it either way.
-- Settings have a default on mek's server, a file in the repository overrides it, and a CR overrides both.
-  How a CR lands is such a setting.
+- Settings have a default on mek's server; values stored on the server for a tenant and for a repository
+  override it, and a CR overrides those. Stored values are edited in the app, the CLI or the API, each
+  change in an audit log; only `admin` or `maintain` may change them ([settings.md](settings.md)). How a
+  CR lands is such a setting. Decided 2026-12-16; it replaced "a file in the repository (`mek.toml`)".
 - When main goes red, mek finds the merge that broke it and opens an issue with the evidence. An agent
   outside mek (waaagh, Hive, GitHub's) fixes forward. Merging goes on.
 - **mek never runs an agent.** It offers an API that agents use and integrates with services that run them

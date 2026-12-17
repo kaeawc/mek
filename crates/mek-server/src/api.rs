@@ -2,6 +2,7 @@ use crate::bodies::Unread;
 use crate::daemon;
 use crate::error::ApiError;
 use crate::provenance;
+use crate::settings;
 use crate::state::AppState;
 use axum::Json;
 use axum::Router;
@@ -33,6 +34,8 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `POST /daemon/provenance/records`, `GET /daemon/provenance/checkpoint` and
 ///   `GET /daemon/provenance/receipts/{index}` take a hook's signed edit records and answer with
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
+/// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
+///   the settings stored for a tenant and a repository, only when `MEK_API_TOKENS` is set
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -55,6 +58,16 @@ pub fn router(state: AppState) -> Router {
                 .route("/daemon/provenance/checkpoint", get(provenance::checkpoint))
                 .route("/daemon/provenance/receipts/{index}", get(provenance::receipt));
         }
+    }
+    if state.0.settings.is_some() {
+        use settings::{owner_delete, owner_get, owner_list, owner_log, owner_put, repo_delete, repo_get, repo_list, repo_log, repo_put};
+        app = app
+            .route("/api/owners/{owner}/settings", get(owner_list))
+            .route("/api/owners/{owner}/settings/log", get(owner_log))
+            .route("/api/owners/{owner}/settings/{key}", get(owner_get).put(owner_put).delete(owner_delete))
+            .route("/api/repos/{owner}/{repo}/settings", get(repo_list))
+            .route("/api/repos/{owner}/{repo}/settings/log", get(repo_log))
+            .route("/api/repos/{owner}/{repo}/settings/{key}", get(repo_get).put(repo_put).delete(repo_delete));
     }
     app.layer(
         ServiceBuilder::new()

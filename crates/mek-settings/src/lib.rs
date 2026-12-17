@@ -1,30 +1,23 @@
 //! Settings: one model for every feature that has one (docs/settings.md).
 //!
-//! Three layers, the later one winning: the server's default (every key has one), the repository's
-//! `mek.toml`, and the CR's `Mek-*` trailers. [`Settings::get`] returns the value with the layer it
-//! came from.
+//! Four layers, the later one winning: the server's default (every key has one), the values stored on
+//! mek's server for the tenant and for the repository ([`store`]), and the CR's `Mek-*` trailers.
+//! [`Settings::get`] returns the value with the layer it came from.
 //!
 //! Each key has a [`Key::scope`]: the layers allowed to set it. A value from a layer outside the scope
-//! is ignored and reported as a [`Warning`]. The CR is the author's
-//! text, so a trailer that is unknown, malformed or repeated is skipped with a warning too. A typo in
-//! `mek.toml` is the maintainers' own: an unknown key or value there is an [`Error`]. Input over a
-//! limit is refused ([`MAX_FILE_BYTES`], [`MAX_MESSAGE_BYTES`], [`MAX_TRAILERS`]).
+//! is ignored and reported as a [`Warning`]. The CR is the author's text, so a trailer that is
+//! unknown, malformed or repeated is skipped with a warning too. A stored value is checked when it is
+//! written ([`store::Write`]); one this build doesn't know, left by another version of mek, is skipped
+//! with a warning when read. Input over a limit is refused ([`MAX_MESSAGE_BYTES`], [`MAX_TRAILERS`]).
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// The file in the repository's root that overrides the server's defaults.
-pub const REPOSITORY_FILE: &str = "mek.toml";
-
-/// The table in [`REPOSITORY_FILE`] that holds the settings.
-const TABLE: &str = "settings";
+pub mod store;
 
 /// What a trailer's name starts with.
 const TRAILER_PREFIX: &str = "mek-";
-
-/// The largest `mek.toml` read; a larger one is an error.
-pub const MAX_FILE_BYTES: usize = 16 * 1024;
 
 /// The longest CR description scanned; for a longer one the CR layer is ignored with a warning.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -32,7 +25,7 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// The most `mek-*` lines in the last paragraph; with more, the CR layer is ignored with a warning.
 pub const MAX_TRAILERS: usize = 32;
 
-/// A setting. A new one is a variant here, a line in [`Key::ALL`] and its three methods.
+/// A setting. A new one is a variant here, a line in [`Key::ALL`] and its four methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     /// Whether a result from the owner's own machine counts.
@@ -43,15 +36,18 @@ pub enum Key {
     /// Only in tests: a setting the CR may not set, to check the scope rules.
     #[cfg(test)]
     Fixed,
+    /// Only in tests: a setting only a repository may store, to check a tenant's scope.
+    #[cfg(test)]
+    Local,
 }
 
 impl Key {
     #[cfg(not(test))]
     pub const ALL: &'static [Key] = &[Key::Trust];
     #[cfg(test)]
-    pub const ALL: &'static [Key] = &[Key::Trust, Key::Sample, Key::Fixed];
+    pub const ALL: &'static [Key] = &[Key::Trust, Key::Sample, Key::Fixed, Key::Local];
 
-    /// The name in `mek.toml`.
+    /// The name the API, the CLI and the store use. Never `log`: the routes use that word.
     pub fn name(self) -> &'static str {
         match self {
             Key::Trust => "trust",
@@ -59,7 +55,14 @@ impl Key {
             Key::Sample => "sample",
             #[cfg(test)]
             Key::Fixed => "fixed",
+            #[cfg(test)]
+            Key::Local => "local",
         }
+    }
+
+    /// The key called `name`, if there is one.
+    pub fn named(name: &str) -> Option<Key> {
+        Key::ALL.iter().copied().find(|k| k.name() == name)
     }
 
     /// The trailer's name, as written in a commit message.
@@ -70,6 +73,8 @@ impl Key {
             Key::Sample => "Mek-Sample",
             #[cfg(test)]
             Key::Fixed => "Mek-Fixed",
+            #[cfg(test)]
+            Key::Local => "Mek-Local",
         }
     }
 
@@ -79,9 +84,7 @@ impl Key {
         match self {
             Key::Trust => &["remote", "local"],
             #[cfg(test)]
-            Key::Sample => &["a", "b"],
-            #[cfg(test)]
-            Key::Fixed => &["a", "b"],
+            Key::Sample | Key::Fixed | Key::Local => &["a", "b"],
         }
     }
 
@@ -89,12 +92,19 @@ impl Key {
     pub fn scope(self) -> &'static [Source] {
         match self {
             // Decided in #98: a CR may set trust either way. A fork's trailers are never read (`Change::fork`).
-            Key::Trust => &[Source::Server, Source::Repository, Source::Cr],
+            Key::Trust => &[Source::Server, Source::Tenant, Source::Repository, Source::Cr],
             #[cfg(test)]
-            Key::Sample => &[Source::Server, Source::Repository, Source::Cr],
+            Key::Sample => &[Source::Server, Source::Tenant, Source::Repository, Source::Cr],
             #[cfg(test)]
-            Key::Fixed => &[Source::Server, Source::Repository],
+            Key::Fixed => &[Source::Server, Source::Tenant, Source::Repository],
+            #[cfg(test)]
+            Key::Local => &[Source::Server, Source::Repository],
         }
+    }
+
+    /// Whether `layer` may set the setting.
+    pub fn allows(self, layer: Source) -> bool {
+        self.scope().contains(&layer)
     }
 
     fn parse(self, layer: Source, raw: &str) -> Result<Value, Error> {
@@ -103,6 +113,10 @@ impl Key {
             Some(c) => Ok(Value(c)),
             None => Err(Error::BadValue { layer, key: self.name(), value: raw.to_owned(), allowed: self.choices().join(", ") }),
         }
+    }
+
+    fn not_allowed(self, layer: Source) -> Error {
+        Error::NotAllowed { layer, key: self.name(), allowed: self.scope().iter().map(Source::to_string).collect::<Vec<_>>().join(", ") }
     }
 }
 
@@ -125,8 +139,13 @@ impl fmt::Display for Value {
 /// Where a value came from. Declared lowest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
+    /// mek's own default.
     Server,
+    /// Stored on mek's server for every repository of a tenant (a GitHub owner).
+    Tenant,
+    /// Stored on mek's server for one repository.
     Repository,
+    /// The CR's `Mek-*` trailers.
     Cr,
 }
 
@@ -134,6 +153,7 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Source::Server => "server",
+            Source::Tenant => "tenant",
             Source::Repository => "repository",
             Source::Cr => "CR",
         })
@@ -155,18 +175,10 @@ pub enum Error {
     BadValue { layer: Source, key: &'static str, value: String, allowed: String },
     #[error("{layer}: `{key}` is set twice")]
     Duplicate { layer: Source, key: &'static str },
-    #[error("{layer}: `{key}` must be a string")]
-    NotAString { layer: Source, key: String },
-    #[error("{layer}: `{key}` is not a table of settings; settings go under [{TABLE}]")]
-    UnknownTable { layer: Source, key: String },
-    #[error("{layer}: {message}")]
-    Syntax { layer: Source, message: String },
     #[error("server: no default for `{0}`")]
     NoDefault(&'static str),
     #[error("{layer}: `{key}` can't be set here (allowed: {allowed})")]
     NotAllowed { layer: Source, key: &'static str, allowed: String },
-    #[error("{layer}: {what} is {len} bytes, over the limit of {limit}")]
-    TooLarge { layer: Source, what: &'static str, len: usize, limit: usize },
     #[error("{expected} layer given as {got}")]
     WrongLayer { expected: Source, got: Source },
 }
@@ -205,12 +217,8 @@ impl Layer {
     /// set twice, or this layer isn't in the key's [`Key::scope`].
     pub fn set(&mut self, key: Key, raw: &str) -> Result<(), Error> {
         let layer = self.source;
-        if !key.scope().contains(&layer) {
-            return Err(Error::NotAllowed {
-                layer,
-                key: key.name(),
-                allowed: key.scope().iter().map(Source::to_string).collect::<Vec<_>>().join(", "),
-            });
+        if !key.allows(layer) {
+            return Err(key.not_allowed(layer));
         }
         let value = key.parse(layer, raw)?;
         if self.values.contains_key(&key) {
@@ -224,6 +232,11 @@ impl Layer {
         self.values.get(&key).copied()
     }
 
+    /// Every key the layer sets, with its value.
+    pub fn values(&self) -> impl Iterator<Item = (Key, Value)> + '_ {
+        self.values.iter().map(|(k, v)| (*k, *v))
+    }
+
     /// What was ignored while reading the layer.
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
@@ -233,34 +246,18 @@ impl Layer {
         self.warnings.push(Warning { layer: self.source, message });
     }
 
-    /// Reads [`REPOSITORY_FILE`]'s text, which must come from the base branch, never from a fork's
-    /// change. An empty file sets nothing; a setting outside its scope is ignored with a warning.
-    pub fn from_repository_file(text: &str) -> Result<Layer, Error> {
-        let layer = Source::Repository;
-        if text.len() > MAX_FILE_BYTES {
-            return Err(Error::TooLarge { layer, what: REPOSITORY_FILE, len: text.len(), limit: MAX_FILE_BYTES });
-        }
-        let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| Error::Syntax { layer, message: e.message().to_owned() })?;
-        let mut out = Layer::new(layer);
-        for (name, item) in &doc {
-            if name != TABLE {
-                return Err(Error::UnknownTable { layer, key: name.clone() });
-            }
-            let toml::Value::Table(settings) = item else {
-                return Err(Error::UnknownTable { layer, key: name.clone() });
-            };
-            for (name, item) in settings {
-                let key = lookup(layer, name, |k| k.name() == name)?;
-                let toml::Value::String(raw) = item else {
-                    return Err(Error::NotAString { layer, key: name.clone() });
-                };
-                match out.set(key, raw) {
-                    Err(e @ Error::NotAllowed { .. }) => out.warn(format!("{e}; ignored")),
-                    other => other?,
-                }
+    /// Reads the rows stored for a tenant or a repository, `(key, value)`. They were checked when
+    /// written, so one that doesn't read now was left by another version of mek (a rollback, or a key
+    /// since removed): it is skipped with a warning, never an error, and the rest still counts.
+    pub fn from_stored(source: Source, rows: impl IntoIterator<Item = (String, String)>) -> Layer {
+        let mut out = Layer::new(source);
+        for (name, raw) in rows {
+            let result = lookup(source, &name, |k| k.name() == name).and_then(|key| out.set(key, &raw));
+            if let Err(e) = result {
+                out.warn(format!("stored `{name}` skipped: {e}"));
             }
         }
-        Ok(out)
+        out
     }
 
     /// Reads the `Mek-*` trailers of a commit message: those in its last paragraph, which is not
@@ -306,12 +303,22 @@ fn lookup(layer: Source, name: &str, is: impl Fn(Key) -> bool) -> Result<Key, Er
     })
 }
 
+/// The two stored layers for one repository: its tenant's values and its own ([`store::Store::stored`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub tenant: Layer,
+    pub repository: Layer,
+}
+
+impl Default for Stored {
+    fn default() -> Self {
+        Stored { tenant: Layer::new(Source::Tenant), repository: Layer::new(Source::Repository) }
+    }
+}
+
 /// What one change brings to a read.
 #[derive(Clone, Copy, Debug)]
 pub struct Change<'a> {
-    /// [`REPOSITORY_FILE`] as it is on the repository's base branch, if it has one. Never the
-    /// change's own copy: a fork's pull request could edit it.
-    pub repository_file: Option<&'a str>,
     /// The CR's commit message.
     pub message: &'a str,
     /// Whether the change comes from a fork. A fork's message is its author's, so its trailers are
@@ -319,10 +326,11 @@ pub struct Change<'a> {
     pub fork: bool,
 }
 
-/// The three layers for one CR in one repository.
+/// The four layers for one CR in one repository.
 #[derive(Clone, Debug)]
 pub struct Settings {
     server: Layer,
+    tenant: Layer,
     repository: Layer,
     cr: Layer,
 }
@@ -337,13 +345,9 @@ impl Settings {
         l
     }
 
-    /// Reads the repository's file and the CR's message for `change`, over `server`'s defaults.
-    /// What a layer ignored is in [`Settings::warnings`].
-    pub fn read(server: Layer, change: Change<'_>) -> Result<Settings, Error> {
-        let repository = match change.repository_file {
-            Some(text) => Layer::from_repository_file(text)?,
-            None => Layer::new(Source::Repository),
-        };
+    /// Reads the CR's message for `change` over the values `stored` for its repository and `server`'s
+    /// defaults. What a layer ignored is in [`Settings::warnings`].
+    pub fn read(server: Layer, stored: Stored, change: Change<'_>) -> Result<Settings, Error> {
         let mut cr = Layer::from_commit_message(change.message);
         if change.fork {
             if !cr.values.is_empty() {
@@ -351,13 +355,14 @@ impl Settings {
             }
             cr.values.clear();
         }
-        Settings::new(server, repository, cr)
+        Settings::new(server, stored.tenant, stored.repository, cr)
     }
 
     /// `server` must set every key: a missing default is an error here, not at a read. Each layer
     /// must be the one it is passed as.
-    pub fn new(server: Layer, repository: Layer, cr: Layer) -> Result<Settings, Error> {
-        for (expected, layer) in [(Source::Server, &server), (Source::Repository, &repository), (Source::Cr, &cr)] {
+    pub fn new(server: Layer, tenant: Layer, repository: Layer, cr: Layer) -> Result<Settings, Error> {
+        let layers = [(Source::Server, &server), (Source::Tenant, &tenant), (Source::Repository, &repository), (Source::Cr, &cr)];
+        for (expected, layer) in layers {
             if layer.source != expected {
                 return Err(Error::WrongLayer { expected, got: layer.source });
             }
@@ -365,20 +370,20 @@ impl Settings {
         if let Some(k) = Key::ALL.iter().find(|k| server.get(**k).is_none()) {
             return Err(Error::NoDefault(k.name()));
         }
-        Ok(Settings { server, repository, cr })
+        Ok(Settings { server, tenant, repository, cr })
     }
 
     /// Everything the layers ignored, lowest layer first.
     pub fn warnings(&self) -> impl Iterator<Item = &Warning> {
-        [&self.server, &self.repository, &self.cr].into_iter().flat_map(|l| l.warnings.iter())
+        [&self.server, &self.tenant, &self.repository, &self.cr].into_iter().flat_map(|l| l.warnings.iter())
     }
 
-    /// The CR's value if it set one, else the repository's, else the server's. A layer outside the
-    /// key's scope never counts, whatever it holds.
+    /// The CR's value if it set one, else the repository's, else the tenant's, else the server's. A
+    /// layer outside the key's scope never counts, whatever it holds.
     pub fn get(&self, key: Key) -> Resolved {
-        let layers = [(Source::Cr, &self.cr), (Source::Repository, &self.repository)];
+        let layers = [(Source::Cr, &self.cr), (Source::Repository, &self.repository), (Source::Tenant, &self.tenant)];
         for (source, layer) in layers {
-            if !key.scope().contains(&source) {
+            if !key.allows(source) {
                 continue;
             }
             if let Some(value) = layer.get(key) {
@@ -401,16 +406,24 @@ impl Settings {
 mod tests {
     use super::*;
 
-    fn repo(text: &str) -> Layer {
-        Layer::from_repository_file(text).expect("a value")
+    fn stored(source: Source, rows: &[(&str, &str)]) -> Layer {
+        Layer::from_stored(source, rows.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())))
+    }
+
+    fn tenant(rows: &[(&str, &str)]) -> Layer {
+        stored(Source::Tenant, rows)
+    }
+
+    fn repo(rows: &[(&str, &str)]) -> Layer {
+        stored(Source::Repository, rows)
     }
 
     fn cr(message: &str) -> Layer {
         Layer::from_commit_message(message)
     }
 
-    fn settings(repository: Layer, cr: Layer) -> Settings {
-        Settings::new(Settings::builtin_server(), repository, cr).expect("a value")
+    fn settings(tenant: Layer, repository: Layer, cr: Layer) -> Settings {
+        Settings::new(Settings::builtin_server(), tenant, repository, cr).expect("a value")
     }
 
     fn empty(source: Source) -> Layer {
@@ -426,15 +439,16 @@ mod tests {
         get(s, Key::Trust)
     }
 
-    const LOCAL_FILE: &str = "[settings]\ntrust = \"local\"\n";
+    const LOCAL: &[(&str, &str)] = &[("trust", "local")];
 
-    fn read(file: Option<&str>, message: &str, fork: bool) -> Settings {
-        Settings::read(Settings::builtin_server(), Change { repository_file: file, message, fork }).expect("a value")
+    fn read(repository: &[(&str, &str)], message: &str, fork: bool) -> Settings {
+        let stored = Stored { tenant: empty(Source::Tenant), repository: repo(repository) };
+        Settings::read(Settings::builtin_server(), stored, Change { message, fork }).expect("a value")
     }
 
     #[test]
     fn the_server_decides_when_nothing_overrides_it() {
-        let s = settings(empty(Source::Repository), empty(Source::Cr));
+        let s = settings(empty(Source::Tenant), empty(Source::Repository), empty(Source::Cr));
         assert_eq!(trust(&s), ("remote", Source::Server));
         assert_eq!(s.trust_local(), (false, Source::Server));
     }
@@ -448,29 +462,26 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_wins_over_the_server() {
-        let s = settings(repo(LOCAL_FILE), empty(Source::Cr));
-        assert_eq!(trust(&s), ("local", Source::Repository));
-        assert_eq!(s.trust_local(), (true, Source::Repository));
-        assert_eq!(s.warnings().count(), 0);
-    }
-
-    #[test]
-    fn the_cr_wins_over_the_repository_and_the_server_for_a_key_it_may_set() {
-        let s = settings(repo("[settings]\nsample = \"a\"\n"), cr("Land it\n\nBody\n\nMek-Sample: b\n"));
+    fn each_layer_wins_over_the_ones_below() {
+        let s = settings(tenant(LOCAL), empty(Source::Repository), empty(Source::Cr));
+        assert_eq!(trust(&s), ("local", Source::Tenant));
+        let s = settings(tenant(LOCAL), repo(&[("trust", "remote")]), empty(Source::Cr));
+        assert_eq!(trust(&s), ("remote", Source::Repository));
+        let s = settings(tenant(&[("sample", "a")]), repo(&[("sample", "a")]), cr("Land it\n\nBody\n\nMek-Sample: b\n"));
         assert_eq!(get(&s, Key::Sample), ("b", Source::Cr));
-        let s = settings(repo("[settings]\nsample = \"b\"\n"), empty(Source::Cr));
-        assert_eq!(get(&s, Key::Sample), ("b", Source::Repository));
+        let s = settings(tenant(&[("sample", "b")]), empty(Source::Repository), empty(Source::Cr));
+        assert_eq!(get(&s, Key::Sample), ("b", Source::Tenant));
+        assert_eq!(s.warnings().count(), 0);
     }
 
     #[test]
     fn a_cr_can_set_trust_either_way() {
         // Decided in #98.
-        let up = read(None, "Land it\n\nMek-Trust: local\n", false);
+        let up = read(&[], "Land it\n\nMek-Trust: local\n", false);
         assert_eq!(trust(&up), ("local", Source::Cr));
         assert_eq!(up.trust_local(), (true, Source::Cr));
         assert_eq!(up.warnings().count(), 0);
-        let down = read(Some(LOCAL_FILE), "Land it\n\nMek-Trust: remote\n", false);
+        let down = read(LOCAL, "Land it\n\nMek-Trust: remote\n", false);
         assert_eq!(trust(&down), ("remote", Source::Cr));
         assert_eq!(down.trust_local(), (false, Source::Cr));
         assert_eq!(down.warnings().count(), 0);
@@ -482,7 +493,7 @@ mod tests {
         let layer = cr("Land it\n\nMek-Trust: maybe\n");
         assert_eq!(layer.get(Key::Trust), None);
         assert_eq!(layer.warnings().len(), 1);
-        let s = read(Some(LOCAL_FILE), "Land it\n\nMek-Trust: maybe\n", false);
+        let s = read(LOCAL, "Land it\n\nMek-Trust: maybe\n", false);
         assert_eq!(trust(&s), ("local", Source::Repository));
         assert_eq!(s.warnings().count(), 1);
         assert!(matches!(empty(Source::Cr).set(Key::Trust, "maybe"), Err(Error::BadValue { .. })));
@@ -493,73 +504,86 @@ mod tests {
         let layer = cr("Land it\n\nMek-Fixed: b\n");
         assert_eq!(layer.get(Key::Fixed), None);
         assert_eq!(layer.warnings().len(), 1);
-        assert!(layer.warnings()[0].message.contains("can't be set here (allowed: server, repository)"), "{:?}", layer.warnings());
-        let s = settings(repo("[settings]\nfixed = \"b\"\n"), layer);
+        assert!(layer.warnings()[0].message.contains("can't be set here (allowed: server, tenant, repository)"), "{:?}", layer.warnings());
+        let s = settings(empty(Source::Tenant), repo(&[("fixed", "b")]), layer);
         assert_eq!(get(&s, Key::Fixed), ("b", Source::Repository));
         // Even a layer built by hand can't smuggle it in.
         let mut forged = empty(Source::Cr);
         forged.values.insert(Key::Fixed, Value("b"));
-        assert_eq!(get(&settings(empty(Source::Repository), forged), Key::Fixed), ("a", Source::Server));
+        assert_eq!(get(&settings(empty(Source::Tenant), empty(Source::Repository), forged), Key::Fixed), ("a", Source::Server));
         assert!(matches!(empty(Source::Cr).set(Key::Fixed, "b"), Err(Error::NotAllowed { .. })));
     }
 
     #[test]
+    fn a_tenant_cannot_set_what_only_a_repository_may() {
+        let l = tenant(&[("local", "b")]);
+        assert_eq!(l.get(Key::Local), None);
+        assert_eq!(l.warnings().len(), 1);
+        let mut forged = empty(Source::Tenant);
+        forged.values.insert(Key::Local, Value("b"));
+        assert_eq!(get(&settings(forged, empty(Source::Repository), empty(Source::Cr)), Key::Local), ("a", Source::Server));
+        assert_eq!(
+            get(&settings(empty(Source::Tenant), repo(&[("local", "b")]), empty(Source::Cr)), Key::Local),
+            ("b", Source::Repository)
+        );
+    }
+
+    #[test]
+    fn a_stored_row_this_build_does_not_read_is_skipped_with_a_warning() {
+        // Another version of mek wrote it: an unknown key, a value since removed. The rest still counts.
+        let l = repo(&[("trsut", "local"), ("sample", "c"), ("fixed", "b")]);
+        assert_eq!(l.get(Key::Fixed).map(Value::as_str), Some("b"));
+        assert_eq!(l.get(Key::Sample), None);
+        let messages: Vec<String> = l.warnings().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            messages,
+            [
+                "repository: stored `trsut` skipped: repository: unknown setting `trsut` (known: trust, sample, fixed, local)",
+                "repository: stored `sample` skipped: repository: `sample` can't be `c` (allowed: a, b)",
+            ]
+        );
+    }
+
+    #[test]
     fn a_layer_given_as_the_wrong_source_is_refused() {
-        let wrong = Settings::new(Settings::builtin_server(), empty(Source::Cr), empty(Source::Cr)).expect_err("an error");
+        let wrong =
+            Settings::new(Settings::builtin_server(), empty(Source::Tenant), empty(Source::Cr), empty(Source::Cr)).expect_err("an error");
         assert_eq!(wrong, Error::WrongLayer { expected: Source::Repository, got: Source::Cr });
+        let wrong = Settings::new(Settings::builtin_server(), empty(Source::Repository), empty(Source::Repository), empty(Source::Cr))
+            .expect_err("an error");
+        assert_eq!(wrong, Error::WrongLayer { expected: Source::Tenant, got: Source::Repository });
     }
 
     #[test]
     fn a_fork_gets_no_trailers() {
-        let s = read(None, "S\n\nMek-Trust: local\nMek-Sample: b\n", true);
+        let s = read(&[], "S\n\nMek-Trust: local\nMek-Sample: b\n", true);
         assert_eq!(trust(&s), ("remote", Source::Server));
         assert_eq!(get(&s, Key::Sample), ("a", Source::Server));
         assert!(s.warnings().any(|w| w.message.contains("fork")));
         // The same message from the repository itself counts.
-        let s = read(None, "S\n\nMek-Trust: local\nMek-Sample: b\n", false);
+        let s = read(&[], "S\n\nMek-Trust: local\nMek-Sample: b\n", false);
         assert_eq!(trust(&s), ("local", Source::Cr));
         assert_eq!(get(&s, Key::Sample), ("b", Source::Cr));
-        // A fork that says nothing has nothing to warn about.
-        assert_eq!(read(None, "S\n\nbody\n", true).warnings().count(), 0);
+        // A fork that says nothing has nothing to warn about, and the stored values still count for it.
+        let s = read(LOCAL, "S\n\nbody\n", true);
+        assert_eq!(s.warnings().count(), 0);
+        assert_eq!(trust(&s), ("local", Source::Repository));
     }
 
     #[test]
     fn a_layer_that_is_silent_lets_the_one_below_through() {
-        let s = settings(repo("# nothing\n"), cr("Subject\n\nBody only\n"));
+        let s = settings(empty(Source::Tenant), empty(Source::Repository), cr("Subject\n\nBody only\n"));
         assert_eq!(trust(&s), ("remote", Source::Server));
-        let s = settings(repo(LOCAL_FILE), cr("Subject\n\nCo-Authored-By: Someone <a@b.c>\n"));
+        let s = settings(empty(Source::Tenant), repo(LOCAL), cr("Subject\n\nCo-Authored-By: Someone <a@b.c>\n"));
         assert_eq!(trust(&s), ("local", Source::Repository));
         assert_eq!(s.warnings().count(), 0);
     }
 
     #[test]
     fn a_server_without_a_default_is_refused() {
-        let e = Settings::new(empty(Source::Server), empty(Source::Repository), empty(Source::Cr)).expect_err("an error");
+        let e = Settings::new(empty(Source::Server), empty(Source::Tenant), empty(Source::Repository), empty(Source::Cr))
+            .expect_err("an error");
         assert_eq!(e, Error::NoDefault("trust"));
-    }
-
-    #[test]
-    fn the_repository_file_rejects_what_it_does_not_know() {
-        let e = Layer::from_repository_file("[settings]\ntrsut = \"local\"\n").expect_err("an error");
-        assert!(matches!(&e, Error::UnknownKey { layer: Source::Repository, key, .. } if key == "trsut"));
-        assert!(e.to_string().contains("known: trust"), "{e}");
-        let e = Layer::from_repository_file("trust = \"local\"\n").expect_err("an error");
-        assert!(matches!(e, Error::UnknownTable { .. }), "{e}");
-        let e = Layer::from_repository_file("[other]\na = 1\n").expect_err("an error");
-        assert!(matches!(e, Error::UnknownTable { .. }), "{e}");
-    }
-
-    #[test]
-    fn the_repository_file_rejects_malformed_values() {
-        let e = Layer::from_repository_file("[settings]\ntrust = \"maybe\"\n").expect_err("an error");
-        assert_eq!(e.to_string(), "repository: `trust` can't be `maybe` (allowed: remote, local)");
-        let e = Layer::from_repository_file("[settings]\ntrust = true\n").expect_err("an error");
-        assert!(matches!(e, Error::NotAString { .. }), "{e}");
-        let e = Layer::from_repository_file("[settings\n").expect_err("an error");
-        assert!(matches!(e, Error::Syntax { layer: Source::Repository, .. }), "{e}");
-        // TOML itself refuses a repeated key.
-        let e = Layer::from_repository_file("[settings]\ntrust = \"local\"\ntrust = \"remote\"\n");
-        assert!(matches!(e, Err(Error::Syntax { .. })));
     }
 
     #[test]
@@ -581,7 +605,7 @@ mod tests {
 
     #[test]
     fn prose_in_the_last_paragraph_does_not_fail_the_read() {
-        let s = read(None, "S\n\nSee below.\nmek-foo: see the docs\nMek-Sample: b\nmek-bar baz: x\n", false);
+        let s = read(&[], "S\n\nSee below.\nmek-foo: see the docs\nMek-Sample: b\nmek-bar baz: x\n", false);
         assert_eq!(get(&s, Key::Sample), ("b", Source::Cr));
         assert_eq!(s.warnings().count(), 2);
         let l = cr("S\n\nmek-foo: see the docs\n");
@@ -601,11 +625,6 @@ mod tests {
 
     #[test]
     fn input_over_a_limit_is_ignored() {
-        // The file: an error naming the limit.
-        let big = format!("[settings]\n# {}\n", "x".repeat(MAX_FILE_BYTES));
-        let e = Layer::from_repository_file(&big).expect_err("an error");
-        assert!(matches!(e, Error::TooLarge { layer: Source::Repository, limit: MAX_FILE_BYTES, .. }), "{e}");
-        assert!(Layer::from_repository_file(&format!("# {}\n", "x".repeat(MAX_FILE_BYTES - 3))).is_ok());
         // The description: no trailer is read, one warning.
         let long = format!("S\n\n{}\n\nMek-Sample: b\n", "x".repeat(MAX_MESSAGE_BYTES));
         let l = cr(&long);
@@ -623,11 +642,14 @@ mod tests {
     #[test]
     fn every_key_round_trips_through_each_layer_that_may_set_it() {
         for key in Key::ALL {
+            assert_eq!(Key::named(key.name()), Some(*key));
+            assert_ne!(key.name(), "log", "the routes use `log`");
             for choice in key.choices() {
-                let file = format!("[{TABLE}]\n{} = \"{choice}\"\n", key.name());
                 let msg = format!("S\n\n{}: {choice}\n", key.trailer());
-                assert_eq!(key.scope().contains(&Source::Repository), repo(&file).get(*key).is_some());
-                assert_eq!(key.scope().contains(&Source::Cr), cr(&msg).get(*key).is_some());
+                for source in [Source::Tenant, Source::Repository] {
+                    assert_eq!(key.allows(source), stored(source, &[(key.name(), choice)]).get(*key).is_some());
+                }
+                assert_eq!(key.allows(Source::Cr), cr(&msg).get(*key).is_some());
             }
             assert!(Settings::builtin_server().get(*key).is_some(), "{key:?} has no default");
         }
