@@ -20,7 +20,7 @@ workspace = true
 otel = ["mek-telemetry/otel"]
 # The database readiness probe.
 postgres = ["dep:mek-db", "mek-db/postgres"]
-# The unpushed store's contract suite, for the e2e tests (dev-dependency in apps/mek).
+# The unpushed and provenance stores' contract suites, for the e2e tests (dev-dependency in apps/mek).
 conformance = []
 
 [dependencies]
@@ -34,6 +34,7 @@ mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
 mek-github.workspace = true
 mek-jobs.workspace = true
+mek-provenance.workspace = true
 mek-telemetry.workspace = true
 mek-tls.workspace = true
 ring.workspace = true

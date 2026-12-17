@@ -37,6 +37,9 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `DATABASE_URL` | the app's queries: Neon's **pooled** URL | no database |
 | `DATABASE_URL_DIRECT` | migrations and the job queue's `LISTEN`: Neon's **direct** URL | `DATABASE_URL` |
 | `MEK_DAEMON_TOKEN` | the bearer token the `/daemon/*` routes ask for; no default | the daemon routes are off, and the boot log names `MEK_DAEMON_TOKEN` |
+| `MEK_PROVENANCE_KEY` | the provenance log's signing key, base64 PKCS#8 Ed25519 (`mek hook keygen --key <file>` writes one); a secret, no default | the provenance routes are off, and the boot log names `MEK_PROVENANCE_KEY` |
+| `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
+| `MEK_PROVENANCE_ORIGIN` | the log's name, in every checkpoint it signs | `mek` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can
   come before the database.
@@ -314,6 +317,28 @@ from `MEK_DAEMON_TOKEN` only, never a flag.
   count and kinds (never a placeholder or an input byte), and a failed scan logs one with its safe
   reason. The alert is rate-limited (a token bucket, 1 a minute with a burst of 5), so a noisy client
   can't flood the log. Fly's logs are the owner's alert channel: `fly logs --app mek`.
+
+## The provenance log
+
+An agent's hooks (`mek hook pre` and `post`) send a signed record of each edit to
+`/daemon/provenance/records` (docs/verification/provenance.md, `crates/mek-provenance`). The routes are
+off unless both `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set, and ask for the daemon token and
+share its rate limit.
+
+- **What is stored.** One row per record in `mek_provenance_record`: its index, mek's arrival time and
+  the signed record (hashes, path, tool call ids and the proof, never file contents). Append-only:
+  nothing updates, deletes or prunes a row, so receipts stay checkable. The log is rebuilt from the
+  rows on the first provenance request after a start; nothing asks on a timer.
+- **Scanning.** erk scans the fields that can hold text (repository, path, tool, tool-use id, and the
+  decoded proof) before anything is stored; a finding is quarantined as for the daemon.
+- **What counts.** A record proves its tool call only with a proof a configured notary signed
+  (`MEK_PROVENANCE_NOTARIES`), once per tool call. None is configured, so every record is unproven and
+  no line is labeled an agent's until reseetz's provider proof exists.
+- **Receipts.** Each answer carries a receipt: the record's place in a checkpoint the log signed.
+  No witness cosigns checkpoints yet, so a receipt shows a later rewrite only to whoever kept an
+  earlier checkpoint (docs/verification/provenance.md, "Who witnesses").
+- **The key.** Rotating `MEK_PROVENANCE_KEY` starts checkpoints under a new key; receipts signed with
+  the old one still verify with the old public key, which `GET /daemon/provenance/checkpoint` showed.
 
 ## Deploys
 

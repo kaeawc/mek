@@ -20,6 +20,7 @@ mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod github;
+pub mod hook;
 mod host;
 mod log;
 pub mod mcp;

@@ -40,6 +40,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
 erk-store.workspace = true
@@ -50,6 +51,7 @@ mek-core.workspace = true
 mek-db.workspace = true
 mek-github.workspace = true
 mek-jobs.workspace = true
+mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-server.workspace = true
 mek-tls.workspace = true

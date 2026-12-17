@@ -95,6 +95,17 @@ pub(crate) fn unpushed_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::u
     Ok(Arc::new(mek_server::unpushed::MemUnpushed::new()))
 }
 
+/// Where the provenance log's rows are kept: Postgres when `DATABASE_URL` is set, otherwise in memory
+/// (lost on a restart: fine for a test server, not for receipts anyone keeps).
+pub(crate) fn provenance_records(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::provenance::Records>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_server::provenance::PgRecords::new(p)));
+    }
+    Ok(Arc::new(mek_server::provenance::MemRecords::new()))
+}
+
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {
     if fake {
         return Ok(Box::new(FakeMigrator::new(MIGRATIONS)));

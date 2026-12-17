@@ -140,19 +140,19 @@ fn unauthorized() -> Response {
     ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "the bearer token is missing or wrong").into_response()
 }
 
-fn malformed(message: impl Into<String>) -> Response {
+pub(crate) fn malformed(message: impl Into<String>) -> Response {
     ApiError::new(StatusCode::BAD_REQUEST, "malformed", message).into_response()
 }
 
-fn too_large(what: &'static str) -> Response {
+pub(crate) fn too_large(what: &'static str) -> Response {
     ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("{what} is over the limit")).into_response()
 }
 
-fn unprocessable(message: impl Into<String>) -> Response {
+pub(crate) fn unprocessable(message: impl Into<String>) -> Response {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "unprocessable", message).into_response()
 }
 
-fn rate_limited() -> Response {
+pub(crate) fn rate_limited() -> Response {
     ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "too many daemon requests; wait a moment").into_response()
 }
 
@@ -186,7 +186,7 @@ fn scan_failed() -> Response {
 
 /// Scans `input` for `repository`, under the safe reference `source`. A finding or a failed scan is
 /// quarantined by reference and answered; `Ok(())` is clean content, which the caller stores.
-async fn guard(daemon: &Daemon, repository: &str, source: &str, input: &[u8], now: std::time::Duration) -> Result<(), Response> {
+pub(crate) async fn guard(daemon: &Daemon, repository: &str, source: &str, input: &[u8], now: std::time::Duration) -> Result<(), Response> {
     let (report, reason) = match daemon.scan.scan(input) {
         Ok(report) if report.is_empty() => return Ok(()),
         Ok(report) => (Some(report), None),
@@ -214,14 +214,14 @@ async fn guard(daemon: &Daemon, repository: &str, source: &str, input: &[u8], no
 
 /// Checks the token before anything else, returning the daemon state. The route isn't registered without
 /// one, so `None` here is a 404, not a 401.
-fn daemon<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<&'a Daemon, Response> {
+pub(crate) fn authorize<'a>(state: &'a AppState, headers: &HeaderMap) -> Result<&'a Daemon, Response> {
     let Some(daemon) = &state.0.daemon else { return Err(ApiError::not_found().into_response()) };
     let presented = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     if presented.is_some_and(|p| daemon.token.verify(p.as_bytes())) { Ok(daemon) } else { Err(unauthorized()) }
 }
 
 /// The `Content-Length` header, if it parses.
-fn content_length(headers: &HeaderMap) -> Option<usize> {
+pub(crate) fn content_length(headers: &HeaderMap) -> Option<usize> {
     headers.get(header::CONTENT_LENGTH).and_then(|v| std::str::from_utf8(v.as_bytes()).ok()).and_then(|s| s.parse::<usize>().ok())
 }
 
@@ -243,7 +243,7 @@ struct MissingRequest {
 
 /// `POST /daemon/blobs/missing`: which of the asked hashes the store doesn't have.
 pub(crate) async fn missing(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
-    let daemon = match daemon(&state, &headers) {
+    let daemon = match authorize(&state, &headers) {
         Ok(daemon) => daemon,
         Err(response) => return response,
     };
@@ -281,7 +281,7 @@ pub(crate) async fn put_blob(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let daemon = match daemon(&state, &headers) {
+    let daemon = match authorize(&state, &headers) {
         Ok(daemon) => daemon,
         Err(response) => return response,
     };
@@ -332,7 +332,7 @@ fn repository_query(query: Option<&str>) -> Result<String, Response> {
 
 /// `POST /daemon/changes`: validates and records a versioned manifest, idempotently.
 pub(crate) async fn change(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
-    let daemon = match daemon(&state, &headers) {
+    let daemon = match authorize(&state, &headers) {
         Ok(daemon) => daemon,
         Err(response) => return response,
     };

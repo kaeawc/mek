@@ -91,6 +91,12 @@ impl Notarization {
         Notarization { statement: STANDARD.encode(&bytes), key: notary.public(), sig: notary.sign(Context::Notary, &bytes) }
     }
 
+    /// The statement's JSON from a proof's bytes, if they are a notarization; nothing is verified.
+    pub fn statement_bytes(proof: &[u8]) -> Option<Vec<u8>> {
+        let n: Notarization = serde_json::from_slice(proof).ok()?;
+        STANDARD.decode(&n.statement).ok()
+    }
+
     /// The proof bytes a record carries (base64 in [`Edit::proof`]).
     pub fn to_proof(&self) -> String {
         STANDARD.encode(serde_json::to_vec(self).expect("a Notarization always serializes"))

@@ -9,6 +9,7 @@ mod bodies;
 mod daemon;
 mod error;
 mod health;
+pub mod provenance;
 mod serve;
 mod state;
 pub mod unpushed;
