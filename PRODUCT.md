@@ -130,7 +130,7 @@ actionable, so no surface shows raw activity by default. mek folds activity into
 - **Sparse by default** (owner, 2026-12-17). Each screen answers one question first: a headline,
   the decisions or the main content, and one primary action. A row is a short title and at most one
   short detail; reasons, facts, paths, counts and times are one tap in. Statuses are an icon and a
-  colour unless the word adds meaning. Nothing is removed from the product, only moved a step in.
+  color unless the word adds meaning. Nothing is removed from the product, only moved a step in.
   A list shows one to three items before it folds.
 - **One question, then choices** (owner, 2026-12-17). A screen asks exactly one question in one
   sentence ("Approve 3 billing hunks in #412?"). Deciding opens 2 to 4 choice cards: a title of a few

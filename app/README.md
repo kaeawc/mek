@@ -17,7 +17,7 @@ split chunk (`src/surfaces.rs`). Every button, key and palette row dispatches an
 - `src/ui.rs`: the look and every layout rule, written once: a 4-point spacing scale (`sp`), four
   type sizes (12, 14, 16, 20), one filled `Btn::Primary` per screen (a test counts them), lists
   that show what fits the window's height (`budget`; three on a phone) and fold the rest,
-  a centre column capped at 720 points with a detail pane beside it on a desktop, `more` for what is a tap away, `sparkline` for trends, and the forms (phone under 600, tablet
+  a center column capped at 720 points with a detail pane beside it on a desktop, `more` for what is a tap away, `sparkline` for trends, and the forms (phone under 600, tablet
   to 1024, small desktop to 1280, wide), `split` for a main and a side column, `cells` (stacked
   rows on a phone), `wide` (code and diffs scroll sideways in their own box), and `hit` (44-point
   targets on a phone).

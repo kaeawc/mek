@@ -883,7 +883,7 @@ fn undo_takes_back_done() {
     assert_eq!(rt.state.cleared, 0);
 }
 
-/// Desktop: the cards sit inline in a centre column of readable width, and the right pane shows
+/// Desktop: the cards sit inline in a center column of readable width, and the right pane shows
 /// the focused card's evidence and the selected item's detail. Nothing stretches.
 #[test]
 fn a_desktop_uses_its_width_without_stretching() {
@@ -904,7 +904,7 @@ fn a_desktop_uses_its_width_without_stretching() {
         assert!(rt.find("choice-0").is_some() && rt.find("decide").is_none(), "cards inline, no modal");
         let pane = rect(&rt, "detail-pane").expect("pane");
         let right = size.0 - (pane[0] + pane[2]);
-        assert!(right <= 0.2 * size.0, "at {size:?} the centre and pane leave {right} empty on the right");
+        assert!(right <= 0.2 * size.0, "at {size:?} the center and pane leave {right} empty on the right");
         let ev = rect(&rt, "evidence").expect("the first card's evidence is previewed");
         assert!(ev[0] >= pane[0], "in the pane");
         rt.update(|s, _| s.preview = Some(1));

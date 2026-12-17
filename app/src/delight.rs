@@ -72,7 +72,7 @@ pub fn view(s: &State, reduced: bool, p: &Pal) -> Option<El> {
     }
     let pop = Spring::new(0.35, 0.2);
     Some(
-        // Placed over the top of the content, centred, so it shifts nothing and covers little.
+        // Placed over the top of the content, centered, so it shifts nothing and covers little.
         {
             row()
                 .key("delight")

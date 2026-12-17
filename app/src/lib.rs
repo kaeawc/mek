@@ -1315,7 +1315,7 @@ fn text_wrap_strong(s: &str, c: rune::Color) -> El {
     rune::text(s.to_string()).font(ui::headline()).color(c).wrap().grow(1.0).shrink()
 }
 
-/// A badge as drawn: a count in faint text, or a dot where the colour says it ("red").
+/// A badge as drawn: a count in faint text, or a dot where the color says it ("red").
 fn badge_el(level: Scope, chunk: &str, p: &Pal) -> El {
     match badge(level, chunk) {
         "red" => row().role("img").label("red").help("main is red").center_y().child(ui::dot(p.bad)),

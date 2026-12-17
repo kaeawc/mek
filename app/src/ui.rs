@@ -223,7 +223,7 @@ pub fn pal(dark: bool) -> Pal {
     }
 }
 
-/// How sure a line is: the colour of what it says.
+/// How sure a line is: the color of what it says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Ok,
@@ -300,7 +300,7 @@ pub fn spacer() -> El {
     el().grow(1.0)
 }
 
-/// A tag: tinted, borderless, in sentence case. Only where its colour means something.
+/// A tag: tinted, borderless, in sentence case. Only where its color means something.
 pub fn pill(s: impl Into<String>, c: Color) -> El {
     row().h(20.0).px(sp::X2).center_y().radius(RADIUS).fill(c.alpha(0.14)).child(t(s, meta(), c))
 }
@@ -317,7 +317,7 @@ pub enum Btn {
     Primary,
     /// An outline in the quiet stroke.
     Secondary,
-    /// An outline in the error colour, for what removes or cancels.
+    /// An outline in the error color, for what removes or cancels.
     Danger,
 }
 
@@ -457,7 +457,7 @@ pub fn head(s: &State, title_text: &str, context: &str, surface: &str, p: &Pal) 
     }
 }
 
-/// A state of the one activity model: its icon in its colour. The word is its accessible name;
+/// A state of the one activity model: its icon in its color. The word is its accessible name;
 /// `status_word` shows it where it adds meaning.
 pub fn status(st: Status, p: &Pal) -> El {
     let c = status_color(st, p);
@@ -707,7 +707,7 @@ pub fn untrusted(from: &str, body_text: &str, p: &Pal) -> El {
         .child(para(body_text, p.ink))
 }
 
-/// A thin meter: `frac` of the width filled. Flat colour, no gradient.
+/// A thin meter: `frac` of the width filled. Flat color, no gradient.
 pub fn meter(key: &str, frac: f32, c: Color, p: &Pal) -> El {
     let frac = frac.clamp(0.0, 1.0);
     row()
@@ -834,10 +834,10 @@ pub fn ask(s: &State, chunk: &str, under: Option<El>, deeper: impl FnOnce() -> E
     ask_q(s, chunk, crate::choices::question(chunk), under, deeper, p)
 }
 
-/// The readable width of the centre column, and the right pane's width by form: at least
-/// its form's width, and whatever the centre leaves, up to `PANE_MAX`. Past that, the two sit
+/// The readable width of the center column, and the right pane's width by form: at least
+/// its form's width, and whatever the center leaves, up to `PANE_MAX`. Past that, the two sit
 /// together in the middle.
-pub const CENTRE_MAX: f32 = 720.0;
+pub const CENTER_MAX: f32 = 720.0;
 pub const PANE_MAX: f32 = 560.0;
 pub fn pane_w(f: Form) -> f32 {
     let least = match f {
@@ -845,7 +845,7 @@ pub fn pane_w(f: Form) -> f32 {
         Form::Small => 300.0,
         _ => return 0.0,
     };
-    (content_w() - CENTRE_MAX - sp::X8).clamp(least, PANE_MAX)
+    (content_w() - CENTER_MAX - sp::X8).clamp(least, PANE_MAX)
 }
 
 thread_local! {
@@ -858,9 +858,9 @@ thread_local! {
 /// `ask` with a question the surface worked out from live state.
 ///
 /// Phone: one column; the question, and a filled button that opens the choices as a sheet;
-/// tapping the question goes deeper. Tablet: the centre column with the cards inline in two
+/// tapping the question goes deeper. Tablet: the center column with the cards inline in two
 /// columns and the body under them; selecting a row opens its detail as a side sheet. Desktop:
-/// the centre column, capped at a readable width, and a right pane that previews the focused
+/// the center column, capped at a readable width, and a right pane that previews the focused
 /// card's evidence and the selected item's detail.
 pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under: Option<El>, deeper: impl FnOnce() -> El, p: &Pal) -> El {
     let f = form();
@@ -874,8 +874,8 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
     let body = deeper();
     PANE.with(|x| x.set(false));
     let side = SIDE.with(|x| x.borrow_mut().take());
-    let mut centre =
-        col().key(format!("{chunk}-ask")).w_full().max_w(CENTRE_MAX).grow(1.0).shrink().min_w(0.0).min_h(0.0).gap(sp::X4).child(
+    let mut center =
+        col().key(format!("{chunk}-ask")).w_full().max_w(CENTER_MAX).grow(1.0).shrink().min_w(0.0).min_h(0.0).gap(sp::X4).child(
             row()
                 .key("answer")
                 .role("heading")
@@ -887,7 +887,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .child(text(text_line).font(headline()).color(p.ink).wrap().grow(1.0).shrink()),
         );
     if let Some(u) = under {
-        centre = centre.child(u);
+        center = center.child(u);
     }
     let cards = q.as_ref().map_or(&[][..], |q| &q.choices[..]);
     if !cards.is_empty() {
@@ -895,11 +895,11 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
         let mut grid = row().key("choices").w_full().gap(sp::X3).flex_wrap().items_start();
         for (i, c) in cards.iter().enumerate() {
             let card = crate::choice_card(i, c, i == 0, p);
-            grid = grid.child(if two { card.w(((content_w().min(CENTRE_MAX) - sp::X3) / 2.0).max(200.0)) } else { card });
+            grid = grid.child(if two { card.w(((content_w().min(CENTER_MAX) - sp::X3) / 2.0).max(200.0)) } else { card });
         }
-        centre = centre.child(grid);
+        center = center.child(grid);
     }
-    centre = centre.child(col().key(format!("{key}-body")).w_full().grow(1.0).shrink().min_h(0.0).gap(sp::X4).child(body));
+    center = center.child(col().key(format!("{key}-body")).w_full().grow(1.0).shrink().min_h(0.0).gap(sp::X4).child(body));
     match f {
         Form::Tablet => {
             let mut c = col()
@@ -908,7 +908,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
-                .child(centre.scroll(ScrollSpec { stick_bottom: false }));
+                .child(center.scroll(ScrollSpec { stick_bottom: false }));
             if s.detail_open
                 && let Some(side) = side
             {
@@ -945,7 +945,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .gap(sp::X8)
                 .items_start()
                 .justify_center()
-                .child(centre.h_full().scroll(ScrollSpec { stick_bottom: false }))
+                .child(center.h_full().scroll(ScrollSpec { stick_bottom: false }))
                 .child(pane)
         }
     }
