@@ -375,6 +375,8 @@ pub const NAVIGATES: &[&str] = &[
     "security.advisory",
     "security.view",
     "settings.access",
+    "settings.history",
+    "settings.value",
 ];
 
 /// Whether `surface` asks a question with choices: its primary is in the answer.

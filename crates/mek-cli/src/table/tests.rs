@@ -49,7 +49,8 @@ const SERVED: usize = 8;
 #[tokio::test]
 async fn what_isnt_served_says_so_and_a_person_only_operation_refuses_an_agent() {
     let (person, _) = context(Script::default(), Limits::TERMINAL);
-    for o in &OPERATIONS[SERVED..] {
+    // `settings` asks mek's own server, which the e2e suite starts.
+    for o in OPERATIONS[SERVED..].iter().filter(|o| o.command.0 != "settings") {
         let mut arguments = Map::new();
         for p in o.params.iter().filter(|p| p.need == Need::Always) {
             let value = match p.kind {

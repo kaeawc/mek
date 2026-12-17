@@ -153,7 +153,7 @@ pub(crate) const GROUPS: &[(&str, &str)] = &[
     ("review", "Reviewing a change"),
     ("run", "Runs of a repository's CI"),
     ("search", "Code and repositories"),
-    ("settings", "A repository's settings"),
+    ("settings", "Settings mek's server stores for a repository or a tenant, and who changed them"),
 ];
 
 const RUN_FIELDS: &[&str] = &[
@@ -343,8 +343,11 @@ pub static OPERATIONS: &[Operation] = &[
     forge::REVIEW_VIEW,
     forge::SEARCH_CODE,
     forge::SEARCH_REPOS,
-    forge::SETTINGS_LIST,
-    forge::SETTINGS_SET,
+    settings::SETTINGS_DELETE,
+    settings::SETTINGS_GET,
+    settings::SETTINGS_LIST,
+    settings::SETTINGS_LOG,
+    settings::SETTINGS_SET,
 ];
 
 impl Operation {
@@ -631,6 +634,8 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
 }
 
 mod forge;
+mod settings;
+pub(crate) use settings::SettingsView;
 
 #[cfg(test)]
 mod tests;

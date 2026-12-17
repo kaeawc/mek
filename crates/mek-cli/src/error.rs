@@ -62,6 +62,8 @@ pub enum Error {
     Unreachable { what: &'static str, host: String, why: String },
     #[error("{what}: {host} answered {status}")]
     Status { what: &'static str, host: String, status: u16 },
+    #[error("{host} refused it ({status}): {why}")]
+    Refused { host: String, status: u16, why: String },
     #[error("{what}: {host}'s answer isn't what GitHub documents")]
     Answer { what: &'static str, host: String },
 }
@@ -90,6 +92,7 @@ impl Error {
             Error::TooMuch { .. } => "too_much",
             Error::Unreachable { .. } => "unreachable",
             Error::Status { .. } => "status",
+            Error::Refused { .. } => "refused",
             Error::Answer { .. } => "bad_answer",
         }
     }
@@ -98,9 +101,14 @@ impl Error {
     pub fn exit(&self) -> u8 {
         match self {
             Error::Usage(_) => 2,
-            Error::TooMuch { .. } | Error::Unreachable { .. } | Error::Status { .. } | Error::Answer { .. } | Error::Unsure { .. } => 3,
-            Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } => 4,
-            Error::NotFound { .. } | Error::Gone { .. } => 5,
+            Error::SignIn { .. } | Error::BadToken { .. } | Error::Forbidden { .. } | Error::Refused { status: 401 | 403, .. } => 4,
+            Error::NotFound { .. } | Error::Gone { .. } | Error::Refused { status: 404, .. } => 5,
+            Error::TooMuch { .. }
+            | Error::Unreachable { .. }
+            | Error::Status { .. }
+            | Error::Answer { .. }
+            | Error::Unsure { .. }
+            | Error::Refused { .. } => 3,
             Error::RateLimited { .. }
             | Error::TooFast { .. }
             | Error::Reserved { .. }

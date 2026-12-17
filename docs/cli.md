@@ -43,7 +43,8 @@ whether it changes anything, and becomes a command and an MCP tool.
 The app's surfaces and actions are a table too, `crates/mek-ux`, whose tests fail when an action has
 no command and tool, or a command has no action. The commands of mek's own surfaces (`inbox`, `review`,
 `pr`, `queue`, `flaky`, `pipeline`, `issue`, `alert`, `advisory`, `repo`, `code`, `search`, `billing`,
-`settings`, `access`) are designed and answer that they aren't served yet.
+`access`) are designed and answer that they aren't served yet. `settings` is served: it asks mek's own
+server, with `MEK_TOKEN`, and that token decides who may change what (docs/settings.md).
 
 **Every operation is a tool, also one only a person may do,** such as `review approve` or `billing
 limit`: the caller's credential decides, not whether the tool exists. Until mek has credentials, every

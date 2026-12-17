@@ -193,7 +193,10 @@ pub static ACTIONS: &[Action] = &[
     action("settings.grant", "Grant access", None, ("access", "grant")),
     action("settings.restore", "Restore repository", None, ("repo", "restore")),
     action("settings.revoke", "Revoke access", None, ("access", "revoke")),
+    action("settings.history", "Who changed it", None, ("settings", "log")),
+    action("settings.reset", "Reset to default", None, ("settings", "delete")),
     action("settings.set", "Change setting", None, ("settings", "set")),
+    action("settings.value", "Show value", None, ("settings", "get")),
 ];
 
 #[cfg(test)]

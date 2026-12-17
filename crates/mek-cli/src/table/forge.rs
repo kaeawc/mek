@@ -1,5 +1,5 @@
 //! The operations behind mek's own surfaces: the inbox, changes and review, CI, issues, security,
-//! billing, code, settings and access (PRODUCT.md). Every action in the app is one of these, so the
+//! billing, code and access (PRODUCT.md). Every action in the app is one of these, so the
 //! app, the command line and the MCP server do the same things by the same names (`mek-ux`).
 //!
 //! They are designed and not served yet: each answers that it isn't, and the e2e suite will grow with
@@ -378,21 +378,6 @@ pub(super) const SEARCH_REPOS: Operation = op(
     &[QUERY, LIMIT],
     &["description", "name", "public", "url"],
 );
-pub(super) const SETTINGS_LIST: Operation = op(
-    ("settings", "list"),
-    Safety::ReadOnly,
-    "Every setting of a repository, its value and where the value came from.",
-    &[],
-    &["key", "source", "value"],
-);
-pub(super) const SETTINGS_SET: Operation = op(
-    ("settings", "set"),
-    person(None),
-    "Set a repository's setting. The audit log keeps who changed it.",
-    &[param("key", Kind::Text, Need::Always, "The setting."), param("value", Kind::Text, Need::Always, "Its value.")],
-    &["key", "previous", "value"],
-);
-
 fn not_yet(_: &super::Context, _: super::Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(std::future::ready(Err(Error::Unsupported {
         host: "mek".to_owned(),

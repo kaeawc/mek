@@ -122,8 +122,15 @@ async fn the_tools_come_in_a_fixed_order_with_schemas_and_hints() {
         assert_eq!(list["_meta"][SERVER]["name"], "mek");
         let tools = list["tools"].as_array().expect("tools");
         let names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().expect("a name")).collect();
-        assert_eq!(names, ["run_list", "run_view", "run_why", "run_wait", "run_log", "run_rerun", "run_cancel", "pr_checks"]);
-        for tool in tools {
+        // CI's tools first, then those of mek's own surfaces (crates/mek-ux), each once.
+        let ci = ["run_list", "run_view", "run_why", "run_wait", "run_log", "run_rerun", "run_cancel", "pr_checks"];
+        assert_eq!(names[..ci.len()], ci);
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "a tool is listed twice");
+        assert!(names.contains(&"settings_set"));
+        for tool in &tools[..ci.len()] {
             let changes = ["run_rerun", "run_cancel"].contains(&tool["name"].as_str().expect("a name"));
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(
