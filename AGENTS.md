@@ -68,6 +68,7 @@ in docs/design.md: red main, agents and review, the local daemon, and the forge.
 - Line coverage has a floor (`COVERAGE_FLOOR`, `make coverage`): raise it, never lower it.
 - No `unsafe` outside the crates in "Unsafe boundaries" below (`scripts/check-unsafe.sh`).
 - A number in a doc was measured: say when, where and with which command.
+- App actions and `mek` commands match 1:1 (mek-ux).
 
 ## Layout
 
@@ -116,12 +117,13 @@ one-unit test <crate>::<target> <test name> --range <last green sha>..<red sha> 
 
 ## Unsafe boundaries
 
-The only paths allowed to use `unsafe`; a new one follows docs/unsafe-boundaries.md.
+The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 
-None yet: no crate may use `unsafe`.
+- `app`: the shim `#[rune::split]` generates.
 
 ## Map
 
+- `app` — the app in Rune, web and desktop; served under `/app/`.
 - `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
 - `crates/mek-classify` — which CI jobs a change needs (`ci-verdict.toml`), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
 - `crates/mek-cli` — `mek run`, `pr`, `mcp` and `hook` (signed edit records for provenance): one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
@@ -131,8 +133,9 @@ None yet: no crate may use `unsafe`.
 - `crates/mek-fake` — the twin.
 - `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a repository's pipeline (`mek/pull-request.js`, run on the merged files) with a check per job and `mek` as the verdict, main's Actions runs, a fake GitHub.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
-- `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, provider-proof verifiers (none trusted yet), the replay that labels lines (docs/verification/provenance.md).
-- `crates/mek-runs` — runs of pipelines and their jobs: which call is which job, who may use whose answer, and main's Actions runs (which merges each covers); `MemStore`/`MemMainRuns`, `PgStore`/`PgMainRuns` (feature `postgres`), the `Store` contract suite and its crash model.
+- `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, the replay that labels lines (docs/verification/provenance.md).
+- `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs; in memory or Postgres, with the `Store` contract suite and its crash model.
+- `crates/mek-ux` — the app's surfaces and actions as data.
 - `crates/mek-settings` — settings: a server default, values stored on the server for a tenant and a repository with an audit log (`MemStore`, `PgStore`), `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.

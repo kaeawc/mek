@@ -25,6 +25,10 @@ pub(crate) struct Args {
     /// (docs/hosting.md).
     #[arg(long, env = "MEK_JOBS")]
     jobs: bool,
+    /// Serve the app's web build from this folder under `/app/` (app/README.md). Unset: `/app/` is a
+    /// 404. Its surfaces show sample data until their operations are served.
+    #[arg(long, env = "MEK_APP_DIR")]
+    app_dir: Option<std::path::PathBuf>,
     #[command(flatten)]
     db: DbArgs,
     #[command(flatten)]
@@ -86,6 +90,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         daemon,
         provenance,
         settings,
+        app: a.app_dir.clone(),
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.

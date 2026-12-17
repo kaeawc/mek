@@ -36,6 +36,7 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
 /// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
 ///   the settings stored for a tenant and a repository, only when `MEK_API_TOKENS` is set
+/// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -46,6 +47,9 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(fallback);
     if state.0.github.is_some() {
         app = app.route("/github/webhook", post(github_webhook));
+    }
+    if state.0.app.is_some() {
+        app = app.route("/app/", get(crate::app::index)).route("/app/{*path}", get(crate::app::file));
     }
     if state.0.daemon.is_some() {
         app = app
@@ -339,6 +343,41 @@ mod tests {
         let status = resp.status();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// The app is served only when its folder is named, and nothing outside that folder ever is.
+    #[tokio::test]
+    async fn the_app_is_served_from_its_folder_only() {
+        let off = router(AppState::new(Config::default()));
+        assert_eq!(status(off, "GET", "/app/").await, StatusCode::NOT_FOUND);
+
+        let scratch = mek_testkit::Scratch::new("app");
+        let build = scratch.path().join("web");
+        std::fs::create_dir_all(&build).expect("folder");
+        std::fs::write(build.join("index.html"), "<canvas data-rune-canvas></canvas>").expect("page");
+        std::fs::write(build.join("review.0123456789ab.wasm"), b"\0asm").expect("chunk");
+        std::fs::write(scratch.path().join("secret.html"), "outside").expect("outside");
+        let app = router(AppState::new(Config { app: Some(build), ..Config::default() }));
+
+        let (code, page) = answer(app.clone(), "GET", "/app/").await;
+        assert_eq!((code, page.as_str()), (StatusCode::OK, "<canvas data-rune-canvas></canvas>"));
+        let (code, page) = answer(app.clone(), "GET", "/app/northwind/ledger/changes/42/review").await;
+        assert_eq!((code, page.contains("canvas")), (StatusCode::OK, true), "a route of the app is its page");
+        let req = Request::builder().uri("/app/review.0123456789ab.wasm").body(Body::empty()).expect("request");
+        let resp = app.clone().oneshot(req).await.expect("response");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/wasm");
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        assert!(resp.headers()[header::CONTENT_SECURITY_POLICY].to_str().is_ok_and(|p| p.contains("'wasm-unsafe-eval'")));
+        for outside in ["/app/../secret.html", "/app/%2e%2e/secret.html", "/app/.hidden.html", "/app/missing.wasm", "/app/key.pem"] {
+            assert_eq!(status(app.clone(), "GET", outside).await, StatusCode::NOT_FOUND, "{outside}");
+        }
+
+        // A watch build's stamp, which its reload script polls, is the one hidden file served.
+        assert_eq!(status(app.clone(), "GET", "/app/.stamp").await, StatusCode::NOT_FOUND, "no stamp outside watch builds");
+        std::fs::write(scratch.path().join("web").join(".stamp"), "1734420000-17").expect("stamp");
+        let (code, stamp) = answer(app.clone(), "GET", "/app/.stamp").await;
+        assert_eq!((code, stamp.as_str()), (StatusCode::OK, "1734420000-17"));
+        assert_eq!(status(app, "GET", "/app/x/.stamp").await, StatusCode::NOT_FOUND, "only at the build's root");
     }
 
     /// Unserved GitHub API shapes answer 501 with the error envelope, naming the shape and the doc,

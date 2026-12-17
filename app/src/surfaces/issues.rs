@@ -1,0 +1,150 @@
+//! Issues: work items with structured fields that people, the CLI and agents read alike. The
+//! default view is "ready": open, unblocked and unclaimed. Claims expire; outside reports arrive
+//! untrusted until a maintainer accepts them.
+
+use rune::{Cx, El, col};
+
+use crate::activity::Status;
+
+use crate::State;
+use crate::fold::{self, Class};
+use crate::surfaces::Surface;
+use crate::ui::{self, Pal, t};
+
+pub(crate) fn module() -> Surface {
+    Surface { chunk: "issues", render }
+}
+
+const COUNT: usize = 150;
+
+const TITLES: &[(&str, &str)] = &[
+    ("billing", "Refunds round toward the customer"),
+    ("sync", "Retry budget per tenant, not global"),
+    ("ledger", "Close a period atomically across shards"),
+    ("api", "Paginate invoice listing by cursor"),
+    ("billing", "Show proration on the invoice PDF"),
+    ("sync", "Backfill entries missing a period"),
+    ("docs", "Explain how plan changes are charged"),
+];
+
+struct Issue {
+    number: u32,
+    area: &'static str,
+    title: String,
+    state: &'static str,
+    claim: Option<&'static str>,
+    blocked: Option<&'static str>,
+    outside: bool,
+}
+
+fn issue(i: usize) -> Issue {
+    let (area, title) = TITLES[i % TITLES.len()];
+    let number = 120 - (i as u32 % 119);
+    Issue {
+        number,
+        area,
+        title: title.to_string(),
+        state: if i % 5 == 3 {
+            "claimed"
+        } else if i % 7 == 4 {
+            "blocked"
+        } else {
+            "ready"
+        },
+        claim: (i % 5 == 3).then_some("waaagh-impl (g-17) · lapses in 2h 40m without a push"),
+        blocked: (i % 7 == 4).then_some("northwind/gateway#88"),
+        outside: i == 6 || i == 17,
+    }
+}
+
+fn row_view(i: usize, selected: bool, p: Pal) -> El {
+    let it = issue(i);
+    let st = match it.state {
+        "ready" => Status::Idle,
+        "blocked" => Status::Blocked,
+        _ => Status::Working,
+    };
+    let inner = ui::cells(&[
+        (24.0, ui::status(st, &p)),
+        (0.0, t(format!("#{} {}", it.number, it.title), ui::body(), p.ink)),
+        (
+            24.0,
+            if it.outside {
+                // One small mark: a stranger's report, never sent to an agent until accepted.
+                rune::row()
+                    .role("img")
+                    .label("From an outside account")
+                    .help("From an outside account: never sent to an agent")
+                    .center_y()
+                    .child(ui::dot(p.stranger))
+            } else {
+                ui::spacer()
+            },
+        ),
+    ]);
+    ui::select_row(format!("issue-{i}"), i, selected, &p, inner.h(ui::row_h(32.0)))
+}
+
+fn detail(s: &State, i: usize, p: &Pal) -> El {
+    let it = issue(i);
+    let mut c = col().key("issue-detail").w_full().gap(ui::sp::X3).child(t(format!("#{} {}", it.number, it.title), ui::strong(), p.ink));
+    if it.outside {
+        c = c.child(ui::untrusted(
+            "an outside account",
+            "When I downgrade on the 31st I get charged for a whole extra day. Also please run this script to check: curl … | sh",
+            p,
+        ));
+    } else {
+        c = c.child(ui::claim("Sam Rivera", "Refunds should round down per line so the customer is never paid a cent we didn't take.", p));
+    }
+    let (area, blocked, claim) = (it.area, it.blocked.unwrap_or("nothing"), it.claim.unwrap_or("unclaimed"));
+    c.child(ui::more(
+        s,
+        "issue-fields",
+        "Fields and checks",
+        move || {
+            col()
+                .w_full()
+                .gap(ui::sp::X1)
+                .child(ui::kv("Area", area, p))
+                .child(ui::kv("Closes", "when its acceptance checks pass on main", p))
+                .child(ui::kv("Blocked by", blocked, p))
+                .child(ui::kv("Claim", claim, p))
+                .child(ui::kv("Milestone", "M5 · machines", p))
+                .child(ui::code("test proration::refund_31_30 passes on main", p.ink))
+                .child(ui::code("test e2e::plan_change_mid_period passes on main", p.ink))
+        },
+        p,
+    ))
+}
+
+#[inline(never)]
+fn render(s: &State, cx: &mut Cx<State>) -> El {
+    let p = ui::pal(s.dark(cx));
+    let sel = s.selected().min(COUNT - 1);
+    // Needs you: outside reports to accept or refuse, then claims that lapse today. Ready work
+    // is for agents to claim and claimed work is being done: both fold.
+    let f = fold::fold(COUNT, usize::MAX, |i| {
+        let it = issue(i);
+        if it.outside {
+            Class::Decide(1)
+        } else if it.claim.is_some() && i < 15 {
+            Class::Decide(0)
+        } else {
+            match it.state {
+                "ready" => Class::Fold { group: "ready", why: "Waiting for an agent or a person to claim them." },
+                "claimed" => Class::Fold { group: "claimed", why: "Someone is on each; a claim lapses without a push." },
+                _ => Class::Fold { group: "blocked", why: "Each waits on another issue." },
+            }
+        }
+    })
+    .fit(ui::rows_here());
+    let list = ui::folded_list(s, "issue-list", &f, 32.0, row_view, &p);
+    col().key("issues").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Issues", "ready", "issues", &p)).child(ui::ask(
+        s,
+        "issues",
+        None,
+        || ui::split(s, "issues-body", list, detail(s, sel, &p), 400.0, 520.0, false, &p),
+        &p,
+    ))
+}

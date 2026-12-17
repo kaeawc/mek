@@ -5,7 +5,8 @@ When `unsafe` is unavoidable (FFI, mmap, signal masks, zero-copy buffers), it go
 crate**: a thin crate listed under "Unsafe boundaries" in AGENTS.md. Nothing else uses `unsafe`,
 and nobody scatters `#[allow]`s or drops the workspace lints to get there.
 
-There is none yet. The template has a worked example, `crates/rb-boundary-example`.
+The one so far is `app`, for the shim Rune's `#[rune::split]` generates. The template has a worked
+example, `crates/rb-boundary-example`.
 
 ## Making a boundary crate
 

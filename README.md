@@ -52,8 +52,13 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | --- | --- |
 | `mek run list\|view\|why\|wait\|log\|rerun\|cancel` | runs on GitHub, one run, why it is red, waiting for it, a job's log; starting one again, stopping one |
 | `mek pr checks` | a pull request's checks, and whether they are green |
+| `mek pr list\|view\|diff\|create\|merge\|close`, `mek review view\|approve\|comment\|claim\|handoff\|resolve` | changes and review on mek: designed, and not served yet |
+| `mek inbox list\|done\|snooze\|delegate`, `mek queue list`, `mek flaky list`, `mek pipeline view` | what needs you, main and the queue, flaky tests, the pipeline: designed, not served yet |
+| `mek issue list\|view\|create\|claim\|close\|import`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, security alerts, private advisories: designed, not served yet |
+| `mek repo view\|add\|archive\|restore\|export`, `mek code view\|refs`, `mek search code\|repos` | repositories and code: designed, not served yet |
+| `mek billing view\|limit\|request`, `mek access list\|grant\|revoke` | money and who may do what: designed, not served yet. Each is an action in the app too ([crates/mek-ux](crates/mek-ux/README.md)) |
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |
-| `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`) |
+| `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`, `--app-dir`) |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
 | `mek jobs ping\|counts\|work` | enqueue a ping on a `mek serve --jobs` through its internal address (`--server`, `MEK_INTERNAL_ADDR`); count and run background jobs |
 | `mek get`, `mek loadgen` | HTTP/1.1 + HTTP/2 client, load generator |
@@ -88,6 +93,8 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /api/repos/{owner}/{repo}/settings` | public | every setting of a repository, as for a tenant |
 | `GET /api/repos/{owner}/{repo}/settings/log` | public | the repository's audit log, newest first |
 | `GET, PUT, DELETE /api/repos/{owner}/{repo}/settings/{key}` | public | one setting of the repository; set and remove as for a tenant |
+| `GET /app/` | public | the app's web build (Rune, one WebAssembly chunk per surface), with sample data; a 404 unless `mek serve --app-dir` names it |
+| `GET /app/{*path}` | public | a file of that build, or a route of the app, which its page draws; the same |
 
 A blob or manifest erk finds a secret in is quarantined by reference and answered 422 `quarantined`; one it can't scan is answered 503 `scan_failed`. Nothing of either is stored ([docs/hosting.md](docs/hosting.md#the-daemon-intake)).
 | `GET /readyz` | internal | asks the database; 503 once shutdown starts |

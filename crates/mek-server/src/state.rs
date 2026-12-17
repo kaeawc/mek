@@ -30,6 +30,8 @@ pub struct Config {
     pub provenance: Option<Arc<Provenance>>,
     /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
     pub settings: Option<SettingsApi>,
+    /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
+    pub app: Option<std::path::PathBuf>,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             daemon: None,
             provenance: None,
             settings: None,
+            app: None,
         }
     }
 }
@@ -65,6 +68,7 @@ pub(crate) struct Inner {
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
     pub settings: Option<SettingsApi>,
+    pub app: Option<std::path::PathBuf>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -83,6 +87,7 @@ impl AppState {
             daemon: cfg.daemon,
             provenance: cfg.provenance,
             settings: cfg.settings,
+            app: cfg.app,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

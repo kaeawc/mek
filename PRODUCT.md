@@ -64,8 +64,28 @@ answer.
   change's verdict, main's history, money. Mode: Operate. The web app on a laptop and the desktop app
   come first and have the same features: nothing exists in one and not the other. Each may add what
   its platform does natively (notifications, a menu bar, keyboard shortcuts), never a feature.
-- **Mobile, last.** For "waiting on me" and "main went red" first, when the operator is away from a
-  laptop.
+- **Responsive from the start** (owner, 2026-12-17). The same web app lays itself out for a phone, a
+  tablet and a small desktop window, so a phone browser works before any native mobile app. A phone
+  gets one column, a bottom bar and full-screen sheets, and the primary action within reach; a tablet
+  gets a navigation rail. Native mobile apps come last, for "waiting on me" and "main went red" first,
+  when the operator is away from a laptop.
+
+## How mek is laid out
+
+Four scopes, each a breadcrumb level with its own tabs and its own settings (owner, 2026-12-17,
+after GitHub's layout):
+
+- **You:** Inbox (home), Changes, Issues, Repositories (with saved views) and Agents, across every
+  organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
+  and the person.
+- **Organization:** Overview, Repositories, Agents, People, Security, Insights, Billing, Settings.
+- **Directory** (optional): Overview, Repositories, Settings, its values inherited by what is under it.
+- **Repository:** Overview (its state), Code, Changes (each with Overview, Review, Checks and Files),
+  Issues, Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
+
+The breadcrumb is the switcher at every level. Settings are grouped the same way at every scope
+(General, Access, Policies, Limits, Integrations) and show which scope each value comes from. A tab
+shows a count only when it means something needs the person.
 
 ## Notifications
 
@@ -90,6 +110,87 @@ always reach their person, and a stranger's words never reach an agent. Where a 
 item goes to the inbox without a notification. Every routed item says why it was routed ("notified:
 you approve changes to `deploy.yml`"), and the person can answer "didn't need me" or "should have told
 me"; those answers are how the models are judged and improved.
+
+**Attention is the budget** (owner, 2026-12-17). A list the operator can't finish is not
+actionable, so no surface shows raw activity by default. mek folds activity into a few decisions:
+
+- **Decisions, not events.** The inbox shows what needs the person, each a decision with its action
+  ("approve 3 hunks of billing/ in ledger #412"), at most about seven at once. What agents handled,
+  what merged and what is delegated folds into one summary line each ("14 merged, 2 red and being
+  fixed") that opens on demand.
+- **Fold by cause.** Items with one cause are one item: forty red runs after one bad merge are "main
+  red after #411, 40 runs, agent fixing". The same goes for a CVE across twenty repositories, a burst
+  of flaky failures, or a stack of changes.
+- **Budget per person.** tot learns how much each person acts on in a sitting and what they act on
+  first, ranks by consequence of waiting, and holds the rest until the budget allows. An item that
+  waited past its deadline rises; an item that resolved itself disappears without being shown.
+- **The same everywhere.** Every list in mek (checks, issues, alerts, the queue, search results)
+  starts folded to what needs action, with the count of what it folded and why. Raw activity is one
+  step away, never the default.
+- **Sparse by default** (owner, 2026-12-17). Each screen answers one question first: a headline,
+  the decisions or the main content, and one primary action. A row is a short title and at most one
+  short detail; reasons, facts, paths, counts and times are one tap in. Statuses are an icon and a
+  color unless the word adds meaning. Nothing is removed from the product, only moved a step in.
+  A list shows one to three items before it folds.
+- **One question, then choices** (owner, 2026-12-17). A screen asks exactly one question in one
+  sentence ("Approve 3 billing hunks in #412?"). Deciding opens 2 to 4 choice cards: a title of a few
+  words, one sentence on what follows, and a link to the evidence for that path with the cited part
+  highlighted and a deeper explanation. tot checks that the choices are distinct and that each one
+  changes the outcome. Everything else is reached by going deeper, not shown beside the question.
+- **Room means expanded.** When the screen has room, the top-level items are shown in full, as plain
+  content with nothing that looks like a toggle. A fold appears only for what does not fit.
+- **Responsive to the space it has.** A phone gets the question alone, choices in a sheet and detail
+  as a full-screen step. A tablet adds a side sheet for detail. A desktop shows the choices inline and
+  a detail pane beside the question that previews the evidence for whatever is focused. Text and
+  fields keep a readable width; extra width becomes the detail pane or margin, never a stretched row.
+- **Details at the bottom of a drill-down.** Cost, durations, counts, proofs and times are not on
+  every row at every level. Each level shows what decides the next step; the lowest level (a job, a
+  step, a charge) shows every fact. Trends are sparklines, with the exact value on hover or press.
+- **Live.** Every surface renders from one model fed by a stream of status records, so it changes
+  as things happen, without a reload. A new item that ranks into the first three arrives in place;
+  anything else raises its fold's count. Nothing moves under the person's pointer or focus: new
+  items wait behind "3 new" until they look away.
+- **Click to open.** Anything that leads somewhere opens when it is clicked, tapped or entered: a
+  row, a card, a fold, a breadcrumb, a sparkline. There is no Open or View button, and no
+  select-then-press. Buttons are only for acts that change something.
+- **Instant, except for joy.** Every change of screen, panel, fold or row is drawn in full on the
+  next frame, with no transition. Animation is kept for a few moments of happiness (a change
+  landed, main green again, the inbox at zero, a raise approved), is brief, never blocks input, and
+  is off with reduced motion.
+- **Self-explanatory by discovery.** Concepts explain themselves through use, not copy: a fold opens
+  in place to show what it folded; an icon or mark says what it means on hover, long-press or focus;
+  an action shows its consequence before it acts; an empty state is one line and a next step; a
+  first-use hint appears once per concept and stays dismissed; the command palette finds concepts
+  as well as actions.
+- **Judged by use.** An item shown and never acted on, or acted on only after it was unfolded, counts
+  against the fold. "Didn't need me" and "should have told me" train it, as for routing.
+
+**One model of activity: the Program Status Protocol** (owner, 2026-12-17). mek adopts the
+Program Status Protocol (OSC 7501, revision 0.4), a terminal escape sequence for a program's state, as its model of activity, so a job in mek, an agent in a terminal and an item in the
+inbox share one vocabulary:
+
+- **A record per thing, at a path.** Each record has an `id` path (`ledger/412/ci/test`,
+  `ledger/412/review`), an `app` (`mek`, `claude-code`, `cargo`), a `state`, and optionally `kind`,
+  `progress`, `title` and `msg`. Each report replaces its record whole, and clearing a path clears
+  everything beneath it. The path is the fold: forty red jobs under `ledger/main` are one record with
+  children.
+- **Five states, the same everywhere:** `idle`, `working` (with `progress`), `blocked` (needs a
+  person), `done` (finished and not yet seen) and `error` (failed and stopped). `blocked` carries a
+  `kind`: `permission` (approve something), `question` (answer something) or `auth` (sign in or
+  supply a credential). The inbox's "needs you" is exactly the `blocked` records that route to the
+  person; `done` and `error` stay until they are seen.
+- **State, not events.** Like the protocol, mek keeps the current picture and leaves presentation to
+  each client. A notification is a client's reaction to a change of state, rate-limited, never the
+  record itself. Read and done are the record leaving `done` or `error`, on the server, so every
+  device agrees.
+- **Both directions with terminals.** `mek` in a terminal reports its own work as OSC 7501
+  (`mek run` and `mek pr checks --watch` show progress, `blocked` and `done` in the terminal's tabs). An
+  operator's coding agents that report OSC 7501 in their terminal reach mek's inbox through the local daemon,
+  which reads the terminal's status records, so an agent waiting on permission on
+  a laptop is one inbox item beside mek's own.
+- **The protocol's safety rules hold in mek's surfaces:** text is plain, never markup; control
+  characters, bidi overrides and invisible characters are refused or disarmed; each record shows
+  where it came from; its limits (`msg` 2048 bytes, `title` 192, 8 levels of path) apply.
 
 **Channels.** Desktop and browser notifications. Optionally email, Slack, Discord and Microsoft Teams,
 chosen per person; the inbox stays the source and a channel only carries the item to it.
@@ -283,6 +384,12 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 
 ## Managing repositories
 
+- **Organization, directory, repository** (owner, 2026-12-17). Repositories belong to an
+  organization and, if it wants, to directories, which can nest. Directories are for keeping things
+  organized and for rules that hold across repositories: a directory's settings (review policy,
+  limits, required checks) apply to every repository under it, and each value shows whether it comes
+  from the organization, a directory or the repository. No one has to use directories, and someone
+  whose organization does can still choose not to see them and move between repositories by search.
 - **Settings live on mek's server,** edited in the app, the CLI or the API, and every change is in an
   audit log with who made it. `mek.toml` goes away. `Mek-*` commit trailers stay as they are: a change
   can set what each setting's scope allows it to, and a fork's trailers are dropped. Each value shows

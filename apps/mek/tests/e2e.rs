@@ -1026,6 +1026,8 @@ fn readme_command_table_matches_the_cli() {
         .collect();
     cli.sort_unstable();
     readme.sort();
+    // A command's verbs may span rows: `mek pr checks` is served, the other `pr` verbs aren't yet.
+    readme.dedup();
     assert_eq!(readme, cli, "README \"### Commands\" and `mek --help` list different subcommands");
 }
 
@@ -1632,7 +1634,8 @@ async fn mek_settings_changes_a_repository_and_logs_who() {
     let list = ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets"]));
     assert_eq!(list, "trust  local  tenant\n");
     let json: Value =
-        serde_json::from_str(&ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets", "--json"]))).expect("json");
+        serde_json::from_str(&ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets", "--json", "settings"])))
+            .expect("json");
     assert_eq!(json["settings"][0]["source"], "tenant");
 
     let refused = settings_command(&server, SETTINGS_READER, &["set", "trust", "remote", "-R", "acme/widgets"]);

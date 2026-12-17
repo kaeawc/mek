@@ -36,6 +36,7 @@ crate.from_cargo(
         "//crates/mek-telemetry:Cargo.toml",
         "//crates/mek-testkit:Cargo.toml",
         "//crates/mek-tls:Cargo.toml",
+        "//crates/mek-ux:Cargo.toml",
     ],
 )
 use_repo(crate, "crates")

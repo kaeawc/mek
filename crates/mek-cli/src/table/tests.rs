@@ -32,8 +32,44 @@ fn every_entry_is_well_formed() {
         assert!(o.params.iter().all(|p| p.name != REPO.name));
         assert!(!o.help.contains("  "));
     }
-    let writes = OPERATIONS.iter().filter(|o| o.safety != Safety::ReadOnly).map(Operation::tool).collect::<Vec<_>>();
+    let writes = OPERATIONS[..SERVED].iter().filter(|o| o.safety != Safety::ReadOnly).map(Operation::tool).collect::<Vec<_>>();
     assert_eq!(writes, ["run_rerun", "run_cancel"], "ask the owner before an agent may do more (docs/cli.md)");
+    for o in OPERATIONS {
+        if let Safety::Person { instead: Some(other) } = o.safety {
+            let other = OPERATIONS.iter().find(|x| x.command == other).unwrap_or_else(|| panic!("{}: no {other:?}", o.tool()));
+            assert!(!matches!(other.safety, Safety::Person { .. }), "{}: an agent can't call {}", o.tool(), other.tool());
+        }
+    }
+}
+
+/// The operations mek answers today; the rest are designed and say they aren't served yet (`forge`).
+const SERVED: usize = 8;
+
+/// Each designed operation says so, and one only a person may do refuses an agent first.
+#[tokio::test]
+async fn what_isnt_served_says_so_and_a_person_only_operation_refuses_an_agent() {
+    let (person, _) = context(Script::default(), Limits::TERMINAL);
+    // `settings` asks mek's own server, which the e2e suite starts.
+    for o in OPERATIONS[SERVED..].iter().filter(|o| o.command.0 != "settings") {
+        let mut arguments = Map::new();
+        for p in o.params.iter().filter(|p| p.need == Need::Always) {
+            let value = match p.kind {
+                Kind::Number | Kind::Seconds => json!(1),
+                Kind::Switch => json!(true),
+                Kind::Commit => json!("a".repeat(40)),
+                Kind::Text | Kind::Repository => json!("a/b"),
+            };
+            arguments.insert(p.name.to_owned(), value);
+        }
+        let error = o.call(&person, arguments.clone()).await.expect_err("not served");
+        assert_eq!(error.code(), "unsupported", "{}: {error}", o.tool());
+        if let Safety::Person { .. } = o.safety {
+            let agent =
+                Context { writes: Some(Arc::new(crate::change::Writes::of_user(&crate::fake::Around::default()))), ..person.clone() };
+            let refused = o.call(&agent, arguments).await.expect_err("an agent");
+            assert!(refused.to_string().contains("a person's credential"), "{}: {refused}", o.tool());
+        }
+    }
 }
 
 /// `--json` offers exactly the fields that the answer has.
@@ -59,7 +95,7 @@ async fn the_fields_are_those_of_the_answer() {
         let picked = if tool == "run_list" { &picked[0] } else { &picked };
         assert_eq!(picked.as_object().map(Map::len), Some(1), "{tool}");
     }
-    assert_eq!(OPERATIONS.len(), 8, "add the new one above");
+    assert_eq!(OPERATIONS[..SERVED].iter().map(Operation::tool).collect::<Vec<_>>().len(), 8, "add the new one above");
 }
 
 #[tokio::test]

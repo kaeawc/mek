@@ -9,7 +9,6 @@ pub(crate) mod loadgen;
 pub(crate) mod migrate;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
-pub(crate) mod settings;
 
 use std::path::Path;
 

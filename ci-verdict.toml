@@ -53,6 +53,7 @@ paths = [
     "MODULE.bazel",
     "Makefile",
     "README.md",
+    "app/**",
     "apps/**",
     "bacon.toml",
     "ci/**",

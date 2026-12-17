@@ -224,7 +224,12 @@ fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
 }
 
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {
-    let mut ctx = connect(&question.asked, around, Limits::TERMINAL, None, |doing| eprintln!("{doing}"))?;
+    // Settings live on mek's own server, so asking for them needs no GitHub token.
+    let mut asked = question.asked.clone();
+    if question.operation.command.0 == "settings" && asked.host.is_none() {
+        asked.host = Some("mek".to_owned());
+    }
+    let mut ctx = connect(&asked, around, Limits::TERMINAL, None, |doing| eprintln!("{doing}"))?;
     ctx.writes = writes(around);
     let answer = question.operation.call(&ctx, question.params).await?;
     let text = match &question.fields {
