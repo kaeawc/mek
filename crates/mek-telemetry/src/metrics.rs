@@ -52,6 +52,17 @@ impl Part {
             Part::Checks => "checks",
         }
     }
+
+    /// The part named `name`, as [`Part::as_str`] writes it.
+    pub fn from_name(name: &str) -> Option<Part> {
+        [Part::Queue, Part::Plan, Part::Jobs, Part::Checks].into_iter().find(|p| p.as_str() == name)
+    }
+}
+
+/// A span of a run's trace that has children. Bounded: span names are mek's own, never a path or an id.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct SpanLabels {
+    pub span: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -85,6 +96,7 @@ pub struct Metrics {
     pub run: Histogram,
     pub job_compute: Histogram,
     pub verdict_part: Family<PartLabels, Histogram>,
+    pub unattributed: Family<SpanLabels, Histogram>,
 }
 
 impl Metrics {
@@ -115,6 +127,12 @@ impl Metrics {
             "A part of push to verdict, by part: queue, plan, jobs, checks",
             verdict_part.clone(),
         );
+        let unattributed = Family::<SpanLabels, Histogram>::new_with_constructor(latency_histogram as fn() -> Histogram);
+        root.register(
+            "unattributed_seconds",
+            "Time in a span of a run's trace that none of its children covers, by span (#189)",
+            unattributed.clone(),
+        );
 
         Metrics {
             registry: Mutex::new(root),
@@ -126,6 +144,7 @@ impl Metrics {
             run,
             job_compute,
             verdict_part,
+            unattributed,
         }
     }
 
@@ -147,6 +166,11 @@ impl Metrics {
         }
         self.run.observe(seconds(run_ms));
         self.job_compute.observe(seconds(computed_ms));
+    }
+
+    /// Records the time in one span of a run's trace that none of its children covers.
+    pub fn observe_unattributed(&self, span: &str, millis: i64) {
+        self.unattributed.get_or_create(&SpanLabels { span: span.to_owned() }).observe(seconds(millis));
     }
 
     /// Records one part of a push-to-verdict time.
