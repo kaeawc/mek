@@ -210,6 +210,10 @@ actionable, so no surface shows raw activity by default. mek folds activity into
   next frame, with no transition. Animation is kept for a few moments of happiness (a change
   landed, main green again, the inbox at zero, a raise approved), is brief, never blocks input, and
   is off with reduced motion.
+- **Code reads as code, times as chips** (owner, 2026-12-18). Paths, files, directories, commit
+  messages and shas are always set in the monospaced font, inside a sentence too. How long ago
+  something happened is a small chip ("12 min ago"); hovering or focusing it shows the whole
+  moment, to the second, on the viewer's clock and with its offset from UTC.
 - **Self-explanatory by discovery.** Concepts explain themselves through use, not copy: a fold opens
   in place to show what it folded; an icon or mark says what it means on hover, long-press or focus;
   an action shows its consequence before it acts; an empty state is one line and a next step; a
@@ -353,8 +357,13 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Raising it.** A billing admin raises the limit from the notification, the CLI or the app, and queued
   jobs start at once. An agent may request a raise, which reaches a billing admin's inbox; it can never
   raise it itself.
-- **The billing page leads with the month:** spend so far, the forecast to month end and the limit, on
-  one line. Then the itemized bill by unit, then by repository, then what GitHub would have charged.
+- **Billing opens on whether the month fits its limit** (owner, 2026-12-18, from the organization
+  pages canvas): with a request to raise the limit open, the one question carries the forecast
+  ("With about $21.40 of $25 forecast, raise the limit to $40?"); then the spend so far and the
+  forecast against the limit, colored by where the month lands, and the agent's request with what
+  the month would come to if granted. Then where the money went by
+  repository (each opens the repository), the bill by unit, the agent grants, and what GitHub would
+  have charged (`mek_ux::spend`).
 - **Cost and markup shown per unit.** Each unit shows what mek pays for it and the markup on top.
 - **Limits below the tenant.** A repository and an agent's grant can each have their own limit, and
   queue at it like the tenant does, so one runaway agent can't spend the month.
@@ -415,12 +424,27 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   something else, then those at work with their change and last action; idle ones last. A grant reads
   as a sentence ("May push and open changes in ledger.") with what it spent this month against its
   limit, as Billing shows it (`mek_ux::agent`).
+- **Insights say what changed and why** (owner, 2026-12-18, from the organization pages canvas).
+  Each trend is a sentence of how it moved since last week ("Flaky runs fell from 6 to 1."), with
+  its cause where mek knows it and it is about where you are. What got worse comes first, then what
+  got better; trends that moved less than a tenth (two points, for a percentage) say they held and
+  come last. Its week is the one Checks shows (`mek_ux::insight`).
+- **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
+  lists people and agents together, most able first: those who change rules and merge, those who push
+  and open changes, agents that only alert and ask, then those who only comment and read. Each row
+  says what its role or grant allows, in words, and where; an agent's detail names its grant, whose
+  it is and what it spent, and opens what it is doing (`mek_ux::access`).
 - **The org shows what each level sets** (owner, 2026-12-18, from the organization pages canvas). An org's
   Overview opens on what needs you there: a leaked secret first, then the inbox's decisions in its order.
   Below them the org as a tree: the org,
   each directory and each repository, each tagged with what it sets in words ("2 people review",
   "lint, test-e2e must pass") and each repository with main's health. Everything under a level
   inherits what it sets (`mek_ux::rules`).
+- **A directory says what it sets and what it inherits** (owner, 2026-12-18, from the organization
+  pages canvas). A directory's Overview asks one thing: main's health and the first rule it sets
+  ("ledger's main is red; here 2 people review."). Then its repositories with main's health, what
+  it sets itself with what that replaces ("northwind: 1 person reviews"), and what it inherits from
+  above with where it comes from. Each rule opens the settings where it is set (`mek_ux::rules`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.

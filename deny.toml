@@ -36,6 +36,8 @@ exceptions = [
     # Sibling tinkworks tools (erk #69/#68); the report format is the cross-repo contract.
     { crate = "erk-scan", allow = ["FSL-1.1-ALv2"] },
     { crate = "erk-store", allow = ["FSL-1.1-ALv2"] },
+    # A sibling tinkworks tool: its library answers `plan({ reach: true })` (#159).
+    { crate = "one-unit", allow = ["FSL-1.1-ALv2"] },
 ]
 
 # mek's own crates are FSL-1.1-ALv2, which isn't in `allow`: they set `publish = false`, so they are

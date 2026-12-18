@@ -114,12 +114,12 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         c
     };
     let state = || {
-        ui::facts(
+        ui::facts_el(
             "this repository",
-            &[
-                ("main", format!("{} · run 8812 · {}", r.main.0, ui::AS_OF)),
+            vec![
+                ("main", ui::Fact::At(ui::SAMPLE_NOW, format!("{} · run 8812", r.main.0))),
                 ("Queue", "2 running, 1 waiting · 3 of 4 machines".into()),
-                ("This month", format!("{} of the tenant's $14.82", r.spend)),
+                ("This month", format!("{} of the tenant's $14.82", r.spend).into()),
                 ("Pipeline", "mek/pull-request.js · 9 jobs · reuse 71% this week".into()),
                 ("Index", "precise: job `index` reused from run 8812".into()),
             ],

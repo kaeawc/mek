@@ -98,7 +98,9 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   ([settings.md](settings.md)). `Mek-*` trailers keep working as they do. Access is fixed roles for
   people and scoped grants for agents, checked by Cedar. A repository starts with the App's install and
   an immediate run on main. Removal archives for 30 days with an export, then purges. Reviewers can split scope, review in pairs and hand a review on.
-- **When mek becomes primary over GitHub** is the owner's call, asked again as features land.
+- **Code moves to mek** (owner, 2026-12-18): start storing code in mek and work toward GitHub being its
+  mirror, one repository at a time ([#183](https://github.com/tinkworks/mek/issues/183)). When mek becomes
+  primary for issues and change requests is still the owner's call, asked again as features land.
 - **License: FSL-1.1-ALv2** (Functional Source License, becoming Apache-2.0 after two years), the same
   for every tinkworks repository (owner, 2026-12-14).
 

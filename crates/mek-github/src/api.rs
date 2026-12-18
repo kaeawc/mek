@@ -21,6 +21,12 @@ use std::time::Duration;
 /// The longest answer mek reads. A pull request with a long description is some 300 KB.
 pub(crate) const MAX_ANSWER: usize = 2 << 20;
 
+/// The longest answer mek reads at all: a repository's whole tree, which [`MAX_ANSWER`] can't hold. GitHub
+/// lists at most 100,000 entries, about 30 MB with the fields it sends; auto-mobile-oss/simee's 15,234 were
+/// 4.3 MB on 2026-12-18 (`gh api repos/auto-mobile-oss/simee/git/trees/<tree>?recursive=1 | wc -c`). Only
+/// [`InstallationApi::tree_entries`] may read more than [`MAX_ANSWER`].
+pub(crate) const MAX_TREE: usize = 48 << 20;
+
 /// The longest mek waits for a rate limit to end. Other pull requests wait too, but they would meet the
 /// same limit.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -55,7 +61,7 @@ impl Http for HttpClient {
 
 /// The client for GitHub's API, with its limits.
 pub fn http_client() -> Result<HttpClient, mek_client::Error> {
-    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_ANSWER), ..ClientOptions::default() })
+    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_TREE), ..ClientOptions::default() })
 }
 
 /// Why a call failed. `what` says which.
@@ -255,6 +261,21 @@ impl Github {
         raw: bool,
         body: Option<serde_json::Value>,
     ) -> Result<Response, Error> {
+        self.call_up_to(what, method, path, token, raw, body, MAX_ANSWER).await
+    }
+
+    /// [`Github::call`], reading an answer of at most `max` bytes (at most [`MAX_TREE`]: the client stops there).
+    #[expect(clippy::too_many_arguments, reason = "`call`'s arguments and the one limit that differs")]
+    async fn call_up_to(
+        &self,
+        what: &'static str,
+        method: Method,
+        path: &str,
+        token: &Secret,
+        raw: bool,
+        body: Option<serde_json::Value>,
+        max: usize,
+    ) -> Result<Response, Error> {
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.0)).map_err(|_| Error::Answer { what })?;
         // Keeps it out of every `Debug`, so out of hyper's and h2's trace logs too.
         authorization.set_sensitive(true);
@@ -268,6 +289,9 @@ impl Github {
         let body = body.map(|b| Bytes::from(b.to_string()));
         let answer = self.http.send(method, &format!("{}{path}", self.api), &headers, body).await;
         let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        if answer.body.len() > max {
+            return Err(Error::Transport { what, source: mek_client::Error::TooLarge(max) });
+        }
         match rate_limit(&answer, self.clock.unix()) {
             Some(wait) => Err(Error::RateLimited { what, wait }),
             None => Ok(answer),
@@ -687,7 +711,8 @@ impl InstallationApi<'_> {
             truncated: bool,
         }
         let what = "listing the commit's files";
-        let answer: Answer = self.get(what, &format!("/git/trees/{at}?recursive=1")).await?;
+        let path = format!("/repos/{}/git/trees/{at}?recursive=1", self.repository);
+        let answer: Answer = read(what, &self.github.call_up_to(what, Method::GET, &path, &self.token, false, None, MAX_TREE).await?)?;
         if answer.truncated || answer.tree.len() > 100_000 {
             return Err(Error::Answer { what });
         }

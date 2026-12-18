@@ -33,6 +33,7 @@ mek-git.workspace = true
 mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-telemetry.workspace = true
+one-unit.workspace = true
 mek-tls.workspace = true
 # Runs a repository's pipeline (docs/design.md).
 psychoscript.workspace = true

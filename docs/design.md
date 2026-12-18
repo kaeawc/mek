@@ -44,9 +44,14 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
   ([#37](https://github.com/tinkworks/mek/issues/37)). A repository that needs something new waits for mek to add it.
 - Rust and Bazel to start, built on grotz, the first Bazel backend, through the standard remote-execution
   protocol. Other toolchains and backends come as built-in functions, one at a time.
-- GitHub stays primary and mek mirrors it for now: code, issues (GitHub's shape, synced both ways, with mek's own
-  fields) and changes as stacked CRs, one per commit. The owner decides when mek becomes primary, asked
-  again as features land.
+- Code moves to mek (owner, 2026-12-18): mek becomes where a repository's code is stored, and GitHub a mirror
+  of it, one repository at a time ([#183](https://github.com/tinkworks/mek/issues/183)). Until a repository
+  moves, GitHub stays primary for it and mek mirrors it (#51). Issues (GitHub's shape, synced both ways, with
+  mek's own fields) and changes as stacked CRs, one per commit, stay as decided on 2026-12-13; the owner
+  decides when mek becomes primary for those, asked again as features land.
+- Git data starts as bare repositories on a Fly volume, served by `git` itself (owner, 2026-12-18,
+  [#184](https://github.com/tinkworks/mek/issues/184)); packs move to object storage with refs in Postgres once
+  more than one machine serves git or the volume is the bottleneck. GitHub's mirror is the backup meanwhile.
 - The $25 covers CI and mek's server, not grotz (#58). Grotz has its own spending alert and sleeps when idle; mek
   reports the grotz time its own jobs caused (from grotz's history, by client) but does not enforce it. Hosting git
   data has a budget of its own, not set yet.
@@ -272,7 +277,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 
 | Function | Does | With |
 | --- | --- | --- |
-| `plan(config)` | says which named checks the change needs, and why | ci-verdict, no machine |
+| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell) | ci-verdict and one-unit, no machine |
 | `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list) | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
@@ -311,7 +316,11 @@ a path with `..` and a target not in the list are refused.
 "The toolchain" is the one `rust-toolchain.toml` pins; every other tool is mek's. A machine runs mek's
 own image, so it has the same tools as the server. ci-setup gets the code, the toolchain and the cache
 ready.
-one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
+one-unit isn't a function of its own: `plan({ reach: true })` asks its library which crates a change reaches,
+from the workspace's `Cargo.toml` files and `Cargo.lock` with no checkout, and a path that `nothing` covers reaches
+none. It answers wider than a checkout would, never narrower: every edge of `Cargo.lock` counts, dev-dependencies
+too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. mek
+also uses one-unit after main goes red, to find the merge that broke a test.
 
 There is no function that runs the repository's own code besides its tests and `shellTest`'s scripts, which could download a tool:
 that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't
