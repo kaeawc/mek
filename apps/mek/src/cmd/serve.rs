@@ -106,6 +106,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         None => None,
     };
     let accounts = accounts(&a.db, &clock)?;
+    let runs_page = runs.clone();
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -133,6 +134,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         requests,
         sessions,
         checks,
+        runs: runs_page,
         accounts,
         app: a.app_dir.clone(),
         ..Default::default()
