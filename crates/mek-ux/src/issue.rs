@@ -1,4 +1,4 @@
-//! An issue's line in the Issues list, as the page and `mek issue list` say it: its area, then
+//! An issue's line in the Issues list (and `couldTake` in `mek issue list`): its area, then
 //! where it stands in words, and for a ready one who could take it (an agent whose grant lets it
 //! claim issues in the repository, or a person).
 

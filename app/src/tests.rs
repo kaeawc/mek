@@ -2690,4 +2690,9 @@ fn issues_show_the_reports_then_what_is_ready_and_who_could_take_it() {
     let ready = texts.iter().position(|l| l.ends_with("waaagh-impl could take it")).expect("ready issues name who could take them");
     assert!(first < ready, "the reports come before what is ready");
     assert!(!texts.iter().any(|l| l.contains("claimed by")), "claimed issues fold");
+    rt.update(|s, tx| s.go_in(Some("site"), None, "issues", tx));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(!texts.iter().any(|l| l.contains("could take it")), "no agent may claim issues in site");
+    assert!(texts.iter().any(|l| l.ends_with("ready for a person")));
 }

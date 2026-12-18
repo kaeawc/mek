@@ -59,10 +59,19 @@ fn issue(i: usize) -> Issue {
     }
 }
 
-/// Who could take a ready issue in ledger: an agent whose grant lets it claim issues there.
-fn taker() -> Option<&'static str> {
+thread_local! {
+    /// Who could take a ready issue in the repository being drawn, set by `render` for the rows.
+    static TAKER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Who could take a ready issue in `repo`: an agent whose grant lets it claim issues there.
+fn taker_in(repo: &str) -> Option<&'static str> {
     let agents: Vec<(&'static str, &[&str], &[&str])> = crate::surfaces::agents::AGENTS.iter().map(|a| (a.name, a.may, a.repos)).collect();
-    mek_ux::issue::taker("ledger", &agents)
+    mek_ux::issue::taker(repo, &agents)
+}
+
+fn taker() -> Option<&'static str> {
+    TAKER.with(std::cell::Cell::get)
 }
 
 fn stands(it: &Issue) -> Stands {
@@ -143,6 +152,7 @@ fn detail(s: &State, i: usize, p: &Pal) -> El {
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let sel = s.selected().min(COUNT - 1);
+    TAKER.with(|c| c.set(taker_in(s.repo())));
     // Outside reports to accept or decline first, then what is ready to take. Claimed work is
     // being done and blocked work waits: both fold.
     let f = fold::fold(COUNT, usize::MAX, |i| {
