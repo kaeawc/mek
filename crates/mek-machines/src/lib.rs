@@ -1,0 +1,28 @@
+//! Machines for the jobs that need one (docs/design.md, "The $25 limit").
+//!
+//! - [`Provider`]: start a machine for a job, stop it, report its state and what it cost. Fly is
+//!   the first; another provider implements the same three calls. [`FakeProvider`] is for tests.
+//! - [`Ledger`]: the month's spending in integer cents, with mek's own server booked from the
+//!   month's start. A machine's most possible cost is booked before it starts, and the booking
+//!   becomes what it did cost when it is gone; one running when the month turns is booked in the
+//!   new month for what is left of it.
+//! - [`decide()`]: a fork never gets a machine; when the booking would pass the limit, the
+//!   repository's `ci.yml` runs on GitHub's runners instead; otherwise a machine.
+//! - [`Machines`]: the three together, for one job.
+//!
+//! What a month can bill past the limit: a machine that ran over its booking, a machine carried
+//! into the month for more than the limit leaves, and what is not booked at all, the disks of
+//! stopped machines and traffic out (docs/design.md, "What Fly bills"), which mek does not yet
+//! count.
+
+pub mod decide;
+pub mod fake;
+pub mod ledger;
+pub mod money;
+pub mod provider;
+
+pub use decide::{Decision, Machines, Origin, Placement, Started, Unplaced, decide};
+pub use fake::FakeProvider;
+pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
+pub use money::{Cents, Month, Size};
+pub use provider::{Job, MachineId, Provider, ProviderError, State, Status};

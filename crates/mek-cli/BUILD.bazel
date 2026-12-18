@@ -7,10 +7,14 @@ mek_library(
     # The e2e suite uses the fake; Cargo turns this on for every test build too.
     crate_features = ["fake"],
     dev_deps = ["//crates/mek-testkit"],
+    # One test at a time, as nextest runs them: a child another test forks holds the agent-changes
+    # lock until it execs, and the lock tests retry on a fake clock, so in threads they flake.
+    test_env = {"RUST_TEST_THREADS": "1"},
     deps = [
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-provenance",
         "//crates/mek-tls",
+        "//crates/mek-ux",
     ],
 )

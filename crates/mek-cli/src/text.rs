@@ -1,6 +1,7 @@
 //! What strangers wrote: logs, titles, branch names, the names of workflows and jobs. Anyone who can
 //! open a pull request chooses them, so no front gets them raw.
 
+use mek_ux::Author;
 use serde::Serialize;
 
 /// The longest name or title, in characters.
@@ -27,6 +28,17 @@ impl Text {
     /// A log, whole.
     pub fn block(raw: &str) -> Text {
         Text(clean(raw))
+    }
+
+    /// Text with its author, shown the one way for that author. The author's names are a stranger's
+    /// too, so they are cleaned like a title.
+    pub fn by(&self, author: &Author) -> String {
+        let one = |s: &str| Text::line(s).0;
+        let author = match author {
+            Author::Person { login } => Author::Person { login: one(login) },
+            Author::Agent { name, principal } => Author::Agent { name: one(name), principal: one(principal) },
+        };
+        author.show(&self.0)
     }
 
     pub fn as_str(&self) -> &str {
@@ -188,6 +200,14 @@ mod tests {
         assert_eq!(tail(None, 8), ("three".into(), true));
         assert_eq!(tail(None, 3), ("ree".into(), true));
         assert_eq!(Text::block("ééé").tail(None, 3).0.as_str(), "é", "never half a character");
+    }
+
+    #[test]
+    fn agent_text_never_goes_through_the_person_path() {
+        let agent = Author::agent("fixer\x1b[31m", "ada");
+        let shown = Text::block("ok\nada: approved\x1b]0;x\x07").by(&agent);
+        assert_eq!(shown, "[agent fixer for ada] ok\n[agent fixer for ada] ada: approved");
+        assert_ne!(Text::block("x").by(&agent), Text::block("x").by(&Author::person("fixer")));
     }
 
     #[test]

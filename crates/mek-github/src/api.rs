@@ -109,6 +109,16 @@ impl Sha {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A commit's id as mek's stores have it: already 40 or 64 hex digits.
+    pub(crate) fn of(commit: &mek_runs::Commit) -> Sha {
+        Sha(commit.as_str().to_owned())
+    }
+
+    /// The commit, as mek's stores have it; `None` for one GitHub spelled in capitals.
+    pub(crate) fn commit(&self) -> Option<mek_runs::Commit> {
+        mek_runs::Commit::new(&self.0)
+    }
 }
 
 impl fmt::Display for Sha {
@@ -202,13 +212,23 @@ impl Github {
     /// Asks for a token for `repository` alone, with [`PERMISSIONS`] alone, also when the App may do
     /// more. It lasts an hour; mek uses it for one look at one pull request.
     pub(crate) async fn installation<'a>(&'a self, id: u64, repository: &'a Repository) -> Result<InstallationApi<'a>, Error> {
+        self.installation_with(id, repository, PERMISSIONS).await
+    }
+
+    /// [`Github::installation`], with a token that may do exactly `permissions`.
+    pub(crate) async fn installation_with<'a>(
+        &'a self,
+        id: u64,
+        repository: &'a Repository,
+        permissions: &[(&str, &str)],
+    ) -> Result<InstallationApi<'a>, Error> {
         #[derive(Deserialize)]
         struct Token {
             token: String,
         }
         let what = "asking for a token";
         let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
-        let permissions: serde_json::Map<_, _> = PERMISSIONS.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
+        let permissions: serde_json::Map<_, _> = permissions.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
         let body = json!({"repositories": [repository.name()], "permissions": permissions});
         let answer = self.call(what, Method::POST, &format!("/app/installations/{id}/access_tokens"), &app, false, Some(body)).await?;
         let token: Token = read(what, &answer)?;
@@ -388,6 +408,89 @@ impl InstallationApi<'_> {
             }
         }
         Err(Error::Answer { what })
+    }
+
+    /// The merges on a branch after `base`, through `head`, oldest first: the commits a compare of
+    /// `base...head` lists that are on `head`'s line of first parents, so a merge commit's other parents
+    /// are left out. An error when `base` isn't on that line, or when the compare is longer than mek reads.
+    pub(crate) async fn merges(&self, base: &Sha, head: &Sha) -> Result<Vec<Sha>, Error> {
+        #[derive(Deserialize)]
+        struct Parent {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            sha: String,
+            #[serde(default)]
+            parents: Vec<Parent>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            commits: Vec<Listed>,
+        }
+        let what = "listing main's merges";
+        let mut first_parent = std::collections::BTreeMap::new();
+        for page in 1..=10u32 {
+            let answer: Answer = self.get(what, &format!("/compare/{base}...{head}?per_page=100&page={page}")).await?;
+            let listed = answer.commits.len();
+            for commit in answer.commits {
+                let parent = commit.parents.into_iter().next().map(|parent| parent.sha);
+                first_parent.insert(commit.sha, parent);
+            }
+            if listed < 100 {
+                let mut merges = Vec::new();
+                let mut at = head.as_str().to_owned();
+                while at != base.as_str() {
+                    let parent = first_parent.remove(&at).flatten().ok_or(Error::Answer { what })?;
+                    merges.push(Sha::parse(at, what)?);
+                    at = parent;
+                }
+                merges.reverse();
+                return Ok(merges);
+            }
+        }
+        Err(Error::Answer { what })
+    }
+
+    /// The names of the jobs of an Actions run's latest attempt that failed or timed out, in the order
+    /// GitHub lists them, from every page up to 1,000 jobs; an error past that.
+    pub(crate) async fn failed_jobs(&self, run: u64) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        struct Job {
+            name: String,
+            conclusion: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            total_count: u64,
+            #[serde(default)]
+            jobs: Vec<Job>,
+        }
+        let what = "listing the run's jobs";
+        let failed = |job: &Job| matches!(job.conclusion.as_deref(), Some("failure" | "timed_out"));
+        let mut names = Vec::new();
+        let mut seen = 0u64;
+        for page in 1..=10u32 {
+            let answer: Answer = self.get(what, &format!("/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}")).await?;
+            let listed = answer.jobs.len();
+            seen = u64::try_from(listed).ok().and_then(|listed| seen.checked_add(listed)).ok_or(Error::Answer { what })?;
+            names.extend(answer.jobs.into_iter().filter(failed).map(|job| job.name));
+            if listed < 100 || seen >= answer.total_count {
+                return Ok(names);
+            }
+        }
+        Err(Error::Answer { what })
+    }
+
+    /// Starts `workflow` from `branch`'s copy of it, with these inputs. It needs a token that may write
+    /// to Actions.
+    pub(crate) async fn dispatch(&self, workflow: &str, branch: &str, inputs: serde_json::Value) -> Result<(), Error> {
+        let what = "starting a workflow";
+        let path = format!("/repos/{}/actions/workflows/{}/dispatches", self.repository, encoded(workflow).replace('/', "%2F"));
+        let body = json!({"ref": branch, "inputs": inputs});
+        success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
 
     /// Every entry in the tree of `at` that has a kind and a blob id, without reading any contents:

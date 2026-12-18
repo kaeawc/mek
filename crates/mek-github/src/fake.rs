@@ -27,7 +27,8 @@ const DEFAULT_BRANCH: &str = "trunk";
 /// The repository's number.
 pub(crate) const REPOSITORY_ID: u64 = 9001;
 const APP_ID: u64 = 4242;
-const INSTALLATION: u64 = 77;
+/// The App's installation.
+pub(crate) const INSTALLATION: u64 = 77;
 
 /// The repository, as mek's settings have it.
 #[cfg(test)]
@@ -70,6 +71,8 @@ pub fn run_delivery(action: &str, run: u64, head_branch: &str, head_sha: &str, c
         "action": action,
         "workflow_run": {
             "id": run,
+            "event": "push",
+            "path": crate::webhook::CI_WORKFLOW,
             "head_branch": head_branch,
             "head_sha": head_sha,
             "conclusion": conclusion,
@@ -148,6 +151,12 @@ struct State {
     credentials: Vec<String>,
     trouble: VecDeque<Trouble>,
     broken: Vec<&'static str>,
+    /// The tokens that may write to Actions.
+    actions_tokens: Vec<String>,
+    /// Each Actions run's jobs, as name and conclusion.
+    jobs: BTreeMap<u64, Vec<(String, String)>>,
+    /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
+    dispatches: Vec<Value>,
 }
 
 /// The fake. It knows the App by its public key.
@@ -339,6 +348,27 @@ impl FakeGithub {
         }
     }
 
+    /// Main's line of commits, oldest first: each is the first parent of the one after it.
+    pub fn main_line(&self, commits: &[String]) {
+        let mut state = lock(&self.state);
+        for pair in commits.windows(2) {
+            if let [parent, child] = pair {
+                state.parents.insert(child.clone(), vec![parent.clone()]);
+            }
+        }
+    }
+
+    /// The jobs of Actions run `run`, as name and conclusion.
+    pub fn jobs(&self, run: u64, jobs: &[(&str, &str)]) {
+        let jobs = jobs.iter().map(|(name, conclusion)| ((*name).to_owned(), (*conclusion).to_owned())).collect();
+        lock(&self.state).jobs.insert(run, jobs);
+    }
+
+    /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
+    pub fn dispatches(&self) -> Vec<Value> {
+        lock(&self.state).dispatches.clone()
+    }
+
     /// The commits whose `Cargo.lock` was read, in order.
     pub fn files_read(&self) -> Vec<String> {
         lock(&self.state).files_read.clone()
@@ -413,13 +443,18 @@ impl FakeGithub {
 
 impl State {
     fn token(&mut self, body: &Value) -> Answered {
-        let permissions: BTreeMap<_, _> = PERMISSIONS.iter().copied().collect();
+        // The pull requests' tokens, or the bisect's, which alone may write to Actions.
+        let asked = |permissions: &[(&str, &str)]| body["permissions"] == json!(permissions.iter().copied().collect::<BTreeMap<_, _>>());
         let name = REPOSITORY.split_once('/').map(|(_, name)| name);
-        if body["repositories"] != json!([name]) || body["permissions"] != json!(permissions) {
+        let actions = asked(crate::bisect::PERMISSIONS);
+        if body["repositories"] != json!([name]) || !(asked(PERMISSIONS) || actions) {
             return refused(StatusCode::UNPROCESSABLE_ENTITY);
         }
         let token = format!("ghs_FakeInstallationToken{:04}", self.tokens.len());
         self.tokens.push(token.clone());
+        if actions {
+            self.actions_tokens.push(token.clone());
+        }
         if matches!(self.trouble.front(), Some(Trouble::TokenAsText)) {
             self.trouble.pop_front();
             return ok(&json!(token));
@@ -499,10 +534,11 @@ impl State {
                 let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
                 return pull.map_or_else(missing, |p| ok(&json!({"merge_base_commit": {"sha": p.merge_base}})));
             }
-            // A compare of the target's newest commit with GitHub's merge of the pull request into it.
-            let pull = self.pulls.values().find(|p| matches!(&p.merge, Merge::Made(merge) if range == format!("{}...{merge}", p.base)));
-            let Some(pull) = pull else { return missing() };
             let page: usize = query.split('&').find_map(|part| part.strip_prefix("page=")).and_then(|n| n.parse().ok()).unwrap_or(1);
+            // A compare of the target's newest commit with GitHub's merge of the pull request into it, or
+            // of two commits on main's line.
+            let pull = self.pulls.values().find(|p| matches!(&p.merge, Merge::Made(merge) if range == format!("{}...{merge}", p.base)));
+            let Some(pull) = pull else { return self.line(range, page).map_or_else(missing, |answer| ok(&answer)) };
             let files: Vec<Value> = pull
                 .changed
                 .iter()
@@ -525,6 +561,9 @@ impl State {
             let bytes = self.files.get(&(at.to_owned(), file.clone())).filter(|_| raw);
             return bytes.map_or_else(missing, |bytes| (StatusCode::OK, HeaderMap::new(), bytes.clone()));
         }
+        if let Some(actions) = path.strip_prefix("/actions/") {
+            return self.actions(method, actions, headers, &body);
+        }
         let listed = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("&per_page=100"));
         let listed = listed.and_then(|p| p.split_once(&format!("/check-runs?app_id={APP_ID}&filter=")));
         // `latest` is the latest check of each name.
@@ -543,6 +582,54 @@ impl State {
         };
         let runs: Vec<_> = self.checks.iter().rev().filter(|c| c["head_sha"] == at).filter(|c| newest(c)).take(100).collect();
         ok(&json!({"total_count": runs.len(), "check_runs": runs}))
+    }
+}
+
+impl State {
+    /// `/actions/…`: a run's jobs, 100 to a page, and starting a workflow, which only a token that may
+    /// write to Actions can.
+    fn actions(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: &Value) -> Answered {
+        if let Some((run, page)) = path.strip_prefix("runs/").and_then(|p| p.split_once("/jobs?filter=latest&per_page=100&page=")) {
+            let page: Option<usize> = page.parse().ok();
+            let jobs = run.parse().ok().and_then(|run: u64| self.jobs.get(&run)).zip(page);
+            return jobs.map_or_else(
+                || refused(StatusCode::NOT_FOUND),
+                |(jobs, page)| {
+                    let listed = jobs.iter().skip(page.saturating_sub(1).saturating_mul(100)).take(100);
+                    let listed: Vec<Value> = listed.map(|(name, conclusion)| json!({"name": name, "conclusion": conclusion})).collect();
+                    ok(&json!({"total_count": jobs.len(), "jobs": listed}))
+                },
+            );
+        }
+        let Some(workflow) =
+            path.strip_prefix("workflows/").and_then(|p| p.strip_suffix("/dispatches")).filter(|_| *method == Method::POST)
+        else {
+            return refused(StatusCode::NOT_FOUND);
+        };
+        let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        if !bearer.is_some_and(|bearer| self.actions_tokens.iter().any(|token| token == bearer)) {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        self.dispatches.push(json!({"workflow": decoded(workflow), "ref": body["ref"], "inputs": body["inputs"]}));
+        (StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
+    }
+
+    /// A compare of `base...head` on main's line ([`FakeGithub::main_line`]): the commits after `base`
+    /// through `head`, oldest first, 100 to a page. `None` when `base` isn't on `head`'s line.
+    fn line(&self, range: &str, page: usize) -> Option<Value> {
+        let (base, head) = range.split_once("...")?;
+        let mut commits = Vec::new();
+        let mut at = head.to_owned();
+        while at != base {
+            let parents = self.parents.get(&at)?;
+            let listed: Vec<Value> = parents.iter().map(|sha| json!({"sha": sha})).collect();
+            commits.push(json!({"sha": at, "parents": listed}));
+            at = parents.first()?.clone();
+        }
+        commits.reverse();
+        let total = commits.len();
+        let commits: Vec<Value> = commits.into_iter().skip(page.saturating_sub(1).saturating_mul(100)).take(100).collect();
+        Some(json!({"total_commits": total, "commits": commits}))
     }
 }
 

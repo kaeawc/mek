@@ -158,12 +158,17 @@ Each is behind one trait, `Backend`.
 | `github.com` | `https://api.github.com` |
 | `SUBDOMAIN.ghe.com`, GitHub with data residency | `https://api.SUBDOMAIN.ghe.com` |
 | any other, an Enterprise Server | `https://HOST/api/v3` |
-| the word `mek` | mek's own, at `MEK_URL` or `https://mek.fly.dev` |
+| the word `mek`, or the host of `MEK_URL` (else `mek.fly.dev`) | mek's own, at `MEK_URL` or `https://mek.fly.dev` |
 
 The host and the repository are each the first of: the flag (`--host`, `--repo [HOST/]OWNER/NAME`), the
 environment (`GH_HOST`, `GH_REPO`, as for `gh`), the git remote (`upstream`, else `origin`, else the
 only one). Without any, the host is github.com. If the repository is on another host than the one
-chosen, that is an error.
+chosen, that is an error. mek's server is mek's however it is named: `--host 127.0.0.1:4000`,
+`-R 127.0.0.1:4000/OWNER/NAME`, `GH_HOST` or a remote on it, with `MEK_URL=http://127.0.0.1:4000`, all
+mean mek. Hosts are compared lowercase, without a final dot and without the scheme's own port, so
+`MEK_URL=https://mek.example:443` and `GH_HOST=mek.example` are one server; `localhost` and `127.0.0.1`
+are still two names. `mek settings` asks mek's server whatever the repository's host, so it needs no
+GitHub token; `mek mcp` still needs one for the host it asks, settings tools included.
 
 What a backend can't do is an error that names the backend, the operation and the reason, with exit
 code 7. An empty list only ever means that there is nothing.
@@ -202,6 +207,14 @@ have prepared that checkout. So:
 - A redirect to another host is followed without the token. GitHub does this for every log.
 - No output, error or log of mek shows a token or the query of a URL: a log's URL is signed, so it works
   as a password for that log.
+
+- mek's server gets `MEK_TOKEN` and nothing else: no GitHub variable and nothing from `gh`. `MEK_TOKEN`
+  goes to mek's server only, never to a host of GitHub's: a `MEK_URL` or `--server` on `github.com`,
+  `ghe.com` or any name under them, or one whose host can't be read, is refused before anything is sent.
+- A `MEK_URL` on the server that `GH_HOST` names while `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`
+  is set is an error: either guess would send one token to the other's server.
+- An agent (over MCP, or from a shell without a terminal) may give `--server` only as the server
+  `MEK_URL` names; a person at a terminal may give another.
 
 For mek itself, a proposal: `MEK_TOKEN`, a token that can only read, made and revoked in mek's interface.
 

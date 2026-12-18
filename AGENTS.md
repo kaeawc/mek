@@ -129,11 +129,12 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-cli` — `mek run`, `pr`, `mcp` and `hook` (signed edit records for provenance): one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
-- `crates/mek-db` — Postgres pool + TLS (feature `postgres`), golang-migrate-compatible migrations, `ValkeyCache` (feature `valkey`).
+- `crates/mek-db` — Postgres pool + TLS (feature `postgres`), migrations, `ValkeyCache` (feature `valkey`).
 - `crates/mek-fake` — the twin.
 - `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a repository's pipeline (`mek/pull-request.js`, run on the merged files) with a check per job and `mek` as the verdict, main's Actions runs, a fake GitHub.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
-- `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log with receipts and witnesses, the replay that labels lines (docs/verification/provenance.md).
+- `crates/mek-machines` — machines for jobs within the $25 limit.
+- `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log, the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs; in memory or Postgres, with the `Store` contract suite and its crash model.
 - `crates/mek-ux` — the app's surfaces and actions as data.
 - `crates/mek-settings` — settings: a server default, values stored on the server for a tenant and a repository with an audit log (`MemStore`, `PgStore`), `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).

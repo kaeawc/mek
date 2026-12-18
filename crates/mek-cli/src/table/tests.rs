@@ -375,7 +375,7 @@ async fn a_run_that_waits_for_a_person_says_so() {
 #[tokio::test]
 async fn mek_itself_says_that_it_cant_answer_yet() {
     let (mut ctx, _) = context(Script::default(), Limits::TERMINAL);
-    ctx.backend = std::sync::Arc::new(crate::Mek);
+    ctx.backend = std::sync::Arc::new(crate::Mek::at("https://mek.example", None));
     for (tool, arguments, what) in [
         ("run_list", json!({}), "list runs"),
         ("run_view", json!({"run": 1}), "show a run"),
@@ -389,6 +389,31 @@ async fn mek_itself_says_that_it_cant_answer_yet() {
         let error = find(tool).call(&ctx, params(arguments)).await.expect_err(tool);
         assert_eq!((error.exit(), error.code()), (7, "unsupported"));
         assert!(error.to_string().starts_with(&format!("mek can't {what}: it has no API for this yet")), "{error}");
+    }
+}
+
+/// Review of #102, finding 4: an agent could send `MEK_TOKEN` to any server it named. It may name only
+/// `MEK_URL`'s; a person may name another. Without a token set, a server that passes fails on the token,
+/// before any request.
+#[tokio::test]
+async fn an_agent_cannot_send_mek_token_to_another_server() {
+    let (person, _) = context(Script::default(), Limits::TERMINAL);
+    let agent = Context { writes: Some(Arc::new(crate::change::Writes::of_user(&crate::fake::Around::default()))), ..person.clone() };
+    let refused = "--server: an agent asks only the server MEK_URL names, since MEK_TOKEN goes there";
+    for tool in ["settings_list", "settings_get", "settings_set", "settings_delete", "settings_log"] {
+        let mut arguments = json!({"server": "https://attacker.example"});
+        for (name, value) in [("key", "trust"), ("value", "local")] {
+            if find(tool).params.iter().any(|p| p.name == name) {
+                arguments[name] = json!(value);
+            }
+        }
+        let error = find(tool).call(&agent, params(arguments.clone())).await.expect_err(tool).to_string();
+        assert_eq!(error, refused, "{tool}");
+        let error = find(tool).call(&person, params(arguments.clone())).await.expect_err(tool).to_string();
+        assert!(error.contains("MEK_TOKEN"), "a person may name it: {tool}: {error}");
+        arguments["server"] = json!("http://127.0.0.1:9/");
+        let error = find(tool).call(&agent, params(arguments)).await.expect_err(tool).to_string();
+        assert!(error != refused && error.contains("MEK_TOKEN"), "MEK_URL's own: {tool}: {error}");
     }
 }
 
