@@ -7,11 +7,13 @@ through Cloudflare Zero Trust is separate work.
 
 ## Steps
 
-One pull request each, in this order. Until step 2, `mek serve` serves accounts only with `MEK_ACCOUNTS=on`.
+One pull request each, in this order. `mek serve` serves accounts only with `MEK_ACCOUNTS=on`, to be set once
+mail is set up ([Mail](#mail)).
 
 1. **Accounts and password sign-in** (`crates/mek-accounts`, migration `000014_accounts`). Built.
-2. **Email**: the verification link, password reset, and emails for a new sign-in, a changed password and
-   changed two-factor. Waits on the owner's choice of email provider.
+2. **Email** through Cloudflare Email (the owner's choice): the verification link, password reset, and
+   emails for a changed password, changed two-factor and new recovery codes (migration
+   `000016_account_mail`). Built. The email for a new sign-in comes with step 5's devices.
 3. **Authenticator app (TOTP) and recovery codes**, and sudo mode: a fresh password or second factor before
    anything sensitive, kept for 2 hours (migration `000015_two_factor`). Built.
 4. **Passkeys and security keys** (WebAuthn), as a second factor and for passwordless sign-in. `webauthn-rs`
@@ -52,19 +54,47 @@ One pull request each, in this order. Until step 2, `mek serve` serves accounts 
   the key, two-factor can't be turned on, and an account that has it can't finish signing in: it fails closed.
 - **Sudo mode**: turning two-factor on or off and new recovery codes need a sign-in, a password or a code
   within the last 2 hours (`POST /api/account/sudo`), as on GitHub.
+- **Mailed links** carry 32 random bytes after `#`, so the token never reaches a server log or another
+  site's `Referer`; the page posts it back. mek keeps only its SHA-256 and takes it once. A verification
+  link works for a day, a reset link for an hour; using one stops the account's other links of its kind.
+- **No probing by mail either.** A sign-up for a taken address mails its owner that someone tried, and
+  changes nothing. Asking for a reset answers 202 before looking the address up: the lookup and the mail
+  run after the answer. Mail on request is limited to 3 per address per 20 minutes, whoever asks, so mek
+  can't be used to flood a mailbox; reset requests also count per network.
+- **A reset** sets the password, signs every device out, verifies the address (the link came to it), and
+  mails the owner. It signs no one in: with two-factor on, the next sign-in still asks for a code, so a
+  mailbox alone never opens such an account. A password the rule refuses keeps the link for another try.
+- **The owner is mailed** of a changed password, two-factor turned on or off, and new recovery codes.
+  Every such mail says what to do if it wasn't them.
 - **Hashing** runs off the async workers, at most 4 at a time, so a burst of sign-ins slows sign-ins only.
 - **Logs** never hold a password, a token, a hash or an address: a sign-in logs the account's id.
 
 ## Routes
 
-`GET /api/account`, `POST /api/account/signup`, `POST /api/account/signin` and `POST /api/account/signout`;
-the README's API table says what each answers. Every answer is `Cache-Control: no-store`.
+`GET /api/account`, and `POST` to `/api/account/` `signup`, `signin`, `signin/code`, `signout`, `sudo`,
+`2fa/totp`, `2fa/totp/confirm`, `2fa/recovery`, `2fa/off`, `verify`, `verify/resend`, `reset/start` and
+`reset`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
+and `/app/account/reset#<token>`, the app's pages of step 6.
+
+## Mail
+
+`mek serve` sends through Cloudflare Email's REST API (`POST
+https://api.cloudflare.com/client/v4/accounts/{account}/email/sending/send` with an API token), in the
+background, so no answer waits on it or says by its timing whether mail went out. A failure is logged with
+the status and Cloudflare's error codes, never the mail or the address. Setting it up:
+
+1. In the Cloudflare dashboard, onboard the sending domain in Email Service (Cloudflare adds its DNS
+   records). Until then Cloudflare refuses with 403 `sender_not_configured`.
+2. Create an API token that may send email for the account.
+3. Set the Fly secrets `MEK_MAIL_ACCOUNT_ID`, `MEK_MAIL_TOKEN` and `MEK_MAIL_FROM` (an address on that
+   domain), and `MEK_PUBLIC_URL` if mek is reached at another address than `https://<app>.fly.dev`
+   ([hosting.md](hosting.md)). Then `MEK_ACCOUNTS=on`. Every answer is `Cache-Control: no-store`.
 
 ## Not yet
 
-- An account starts unverified, and nothing yet depends on that: step 2 decides what an unverified account
-  may do. Until then the routes stay off in production.
+- An unverified account can sign in, and nothing else depends on verification yet; what an unverified
+  account may not do comes with the features that need it (sign-in with GitHub linking, notifications).
 - The command line and agents: account changes will be person-only operations (`Safety::Person`), and a
   password or code is never a flag, a file or an MCP argument (step 6).
-- Breached passwords: step 2 asks Have I Been Pwned's range API, which receives only the first 5 hex digits
+- Breached passwords: a follow-up asks Have I Been Pwned's range API, which receives only the first 5 hex digits
   of the password's SHA-1, and accepts the password if it can't be reached.

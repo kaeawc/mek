@@ -7,6 +7,8 @@
 //!   says only that the address or the password is wrong.
 //! - `POST /api/account/signout`: 204, and the cookie is cleared.
 //! - `GET /api/account`: the signed-in account, or 401.
+//! - `POST /api/account/verify`, `/verify/resend`, `/reset/start` and `/reset`: the links mek mails, to
+//!   verify the address and to reset the password (docs/accounts.md).
 //!
 //! The session is the cookie [`COOKIE`]: `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, so no script
 //! reads it and no other site sends it with a change. Every `POST` needs `Content-Type:
@@ -75,6 +77,7 @@ fn refused(r: &Refused) -> Response {
         Refused::Sudo => refuse(StatusCode::FORBIDDEN, "sudo", r.to_string()),
         Refused::NotOn => refuse(StatusCode::CONFLICT, "two_factor_off", r.to_string()),
         Refused::NoKey => refuse(StatusCode::NOT_IMPLEMENTED, "no_key", r.to_string()),
+        Refused::Link => refuse(StatusCode::BAD_REQUEST, "bad_link", r.to_string()),
         Refused::Slow(wait) => {
             let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, "slow_down", r.to_string());
             resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
@@ -168,6 +171,21 @@ struct Code {
 struct Proof {
     password: Option<String>,
     code: Option<String>,
+}
+
+/// A mailed link's token, and for a reset the new password.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    token: String,
+    password: Option<String>,
+}
+
+/// An address.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    email: String,
 }
 
 /// Nothing.
@@ -324,6 +342,67 @@ pub(crate) async fn recovery_codes(State(s): State<AppState>, request: HttpReque
     let token = presented(&parts.headers, COOKIE).unwrap_or_default();
     match api.accounts.new_recovery_codes(&token).await {
         Ok(codes) => private(Json(json!({ "recoveryCodes": codes })).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/verify` with `{"token": "..."}`, the token after `#` in the mailed link: the
+/// address is verified. No session needed: the link is the proof.
+pub(crate) async fn verify(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let sent = match form::<Link>(request).await {
+        Ok((_, sent)) if sent.password.is_none() => sent,
+        Ok(_) => return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"token\": \"...\"}`"),
+        Err(r) => return r,
+    };
+    match api.accounts.verify(&sent.token).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/verify/resend`: a new link to the signed-in account's address, unless verified.
+pub(crate) async fn verify_resend(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.resend_verification(&token).await {
+        Ok(()) => private(StatusCode::ACCEPTED.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/reset/start` with `{"email": "..."}`: 202 whether or not the address has an
+/// account; if it has, a reset link is mailed to it.
+pub(crate) async fn reset_start(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Address>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    match api.accounts.reset_start(&sent.email, &network_of(api, &parts)) {
+        Ok(()) => private(
+            (StatusCode::ACCEPTED, Json(json!({ "status": "accepted", "message": "if the address has an account, a link is on its way" })))
+                .into_response(),
+        ),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/reset` with `{"token": "...", "password": "..."}`: the new password, and every
+/// device signed out. It signs no one in.
+pub(crate) async fn reset(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (token, password) = match form::<Link>(request).await {
+        Ok((_, Link { token, password: Some(password) })) => (token, password),
+        Ok(_) => return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"token\": \"...\", \"password\": \"...\"}`"),
+        Err(r) => return r,
+    };
+    match api.accounts.reset(&token, &password).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
         Err(r) => refused(&r),
     }
 }
@@ -568,6 +647,48 @@ mod tests {
         let start = send(&app, "/api/account/2fa/totp", Some("{}"), |b| browser(b).header(header::COOKIE, cookie.clone())).await;
         assert_eq!(start.status, StatusCode::NOT_IMPLEMENTED);
         assert_eq!(send(&app, "/api/account/2fa/totp", Some("{}"), browser).await.status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The token in the newest mail's link, once what was sent in the background has run.
+    async fn mailed_link(outbox: &mek_accounts::Outbox) -> String {
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let mail = outbox.take().pop().expect("a mail");
+        let (_, after) = mail.text.split_once('#').expect("a link");
+        after.split_whitespace().next().expect("a token").to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_mailed_links_verify_and_reset() {
+        let outbox = Arc::new(mek_accounts::Outbox::new());
+        let mailer = outbox.clone();
+        let app = app_with(move |a| a.with_mail(mailer, ORIGIN));
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let link = mailed_link(&outbox).await;
+        let bad = send(&app, "/api/account/verify", Some(r#"{"token": "nope"}"#), browser).await;
+        assert_eq!((bad.status, bad.body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_link")), "{}", bad.body);
+        let body = format!(r#"{{"token": "{link}"}}"#);
+        assert_eq!(send(&app, "/api/account/verify", Some(&body), browser).await.status, StatusCode::NO_CONTENT);
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let me = send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(me.body["verified"], true, "{}", me.body);
+
+        let asked = send(&app, "/api/account/reset/start", Some(r#"{"email": "ada@example.com"}"#), browser).await;
+        let nobody = send(&app, "/api/account/reset/start", Some(r#"{"email": "nobody@example.com"}"#), browser).await;
+        assert_eq!((asked.status, &asked.body), (nobody.status, &nobody.body), "an address with no account answers alike");
+        assert_eq!(asked.status, StatusCode::ACCEPTED);
+        let link = mailed_link(&outbox).await;
+        let no_password = send(&app, "/api/account/reset", Some(&format!(r#"{{"token": "{link}"}}"#)), browser).await;
+        assert_eq!(no_password.status, StatusCode::BAD_REQUEST);
+        let body = format!(r#"{{"token": "{link}", "password": "a new and longer password"}}"#);
+        assert_eq!(send(&app, "/api/account/reset", Some(&body), browser).await.status, StatusCode::NO_CONTENT);
+        let me = send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(me.status, StatusCode::UNAUTHORIZED, "every device is signed out");
+        let new = r#"{"email": "ada@example.com", "password": "a new and longer password"}"#;
+        assert_eq!(send(&app, "/api/account/signin", Some(new), browser).await.status, StatusCode::OK);
+        let resend = send(&app, "/api/account/verify/resend", Some("{}"), browser).await;
+        assert_eq!(resend.status, StatusCode::UNAUTHORIZED, "signed out");
     }
 
     #[tokio::test]

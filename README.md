@@ -99,7 +99,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /api/sessions` | public | your app sessions, newest first ([docs/sessions.md](docs/sessions.md)): what each window showed, to pick up where you left off; a person's token from `MEK_API_TOKENS`, never an agent's, a 404 until it is set |
 | `GET, PUT /api/sessions/{id}` | public | one session; `PUT {"client": "web", "session": "..."}` keeps a window as it is now, checked strictly; the same token |
 | `GET /api/account` | public | the signed-in account ([docs/accounts.md](docs/accounts.md)): its id, address, whether it is verified, whether two-factor is on, recovery codes left and sudo mode, from the session cookie; 401 without one. A 404 until `MEK_ACCOUNTS=on` |
-| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}` makes an account, unverified; 202 whether or not the address had one. JSON from mek's own origin only, rate-limited per network |
+| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}` makes an account, unverified, and mails a link that verifies it; 202 whether or not the address had one, whose owner is mailed instead. JSON from mek's own origin only, rate-limited per network |
 | `POST /api/account/signin` | public | the same body: the account and a `__Host-mek_session` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`), or 401 that never says which part was wrong; rate-limited per network and per address |
 | `POST /api/account/signin/code` | public | `{"code": "..."}`: with two-factor on, the second step of a sign-in, from an authenticator app or a recovery code, with the `__Host-mek_challenge` cookie `/signin` set; 5 tries a minute per account |
 | `POST /api/account/signout` | public | ends the cookie's session on the server and clears the cookie |
@@ -108,6 +108,10 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /api/account/2fa/totp/confirm` | public | `{"code": "..."}` from that secret: two-factor on, and ten recovery codes, shown once |
 | `POST /api/account/2fa/recovery` | public | ten new recovery codes in place of the old, in sudo mode |
 | `POST /api/account/2fa/off` | public | two-factor off, in sudo mode |
+| `POST /api/account/verify` | public | `{"token": "..."}` from the link mek mailed at sign-up: the address is verified (204), or 400 `bad_link` for a link that is wrong, used or over a day old |
+| `POST /api/account/verify/resend` | public | mails the signed-in account a new verification link (202); 3 mails per address per 20 minutes |
+| `POST /api/account/reset/start` | public | `{"email": "..."}`: 202 whether or not the address has an account; if it has, a reset link good for an hour is mailed to it. Rate-limited per network and per address |
+| `POST /api/account/reset` | public | `{"token": "...", "password": "..."}`: the new password, every device signed out and the owner mailed; it signs no one in, so two-factor still asks for its code |
 | `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` | public | a commit's checks from mek's runs, in GitHub's shape ([docs/github-api.md](docs/github-api.md)); a token from `MEK_API_TOKENS` with a role in the tenant. Answers 501 until it and `DATABASE_URL` are set |
 | `GET /repos/{owner}/{repo}/commits/{ref}/status` | public | the same checks as GitHub's combined status; the same token |
 | `GET /app/` | public | the app's web build (Rune, one WebAssembly chunk per surface), with sample data; a 404 unless `mek serve --app-dir` names it |

@@ -1,7 +1,7 @@
 //! Postgres [`Store`], over `mek-db`'s pool (migration `000014_accounts`). The address's uniqueness is
 //! the table's: two sign-ups racing for one address make one account.
 
-use super::{Account, Challenge, Session, Store, StoreError, TotpState};
+use super::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError, TotpState};
 use crate::address::Email;
 use crate::password::Hash;
 use crate::token::Digest;
@@ -318,6 +318,64 @@ impl Store for PgStore {
                 Ok(Challenge { digest: Digest::stored(r.get("digest")), account: r.get("account"), created_ms: back(r.get("created_ms"))? })
             })
             .transpose()
+        })
+    }
+
+    fn set_verified<'a>(&'a self, id: &'a str, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("UPDATE mek_account SET verified_ms = LEAST(COALESCE(verified_ms, $2), $2) WHERE id = $1", &[&id, &ms(at_ms)?])
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn mail_token<'a>(&'a self, t: &'a MailToken) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_mail_token (digest, account, purpose, created_ms) VALUES ($1, $2, $3, $4)",
+                    &[&t.digest.as_str(), &t.account, &t.purpose.as_str(), &ms(t.created_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn take_mail_token<'a>(&'a self, digest: &'a Digest, purpose: Purpose) -> BoxFut<'a, Result<Option<MailToken>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_opt(
+                    "DELETE FROM mek_account_mail_token WHERE digest = $1 AND purpose = $2 RETURNING digest, account, created_ms",
+                    &[&digest.as_str(), &purpose.as_str()],
+                )
+                .await
+                .map_err(store)?;
+            row.map(|r| {
+                Ok(MailToken {
+                    digest: Digest::stored(r.get("digest")),
+                    account: r.get("account"),
+                    purpose,
+                    created_ms: back(r.get("created_ms"))?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn drop_mail_tokens<'a>(&'a self, account: &'a str, purpose: Purpose) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("DELETE FROM mek_account_mail_token WHERE account = $1 AND purpose = $2", &[&account, &purpose.as_str()])
+                .await
+                .map_err(store)?;
+            Ok(())
         })
     }
 }

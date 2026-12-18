@@ -149,13 +149,16 @@ impl Accounts {
         self.codes.give_back(&account.id);
         let (codes, digests) = recovery::generate().map_err(failed)?;
         self.store.enable_totp(&account.id, &key.seal(totp.bytes(), &account.id).map_err(failed)?, step, self.now_ms(), &digests).await?;
+        self.notify(|l| l.two_factor_on(&account.email));
         Ok(codes)
     }
 
     /// Turns two-factor off.
     pub async fn two_factor_off(&self, token: &str) -> Result<(), Refused> {
         let (account, _) = self.in_sudo(token).await?;
-        Ok(self.store.disable_two_factor(&account.id).await?)
+        self.store.disable_two_factor(&account.id).await?;
+        self.notify(|l| l.two_factor_off(&account.email));
+        Ok(())
     }
 
     /// Ten new recovery codes in place of the old, to show once.
@@ -166,6 +169,7 @@ impl Accounts {
         }
         let (codes, digests) = recovery::generate().map_err(failed)?;
         self.store.set_recovery(&account.id, &digests).await?;
+        self.notify(|l| l.recovery_codes(&account.email));
         Ok(codes)
     }
 }
@@ -308,5 +312,30 @@ mod tests {
         let SignIn::Done(s) = a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in") else { panic!("a code") };
         assert_eq!(a.totp_start(s.token.reveal()).await.err(), Some(Refused::NoKey));
         assert_eq!(a.totp_start("nobody").await.err(), Some(Refused::SignedOut));
+    }
+
+    #[tokio::test]
+    async fn the_owner_is_mailed_of_each_change() {
+        let clock = Fake::default();
+        let policy = Policy { cost: Cost { memory_kib: 64, passes: 1, lanes: 1 }, ..Policy::default() };
+        let key = SealKey::from_base64(&SealKey::generate().expect("key")).expect("key");
+        let outbox = Arc::new(crate::mail::Outbox::new());
+        let a = Accounts::new(Arc::new(MemStore::new()), Arc::new(clock.clone()), policy)
+            .expect("accounts")
+            .with_seal(key)
+            .with_mail(outbox.clone(), "https://mek.example");
+        let (token, _, _) = with_two_factor(&a, &clock).await;
+        a.new_recovery_codes(&token).await.expect("codes");
+        a.two_factor_off(&token).await.expect("off");
+        let subjects: Vec<String> = outbox.take().into_iter().map(|m| m.subject).collect();
+        assert_eq!(
+            subjects,
+            [
+                "Verify your email address for mek",
+                "Two-factor is on for your mek account",
+                "New recovery codes for your mek account",
+                "Two-factor is off for your mek account",
+            ]
+        );
     }
 }

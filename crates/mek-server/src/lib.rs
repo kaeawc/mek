@@ -13,6 +13,7 @@ pub mod checks;
 mod daemon;
 mod error;
 mod health;
+pub mod mail;
 pub mod provenance;
 pub mod requests;
 mod serve;
