@@ -90,7 +90,8 @@ each value comes from. A tab shows a count only when it means something needs th
 
 **One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
 on the left from a tablet up, or one row at the top on a phone, never both, and never a second row
-of tabs inside a surface. It lists the focused pane's scope's tabs, then yours, one highlighted.
+of tabs inside a surface. From a tablet up each person chooses the sidebar or the row at the top,
+from the You menu or the command palette (owner, 2026-12-18); a phone's is always the row. It lists the focused pane's scope's tabs, then yours, one highlighted.
 What a surface used to switch with tabs of its own is content: settings' groups are sections, and
 review's lens and your repositories' saved views are a choice that opens in place.
 

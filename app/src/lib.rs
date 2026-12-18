@@ -89,6 +89,36 @@ fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     true
 }
 
+/// Where the one tab list sits from a tablet up, chosen per person (owner, 2026-12-18): a
+/// sidebar on the left, or a row at the top. Never both. A phone's is always a row at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPlace {
+    Side,
+    Top,
+}
+
+/// The app's own action that moves the tab list. Like [`PALETTE`] and the panes, it changes only
+/// what this window shows, so it is no `mek` command and not in `ACTIONS`.
+pub const TABS_PLACE: &str = "app.tabs.place";
+
+impl TabPlace {
+    /// The other place, which the action moves the tab list to.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Side => Self::Top,
+            Self::Top => Self::Side,
+        }
+    }
+
+    /// What the action says it does from here.
+    pub fn action_label(self) -> &'static str {
+        match self {
+            Self::Side => "Move the tabs to the top",
+            Self::Top => "Move the tabs to the left",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
     System,
@@ -197,6 +227,8 @@ pub struct State {
     /// One split slot per surface, in `SURFACES` order.
     pub slots: Vec<SplitSlot<Surface>>,
     pub theme: ThemeMode,
+    /// Where the tab list sits from a tablet up.
+    pub tab_place: TabPlace,
     pub palette: Option<Palette>,
     /// What the last action said.
     pub toast: Option<String>,
@@ -296,6 +328,7 @@ impl State {
             number: 412,
             slots: SURFACES.iter().map(|sf| slot_for(sf.chunk).unwrap_or_else(|| panic!("no loader for {}", sf.chunk))).collect(),
             theme: ThemeMode::System,
+            tab_place: TabPlace::Side,
             palette: None,
             toast: None,
             ran: Vec::new(),
@@ -1094,6 +1127,9 @@ pub fn palette_rows_at(query: &str, phone: bool) -> Vec<PaletteRow> {
         ACTIONS.iter().filter(|a| hit(&format!("{} {} {}", a.label, a.id, a.cli()))).map(|a| PaletteRow::Action(a.id)).collect();
     rows.extend(SURFACES.iter().enumerate().filter(|(_, s)| hit(&format!("go to {}", s.title))).map(|(i, _)| PaletteRow::Go(i)));
     if !phone {
+        if hit(&format!("tabs tab list sidebar left top row {TABS_PLACE}")) {
+            rows.push(PaletteRow::TabsPlace);
+        }
         rows.extend(
             PANE_ACTIONS.iter().enumerate().filter(|(_, a)| hit(&format!("pane {} {}", a.label, a.id))).map(|(i, _)| PaletteRow::Pane(i)),
         );
@@ -1116,6 +1152,8 @@ pub enum PaletteRow {
     Go(usize),
     /// A pane action of [`PANE_ACTIONS`]: it arranges the window, and runs no `mek` command.
     Pane(usize),
+    /// [`TABS_PLACE`]: moves the tab list to the left or to the top.
+    TabsPlace,
     /// An idea of the app, explained in a line; choosing it goes where it shows.
     Concept(usize),
 }
@@ -1179,6 +1217,7 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
         PaletteRow::Pane(i) => {
             pane_action(s, PANE_ACTIONS[i].id, tx);
         }
+        PaletteRow::TabsPlace => s.tab_place = s.tab_place.other(),
         PaletteRow::Concept(i) => {
             let c = &CONCEPTS[i];
             s.go_chunk(c.chunk, tx);
@@ -1320,9 +1359,9 @@ fn group_name(s: &State, level: Scope) -> String {
 /// scope, then yours, each under its name. On a phone, one row under the top bar that scrolls
 /// sideways, in the same order. Choosing a tab opens it in the focused pane.
 fn tab_list(s: &State, p: &Pal) -> El {
-    let phone = ui::window_form() == Form::Phone;
-    if phone {
-        return phone_tabs(s, p);
+    let wf = ui::window_form();
+    if ui::tabs_on_top(wf) {
+        return tab_row(s, wf == Form::Phone, p);
     }
     let mut list = col().w_full().gap(1.0).key("tabs").role("tablist").label("Tabs");
     for (n, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
@@ -1357,37 +1396,54 @@ fn tab_list(s: &State, p: &Pal) -> El {
         .child(list)
 }
 
-/// The phone's tab row: Search first, always a tap away, then the first few tabs (and the one
-/// open, wherever it is), then "More", which shows the rest in place (PRODUCT: one to three items
-/// before a fold).
-fn phone_tabs(s: &State, p: &Pal) -> El {
+/// The tab list as one row at the top. On a phone: Search first, always a tap away, then the
+/// first few tabs (and the one open, wherever it is), then "More", which shows the rest in place
+/// (PRODUCT: one to three items before a fold). From a tablet up, where a person chose the top:
+/// the focused pane's scope's tabs, then yours apart by a rule, and the top bar keeps search.
+/// Where a wide desktop's width is not there for both groups, yours fold into one "Yours" at
+/// the row's end that shows them in place.
+fn tab_row(s: &State, phone: bool, p: &Pal) -> El {
     let search = s.chunk() == "search";
-    let mut list = row().gap(ui::sp::X1).center_y().key("tabs").role("tablist").label("Tabs").child(
-        row()
-            .key("nav-search")
-            .role("tab")
-            .label("Search")
-            .a11y_selected(search)
-            .focusable(true)
-            .h(ui::hit(32.0))
-            .px(ui::sp::X3)
-            .center_y()
-            .radius(ui::RADIUS)
-            .fill(if search { p.sel } else { rune::Color::TRANSPARENT })
-            .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::You, "search", tx))
-            .child(t("Search", if search { ui::strong() } else { ui::body() }, if search { p.ink } else { p.muted })),
-    );
+    let mut list = row().gap(ui::sp::X1).center_y().key("tabs").role("tablist").label("Tabs");
+    if phone {
+        list = list.child(
+            row()
+                .key("nav-search")
+                .role("tab")
+                .label("Search")
+                .a11y_selected(search)
+                .focusable(true)
+                .h(ui::hit(32.0))
+                .px(ui::sp::X3)
+                .center_y()
+                .radius(ui::RADIUS)
+                .fill(if search { p.sel } else { rune::Color::TRANSPARENT })
+                .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::You, "search", tx))
+                .child(t("Search", if search { ui::strong() } else { ui::body() }, if search { p.ink } else { p.muted })),
+        );
+    }
+    let all = !phone || s.tabs_more;
+    let groups = tab_groups(s.level);
+    // From a tablet to a small desktop, a second group (yours) waits behind "Yours".
+    let fold_yours = !phone && groups.len() > 1 && ui::window_form() != Form::Wide && !s.tabs_more;
     let mut n = 0;
     let mut hidden = 0;
-    for (g, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
-        if g > 0 && s.tabs_more {
-            list = list.child(el().w(1.0).h(20.0).fill(p.line));
+    for (g, (level, tabs)) in groups.into_iter().enumerate() {
+        if g > 0 && fold_yours {
+            hidden += tabs.len();
+            continue;
+        }
+        if g > 0 && all {
+            list = list.child(el().key(format!("tabs-rule-{g}")).w(1.0).h(20.0).mx(ui::sp::X2).fill(p.line));
+            if !phone {
+                list = list.child(t(group_name(s, level), ui::meta(), p.faint).key(format!("tabs-group-{g}")).pr(ui::sp::X1));
+            }
         }
         let own = level == s.level;
         for tb in tabs {
             let on = s.chunk() == tb.chunk && s.level == tb.scope;
             n += 1;
-            if s.tabs_more || n <= fold::BUDGET || on {
+            if all || n <= fold::BUDGET || on {
                 list = list.child(tab_item(s, tb, own, p).h(ui::hit(32.0)).px(ui::sp::X3));
             } else {
                 hidden += 1;
@@ -1396,8 +1452,12 @@ fn phone_tabs(s: &State, p: &Pal) -> El {
     }
     // "More" stays in reach at the row's end, outside what scrolls.
     let mut more = None;
-    if hidden > 0 || s.tabs_more {
-        let text_ = if s.tabs_more { "Fewer".to_string() } else { format!("More · {hidden}") };
+    if hidden > 0 || (s.tabs_more && (phone || ui::window_form() != Form::Wide)) {
+        let text_ = match (s.tabs_more, phone) {
+            (true, _) => "Fewer".to_string(),
+            (false, true) => format!("More · {hidden}"),
+            (false, false) => format!("Yours · {hidden}"),
+        };
         more = Some(
             row()
                 .key("tabs-more")
@@ -1418,8 +1478,8 @@ fn phone_tabs(s: &State, p: &Pal) -> El {
         .role("navigation")
         .label("Tabs")
         .w_full()
-        .h(48.0)
-        .px(ui::sp::X2)
+        .h(ui::TAB_ROW_H)
+        .px(if phone { ui::sp::X2 } else { ui::sp::X4 })
         .center_y()
         .gap(ui::sp::X1)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
@@ -1517,6 +1577,10 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                     .child(t(s.org.name, ui::body(), p.ink)),
             );
             list = list.child(theme_button(s, p).w_full().h(48.0));
+            // A phone's tabs are always a row on top: nothing to move there.
+            if ui::window_form() != Form::Phone {
+                list = list.child(tabs_place_button(s, p).w_full().h(48.0));
+            }
             "You"
         }
         Sheet::Create => {
@@ -1805,6 +1869,24 @@ fn theme_button(s: &State, p: &Pal) -> El {
         .child(t(theme, ui::body(), p.ink))
 }
 
+/// Moves the tab list to the left or to the top ([`TABS_PLACE`]).
+fn tabs_place_button(s: &State, p: &Pal) -> El {
+    let label = s.tab_place.action_label();
+    row()
+        .key("tabs-place")
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .h(ui::hit(32.0))
+        .px(12.0)
+        .center_y()
+        .radius(ui::RADIUS)
+        .hover(p.ink.alpha(0.05))
+        .on_press(|s: &mut State| s.tab_place = s.tab_place.other())
+        .child(t(label, ui::body(), p.ink))
+}
+
 fn placeholder(title: &str, p: &Pal) -> El {
     col()
         .key("placeholder")
@@ -1909,6 +1991,9 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
                 let a = &PANE_ACTIONS[i];
                 let keys = cx.shortcut_label(a.id).unwrap_or_else(|| a.key.to_string());
                 (format!("palette-pane-{}", a.id.trim_start_matches("app.pane.")), a.label.to_string(), "Panes", keys, String::new())
+            }
+            PaletteRow::TabsPlace => {
+                ("palette-tabs-place".into(), s.tab_place.action_label().to_string(), "Tabs", String::new(), String::new())
             }
             PaletteRow::Concept(i) => {
                 let c = &CONCEPTS[i];
@@ -2246,18 +2331,20 @@ fn tree_el(s: &State, cx: &mut Cx<State>, node: &Node, path: &mut Vec<bool>, r: 
 fn panes_view(s: &State, cx: &mut Cx<State>, p: &Pal) -> El {
     let wf = ui::window_form();
     let alone = wf == Form::Phone || AHEAD.get().is_some() || s.panes.visible().len() == 1;
+    // The top bar, and the tab row under it where the tabs are on top.
+    let above = 48.0 + if ui::tabs_on_top(wf) { ui::TAB_ROW_H } else { 0.0 };
     if alone {
         let id = s.panes.maximized().unwrap_or(s.panes.focus());
         let framed = s.panes.maximized().is_some() && wf != Form::Phone;
         let pane = if framed {
-            let size = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - 48.0 - 2.0 * GUTTER - PANE_HEAD_H);
+            let size = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - above - 2.0 * GUTTER - PANE_HEAD_H);
             pane_el(s, cx, id, Some(size), p)
         } else {
             pane_el(s, cx, id, None, p)
         };
         return col().key("panes").w_full().grow(1.0).shrink().min_h(0.0).padding(if framed { GUTTER } else { 0.0 }).child(pane);
     }
-    let area = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - 48.0 - 2.0 * GUTTER);
+    let area = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - above - 2.0 * GUTTER);
     let tree = tree_el(s, cx, s.panes.root(), &mut Vec::new(), [0.0, 0.0, 1.0, 1.0], area, p);
     col().key("panes").w_full().grow(1.0).shrink().min_h(0.0).padding(GUTTER).child(tree)
 }
@@ -2265,14 +2352,17 @@ fn panes_view(s: &State, cx: &mut Cx<State>, p: &Pal) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = pal(s.dark(cx));
     let f = ui::form();
+    ui::set_tabs_on_top(s.tab_place == TabPlace::Top);
+    let on_top = ui::tabs_on_top(ui::window_form());
     let mut main = col().key("main").role("main").grow(1.0).shrink().min_w(0.0).h_full().child(top(s, &p));
-    if f == Form::Phone {
+    if on_top {
         main = main.child(tab_list(s, &p));
     }
     let main = main.child(panes_view(s, cx, &p));
-    let shell = match f {
-        Form::Phone => col().w_full().grow(1.0).shrink().min_h(0.0).child(main),
-        _ => row().w_full().grow(1.0).shrink().min_h(0.0).child(tab_list(s, &p)).child(main),
+    let shell = if on_top {
+        col().w_full().grow(1.0).shrink().min_h(0.0).child(main)
+    } else {
+        row().w_full().grow(1.0).shrink().min_h(0.0).child(tab_list(s, &p)).child(main)
     };
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let mut root = col()
