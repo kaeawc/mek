@@ -1599,14 +1599,15 @@ async fn settings_on_test_backend() {
 const SETTINGS_ADMIN: &str = "e2e-admin-token-aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SETTINGS_READER: &str = "e2e-reader-token-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-/// `mek settings` with the token from the environment only.
+/// `mek settings` with the token from the environment only. Without a terminal it asks as an agent, which
+/// may name only `MEK_URL`'s server.
 fn settings_command(server: &str, token: &str, args: &[&str]) -> std::process::Output {
     std::process::Command::new(mek_bin())
         .arg("settings")
         .args(args)
         .args(["--server", server])
         .env("MEK_TOKEN", token)
-        .env_remove("MEK_URL")
+        .env("MEK_URL", server)
         .env_remove("DATABASE_URL")
         .stdin(std::process::Stdio::null())
         .output()
