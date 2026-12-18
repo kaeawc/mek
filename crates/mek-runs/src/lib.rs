@@ -429,6 +429,35 @@ pub struct Job {
     pub taken_back: bool,
 }
 
+/// Where a job's answer came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Computed for this run, by mek or on a machine it started.
+    Mek,
+    /// Copied from an earlier job with the same inputs.
+    Reused,
+    /// Reported from a developer's own machine (the daemon, docs/design.md). No path stores this yet: local
+    /// results are not accepted until the `trust` setting is read (#46), so [`Job::source`] never returns it.
+    Local,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Mek => "mek",
+            Source::Reused => "reused",
+            Source::Local => "local",
+        }
+    }
+}
+
+impl Job {
+    /// Where the answer came from: an earlier job's, or this run's own.
+    pub fn source(&self) -> Source {
+        if self.answer_from.is_some() { Source::Reused } else { Source::Mek }
+    }
+}
+
 /// The timing of a finished run, and how its jobs were answered, as the worker measured it. Every
 /// duration is in milliseconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
