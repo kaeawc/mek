@@ -2334,6 +2334,8 @@ fn people_say_who_can_do_what() {
     rt.click("people-agent");
     settle(&mut rt);
     assert_eq!(rt.state.chunk(), "agents", "an agent's detail opens what it is doing");
+}
+
 /// The org's overview leads with a leaked secret, then the inbox's decisions in its order, then shows the org as a tree:
 /// each level tagged with what it sets, in words, and each row opening one level in.
 #[test]
