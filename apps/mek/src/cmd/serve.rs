@@ -43,6 +43,8 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::error!(%error, "the GitHub App is off, and /github/webhook is a 404, until this is corrected");
         None
     });
+    // The repositories mek acts on are the ones that take strangers' requests.
+    let served: Vec<String> = github.iter().flat_map(|s| s.repositories().iter().map(ToString::to_string)).collect();
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
     // A hosted service is deployed before its database exists, and has to pass its health check then.
@@ -85,6 +87,20 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
         None => None,
     };
+    let requests = match &tokens {
+        Some(tokens) => {
+            tracing::info!(
+                repositories = ?served,
+                "strangers' requests on /api/repos/*/requests, kept for these repositories of MEK_GITHUB_REPOSITORIES whose tenant MEK_API_TOKENS names"
+            );
+            let api = mek_server::requests::RequestsApi::new(tokens.clone(), crate::backend::requests_store(&a.db)?, clock.clone())
+                .for_repositories(&served);
+            // On Fly, its proxy appends the client's address and then the app's IP to `X-Forwarded-For`;
+            // elsewhere nothing vouches for that header, so the connection's address is the client.
+            Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api })
+        }
+        None => None,
+    };
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -107,6 +123,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         daemon,
         provenance,
         settings,
+        requests,
         checks,
         app: a.app_dir.clone(),
         ..Default::default()

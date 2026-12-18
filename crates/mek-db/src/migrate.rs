@@ -40,6 +40,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(9, "settings", "000009_settings"),
     migration!(10, "run_head", "000010_run_head"),
     migration!(11, "actions", "000011_actions"),
+    migration!(12, "stranger_requests", "000012_stranger_requests"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

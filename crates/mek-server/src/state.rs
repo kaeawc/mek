@@ -3,6 +3,7 @@ use crate::checks::ChecksApi;
 use crate::daemon::Daemon;
 use crate::health::{Probe, ProbeResult, run_all};
 use crate::provenance::Provenance;
+use crate::requests::RequestsApi;
 use crate::settings::SettingsApi;
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
@@ -31,6 +32,9 @@ pub struct Config {
     pub provenance: Option<Arc<Provenance>>,
     /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
     pub settings: Option<SettingsApi>,
+    /// Strangers' requests (`MEK_API_TOKENS` names the tenants that take them, and their maintainers).
+    /// `None`: their routes are a 404.
+    pub requests: Option<RequestsApi>,
     /// GitHub's check-runs and status routes over mek's runs (`MEK_API_TOKENS` and a run store).
     /// `None`: their paths answer 501, as every unserved GitHub API shape.
     pub checks: Option<ChecksApi>,
@@ -52,6 +56,7 @@ impl Default for Config {
             daemon: None,
             provenance: None,
             settings: None,
+            requests: None,
             checks: None,
             app: None,
         }
@@ -73,6 +78,7 @@ pub(crate) struct Inner {
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
     pub settings: Option<SettingsApi>,
+    pub requests: Option<RequestsApi>,
     pub checks: Option<ChecksApi>,
     pub app: Option<std::path::PathBuf>,
     pub shutting_down: AtomicBool,
@@ -93,6 +99,7 @@ impl AppState {
             daemon: cfg.daemon,
             provenance: cfg.provenance,
             settings: cfg.settings,
+            requests: cfg.requests,
             checks: cfg.checks,
             app: cfg.app,
             shutting_down: AtomicBool::new(false),

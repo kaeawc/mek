@@ -93,6 +93,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /api/repos/{owner}/{repo}/settings` | public | every setting of a repository, as for a tenant |
 | `GET /api/repos/{owner}/{repo}/settings/log` | public | the repository's audit log, newest first |
 | `GET, PUT, DELETE /api/repos/{owner}/{repo}/settings/{key}` | public | one setting of the repository; set and remove as for a tenant |
+| `GET, POST /api/repos/{owner}/{repo}/requests` | public | strangers' requests ([docs/requests.md](docs/requests.md)): `POST {"title": "...", "body": "..."}` from anyone, no token, kept for a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names; `GET` lists them to a person with `maintain` or `admin`, never to an agent. A 404 until `MEK_API_TOKENS` is set |
 | `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` | public | a commit's checks from mek's runs, in GitHub's shape ([docs/github-api.md](docs/github-api.md)); a token from `MEK_API_TOKENS` with a role in the tenant. Answers 501 until it and `DATABASE_URL` are set |
 | `GET /repos/{owner}/{repo}/commits/{ref}/status` | public | the same checks as GitHub's combined status; the same token |
 | `GET /app/` | public | the app's web build (Rune, one WebAssembly chunk per surface), with sample data; a 404 unless `mek serve --app-dir` names it |

@@ -19,6 +19,7 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
 | `https://mek.fly.dev/daemon/*` | takes a local `mek daemon`'s blobs and change manifests; a 404 before `MEK_DAEMON_TOKEN` is set | whoever has the daemon token. Others get a 401 |
 | `https://mek.fly.dev/api/owners/*`, `/api/repos/*` | the settings stored for a tenant or a repository, and their audit log ([settings.md](settings.md)); a 404 before `MEK_API_TOKENS` is set | whoever has a token for that tenant; changing needs `maintain`, `admin` or an agent's `settings:write`. Others get a 401 or a 403 |
+| `https://mek.fly.dev/api/repos/*/requests` | `POST` keeps a stranger's request to a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names, for 30 days, rate-limited and capped per client and per network (the next-to-last `X-Forwarded-For` entry: Fly's proxy appends the client's address, then the app's IP; a call over Fly's private network has neither and counts by its connection's address. Check it with a forged header after a deploy; the counts reset on every deploy) and for all, and capped per repository and tenant ([requests.md](requests.md)); `GET` lists them | `POST`: anyone, and it answers only `received`. `GET`: a person with `maintain` or `admin`; an agent's token gets a 403 |
 | port 9091: `/metrics`, `/readyz` | request counts and latency, push-to-verdict timing; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
 | port 9091: `POST /jobs/ping` | adds a `ping` job, deduped per message per minute; only with `MEK_JOBS` | the same |
 
@@ -395,6 +396,12 @@ Neon suspends a database that nobody queries, and bills the hours it is awake.
 - `/readyz` asks once per request. Nothing calls it on a schedule.
 - **With the job queue on** (`MEK_JOBS`, which `fly.toml` leaves off), idle: never either, after
   one look at boot.
+- **A stranger's request** (`POST /api/repos/*/requests`) asks once, and can wake a suspended compute:
+  accepted. Only a well-formed request to a served repository, within the per-client, per-network and
+  global rate limits and the client's share of the repository, gets that far ([requests.md](requests.md));
+  a malformed body, a limited client or another repository never does. At most 2 a second, so a
+  stranger can keep Neon awake by sending one every few minutes, at the cost of the compute hours.
+  Expired requests are deleted in the same transaction, never on a timer.
 
 Neon suspends after [5 minutes](https://neon.com/docs/introduction/scale-to-zero) without a query, so
 a poll every 5 minutes keeps it awake all month, and one every 15 minutes still
