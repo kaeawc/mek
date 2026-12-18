@@ -21,10 +21,13 @@ const RUNS: usize = 240;
 /// The queue in landing order.
 const QUEUE: &[Entry] = &[
     Entry { what: "#417 Fix needless borrow", running: true, why: "lands first: it fixes main" },
-    Entry { what: "#412 Prorate invoices on plan change", running: true, why: "waits on review" },
     Entry { what: "batch #416 + #418", running: false, why: "waits on #417" },
+    Entry { what: "#412 Prorate invoices on plan change", running: true, why: "waits on review" },
     Entry { what: "#415 stacked on #412", running: false, why: "waits for #412 to land" },
 ];
+
+/// The queue of a repository whose main is green.
+const QUEUE_GREEN: &[Entry] = &[Entry { what: "#31 Pricing page copy", running: true, why: "lands when its checks pass" }];
 
 /// Why ledger's main is red, and who is fixing it.
 const BROKEN: Broken = Broken { by: 409, check: "lint", fix: Some(("waaagh-ops", 417)) };
@@ -116,11 +119,13 @@ fn side(s: &State, p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
+    let main_red = crate::surfaces::repos::health(s.repo()).red;
+    let list = if main_red { QUEUE } else { QUEUE_GREEN };
     let mut queue = col().key("queue-order").w_full().gap(ui::sp::X1).child(ui::section("queue-head", "The queue, in landing order", &p));
     let open = s.is_open("fold-queue");
-    for (i, e) in QUEUE.iter().enumerate() {
-        if i == ui::budget(QUEUE.len()) {
-            queue = queue.child(ui::fold_line("fold-queue", crate::fold::more_line(QUEUE.len() - i), "Later in the queue.", open, &p));
+    for (i, e) in list.iter().enumerate() {
+        if i == ui::budget(list.len()) {
+            queue = queue.child(ui::fold_line("fold-queue", crate::fold::more_line(list.len() - i), "Later in the queue.", open, &p));
             if !open {
                 break;
             }
@@ -146,9 +151,9 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             "which merge broke main",
             vec![
                 ("First red", ui::Fact::At(ui::ago_min(40), "run 8813, covering #409 + #411".into())),
-                ("Bisected", ui::Fact::Words("#409 alone fails ledger::sync::post_order; #411 passes".into())),
-                ("Issue", ui::Fact::At(ui::ago_min(37), "#77, opened by mek".into())),
-                ("Merging", ui::Fact::Words("continues: the queue tests on main without #409's hunk".into())),
+                ("Bisected", ui::Fact::Words("#409 alone fails lint; #411 passes".into())),
+                ("Fix", ui::Fact::At(ui::ago_min(30), "#417 opened by waaagh-ops".into())),
+                ("Merging", ui::Fact::Words("waits for #417: it lands first".into())),
             ],
             &p,
         )
@@ -161,8 +166,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .child(ui::kv("Failing", "lint: needless borrow, src/billing/period.rs:41", &p))
         .child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it in #417: 1 of 3 jobs done.", &p))
         .child(ui::more(s, "queue-cause", "How mek found the merge", cause, &p));
-    let main_red = crate::surfaces::repos::health(s.repo()).red;
-    let line = mek_ux::queue::question(main_red.then_some(BROKEN), QUEUE);
+    let line = mek_ux::queue::question(main_red.then_some(BROKEN), list);
     let f = fold::fold(RUNS, usize::MAX, |i| {
         if red(i) {
             Class::Decide(i as u32)

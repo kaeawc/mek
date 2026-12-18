@@ -2715,5 +2715,5 @@ fn checks_say_who_fixes_main_then_the_queue_in_order() {
     assert!(texts.iter().any(|l| l.contains("src/billing/period.rs:41")), "what fails");
     rt.update(|s, tx| s.go_in(Some("site"), None, "queue", tx));
     settle(&mut rt);
-    assert_eq!(answer(&rt), "Main is green; 4 are in the queue.");
+    assert_eq!(answer(&rt), "Main is green; 1 change is in the queue.");
 }
