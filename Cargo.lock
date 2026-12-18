@@ -1315,6 +1315,7 @@ dependencies = [
  "mek-provenance",
  "mek-testkit",
  "mek-tls",
+ "mek-ux",
  "ring",
  "rmcp",
  "serde",
@@ -1535,6 +1536,8 @@ name = "mek-ux"
 version = "0.1.0"
 dependencies = [
  "mek-cli",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

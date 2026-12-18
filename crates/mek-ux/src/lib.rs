@@ -8,6 +8,9 @@
 //! - every operation is reachable from the app, so nothing is only a command;
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
+mod author;
+pub use author::Author;
+
 /// A surface of the app: one screen, and one WebAssembly chunk on the web.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Surface {
