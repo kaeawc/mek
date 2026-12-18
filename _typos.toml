@@ -11,6 +11,9 @@ flate = "flate"
 alikes = "alikes"
 # MSVC's object-output flag (`-Fo`/`/Fo`), in scripts/stub-cc.sh.
 Fo = "Fo"
+# CBOR Object Signing and Encryption (RFC 9052), WebAuthn's key format, in crates/mek-accounts.
+COSE = "COSE"
+cose = "cose"
 
 [files]
 extend-exclude = [
