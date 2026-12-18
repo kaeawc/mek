@@ -299,16 +299,16 @@ fn facts_line(p: &Pal) -> El {
         .center_y()
         .child(fact(
             "fact-checks",
-            "11 checks passed,",
-            p.ok,
-            "6 reused",
-            "Reused: the same inputs passed on main, so mek answered from that run.",
+            "Lint red,",
+            p.bad,
+            "5 checks reused",
+            "Reused: the same inputs passed at 7c1e9a4, so mek answered from that run.",
         ))
         .child(fact(
             "fact-who",
-            "186 of 212 lines",
+            "312 lines",
             p.agent,
-            "by agent g-22",
+            "by waaagh-impl under g-17",
             "From the agent's signed edit records, checked against the push.",
         ))
         .child(

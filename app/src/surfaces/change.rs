@@ -56,7 +56,7 @@ const STORY: &[Step] = &[
         title: "waaagh-impl opened #412",
         body: "Proration moved into one function; invoices and refunds call it.",
         concept: Some(("Agent lines:", "312 lines are proven the agent's, from its signed edit records.")),
-        files: &["src/billing/proration.rs", "invoice.rs", "refund.rs"],
+        files: &["src/billing/proration.rs", "src/billing/invoice.rs", "src/billing/refund.rs"],
     },
     Step {
         when: "09:58",
@@ -135,11 +135,7 @@ fn step(i: usize, st: &Step, p: &Pal) -> El {
     if !st.files.is_empty() {
         let mut chips = row().w_full().gap(ui::sp::X2).flex_wrap();
         for f in st.files {
-            chips = chips.child(row().px(ui::sp::X2).py(ui::sp::X1).radius(ui::RADIUS).fill(p.raised).border(1.0, p.line).child(t(
-                *f,
-                ui::small(),
-                p.ink,
-            )));
+            chips = chips.child(t(*f, ui::mono(), p.muted));
         }
         body = body.child(chips);
     }
@@ -157,14 +153,15 @@ fn step(i: usize, st: &Step, p: &Pal) -> El {
 fn story(s: &State, p: &Pal) -> El {
     let earlier = STORY.len().saturating_sub(LATEST);
     let open = s.is_open(EARLIER);
-    let mut c = col().key("change-story").role("list").label("What happened").w_full();
+    let mut c = col().key("change-story").w_full();
     if earlier > 0 {
         c = c.child(ui::fold_line(EARLIER, format!("{earlier} earlier steps"), "The ask, the first push and the rebase.", open, p));
     }
+    let mut steps = col().key("story-steps").role("list").label("What happened").w_full();
     for (i, st) in STORY.iter().enumerate().skip(if open { 0 } else { earlier }) {
-        c = c.child(step(i, st, p));
+        steps = steps.child(step(i, st, p));
     }
-    c.child(
+    c.child(steps).child(
         col()
             .key("story-now")
             .w_full()
@@ -174,7 +171,7 @@ fn story(s: &State, p: &Pal) -> El {
             .fill(p.raised)
             .border(1.0, p.line)
             .child(t("Now", ui::strong(), p.ink))
-            .child(ui::para("Ana Lima approves billing/; the checks run on patchset 3.", p.ink)),
+            .child(ui::para("Waits on Ana Lima to approve billing/, and on the refund rounding, still open. Lint is red; patchset 3 runs the checks again.", p.ink)),
     )
 }
 
@@ -206,7 +203,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .gap(ui::sp::X3)
         .child(ui::kv("Covered", "41 of 44 hunks", &p))
-        .child(ui::kv("Findings", "1 blocking, resolved", &p))
+        .child(ui::kv("Findings", "1 blocking, open", &p))
         .child(ui::more(s, "change-facts", "What mek computed", computed, &p))
         .child(ui::more(s, "change-stack", "Stack · 3", || stack(s, &p), &p));
     col()
