@@ -39,10 +39,10 @@ fn above(o: &'static Org, name: &str) -> Vec<(&'static str, &'static str, String
 fn lines(s: &State) -> (Vec<Line>, Vec<Line>, Vec<From>) {
     let own = s.org.dir(s.dir()).map_or(&[][..], |d| d.rules);
     let up = above(s.org, s.dir());
-    let froms = up.iter().filter(|(k, ..)| !own.iter().any(|(ok, _)| ok == k)).map(|(.., f)| f.clone()).collect();
+    let sources_of = up.iter().filter(|(k, ..)| !own.iter().any(|(ok, _)| ok == k)).map(|(.., f)| f.clone()).collect();
     let up: Vec<(&str, &str, &str)> = up.iter().map(|(k, v, f, _)| (*k, *v, f.as_str())).collect();
     let (set, inherited) = rules::here_and_above(own, &up);
-    (set, inherited, froms)
+    (set, inherited, sources_of)
 }
 
 /// Opens repository `i` of this directory on its overview.
@@ -59,8 +59,8 @@ fn open_set(s: &mut State, _: usize, tx: &mut Tx) {
 
 /// An inherited rule opens the settings where it is set: the directory's, or the org's.
 fn open_inherited(s: &mut State, i: usize, tx: &mut Tx) {
-    let (_, _, froms) = lines(s);
-    match froms.get(i) {
+    let (_, _, sources_of) = lines(s);
+    match sources_of.get(i) {
         Some(From::Dir(path)) => {
             s.dir = path.rsplit('/').next().unwrap_or(path).to_string();
             s.go_at(Scope::Dir, "settings", tx);
