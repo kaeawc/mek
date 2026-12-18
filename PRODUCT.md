@@ -415,6 +415,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   something else, then those at work with their change and last action; idle ones last. A grant reads
   as a sentence ("May push and open changes in ledger.") with what it spent this month against its
   limit, as Billing shows it (`mek_ux::agent`).
+- **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
+  lists people and agents together, most able first: those who change rules and merge, those who push
+  and open changes, agents that only alert and ask, then those who only comment and read. Each row
+  says what its role or grant allows, in words, and where; an agent's detail names its grant, whose
+  it is and what it spent, and opens what it is doing (`mek_ux::access`).
 - **The org shows what each level sets** (owner, 2026-12-18, from the organization pages canvas). An org's
   Overview opens on what needs you there: a leaked secret first, then the inbox's decisions in its order.
   Below them the org as a tree: the org,

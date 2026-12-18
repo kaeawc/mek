@@ -2310,6 +2310,32 @@ fn agents_say_what_they_are_doing() {
     assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
 }
 
+/// People lists people and agents together, most able first, each saying what it can do in words;
+/// an agent's detail names the grant and who gave it.
+#[test]
+fn people_say_who_can_do_what() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "people", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "8 members: 4 people, 4 agents; 2 change rules.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "agent · can push and open changes · ledger"), "an agent reads as what its grant allows");
+    assert!(texts.iter().any(|l| l == "can change rules and merge · northwind"), "a role reads as what it allows");
+    assert!(texts.iter().any(|l| l == "agent · can send alerts and ask · 3 repositories"), "a grant that only alerts says so");
+    let names = ["Sam Rivera", "Ana Lima", "Lee Park", "waaagh-impl", "waaagh-fix", "waaagh-ops", "Kim Oduya", "review-bot"];
+    let order: Vec<&str> = texts.iter().map(String::as_str).filter(|l| names.contains(l)).take(names.len()).collect();
+    assert_eq!(order, names, "rules, then push, then ask, then comment; people before agents within each");
+    rt.click("people-list-3");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l.contains("g-17 for Sam Rivera")), "the detail names the grant and whose it is");
+    rt.click("people-agent");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "agents", "an agent's detail opens what it is doing");
+}
+
 /// The org's overview leads with a leaked secret, then the inbox's decisions in its order, then shows the org as a tree:
 /// each level tagged with what it sets, in words, and each row opening one level in.
 #[test]
