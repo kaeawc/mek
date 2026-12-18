@@ -131,6 +131,7 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), migrations, `ValkeyCache` (feature `valkey`).
 - `crates/mek-fake` — the twin.
+- `crates/mek-git` — git mirrors (#51).
 - `crates/mek-github` — the GitHub App: webhook, API calls, the check on `Cargo.lock`, a repository's pipeline (`mek/pull-request.js`, run on the merged files) with a check per job and `mek` as the verdict, main's Actions runs, a fake GitHub.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-machines` — machines for jobs within the $25 limit.
@@ -142,5 +143,5 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
 - `crates/mek-tls` — rustls (ring) configs, self-signed certs, key file permissions.
-- `docs/cli.md` — the command line tool and its MCP server: what is decided, what is proposed.
+- `docs/cli.md` — the CLI and its MCP server: decided and proposed.
 - `fly.toml`, `.github/workflows/deploy.yml` — hosting (docs/hosting.md).
