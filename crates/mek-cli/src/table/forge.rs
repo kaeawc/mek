@@ -305,9 +305,9 @@ pub(super) const REPO_ARCHIVE: Operation = op(
 pub(super) const REPO_DIR: Operation = op(
     ("repo", "dir"),
     Safety::ReadOnly,
-    "A directory of an organization: its repositories, main's health in each, and the rules they inherit from it.",
+    "A directory: its repositories and main's health in each, its own rules as set (`rules`) and in words: what it sets, what it inherits.",
     &[ID],
-    &["health", "name", "repos", "rules"],
+    &["health", "inherits", "name", "repos", "rules", "sets"],
 );
 pub(super) const REPO_EXPORT: Operation =
     op(("repo", "export"), Safety::ReadOnly, "Export a repository's runs, reviews, issues and provenance.", &[], &["bytes", "url"]);
