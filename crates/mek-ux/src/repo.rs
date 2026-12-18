@@ -56,6 +56,22 @@ impl Health {
         parts.join(" · ")
     }
 
+    /// A repository's overview asks this first (PRODUCT.md): main's state and who is on it, then
+    /// how many decisions wait on you there: "ledger's main is red and waaagh-ops is on it; 3 wait
+    /// on you."
+    pub fn question(&self, repo: &str, decide: usize) -> String {
+        let main = match (self.red, self.on_it) {
+            (true, Some(who)) => format!("{repo}'s main is red and {who} is on it"),
+            (true, None) => format!("{repo}'s main is red and nobody is on it"),
+            (false, _) => format!("{repo}'s main is green"),
+        };
+        match decide {
+            0 => format!("{main}; nothing waits on you."),
+            1 => format!("{main}; 1 waits on you."),
+            n => format!("{main}; {n} wait on you."),
+        }
+    }
+
     /// What it spent today, in dollars: "$2.10 today".
     pub fn spend(&self) -> String {
         format!("${}.{:02} today", self.spend_cents / 100, self.spend_cents % 100)
@@ -68,6 +84,14 @@ mod tests {
 
     const fn h(red: bool, waits_on_you: u32, agents: u32) -> Health {
         Health { red, on_it: None, waits_on_you, agents, spend_cents: 0 }
+    }
+
+    #[test]
+    fn the_overview_asks_about_main_then_what_waits_on_you() {
+        let red = Health { on_it: Some("waaagh-ops"), ..h(true, 0, 0) };
+        assert_eq!(red.question("ledger", 3), "ledger's main is red and waaagh-ops is on it; 3 wait on you.");
+        assert_eq!(h(true, 0, 0).question("ledger", 1), "ledger's main is red and nobody is on it; 1 waits on you.");
+        assert_eq!(h(false, 0, 0).question("site", 0), "site's main is green; nothing waits on you.");
     }
 
     #[test]

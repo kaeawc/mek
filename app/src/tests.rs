@@ -2645,3 +2645,33 @@ fn a_moment_says_how_long_ago_in_words() {
     assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(12)), "12 min ago");
     assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(-160)), "in 2 h 40 min");
 }
+
+/// A repository's overview asks about main and who is on it, shows the fixer's finding, then what
+/// needs you there: a leaked secret first, then by what each unblocks; each opens where it is decided.
+#[test]
+fn a_repository_says_who_fixes_main_then_what_needs_you() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_repo("ledger", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.starts_with("ledger's main is red and waaagh-ops is on it;"), "{answer}");
+    deeper(&mut rt);
+    assert!(rt.find("repo-fixing").is_some(), "the fixer's finding shows");
+    rt.click("repo-needs-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "security", "the leaked secret comes first");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("repo-needs-1");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number()), ("review", 412), "the next decision opens where it is decided");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_repo("site", tx));
+    settle(&mut rt);
+    deeper(&mut rt);
+    assert!(rt.find("repo-fixing").is_none(), "a green main has nobody to show");
+}
