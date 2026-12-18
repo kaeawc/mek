@@ -9,6 +9,7 @@ use crate::lock::{Conclusion, JUDGE, Judge, Verdict};
 use crate::pipeline::{self, VERDICT};
 use crate::queue::{Job, Kind, PullJob, Queue, RunEvent};
 use crate::settings::Settings;
+use crate::stages::Stages;
 use crate::time;
 use crate::webhook::Receiver;
 use mek_core::clock::SharedClock;
@@ -220,12 +221,17 @@ impl<S: Sleeper> Worker<S> {
     }
 
     async fn attempts(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
-        self.retry.run(|_| self.try_once(job, number), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
+        let receipt = match &job.kind {
+            Kind::Pull(pull) => Some(pull.receipt),
+            Kind::Run(_) => None,
+        };
+        let stages = Stages::picked(receipt, &*self.clock);
+        self.retry.run(|_| self.try_once(job, number, &stages), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
     }
 
     /// [`Worker::check`], and after a rate limit that ends soon, the wait for its end.
-    async fn try_once(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
-        let outcome = self.check(job, number).await;
+    async fn try_once(&self, job: &Job, number: u64, stages: &Stages) -> Result<Outcome, Error> {
+        let outcome = self.check(job, number, stages).await;
         if let Err(Error::RateLimited { wait, .. }) = &outcome
             && *wait <= MAX_WAIT
         {
@@ -269,7 +275,7 @@ impl<S: Sleeper> Worker<S> {
     ///
     /// After posting it looks again: another mek (two run during a deploy) may have posted a newer answer
     /// meanwhile, which this one just covered. Whoever posts last looks last, so the newest check is right.
-    async fn check(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
+    async fn check(&self, job: &Job, number: u64, stages: &Stages) -> Result<Outcome, Error> {
         let github = self.github.installation(job.installation, &job.repository).await?;
         let mut posted = None;
         for _ in 0..MAX_ROUNDS {
@@ -283,7 +289,7 @@ impl<S: Sleeper> Worker<S> {
             let conclusion = match files(&github, &pull).await? {
                 Files::Legacy => self.legacy(&github, &pull).await?,
                 Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict).await?,
-                Files::Pipeline(files) => self.pipeline(&github, job, number, &pull, &files).await?,
+                Files::Pipeline(files) => self.pipeline(&github, job, number, &pull, &files, stages).await?,
             };
             match conclusion {
                 Some(conclusion) => posted = Some(Outcome::Posted(conclusion)),
@@ -315,6 +321,7 @@ impl<S: Sleeper> Worker<S> {
         number: u64,
         pull: &Pull,
         files: &Pipeline,
+        stages: &Stages,
     ) -> Result<Option<Conclusion>, Error> {
         // The files decide the answer, with mek's version, which fixes the judge's.
         let id = crate::pipeline::external_id(&files.merge.to_string());
@@ -323,7 +330,7 @@ impl<S: Sleeper> Worker<S> {
         if posted(VERDICT) {
             return Ok(None);
         }
-        let (run_id, timing) = self.open_and_run(github, job, number, pull, files).await?;
+        let (run_id, timing) = self.open_and_run(github, job, number, pull, files, stages).await?;
         let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run_id} is gone")));
         let (run, jobs) = self.runs.look(run_id).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
@@ -338,7 +345,7 @@ impl<S: Sleeper> Worker<S> {
         let verdict = pipeline::run_verdict(&run);
         github.post_check(&pull.head, VERDICT, &id, &verdict).await?;
         if let Some(timing) = timing {
-            self.record_verdict(job, run_id, timing).await;
+            self.record_verdict(job, run_id, timing, stages).await;
         }
         Ok(Some(verdict.conclusion))
     }
@@ -346,7 +353,7 @@ impl<S: Sleeper> Worker<S> {
     /// Fills in the push-to-verdict time at the moment the verdict was posted, stores the run's
     /// timing (once: a verdict posted again never overwrites it), and observes the metrics. Best
     /// effort: a store that won't take the timing must not turn a posted verdict into a failure.
-    async fn record_verdict(&self, job: &Job, run: RunId, mut timing: Timing) {
+    async fn record_verdict(&self, job: &Job, run: RunId, mut timing: Timing, stages: &Stages) {
         if let Kind::Pull(pull) = &job.kind
             && let Some(push_time) = pull.push_time
         {
@@ -356,6 +363,7 @@ impl<S: Sleeper> Worker<S> {
             Ok(true) => {
                 if let Some(metrics) = &self.metrics {
                     metrics.observe_verdict(timing.push_to_verdict_ms, timing.webhook_ms, timing.run_ms, timing.computed_ms);
+                    stages.observe(metrics, &*self.clock);
                 }
             }
             Ok(false) => {}
@@ -373,6 +381,7 @@ impl<S: Sleeper> Worker<S> {
         number: u64,
         pull: &Pull,
         files: &Pipeline,
+        stages: &Stages,
     ) -> Result<(RunId, Option<Timing>), Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
@@ -411,7 +420,10 @@ impl<S: Sleeper> Worker<S> {
             repository: job.repository.to_string(),
             provenance: self.provenance.as_deref(),
         };
-        context.run(&files.source).await.map(|(run, timing)| (run.id, Some(timing)))
+        stages.planned(&*self.clock);
+        let ran = context.run(&files.source).await;
+        stages.answered(&*self.clock);
+        ran.map(|(run, timing)| (run.id, Some(timing)))
     }
 }
 
@@ -1184,6 +1196,48 @@ mod tests {
         let text = metrics.render();
         assert!(text.contains(r#"mek_push_to_verdict_seconds_bucket{le="1.0"} 1"#), "{text}");
         assert!(text.contains("mek_push_to_verdict_seconds_count 2"), "{text}");
+    }
+
+    /// Each part of a push-to-verdict is observed once per verdict, with its own label and a bounded set of them.
+    /// Nothing advances the fake clock between the worker's marks, so the queue part is the wait and the rest are 0.
+    #[tokio::test]
+    async fn push_to_verdict_parts_are_observed_by_name() {
+        let fake = Fake::at_unix(1_700_000_000);
+        let clock: SharedClock = Arc::new(fake.clone());
+        let pem = mek_testkit::rsa_key();
+        let github = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        github.lock_at(&sha(1), &lockfile("one"));
+        github.lock_at(&sha(2), &lockfile("two"));
+        github.lock_at(&sha(3), &lockfile("three"));
+        github.pull(5, &sha(2), &sha(3), &sha(1));
+        github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        github.lock_at(&sha(9), &lockfile("three"));
+        github.merge(5, &sha(9));
+        let settings = FakeGithub::settings(&pem, "https://api.github.com");
+        let (receiver, worker) = start(settings, github.clone(), clock.clone(), Instant::default());
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let metrics = Arc::new(Metrics::new("mek", "test"));
+        let app = App {
+            github: github.clone(),
+            receiver,
+            worker: worker.with_runs(store).with_metrics(metrics.clone()),
+            pem,
+            clock: clock.clone(),
+        };
+        app.deliver_at("opened", "2023-11-14T22:13:20Z");
+        // The delivery waits 1.5 s in the queue before the worker takes it up.
+        fake.advance(Duration::from_millis(1500));
+        app.work().await;
+
+        let text = metrics.render();
+        for part in ["queue", "plan", "jobs", "checks"] {
+            let count = format!(r#"mek_push_to_verdict_part_seconds_count{{part="{part}"}} 1"#);
+            assert!(text.contains(&count), "{part}: {text}");
+        }
+        assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="1.0",part="queue"} 0"#), "{text}");
+        assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="1.5",part="queue"} 1"#), "{text}");
+        assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="0.25",part="plan"} 1"#), "{text}");
+        assert_eq!(text.matches("mek_push_to_verdict_part_seconds_count{").count(), 4, "{text}");
     }
 
     /// The same lockfile blobs at a new merge: the passed answer is reused, and no lockfile contents are re-read.
