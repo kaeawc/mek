@@ -1,6 +1,6 @@
 //! Time source abstraction. [`System`] for production, [`Fake`] for deterministic tests.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A source of monotonic and wall-clock time.
@@ -28,9 +28,13 @@ impl Clock for System {
 }
 
 /// A clock that only moves when told to. Clones share the same time.
+///
+/// Its monotonic base is read on the first `now`, not when it is made, so a fake that is only
+/// advanced and asked for `unix` never reads the platform's clock: the app's web build runs mek-fake
+/// on `wasm32-unknown-unknown`, where `Instant::now` panics.
 #[derive(Clone, Debug)]
 pub struct Fake {
-    base: Instant,
+    base: Arc<OnceLock<Instant>>,
     base_unix: Duration,
     offset: Arc<Mutex<Duration>>,
 }
@@ -38,7 +42,7 @@ pub struct Fake {
 impl Fake {
     /// A fake clock whose wall time starts at `unix_secs`.
     pub fn at_unix(unix_secs: u64) -> Self {
-        Fake { base: Instant::now(), base_unix: Duration::from_secs(unix_secs), offset: Arc::default() }
+        Fake { base: Arc::default(), base_unix: Duration::from_secs(unix_secs), offset: Arc::default() }
     }
 
     /// Moves time forward by `d`.
@@ -59,7 +63,7 @@ impl Default for Fake {
 
 impl Clock for Fake {
     fn now(&self) -> Instant {
-        self.base + self.offset()
+        *self.base.get_or_init(Instant::now) + self.offset()
     }
     fn unix(&self) -> Duration {
         self.base_unix + self.offset()
@@ -84,6 +88,21 @@ mod tests {
         other.advance(Duration::from_secs(5));
         assert_eq!(c.now() - start, Duration::from_secs(5));
         assert_eq!(c.unix(), Duration::from_secs(105));
+    }
+
+    /// The base is read on the first `now`, by whichever clone asks: time advanced before it still
+    /// counts, and every clone made before it agrees on the instant.
+    #[test]
+    fn fake_reads_its_base_lazily_and_clones_share_it() {
+        let c = Fake::at_unix(100);
+        let before = c.clone();
+        c.advance(Duration::from_secs(7));
+        assert_eq!(c.unix(), Duration::from_secs(107), "advancing reads no platform clock");
+        let first = before.now();
+        assert_eq!(c.now(), first, "clones made before the first now share its base");
+        c.advance(Duration::from_secs(3));
+        assert_eq!(before.now() - first, Duration::from_secs(3));
+        assert_eq!(c.clone().now(), before.now());
     }
 
     #[test]

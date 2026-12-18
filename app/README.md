@@ -46,9 +46,17 @@ Until the backend is served, an action only says which `mek` command would run.
   targets on a phone).
 - `src/activity.rs`: one model of activity. These are Program Status Protocol records: a path id,
   an app, five states, a kind when blocked, and plain-text title and message. The path is the fold.
-- `src/live.rs`: the one live model. A `Source` (today a seeded generator, later the server's
-  push) streams activity records into a `Feed`; every surface renders from it. Pulled a few times
-  a second while the page is visible, never while it is hidden.
+- `src/live.rs`: the one live model. A `Source` (today mek-fake's twin, later the server's push)
+  streams activity records and clears into a `Feed`; every surface renders from it. Pulled a few
+  times a second while the page is visible, never while it is hidden.
+- `src/twin.rs`: the source until the server pushes. mek-fake's seeded digital twin of the forge,
+  one solo developer's tenant, as the status records the server will send, each under its
+  repository. The first pull brings the three hours you were away; then the twin moves 30 times
+  faster than the screen, at most 2,000 events a pull, so a long hidden tab catches up over a few
+  pulls. A red main that waits on you is a `blocked` record, found through the repository the
+  inbox item names, whose message is the first line that fails on main; a red run's message is its
+  first error. Merged changes leave with their runs after an hour of the twin's time. main's health
+  is the share of repositories whose main is green.
 - `src/fold.rs`: attention is the budget. Each list starts folded to what needs action, and the
   rest goes into "N more" lines, which open in place. These are pure functions; they stand in for tot.
 - `src/delight.rs`: the only motion. Everything else changes in the next frame, with no tween or
