@@ -90,7 +90,7 @@ commit to Fly.
 
 ```bash
 cargo c                      # check --all-targets
-cargo t                      # nextest run (or: cargo test)
+cargo t                      # nextest; data layer on pgmem
 cargo lint                   # clippy --all-targets -D warnings
 cargo fmt --all
 cargo deny check             # dependency policy (make tools installs it)
