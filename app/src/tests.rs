@@ -2388,24 +2388,39 @@ fn insights_say_what_changed_and_why() {
     rt.update(|s, tx| s.go_at(Scope::Org, "insights", tx));
     settle(&mut rt);
     let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
-    assert_eq!(answer, "Time to merge rose from 2.4 h to 3.1 h. 2 more moved.");
+    assert_eq!(answer, "Main's pass rate fell from 98% to 84%.");
     deeper(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     let order: Vec<&str> = texts
         .iter()
         .map(String::as_str)
-        .filter(|l| !l.contains("more moved") && l.ends_with('.') && (l.contains(" rose ") || l.contains(" fell ") || l.contains(" held ")))
-        .take(5)
+        .filter(|l| l.ends_with('.') && (l.contains(" rose from ") || l.contains(" fell from ") || l.contains(" held at ")))
+        .skip(1)
+        .take(6)
         .collect();
     assert_eq!(
         order,
         [
+            "Main's pass rate fell from 98% to 84%.",
             "Time to merge rose from 2.4 h to 3.1 h.",
-            "Flaky runs fell from 6 to 1.",
-            "Jobs answered by reuse rose from 52% to 61%.",
-            "Main's pass rate held at 95%.",
-            "Cost a day held at $0.64.",
-        ]
+            "Flaky failures fell from 14 to 6.",
+            "Jobs answered by reuse rose from 63% to 71%.",
+            "Main's median run fell from 2m 31s to 1m 48s.",
+            "Cost a day held at $0.51.",
+        ],
+        "worse, then better, then held"
     );
     assert!(texts.iter().any(|l| l.contains("wait for a second reviewer")), "a trend that moved says why");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.go_repo("site", tx);
+        s.go_at(Scope::Repo, "insights", tx);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|l| l.contains("payments/") || l.contains("ledger's main")),
+        "site's page names no cause about other repositories"
+    );
 }

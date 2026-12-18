@@ -289,9 +289,9 @@ pub(super) const QUEUE_LIST: Operation = op(
 pub(super) const QUEUE_TRENDS: Operation = op(
     ("queue", "trends"),
     Safety::ReadOnly,
-    "Trends for an organization or a repository against last week, each with how it moved and why.",
+    "Trends against last week: each its name, unit, last week's and this week's value, how it moved and why.",
     &[],
-    &["cause", "cost", "flakeRate", "health", "moved", "reuse", "timeToMerge"],
+    &["trends"],
 );
 pub(super) const REPO_ADD: Operation =
     op(("repo", "add"), person(None), "Add a repository to mek and run its pipeline on main at once.", &[], &["repository", "run"]);

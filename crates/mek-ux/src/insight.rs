@@ -9,15 +9,22 @@ pub enum Unit {
     Hours,
     Percent,
     Dollars,
+    /// A duration in seconds, written "1m 48s".
+    Seconds,
 }
 
 impl Unit {
     pub fn write(self, v: f32) -> String {
         match self {
-            Unit::Count => format!("{}", v.round()),
+            // `+ 0.0` turns a rounded -0 into 0.
+            Unit::Count => format!("{}", v.round() + 0.0),
             Unit::Hours => format!("{v:.1} h"),
-            Unit::Percent => format!("{}%", v.round()),
+            Unit::Percent => format!("{}%", v.round() + 0.0),
             Unit::Dollars => format!("${v:.2}"),
+            Unit::Seconds => {
+                let s = v.round().max(0.0) as u32;
+                if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{s}s") }
+            }
         }
     }
 }
@@ -27,7 +34,8 @@ impl Unit {
 pub enum Moved {
     Worse,
     Better,
-    /// Within a tenth of last week's value: not worth a line.
+    /// Within a tenth of last week's value (two points, for a percentage), or the same when
+    /// written: not worth a line.
     Same,
 }
 
@@ -44,10 +52,15 @@ pub struct Trend {
 }
 
 impl Trend {
-    /// Better or worse when it moved by a tenth or more of last week's value; the same otherwise.
+    /// Better or worse when it moved by a tenth or more of last week's value (two points or more
+    /// for a percentage); the same otherwise, and whenever both are written the same.
     pub fn moved(&self) -> Moved {
-        let base = self.before.abs().max(f32::EPSILON);
-        if (self.now - self.before).abs() / base < 0.1 {
+        let delta = (self.now - self.before).abs();
+        let small = match self.unit {
+            Unit::Percent => delta < 2.0,
+            _ => delta / self.before.abs().max(f32::EPSILON) < 0.1,
+        };
+        if small || self.unit.write(self.before) == self.unit.write(self.now) {
             Moved::Same
         } else if (self.now > self.before) == self.up_is_good {
             Moved::Better
@@ -86,6 +99,12 @@ mod tests {
         assert_eq!(cost.sentence(), "Cost a day held at $0.64.");
         let merge = Trend { name: "Time to merge", unit: Unit::Hours, before: 2.4, now: 3.1, up_is_good: false };
         assert_eq!(merge.sentence(), "Time to merge rose from 2.4 h to 3.1 h.");
+        let pass = |before, now| Trend { name: "Main's pass rate", unit: Unit::Percent, before, now, up_is_good: true };
+        assert_eq!(pass(96.0, 87.0).moved(), Moved::Worse, "nine points is a move, though under a tenth");
+        assert_eq!(pass(96.0, 95.0).moved(), Moved::Same);
+        assert_eq!(pass(0.5, 0.6).moved(), Moved::Same, "written the same, it held");
+        assert_eq!(Unit::Count.write(-0.4), "0");
+        assert_eq!(Unit::Seconds.write(108.0), "1m 48s");
     }
 
     #[test]
