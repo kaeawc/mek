@@ -23,6 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 /// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
 const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The one-unit that `plan({ reach: true })` answers with, one of that job's inputs.
+const ONE_UNIT: &str = "one-unit 0.3.3";
+
 /// Where a repository has its pipeline.
 pub(crate) const FILE: &str = "mek/pull-request.js";
 
@@ -36,10 +39,13 @@ pub(crate) const MAX_SOURCE: usize = 64 << 10;
 /// Every function but `plan` takes `when`; `plan`'s one object is its config, whose keys are listed here.
 const FUNCTIONS: &[(&str, &[&str])] = &[
     ("lockRules", &["allowDuplicate", "second", "warn", "when"]),
-    ("plan", &["check", "full", "nothing", "strict"]),
+    ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
 ];
+
+/// The most `Cargo.toml` files `plan({ reach: true })` reads: past them it answers every crate.
+const MAX_MANIFESTS: usize = 300;
 
 /// The longest file `repoRules()` reads, and the most it reads in one call.
 const MAX_TEXT: usize = 512 << 10;
@@ -289,15 +295,18 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
     let Some(fields) = options_of(arguments) else {
         return Err("plan: takes one object, the config".to_owned());
     };
-    only("plan", fields, &["check", "full", "nothing", "strict"])?;
+    only("plan", fields, &["check", "full", "nothing", "reach", "strict"])?;
     for key in ["full", "nothing"] {
         strings("plan", fields, key)?;
     }
-    if let Some(strict) = fields.get("strict")
-        && !strict.is_boolean()
-    {
-        return Err("plan: `strict` must be true or false".to_owned());
+    for key in ["reach", "strict"] {
+        if let Some(flag) = fields.get(key)
+            && !flag.is_boolean()
+        {
+            return Err(format!("plan: `{key}` must be true or false"));
+        }
     }
+    let reach = fields.get("reach") == Some(&Value::Bool(true));
     let Some(checks) = fields.get("check").and_then(Value::as_object) else {
         return Err("plan: `check` must name the checks".to_owned());
     };
@@ -307,6 +316,9 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
     for (name, check) in checks {
         if name == "why" {
             return Err("plan: a check can't be called `why`: it holds each check's reason".to_owned());
+        }
+        if reach && name == "reach" {
+            return Err("plan: a check can't be called `reach` beside `reach: true`: it holds the crates".to_owned());
         }
         let Some(check) = check.as_object() else {
             return Err(format!("plan: check `{name:.100}` must be an object"));
@@ -326,8 +338,79 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
             ));
         }
     }
-    let settings: ci_verdict::Settings = serde_json::from_value(Value::Object(fields.clone())).map_err(|e| format!("plan: {e:.200}"))?;
+    let mut fields = fields.clone();
+    fields.remove("reach");
+    let settings: ci_verdict::Settings = serde_json::from_value(Value::Object(fields)).map_err(|e| format!("plan: {e:.200}"))?;
     ci_verdict::Config::new(settings).map_err(|e| format!("plan: {e:.200}"))
+}
+
+/// Whether a `plan` call asked for the crates the change reaches (`reach: true`).
+fn plan_reach(arguments: &Value) -> bool {
+    options_of(arguments).and_then(|fields| fields.get("reach")) == Some(&Value::Bool(true))
+}
+
+/// The changed paths that can reach a crate: those `plan`'s `nothing` doesn't cover, matched as ci-verdict
+/// matches them. A config with no `nothing` keeps every path.
+fn reaching_paths(arguments: &Value, changed: &[String]) -> Result<Vec<String>, String> {
+    let nothing = options_of(arguments).map(|fields| strings("plan", fields, "nothing")).transpose()?.unwrap_or_default();
+    if nothing.is_empty() {
+        return Ok(changed.to_vec());
+    }
+    // `nothing` gives way to a check that names a path, so the one check here names a path no repository
+    // has: a path that `nothing` covers leaves it off, and any other path is one that nothing covers, which
+    // runs everything. Were that path there after all, it would be kept, which is the safe side.
+    let settings = json!({"nothing": nothing, "check": {"reach": {"paths": [".mek/reach/none"]}}});
+    let settings: ci_verdict::Settings = serde_json::from_value(settings).map_err(|e| format!("plan: {e:.200}"))?;
+    let config = ci_verdict::Config::new(settings).map_err(|e| format!("plan: {e:.200}"))?;
+    Ok(changed
+        .iter()
+        .filter(|path| config.plan(std::slice::from_ref(*path)).checks.get("reach").is_none_or(|check| check.run))
+        .cloned()
+        .collect())
+}
+
+/// The workspace manifests to read for `reach`: every `Cargo.toml` that isn't in a directory with a
+/// `Cargo.lock` of its own (another workspace), by path and blob id, sorted by path.
+fn workspace_manifests(entries: &[TreeEntry]) -> Vec<&TreeEntry> {
+    let others: Vec<&str> = entries.iter().filter_map(|entry| entry.path.strip_suffix("/Cargo.lock")).collect();
+    let mut manifests: Vec<&TreeEntry> = entries
+        .iter()
+        .filter(|entry| entry.kind != Kind::Submodule && entry.kind != Kind::Link)
+        .filter(|entry| entry.path == "Cargo.toml" || entry.path.ends_with("/Cargo.toml"))
+        .filter(|entry| {
+            let dir = entry.path.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/');
+            !others.iter().any(|other| dir == *other || dir.starts_with(&format!("{other}/")))
+        })
+        .collect();
+    manifests.sort_by(|a, b| a.path.cmp(&b.path));
+    manifests
+}
+
+/// A manifest's `[package] name`, or `None` for a virtual manifest or one that isn't TOML.
+fn package_name(text: &str) -> Option<String> {
+    let table: toml::Table = text.parse().ok()?;
+    table.get("package")?.get("name")?.as_str().map(str::to_owned)
+}
+
+/// What `plan({ reach: true })` answers, as data for the program: `crates` is always the list to act on —
+/// the changed crates and their dependents, or every crate when it can't tell (`everything`, with `why`).
+fn reach_value(reach: &one_unit::reach::Reach, all: &[String]) -> (Value, Vec<String>) {
+    match reach {
+        one_unit::reach::Reach::Crates { changed, dependents } => {
+            let mut crates: Vec<String> = changed.iter().chain(dependents).cloned().collect();
+            crates.sort();
+            let line = if crates.is_empty() {
+                "reach: no crate".to_owned()
+            } else {
+                format!("reach: {} crates ({} changed, {} using them)", crates.len(), changed.len(), dependents.len())
+            };
+            (json!({"everything": false, "crates": crates, "changed": changed, "dependents": dependents}), vec![line])
+        }
+        one_unit::reach::Reach::Everything(why) => (
+            json!({"everything": true, "why": why, "crates": all, "changed": all, "dependents": []}),
+            vec![format!("reach: every crate ({why})")],
+        ),
+    }
 }
 
 /// Checks one call's own arguments beyond the options it may take: `plan`'s config and `lockRules`' kinds
@@ -586,7 +669,24 @@ impl Context<'_> {
                 for name in self.changed_files().await? {
                     facts.push(("changed".to_owned(), name));
                 }
-                Ok(Some(digest(function, arguments, &facts, &[])))
+                // With `reach`, the answer also reads the workspace's manifests and `Cargo.lock` at the merge,
+                // and `Cargo.lock` at the base: their blob ids fix it, and one-unit's version fixes the rest.
+                let mut slots: Vec<(String, Kind, String)> = Vec::new();
+                if plan_reach(arguments) {
+                    facts.push(("one-unit".to_owned(), ONE_UNIT.to_owned()));
+                    let entries = self.tree_entries(self.merge).await?;
+                    for manifest in workspace_manifests(&entries) {
+                        slots.push((format!("merge:{}", manifest.path), manifest.kind, manifest.sha.clone()));
+                    }
+                    for (slot, at) in [("base", self.base), ("merge", self.merge)] {
+                        let entries = self.tree_entries(at).await?;
+                        match entries.iter().find(|entry| entry.path == "Cargo.lock") {
+                            Some(entry) => slots.push((format!("{slot}:Cargo.lock"), entry.kind, entry.sha.clone())),
+                            None => facts.push((format!("{slot}:Cargo.lock"), "missing".to_owned())),
+                        }
+                    }
+                }
+                Ok(Some(digest(function, arguments, &facts, &slots)))
             }
             _ => Ok(None),
         }
@@ -729,6 +829,56 @@ impl Context<'_> {
         Answer::new(outcome, value, &summary).map_err(Error::Runs)
     }
 
+    /// The crates the change of `reaching` reaches, from one-unit's `reach`, with no checkout: the workspace's
+    /// manifests and `Cargo.lock` at the merge, and `Cargo.lock` at the base when the change edits it. Whatever
+    /// can't be read answers every crate, never none.
+    async fn reach(&self, reaching: &[String]) -> Result<(Value, Vec<String>), Error> {
+        let entries = self.tree_entries(self.merge).await?;
+        let manifests = workspace_manifests(&entries);
+        let mut packages: Vec<(String, String)> = Vec::new();
+        let mut unread = None;
+        if manifests.len() > MAX_MANIFESTS {
+            unread = Some(format!("the workspace has over {MAX_MANIFESTS} Cargo.toml files"));
+        }
+        for manifest in manifests.iter().take(MAX_MANIFESTS) {
+            match self.text_at(self.merge, &manifest.path).await? {
+                Text::Read(text) => {
+                    if let Some(name) = package_name(&text) {
+                        let dir = manifest.path.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/');
+                        packages.push((name, dir.to_owned()));
+                    }
+                }
+                Text::Missing | Text::Unreadable(_) => {
+                    unread.get_or_insert_with(|| format!("{} can't be read", manifest.path));
+                }
+            }
+        }
+        let mut all: Vec<String> = packages.iter().map(|(name, _)| name.clone()).collect();
+        all.sort();
+        all.dedup();
+        if let Some(why) = unread {
+            return Ok(reach_value(&one_unit::reach::Reach::Everything(why), &all));
+        }
+        let lock = match self.text_at(self.merge, "Cargo.lock").await? {
+            Text::Read(text) => text,
+            Text::Missing | Text::Unreadable(_) => {
+                return Ok(reach_value(&one_unit::reach::Reach::Everything("Cargo.lock can't be read".to_owned()), &all));
+            }
+        };
+        let old_lock = if reaching.iter().any(|path| path == "Cargo.lock") {
+            match self.text_at(self.base, "Cargo.lock").await? {
+                Text::Read(text) => Some(text),
+                Text::Missing | Text::Unreadable(_) => None,
+            }
+        } else {
+            None
+        };
+        let placed: Vec<one_unit::reach::Package<'_>> = packages.iter().map(|(name, dir)| one_unit::reach::Package { name, dir }).collect();
+        let paths: Vec<&str> = reaching.iter().map(String::as_str).collect();
+        let reach = one_unit::reach::reach(&lock, old_lock.as_deref(), &placed, &paths);
+        Ok(reach_value(&reach, &all))
+    }
+
     /// Which named checks the change needs, and why: the changed files are what a compare of the
     /// target's newest commit with GitHub's merge lists (see [`InstallationApi::changed_files`]).
     async fn plan(&self, job: &Job) -> Result<Answer, Error> {
@@ -745,6 +895,12 @@ impl Context<'_> {
             lines.push(format!("{name}: {} ({})", if check.run { "runs" } else { "doesn't run" }, check.why));
         }
         value.insert("why".to_owned(), Value::Object(why));
+        if plan_reach(&job.arguments) {
+            let reaching = reaching_paths(&job.arguments, &changed).map_err(refused)?;
+            let (reach, line) = self.reach(&reaching).await?;
+            value.insert("reach".to_owned(), reach);
+            lines.extend(line);
+        }
         let summary = findings(&[("Plan", &lines)]);
         Answer::new(Outcome::Passed, Value::Object(value), &summary).map_err(Error::Runs)
     }
@@ -1068,6 +1224,42 @@ mod tests {
         ] {
             assert!(lock_options("lockRules", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reach_keeps_the_paths_nothing_doesnt_cover() {
+        let changed = ["docs/a.md".to_owned(), "crates/x/src/lib.rs".to_owned(), "README.md".to_owned()];
+        let kept = reaching_paths(&json!([{"nothing": ["docs/**", "*.md"], "check": {"r": {"always": true}}}]), &changed).expect("kept");
+        assert_eq!(kept, ["crates/x/src/lib.rs"]);
+        let all = reaching_paths(&json!([{"check": {"r": {"always": true}}}]), &changed).expect("all");
+        assert_eq!(all, changed, "no `nothing`: every path can reach a crate");
+    }
+
+    #[test]
+    fn reach_reads_the_manifests_of_this_workspace_only() {
+        let entry = |path: &str| TreeEntry { path: path.to_owned(), kind: Kind::File, sha: "s".to_owned() };
+        let entries = [
+            entry("Cargo.toml"),
+            entry("crates/a/Cargo.toml"),
+            entry("desktop/Cargo.lock"),
+            entry("desktop/Cargo.toml"),
+            entry("desktop/sub/Cargo.toml"),
+            entry("desktopx/Cargo.toml"),
+            entry("crates/a/Cargo.toml.orig"),
+        ];
+        let paths: Vec<&str> = workspace_manifests(&entries).iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["Cargo.toml", "crates/a/Cargo.toml", "desktopx/Cargo.toml"]);
+        assert_eq!(package_name("[package]\nname = \"a\"\n").as_deref(), Some("a"));
+        assert_eq!(package_name("[workspace]\nmembers = []\n"), None, "a virtual manifest names no package");
+        assert_eq!(package_name("not toml ["), None);
+    }
+
+    #[test]
+    fn a_plan_with_reach_takes_a_boolean_and_no_check_called_reach() {
+        assert!(plan_config(&json!([{"check": {"r": {"always": true}}, "reach": true}])).is_ok());
+        assert!(plan_config(&json!([{"check": {"r": {"always": true}}, "reach": "yes"}])).is_err());
+        assert!(plan_config(&json!([{"check": {"reach": {"always": true}}, "reach": true}])).is_err());
+        assert!(plan_config(&json!([{"check": {"reach": {"always": true}}}])).is_ok(), "without `reach` the name is free");
     }
 
     #[test]
