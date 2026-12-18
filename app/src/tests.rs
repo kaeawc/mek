@@ -184,14 +184,8 @@ fn going_somewhere_is_a_row_key_or_palette_never_a_button() {
 /// A list row with a destination opens it on one click; pointing at it only previews.
 #[test]
 fn a_row_that_leads_somewhere_opens_on_click() {
-    for (chunk, level) in [
-        ("changes", Scope::You),
-        ("repos", Scope::You),
-        ("dir", Scope::Dir),
-        ("org", Scope::Org),
-        ("files", Scope::Change),
-        ("search", Scope::You),
-    ] {
+    for (chunk, level) in [("changes", Scope::You), ("repos", Scope::You), ("dir", Scope::Dir), ("org", Scope::Org), ("search", Scope::You)]
+    {
         let mut rt = runtime_at((1440.0, 900.0));
         rt.update(move |s, tx| {
             s.dir = "payments".into();
@@ -2124,4 +2118,40 @@ fn any_kept_session_opens() {
     settle(&mut rt);
     assert_eq!(rt.state.surface, 0, "the inbox");
     assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
+}
+
+/// A change's files open on the question, the files that need you first; a file opens its diff in
+/// place, with who wrote each line and whether a test ran it; the settled files wait behind a fold.
+#[test]
+fn a_file_opens_its_diff_in_place() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.starts_with("Can #412 merge?"), "{answer}");
+    assert!(rt.find("file-0-diff").is_some(), "the first file that needs you is open");
+    assert!(rt.find("file-3").is_none(), "the settled files are folded");
+    rt.click("file-1");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "files", "a file opens in place, not on another surface");
+    assert!(rt.find("file-1-diff").is_some() && rt.find("file-0-diff").is_none(), "one diff open: the chosen file's");
+    assert!(!rt.state.detail_open, "no sheet over the diff");
+    rt.click("files-settled");
+    settle(&mut rt);
+    rt.click("file-3");
+    settle(&mut rt);
+    assert!(rt.find("file-3-diff").is_some(), "a settled file opens the same way");
+    rt.click("files-settled");
+    settle(&mut rt);
+    assert!(rt.find("file-0-diff").is_some(), "folding the open file's group opens the first that needs you");
+    rt.click("fact-rule");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "review", "the rule leads to where you approve");
+
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut phone);
+    phone.click("answer");
+    settle(&mut phone);
+    assert!(phone.find("file-0-diff").is_some(), "a phone opens the same diff, a tap deeper");
 }
