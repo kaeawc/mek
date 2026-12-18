@@ -204,7 +204,9 @@ The App has these permissions and one event, `Pull request`:
 | Pull requests | read | the event, and whether the pull request is open and at which commit |
 
 GitHub adds Metadata, read, to every App. mek asks for each token with exactly these, for one repository.
-Writing to Actions comes with the step that starts `ci.yml`.
+Writing to Actions comes with the step that starts `ci.yml`: the bisect of a red main (#40) asks for a
+token of its own, with Actions write and Contents read, and nothing calls it until the App may write to
+Actions and `ci.yml` takes `job`, `ref` and `test` inputs.
 
 Watching main's Actions runs (milestone 2, #39) needs more, which the owner added by hand in the App's
 settings on 2026-12-15 and accepted on the organization's installation — mek must not ask for them until

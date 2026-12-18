@@ -16,6 +16,7 @@
 //!
 //! [`MemStore`] is the store for tests, and `PgStore` (feature `postgres`) the real one.
 
+pub mod bisect;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod main_runs;
