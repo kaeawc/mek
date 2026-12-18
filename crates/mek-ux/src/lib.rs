@@ -8,6 +8,7 @@
 //! - every operation is reachable from the app, so nothing is only a command;
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
+pub mod access;
 pub mod agent;
 mod author;
 pub mod change;

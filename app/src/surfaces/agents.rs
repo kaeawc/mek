@@ -17,26 +17,26 @@ pub(crate) fn module() -> Surface {
 }
 
 /// An agent, as the list shows it.
-struct Agent {
-    name: &'static str,
-    grant: &'static str,
+pub(crate) struct Agent {
+    pub(crate) name: &'static str,
+    pub(crate) grant: &'static str,
     /// Whose grant it is.
-    owner: &'static str,
-    may: &'static [&'static str],
-    repos: &'static [&'static str],
-    now: Now,
+    pub(crate) owner: &'static str,
+    pub(crate) may: &'static [&'static str],
+    pub(crate) repos: &'static [&'static str],
+    pub(crate) now: Now,
     /// What it is doing, in a few words; empty when idle.
-    doing: &'static str,
+    pub(crate) doing: &'static str,
     /// Whom or what it waits on, when it waits.
-    waits: &'static str,
-    change: &'static str,
-    last: &'static str,
+    pub(crate) waits: &'static str,
+    pub(crate) change: &'static str,
+    pub(crate) last: &'static str,
     /// Spent this month and the grant's limit a month, in cents (as Billing shows them).
-    spend: (u32, u32),
+    pub(crate) spend: (u32, u32),
 }
 
 /// In the list's order: by `Now`, then as they came.
-const AGENTS: &[Agent] = &[
+pub(crate) const AGENTS: &[Agent] = &[
     Agent {
         name: "waaagh-impl",
         grant: "g-17",

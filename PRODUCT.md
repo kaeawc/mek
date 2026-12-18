@@ -419,6 +419,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   Each trend is a sentence of how it moved since last week ("Flaky runs fell from 6 to 1."), with
   its cause where mek knows it. What got worse comes first, then what got better; trends that moved
   less than a tenth say they held and come last (`mek_ux::insight`).
+- **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
+  lists people and agents together, most able first: those who change rules and merge, those who push
+  and open changes, agents that only alert and ask, then those who only comment and read. Each row
+  says what its role or grant allows, in words, and where; an agent's detail names its grant, whose
+  it is and what it spent, and opens what it is doing (`mek_ux::access`).
 - **The org shows what each level sets** (owner, 2026-12-18, from the organization pages canvas). An org's
   Overview opens on what needs you there: a leaked secret first, then the inbox's decisions in its order.
   Below them the org as a tree: the org,
