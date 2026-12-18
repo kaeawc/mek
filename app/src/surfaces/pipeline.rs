@@ -1,31 +1,325 @@
-//! Pipeline: rendered from `mek/pull-request.js`. Its jobs, what each waits on and the inputs
-//! that name it; and for one change, which jobs were skipped and why. The graph lives here.
+//! Pipeline: rendered from `mek/pull-request.js` as a graph of jobs in stages, each joined to the
+//! jobs it waits on (`mek_ux::graph`). Scroll pans, Ctrl or ⌘ with the wheel (or a pinch) zooms
+//! about the pointer, a drag moves it, and a stage folds to one node. A job opens a quick inspect
+//! on the side, without leaving the graph; its steps, log and spans unfold in place from there.
 
-use rune::{Cx, El, col, row};
+use rune::{Cx, El, Shape, Tx, canvas_with, col, el, row};
 
 use crate::State;
 use crate::activity::Status;
-use crate::fold::{self, Class};
 use crate::surfaces::Surface;
-use crate::ui::{self, t};
+use crate::ui::{self, Btn, Pal, t};
+use mek_ux::graph::{self, Camera, Job, Node, Outcome};
 
 pub(crate) fn module() -> Surface {
     Surface { chunk: "pipeline", render }
 }
 
-/// Job, depth in the graph, waits on, inputs, what happened on the change.
-const JOBS: &[(&str, usize, &str, &str, &str)] = &[
-    ("plan", 0, "", "mek/pull-request.js", "ran · no machine"),
-    ("lock-rules", 1, "plan", "Cargo.lock (both versions)", "ran · no machine"),
-    ("repo-rules", 1, "plan", "repo-rules.toml", "ran · no machine"),
-    ("build", 1, "plan", "src/**, Cargo.lock, toolchain", "reused · run 8790"),
-    ("lint", 2, "build", "src/**, clippy.toml", "ran · failed"),
-    ("test-unit", 2, "build", "src/**, tests/unit", "reused · run 8790"),
-    ("test-postgres", 2, "build", "src/sync/**, tests/sync, Postgres 17.2", "ran · flaky fail"),
-    ("test-e2e", 2, "build", "src/**, tests/e2e.rs", "running"),
-    ("index", 2, "build", "src/**", "reused · run 8790"),
-    ("docs", 1, "plan", "docs/**", "skipped: no file under docs/ changed"),
+/// The change the graph shows.
+const CHANGE: u32 = 412;
+
+/// The stages' names, by column.
+const STAGES: &[&str] = &["plan", "files and build", "after build"];
+
+/// The jobs of #412's run, in stages: the page's question counts them too.
+const JOBS: &[Job] = crate::choices::PIPELINE_JOBS;
+
+/// What the quick inspect says of each job: its inputs and one line on what happened.
+const ABOUT: &[(&str, &str, &str)] = &[
+    ("plan", "mek/pull-request.js", "Ran without a machine: named 10 jobs, skipped docs."),
+    ("lock-rules", "Cargo.lock, both versions", "Ran without a machine: no denied crate added."),
+    ("repo-rules", "repo-rules.toml", "Ran without a machine: every rule holds."),
+    ("build", "src/**, Cargo.lock, toolchain 1.100.1", "Reused from run 8790 at 7c1e9a4: the same inputs passed."),
+    ("docs", "docs/**", "Skipped: no file under docs/ changed."),
+    ("lint", "src/**, clippy.toml", "Fails as it does on main since #409: needless borrow at src/billing/period.rs:41."),
+    ("test-unit", "src/**, tests/unit", "Reused from run 8790 at 7c1e9a4."),
+    ("test-postgres", "src/sync/**, tests/sync, Postgres 17.2", "Flaky: passed and failed on the same inputs. Stays red."),
+    ("test-e2e", "src/**, tests/e2e.rs", "Running: 1m 12s of about 2m 40s."),
+    ("index", "src/**", "Reused from run 8790 at 7c1e9a4."),
 ];
+
+/// One step of a job: name, start and length in seconds.
+type Step = (&'static str, f32, f32);
+
+/// A job's steps for the deep dive, and its log lines.
+const STEPS: &[(&str, &[Step], &[&str])] = &[
+    (
+        "lint",
+        &[("checkout", 0.0, 2.0), ("restore cache", 2.0, 6.0), ("clippy -D warnings", 8.0, 29.0), ("report", 37.0, 1.0)],
+        &[
+            "    Checking ledger v0.4.0",
+            "error: this expression creates a reference which is immediately dereferenced",
+            "  --> src/billing/period.rs:41:23",
+            "41 |     let days = used.days_in(&whole.start());",
+            "error: could not compile `ledger` due to 1 previous error",
+        ],
+    ),
+    (
+        "test-postgres",
+        &[("checkout", 0.0, 2.0), ("start Postgres 17.2", 2.0, 9.0), ("nextest sync", 11.0, 98.0), ("report", 109.0, 3.0)],
+        &[
+            "    FAIL [  4.112s] ledger::sync::retries_backoff",
+            "thread 'retries_backoff' panicked: expected 3 attempts, saw 2",
+            "passed on runs 8790 and 8801 with the same inputs",
+        ],
+    ),
+    (
+        "test-e2e",
+        &[("checkout", 0.0, 2.0), ("restore cache", 2.0, 5.0), ("e2e", 7.0, 65.0)],
+        &["    PASS [  2.004s] e2e::merge_queue_lands_in_order", "    PASS [  3.210s] e2e::refund_rounds_per_line", "  … running"],
+    ),
+];
+
+/// The graph's height in its pane.
+fn graph_h() -> f32 {
+    if ui::phone() { 300.0 } else { 340.0 }
+}
+
+fn status(o: Outcome) -> Status {
+    match o {
+        Outcome::Failed | Outcome::Flaky => Status::Error,
+        Outcome::Running => Status::Working,
+        Outcome::Skipped => Status::Idle,
+        Outcome::Passed | Outcome::Reused => Status::Done,
+    }
+}
+
+/// The camera: the one the person moved, else the whole graph fit to its viewport (a phone's
+/// width until the viewport is measured).
+fn camera(s: &State) -> Camera {
+    s.pipe.unwrap_or_else(|| {
+        let view = if s.pipe_view[0] > 0.0 { s.pipe_view } else { [340.0, graph_h()] };
+        Camera::fit(graph::layout(JOBS, &s.pipe_folded, &[]).size, view)
+    })
+}
+
+/// The job inspected: the one chosen, else the first red one.
+pub(crate) fn inspected(s: &State) -> usize {
+    s.pipe_job.filter(|i| *i < JOBS.len()).or_else(|| JOBS.iter().position(|j| j.outcome.red())).unwrap_or(0)
+}
+
+/// One node: a job, or a folded stage. Positions and sizes follow the camera; text keeps its size
+/// and the outcome word shows only at full size (the icon still says it).
+fn node(s: &State, n: &graph::Placed, cam: Camera, on_path: bool, p: &Pal) -> El {
+    let [x, y, w, h] = n.rect;
+    let z = cam.zoom;
+    let (key, name, word, st, sel) = match n.node {
+        Node::Job(i) => {
+            let j = &JOBS[i];
+            (format!("node-{}", j.name), j.name.to_string(), j.outcome.word().to_string(), status(j.outcome), inspected(s) == i)
+        }
+        Node::Stage { stage, jobs, worst } => {
+            (format!("node-stage-{stage}"), format!("{jobs} jobs"), format!("worst: {}", worst.word()), status(worst), false)
+        }
+    };
+    let border = if sel {
+        p.accent
+    } else if on_path && s.pipe_slowest {
+        p.warn
+    } else {
+        p.line
+    };
+    let mut inner =
+        row().gap(ui::sp::X2).center_y().child(ui::status(st, p)).child(col().shrink().min_w(0.0).child(ui::code(name.clone(), p.ink)));
+    if z >= 0.98 {
+        inner = inner.child(el().grow(1.0)).child(t(word.clone(), ui::meta(), p.muted));
+    }
+    let b = row()
+        .key(key)
+        .role("button")
+        .label(format!("{name}, {word}"))
+        .absolute(cam.pan[0] + x * z, cam.pan[1] + y * z)
+        .w(w * z)
+        .h(h * z)
+        .px(ui::sp::X2)
+        .center_y()
+        .radius(ui::RADIUS)
+        .fill(if sel { p.sel } else { p.bg })
+        .border(if sel || (on_path && s.pipe_slowest) { 2.0 } else { 1.0 }, border)
+        .hover(p.ink.alpha(0.04))
+        .clip_rounded(ui::RADIUS)
+        .child(inner);
+    match n.node {
+        Node::Job(i) => b.on_press(move |s: &mut State| {
+            s.pipe_job = Some(i);
+            s.detail_open = true;
+        }),
+        Node::Stage { stage, .. } => {
+            b.help("Folded: press to show its jobs").on_press(move |s: &mut State| s.pipe_folded.retain(|f| *f != stage))
+        }
+    }
+}
+
+/// A stage's name above its column; pressing it folds or unfolds the stage.
+fn stage_head(s: &State, stage: usize, cam: Camera, p: &Pal) -> El {
+    let folded = s.pipe_folded.contains(&stage);
+    let count = JOBS.iter().filter(|j| j.stage == stage).count();
+    let x = cam.pan[0] + stage as f32 * graph::COL_W * cam.zoom;
+    row()
+        .key(format!("stage-{stage}"))
+        .role("button")
+        .expanded(!folded)
+        .label(format!("{} · {count}", STAGES.get(stage).copied().unwrap_or("stage")))
+        .help(if folded { "Show its jobs" } else { "Fold to one node" })
+        .absolute(x, cam.pan[1])
+        .h(graph::HEAD_H * cam.zoom.max(0.8) - 4.0)
+        .gap(ui::sp::X1)
+        .center_y()
+        .child(t(if folded { "▸" } else { "▾" }, ui::meta(), p.muted))
+        .child(t(format!("{} · {count}", STAGES.get(stage).copied().unwrap_or("stage")), ui::meta(), p.muted))
+        .on_press(move |s: &mut State| {
+            if s.pipe_folded.contains(&stage) {
+                s.pipe_folded.retain(|f| *f != stage);
+            } else {
+                s.pipe_folded.push(stage);
+            }
+        })
+}
+
+/// The graph: edges drawn as curves under the nodes, the stage names on top, all through the
+/// camera.
+fn graph_view(s: &State, p: &Pal) -> El {
+    let path = graph::slowest(JOBS);
+    let lay = graph::layout(JOBS, &s.pipe_folded, &path);
+    let cam = camera(s);
+    let (line, hot) = (p.muted.alpha(0.55), p.warn);
+    let marked = s.pipe_slowest;
+    let edges = lay.edges.clone();
+    let curves = canvas_with(move |_, _| {
+        let mut sh = Shape::new();
+        for (a, b, on) in &edges {
+            let (ax, ay) = (cam.pan[0] + a[0] * cam.zoom, cam.pan[1] + a[1] * cam.zoom);
+            let (bx, by) = (cam.pan[0] + b[0] * cam.zoom, cam.pan[1] + b[1] * cam.zoom);
+            let mid = (ax + bx) / 2.0;
+            let d = format!("M {ax} {ay} C {mid} {ay} {mid} {by} {bx} {by}");
+            let hot_edge = *on && marked;
+            sh = sh.stroke_svg(&d, if hot_edge { 2.5 } else { 1.25 }, rune::LineCap::Round, if hot_edge { hot } else { line });
+        }
+        sh
+    })
+    .key("pipeline-edges")
+    .absolute(0.0, 0.0)
+    .w_full()
+    .h_full();
+    let mut g = el()
+        .key("pipeline-graph")
+        .role("group")
+        .label("Pipeline graph: scroll to pan, Ctrl or ⌘ with the wheel to zoom, drag to move")
+        .w_full()
+        .h(graph_h())
+        .radius(ui::RADIUS)
+        .fill(p.raised)
+        .clip_rounded(ui::RADIUS)
+        .on_wheel(|s: &mut State, e: rune::WheelEvent, _tx: &mut Tx| {
+            let cam = camera(s);
+            s.pipe = Some(if e.mods.cmd || e.mods.ctrl {
+                cam.zoom_at((1.0 + e.dy * 0.01).clamp(0.5, 2.0), [e.x, e.y])
+            } else {
+                cam.pan_by([e.dx, e.dy])
+            });
+            true
+        })
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+            rune::Phase::Down => s.pipe_grab = camera(s).pan,
+            _ => s.pipe = Some(Camera { pan: [s.pipe_grab[0] + d.dx, s.pipe_grab[1] + d.dy], ..camera(s) }),
+        })
+        .on_layout(|s: &mut State, r: [f32; 4]| s.pipe_view = [r[2], r[3]])
+        .child(curves);
+    for n in &lay.nodes {
+        let on = matches!(n.node, Node::Job(i) if path.contains(&i));
+        g = g.child(node(s, n, cam, on, p));
+    }
+    for stage in 0..graph::stages(JOBS) {
+        g = g.child(stage_head(s, stage, cam, p));
+    }
+    g
+}
+
+/// The controls over the graph: zoom out and in, fit, and the slowest path.
+fn controls(s: &State, p: &Pal) -> El {
+    let path = graph::slowest(JOBS);
+    let secs: u32 = path.iter().map(|i| JOBS[*i].secs).sum();
+    row()
+        .key("pipeline-controls")
+        .w_full()
+        .gap(ui::sp::X2)
+        .center_y()
+        .child(
+            ui::btn("zoom-out".into(), "−", Btn::Secondary, p)
+                .label("Zoom out")
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(0.8, [0.0, 0.0]))),
+        )
+        .child(
+            ui::btn("zoom-in".into(), "+", Btn::Secondary, p)
+                .label("Zoom in")
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(1.25, [0.0, 0.0]))),
+        )
+        .child(ui::btn("zoom-fit".into(), "Fit", Btn::Secondary, p).on_press(|s: &mut State| s.pipe = None))
+        .child(el().grow(1.0))
+        .child(
+            ui::btn("slowest".into(), "Slowest path", Btn::Secondary, p)
+                .label(if s.pipe_slowest { "Slowest path, shown" } else { "Slowest path" })
+                .help(format!("{}: {secs}s", path.iter().map(|i| JOBS[*i].name).collect::<Vec<_>>().join(" → ")))
+                .on_press(|s: &mut State| s.pipe_slowest = !s.pipe_slowest),
+        )
+}
+
+/// The quick inspect: what the job did, without leaving the graph; its steps, spans and log
+/// unfold in place.
+fn inspect(s: &State, p: &Pal) -> El {
+    let i = inspected(s);
+    let j = &JOBS[i];
+    let (_, inputs, line) = ABOUT.iter().find(|a| a.0 == j.name).copied().unwrap_or((j.name, "", ""));
+    let mut c = col()
+        .key("pipeline-inspect")
+        .w_full()
+        .gap(ui::sp::X3)
+        .child(row().gap(ui::sp::X2).center_y().child(t(j.name, ui::mono(), p.ink)).child(ui::status_word(status(j.outcome), p)))
+        .child(ui::para(line, p.ink))
+        .child(ui::kv("Inputs", inputs, p))
+        .child(ui::kv("Time", format!("{}s", j.secs), p));
+    if j.name == "lint" {
+        c = c.child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it on main in #417: 1 of 3 jobs done.", p));
+    }
+    let Some((_, steps, log)) = STEPS.iter().find(|x| x.0 == j.name) else { return c };
+    let open = s.is_open("pipeline-dive");
+    c = c.child(ui::fold_line(
+        "pipeline-dive",
+        format!("Steps, spans and log · {}", steps.len()),
+        "Every step with its time, then the log.",
+        open,
+        p,
+    ));
+    if open {
+        let total = steps.iter().map(|x| x.1 + x.2).fold(0.0_f32, f32::max).max(1.0);
+        let mut spans = col().key("pipeline-spans").w_full().gap(ui::sp::X1);
+        for (name, start, len) in steps.iter() {
+            spans = spans.child(
+                row()
+                    .w_full()
+                    .gap(ui::sp::X2)
+                    .center_y()
+                    .help(format!("{name}: starts at {start}s, takes {len}s"))
+                    .child(t(*name, ui::small(), p.ink).w(130.0))
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .h(10.0)
+                            .child(el().w_frac(start / total).h(10.0))
+                            .child(el().w_frac((len / total).max(0.01)).h(10.0).fill(p.accent.alpha(0.7))),
+                    )
+                    .child(t(format!("{len}s"), ui::meta(), p.muted).w(40.0)),
+            );
+        }
+        let mut lines = col().key("pipeline-log").w_full().px(ui::sp::X3).py(ui::sp::X2).gap(1.0).radius(ui::RADIUS).fill(p.raised);
+        for l in log.iter() {
+            lines = lines
+                .child(ui::code(*l, if l.starts_with("error") || l.contains("FAIL") || l.contains("panicked") { p.bad } else { p.ink }));
+        }
+        c = c.child(spans).child(ui::wide("pipeline-log-wide", 420.0, lines));
+    }
+    c
+}
 
 const SOURCE: &[&str] = &[
     "// mek/pull-request.js: runs on each pull request, on the files after the merge.",
@@ -44,51 +338,6 @@ const SOURCE: &[&str] = &[
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let status = |outcome: &str| {
-        if outcome.contains("failed") || outcome.contains("flaky") {
-            Status::Error
-        } else if outcome.starts_with("skipped") {
-            Status::Idle
-        } else if outcome.starts_with("running") {
-            Status::Working
-        } else {
-            Status::Done
-        }
-    };
-    let job = |n: usize| {
-        let (name, depth, after, inputs, outcome) = JOBS[n];
-        ui::cells(&[
-            (24.0, ui::status(status(outcome), &p)),
-            (0.0, row().pl(depth as f32 * ui::sp::X4).child(t(name, ui::body(), p.ink))),
-            (120.0, t(outcome.split(" · ").next().unwrap_or(outcome), ui::small(), p.muted)),
-        ])
-        .help(format!("{} · inputs {inputs} · {outcome}", if after.is_empty() { "first".to_string() } else { format!("after {after}") }))
-        .key(format!("job-{name}"))
-    };
-    // What needs a look (red, running) stays; jobs that passed, were reused or skipped fold.
-    let f = fold::fold(JOBS.len(), usize::MAX, |n| match status(JOBS[n].4) {
-        Status::Error | Status::Blocked => Class::Decide(0),
-        Status::Working => Class::Decide(1),
-        _ => Class::Fold { group: "jobs", why: "Passed, reused, or skipped with a reason." },
-    })
-    .fit(ui::rows_here());
-    let mut graph = col().key("pipeline-graph").w_full().gap(ui::sp::X1);
-    for &n in &f.shown {
-        graph = graph.child(job(n));
-    }
-    let open = s.is_open("fold-jobs");
-    graph = graph.child(ui::fold_line(
-        "fold-jobs",
-        format!("Passed, reused or skipped · {}", f.folded()),
-        "Passed, reused, or skipped with a reason.",
-        open,
-        &p,
-    ));
-    if open {
-        for n in f.over.iter().chain(f.groups.iter().flat_map(|g| g.members.iter())) {
-            graph = graph.child(job(*n));
-        }
-    }
     let source = || {
         let mut src = col().key("pipeline-source").w_full().px(ui::sp::X3).py(ui::sp::X2).gap(1.0).radius(ui::RADIUS).fill(p.raised);
         for l in SOURCE {
@@ -96,12 +345,16 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         }
         ui::wide("pipeline-src", 520.0, src)
     };
+    let main = col().key("pipeline-main").w_full().gap(ui::sp::X2).child(controls(s, &p)).child(graph_view(s, &p));
+    let side = col().w_full().gap(ui::sp::X4).child(inspect(s, &p)).child(ui::more(s, "pipeline-src", "Source", source, &p));
+    let line = graph::question(CHANGE, JOBS);
     col().key("pipeline").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Pipeline", "mek/pull-request.js", "pipeline", &p)).child(
-        ui::ask(
+        ui::ask_q(
             s,
             "pipeline",
+            Some(crate::choices::statement(&line, true)),
             None,
-            || ui::split(s, "pipeline-body", graph, ui::more(s, "pipeline-src", "Source", source, &p), 440.0, 520.0, false, &p),
+            || ui::split(s, "pipeline-body", main, side, 440.0, 520.0, false, &p),
             &p,
         ),
     )

@@ -85,7 +85,22 @@ const RULE: &[&str] = &["[rule.billing-paths]", "paths = [\"src/billing/**\"]", 
 const QUEUE: &[&str] = &["#412 patchset 3   lint, test-e2e   running", "#415 stacked on #412   waits", "batch #416 + #418   running"];
 
 /// What fails on #412: lint, the same way it fails on main since #409, which #417 fixes.
-pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] = &[mek_ux::verdict::Failing { job: "lint", at: "src/billing/period.rs:41", on_main: Some((409, Some(417))) }];
+pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] =
+    &[mek_ux::verdict::Failing { job: "lint", at: "src/billing/period.rs:41", on_main: Some((409, Some(417))) }];
+
+/// The jobs of #412's run, in stages.
+pub(crate) const PIPELINE_JOBS: &[mek_ux::graph::Job] = &[
+    mek_ux::graph::Job { name: "plan", stage: 0, after: &[], outcome: mek_ux::graph::Outcome::Passed, secs: 1 },
+    mek_ux::graph::Job { name: "lock-rules", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Passed, secs: 2 },
+    mek_ux::graph::Job { name: "repo-rules", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Passed, secs: 1 },
+    mek_ux::graph::Job { name: "build", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Reused, secs: 70 },
+    mek_ux::graph::Job { name: "docs", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Skipped, secs: 20 },
+    mek_ux::graph::Job { name: "lint", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Failed, secs: 38 },
+    mek_ux::graph::Job { name: "test-unit", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Reused, secs: 44 },
+    mek_ux::graph::Job { name: "test-postgres", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Flaky, secs: 112 },
+    mek_ux::graph::Job { name: "test-e2e", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Running, secs: 160 },
+    mek_ux::graph::Job { name: "index", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Reused, secs: 12 },
+];
 
 const LINT: &[&str] = &[
     "error: this expression creates a reference which is immediately dereferenced",
@@ -265,7 +280,7 @@ pub fn question(chunk: &str) -> Option<Question> {
         "repo" => Some(statement("ledger is green.", false)),
         "code" => Some(statement("src/billing/ has 2 open changes; period.rs fails lint on main.", true)),
         "search" => Some(statement("charge_customer: 1 definition.", false)),
-        "pipeline" => Some(statement("1 job is red on #412.", true)),
+        "pipeline" => Some(statement(&mek_ux::graph::question(412, PIPELINE_JOBS), true)),
         "settings" => Some(statement("4 settings differ from the default.", false)),
         _ => None,
     }

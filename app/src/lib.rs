@@ -285,6 +285,15 @@ pub struct State {
     pub hints_seen: Vec<&'static str>,
     /// Inbox: how many decisions `inbox.done` has cleared from the top.
     pub cleared: usize,
+    /// The pipeline graph's camera (`None`: the whole graph fits), its viewport's size, its folded
+    /// stages, the slowest path marked, the job being inspected (`None`: the first red one) and
+    /// the pan where a drag began.
+    pub pipe: Option<mek_ux::graph::Camera>,
+    pub pipe_view: [f32; 2],
+    pub pipe_folded: Vec<usize>,
+    pub pipe_slowest: bool,
+    pub pipe_job: Option<usize>,
+    pub pipe_grab: [f32; 2],
     /// In the choices, the card whose evidence is open.
     pub evidence: Option<usize>,
     /// The card hovered or focused: the desktop's right pane previews its evidence.
@@ -393,6 +402,12 @@ impl State {
             repo_query: TextEdit::new(""),
             recent: REPOS.iter().map(|r| r.to_string()).collect(),
             cleared: 0,
+            pipe: None,
+            pipe_view: [0.0, 0.0],
+            pipe_folded: Vec::new(),
+            pipe_slowest: false,
+            pipe_job: None,
+            pipe_grab: [0.0, 0.0],
             evidence: None,
             preview: None,
             detail_open: false,

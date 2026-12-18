@@ -13,6 +13,7 @@ pub mod agent;
 mod author;
 pub mod change;
 pub mod code;
+pub mod graph;
 pub mod inbox;
 pub mod insight;
 pub mod issue;

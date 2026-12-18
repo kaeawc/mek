@@ -243,9 +243,9 @@ pub(super) const MILESTONE_LIST: Operation = op(
 pub(super) const PIPELINE_VIEW: Operation = op(
     ("pipeline", "view"),
     Safety::ReadOnly,
-    "The repository's pipeline: its jobs, what each depends on and its inputs; for a change, which were skipped and why.",
+    "The repository's pipeline: its jobs in stages, what each depends on and its inputs; for a change, what each job did, the slowest path and which were skipped and why.",
     &[param("change", Kind::Number, Need::Never, "A change, to say what it skipped.")],
-    &["inputs", "jobs", "skipped"],
+    &["inputs", "jobs", "skipped", "slowest", "stages"],
 );
 pub(super) const PR_CLOSE: Operation = op(("pr", "close"), SETTLES, "Close a change.", &[NUMBER], &["closedAt", "number", "state"]);
 pub(super) const PR_CREATE: Operation = op(
