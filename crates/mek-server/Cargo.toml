@@ -26,11 +26,13 @@ conformance = ["mek-settings/conformance"]
 [dependencies]
 axum.workspace = true
 base64.workspace = true
+bytes.workspace = true
 erk-scan.workspace = true
 futures-util.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+mek-client.workspace = true
 mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
 mek-github.workspace = true

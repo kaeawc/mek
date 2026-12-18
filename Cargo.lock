@@ -1510,11 +1510,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "bytes",
  "erk-scan",
  "futures-util",
  "http",
  "hyper",
  "hyper-util",
+ "mek-client",
  "mek-core",
  "mek-db",
  "mek-github",
