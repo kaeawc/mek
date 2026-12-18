@@ -2717,3 +2717,17 @@ fn issues_show_the_reports_then_what_is_ready_and_who_could_take_it() {
     assert!(!texts.iter().any(|l| l.contains("could take it")), "no agent may claim issues in site");
     assert!(texts.iter().any(|l| l.ends_with("ready for a person")));
 }
+
+/// Security groups what waits by the fix, each saying what it clears and whether mek shows it
+/// reachable; reachable fixes show, the rest fold.
+#[test]
+fn security_says_what_each_fix_clears_and_whether_it_is_reachable() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "security", tx));
+    settle(&mut rt);
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("security")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "clears 3 · reachable from src/ingest.rs:88"), "a reachable fix says so");
+    assert!(!texts.iter().any(|l| l.ends_with("not reachable")), "unreachable fixes fold");
+}

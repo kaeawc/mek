@@ -2,6 +2,7 @@
 //! interrupts; a vulnerability does when mek shows it is reachable. Everything else waits here,
 //! grouped by the fix that clears it. A secret is never stored or shown.
 
+use mek_ux::security::{Fix, Reach};
 use rune::{Cx, El, col};
 
 use crate::State;
@@ -13,12 +14,12 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "security", render }
 }
 
-/// Fix, alerts it clears, severity, reachable.
-const BY_FIX: &[(&str, &str, &str, &str)] = &[
-    ("Upgrade fastparse-x 1.4.0 → 1.4.2", "3 alerts", "high", "reachable: Decoder::read_frame is called from src/ingest.rs:88"),
-    ("Upgrade tinyurl-norm 0.9.1 → 0.9.3", "1 alert", "medium", "not reachable: url::normalize_host is never called"),
-    ("Upgrade chrono-lite 2.0.4 → 2.0.6", "2 alerts", "low", "advisory names no function"),
-    ("Remove dev-dependency mockhttp", "4 alerts", "medium", "dev-only: not in any shipped binary"),
+/// Each fix and the alerts it clears, reachable first, then the most cleared (`mek_ux::security::order`).
+const BY_FIX: &[Fix] = &[
+    Fix { what: "Upgrade fastparse-x 1.4.0 → 1.4.2", clears: 3, severity: "high", reach: Reach::From("src/ingest.rs:88") },
+    Fix { what: "Remove dev-dependency mockhttp", clears: 4, severity: "medium", reach: Reach::DevOnly },
+    Fix { what: "Upgrade chrono-lite 2.0.4 → 2.0.6", clears: 2, severity: "low", reach: Reach::Unknown },
+    Fix { what: "Upgrade tinyurl-norm 0.9.1 → 0.9.3", clears: 1, severity: "medium", reach: Reach::Never },
 ];
 
 const DRIFT: &[(&str, &str)] = &[
@@ -71,32 +72,32 @@ fn advisory(p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1);
-    // Reachable ones need action; the rest fold, and say why on hover.
+    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1).child(ui::section("by-fix-head", "Waiting, grouped by the fix", &p));
+    // Reachable ones need action; the rest fold.
     let open = s.is_open("fold-fixes");
-    let fix_row = |i: usize, fix: &str, n: &str, sev: &str, reach: &str| {
+    let fix_row = |i: usize, f: &Fix| {
         ui::cells(&[
-            (24.0, ui::status(if reach.starts_with("reachable") { Status::Blocked } else { Status::Idle }, &p)),
-            (0.0, t(fix.to_string(), ui::body(), p.ink)),
-            (70.0, if sev == "high" { ui::pill(sev.to_string(), p.bad) } else { t(sev.to_string(), ui::small(), p.faint) }),
+            (24.0, ui::status(if f.reachable() { Status::Blocked } else { Status::Idle }, &p)),
+            (0.0, t(f.what, ui::body(), p.ink)),
+            (240.0, t(f.line(), ui::small(), if f.reachable() { p.bad } else { p.muted })),
+            (70.0, if f.severity == "high" { ui::pill(f.severity, p.bad) } else { t(f.severity, ui::small(), p.faint) }),
         ])
-        .help(format!("{n} · {reach}"))
         .key(format!("fix-{i}"))
     };
-    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.3.starts_with("reachable")).collect();
-    for (i, (fix, n, sev, reach)) in BY_FIX.iter().enumerate().filter(|(_, f)| f.3.starts_with("reachable")) {
-        fixes = fixes.child(fix_row(i, fix, n, sev, reach));
+    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.reachable()).collect();
+    for (i, f) in BY_FIX.iter().enumerate().filter(|(_, f)| f.reachable()) {
+        fixes = fixes.child(fix_row(i, f));
     }
     fixes = fixes.child(ui::fold_line(
         "fold-fixes",
         format!("Not reachable · {}", waits.len()),
-        "Nothing that ships calls the vulnerable code.",
+        "Nothing that ships calls the vulnerable code, as far as mek can tell.",
         open,
         &p,
     ));
     if open {
-        for (i, (fix, n, sev, reach)) in waits {
-            fixes = fixes.child(fix_row(i, fix, n, sev, reach));
+        for (i, f) in waits {
+            fixes = fixes.child(fix_row(i, f));
         }
     }
     let drift = || {
@@ -122,7 +123,19 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                     drift,
                     &p,
                 )),
-                ui::more(s, "security-advisory", "Private advisory", || advisory(&p), &p),
+                col()
+                    .w_full()
+                    .gap(ui::sp::X3)
+                    .child(ui::facts(
+                        "reachability",
+                        &[
+                            ("How", "mek follows calls from your code to the vulnerable function".into()),
+                            ("Reachable", "interrupts you".into()),
+                            ("Not reachable", "waits here, grouped by the fix".into()),
+                        ],
+                        &p,
+                    ))
+                    .child(ui::more(s, "security-advisory", "Private advisory", || advisory(&p), &p)),
                 420.0,
                 520.0,
                 false,
