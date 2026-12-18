@@ -411,6 +411,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   changes that touch it; public code stays folded. The command palette (Ctrl K) finds changes, code,
   repositories and issues by name beside its commands, each row naming the `mek` command that shows
   the same.
+- **Agents say what they are doing** (owner, 2026-12-18). The Agents list opens on the agents that
+  wait on you, each saying what it is doing and on what it waits, then those waiting on someone or
+  something else, then those at work with their change and last action; idle ones last. A grant reads
+  as a sentence ("May push and open changes in ledger.") with what it spent this month against its
+  limit, as Billing shows it (`mek_ux::agent`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.
