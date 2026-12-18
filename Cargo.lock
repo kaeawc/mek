@@ -1264,12 +1264,13 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock-rules"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97896a9c88b6d443acd11eef234ea4ac54fb14e413589e9fc9729cf8d495c406"
+checksum = "399f4ac02337264ef8d8acf13d1afa43979a50e380ff09b2235531abc553ced2"
 dependencies = [
  "serde",
  "toml",
+ "toml_parser",
 ]
 
 [[package]]

@@ -2115,6 +2115,31 @@ mod tests {
         }
     }
 
+    /// `stale`: a second workspace's lockfile out of step with the root one fails, as lock-rules' `stale` does in
+    /// simee's `ci.yml`, and only when the change touches a lockfile.
+    #[tokio::test]
+    async fn lockrules_stale_checks_a_second_lockfile_against_the_root_one() {
+        let own = |version: &str| format!("version = 4\n[[package]]\nname = \"core\"\nversion = \"{version}\"\n");
+        for (base, merge, conclusion, says) in [
+            ("1.0.0", "0.9.0", "failure", Some("out of step")),
+            ("0.9.0", "1.0.0", "success", Some("in step")),
+            ("1.0.0", "1.0.0", "success", None),
+        ] {
+            let app = pipeline_app("await lockRules({stale: 'desktop/Cargo.lock'});", &own("1.0.0"));
+            app.github.lock_at(&sha(3), &own("1.0.0"));
+            app.github.file_at(&sha(3), "desktop/Cargo.lock", &own(base));
+            app.github.file_at(&sha(9), "desktop/Cargo.lock", &own(merge));
+            app.deliver("opened");
+            app.work().await;
+            let (_, got, summary) = app.started("mek / lockRules");
+            assert_eq!(got, conclusion, "{base} -> {merge}: {summary} {:?}", app.github.reads());
+            match says {
+                Some(says) => assert!(summary.to_lowercase().contains(says) && summary.contains("in step with `Cargo.lock`"), "{summary}"),
+                None => assert!(!summary.contains("in step"), "no lockfile changed, so no stale check: {summary}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn lockrules_second_can_name_several_lockfiles() {
         let pipeline = "await lockRules({second: ['desktop/Cargo.lock', 'tear/Cargo.lock', 'website/Cargo.lock']});";

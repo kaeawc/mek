@@ -38,7 +38,7 @@ pub(crate) const MAX_SOURCE: usize = 64 << 10;
 /// What a pipeline may call, and the options each takes. Only the functions that need no machine are here.
 /// Every function but `plan` takes `when`; `plan`'s one object is its config, whose keys are listed here.
 const FUNCTIONS: &[(&str, &[&str])] = &[
-    ("lockRules", &["allowDuplicate", "second", "warn", "when"]),
+    ("lockRules", &["allowDuplicate", "second", "stale", "warn", "when"]),
     ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
@@ -261,8 +261,9 @@ const MAX_SECOND: usize = 8;
 
 /// A `lockRules` call's options and the other lockfiles it judges beside the root one, refusing what it
 /// doesn't understand: a kind that doesn't exist is refused, not ignored, and so is a non-string anywhere.
-/// `second` is one path or a list of them, each named once.
-fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Vec<String>), String> {
+/// `second` is one path or a list of them, each named once; so is `stale`, the lockfiles that must stay in step
+/// with the root one (lock-rules' `stale --with Cargo.lock`).
+fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Vec<String>, Vec<String>), String> {
     let empty = Map::new();
     let fields = options_of(arguments).unwrap_or(&empty);
     let mut options = LockOptions::default();
@@ -281,29 +282,36 @@ fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Vec<S
         }
     }
     options.allow_duplicate = strings(function, fields, "allowDuplicate")?;
-    let second = match fields.get("second") {
-        None => Vec::new(),
-        Some(Value::String(path)) => vec![second_path(function, path)?],
+    let second = lock_paths(function, fields, "second")?;
+    let stale = lock_paths(function, fields, "stale")?;
+    Ok((options, second, stale))
+}
+
+/// The lockfiles an option names: one path or a list of 1 to [`MAX_SECOND`], each once, none the root one.
+fn lock_paths(function: &str, fields: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    let named = |path: &str| second_path(function, path).map_err(|e| e.replacen("`second`", &format!("`{key}`"), 1));
+    match fields.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::String(path)) => Ok(vec![named(path)?]),
         Some(Value::Array(paths)) => {
             if paths.is_empty() || paths.len() > MAX_SECOND {
-                return Err(format!("{function}: `second` names 1 to {MAX_SECOND} lockfiles"));
+                return Err(format!("{function}: `{key}` names 1 to {MAX_SECOND} lockfiles"));
             }
             let mut out: Vec<String> = Vec::new();
             for path in paths {
                 let Some(path) = path.as_str() else {
-                    return Err(format!("{function}: `second` must be a string or a list of strings"));
+                    return Err(format!("{function}: `{key}` must be a string or a list of strings"));
                 };
-                let path = second_path(function, path)?;
+                let path = named(path)?;
                 if out.contains(&path) {
-                    return Err(format!("{function}: `second` names `{path}` twice"));
+                    return Err(format!("{function}: `{key}` names `{path}` twice"));
                 }
                 out.push(path);
             }
-            out
+            Ok(out)
         }
-        Some(_) => return Err(format!("{function}: `second` must be a string or a list of strings")),
-    };
-    Ok((options, second))
+        Some(_) => Err(format!("{function}: `{key}` must be a string or a list of strings")),
+    }
 }
 
 /// A `plan` call's config, as ci-verdict reads it, refused whole when it doesn't parse: unknown keys at
@@ -734,9 +742,13 @@ impl Context<'_> {
     /// pins lock-rules and git, so mek's own version adds nothing there.
     async fn lock_inputs(&self, arguments: &Value) -> Result<Option<Inputs>, Error> {
         let checked = lock_options("lockRules", arguments).ok();
-        let Some((_, second)) = checked else { return Ok(None) };
+        let Some((_, second, stale)) = checked else { return Ok(None) };
         let mut paths = vec!["Cargo.lock"];
-        paths.extend(second.iter().map(String::as_str));
+        for path in second.iter().chain(&stale) {
+            if !paths.contains(&path.as_str()) {
+                paths.push(path);
+            }
+        }
         let mut slots: Vec<(String, Kind, String)> = Vec::new();
         let mut facts: Vec<(String, String)> = vec![("judge".to_owned(), JUDGE.to_owned())];
         for (slot, at) in [("base", self.base), ("merge", self.merge)] {
@@ -853,7 +865,7 @@ impl Context<'_> {
     /// with one `second` the answer is as before too: `second` holds that lockfile's conclusion and title.
     async fn lock_rules(&self, job: &Job) -> Result<Answer, Error> {
         let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
-        let (options, second) = lock_options("lockRules", &job.arguments).map_err(refused)?;
+        let (options, second, stale) = lock_options("lockRules", &job.arguments).map_err(refused)?;
         let verdict = self
             .judge
             .judge_with(
@@ -863,7 +875,7 @@ impl Context<'_> {
                 "Cargo.lock",
             )
             .await?;
-        if second.is_empty() {
+        if second.is_empty() && stale.is_empty() {
             let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
             let value = json!({
                 "ok": outcome == Outcome::Passed,
@@ -891,6 +903,16 @@ impl Context<'_> {
             sections.push(format!("**`{path}`**\n\n{}", other.summary));
             others.push(json!({"path": path, "conclusion": other.conclusion.as_str(), "title": other.title}));
         }
+        let mut stale_answers = Vec::new();
+        if !stale.is_empty() && self.locks_changed(&second, &stale).await? {
+            for path in &stale {
+                let found = self.stale(path).await?;
+                conclusion = worse(conclusion, found.conclusion);
+                titles.push(found.title.clone());
+                sections.push(format!("**`{path}` in step with `Cargo.lock`**\n\n{}", found.summary));
+                stale_answers.push(json!({"path": path, "conclusion": found.conclusion.as_str(), "title": found.title}));
+            }
+        }
         let outcome = if conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
         let mut value = json!({
             "ok": outcome == Outcome::Passed,
@@ -902,7 +924,50 @@ impl Context<'_> {
             (Some(Value::String(_)), [one]) => json!({"conclusion": one["conclusion"], "title": one["title"]}),
             _ => Value::Array(others),
         };
+        if !stale.is_empty() {
+            value["stale"] = Value::Array(stale_answers);
+        }
         Answer::new(outcome, value, &sections.join("\n\n")).map_err(Error::Runs)
+    }
+
+    /// Whether the change touches any lockfile `lockRules` looks at: `stale` runs only then, as lock-rules does in
+    /// a `ci.yml` that runs it only when a lockfile changed. One tree listing of each commit, already made.
+    async fn locks_changed(&self, second: &[String], stale: &[String]) -> Result<bool, Error> {
+        let (base, merge) = (self.tree_entries(self.base).await?, self.tree_entries(self.merge).await?);
+        let id = |entries: &[TreeEntry], path: &str| entries.iter().find(|e| e.path == path).map(|e| e.sha.clone());
+        Ok(std::iter::once("Cargo.lock")
+            .chain(second.iter().map(String::as_str))
+            .chain(stale.iter().map(String::as_str))
+            .any(|path| id(&base, path) != id(&merge, path)))
+    }
+
+    /// lock-rules' `stale`: where `path`, a second workspace's lockfile, is out of step with the root `Cargo.lock`,
+    /// both at the merge.
+    async fn stale(&self, path: &str) -> Result<Verdict, Error> {
+        let read = |file: File| match file {
+            File::Bytes(bytes) => String::from_utf8(bytes.into()).ok(),
+            File::Missing | File::TooLarge => None,
+        };
+        let lock = read(self.file("reading Cargo.lock", self.merge, path, crate::lock::MAX_LOCK).await?);
+        let root = read(self.file("reading Cargo.lock", self.merge, "Cargo.lock", crate::lock::MAX_LOCK).await?);
+        let (Some(lock), Some(root)) = (lock, root) else {
+            return Ok(Verdict::new(Conclusion::Failure, "Can't be compared", format!("`{path}` or `Cargo.lock` can't be read as text.")));
+        };
+        let parsed = lock_rules::Lock::parse(&lock).and_then(|lock| Ok((lock, lock_rules::Lock::parse(&root)?)));
+        let found = parsed.and_then(|(lock, root)| lock_rules::stale(&lock, &root, "Cargo.lock"));
+        Ok(match found {
+            Err(error) => Verdict::new(Conclusion::Failure, "Can't be compared", format!("lock-rules: {error}")),
+            Ok(found) if found.problems.is_empty() => Verdict::new(
+                Conclusion::Success,
+                format!("`{path}` in step"),
+                format!("The {} crates of ours that both lockfiles have are in step.", found.shared),
+            ),
+            Ok(found) => Verdict::new(
+                Conclusion::Failure,
+                format!("`{path}` out of step"),
+                findings(&[("Out of step with `Cargo.lock`", &found.problems)]),
+            ),
+        })
     }
 
     /// The crates the change of `reaching` reaches, from one-unit's `reach`, with no checkout: the workspace's
@@ -1326,12 +1391,17 @@ mod tests {
         let no_options = lock_options("lockRules", &json!([])).expect("no options");
         assert_eq!(no_options.0.warn.len(), 2, "today's warnings by default");
         assert_eq!(no_options.1, [] as [String; 0]);
-        let (options, second) =
+        let (options, second, _) =
             lock_options("lockRules", &json!([{"warn": [], "allowDuplicate": ["a"], "second": "desktop/Cargo.lock"}])).expect("understood");
         assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second == ["desktop/Cargo.lock"]);
-        let (_, several) = lock_options("lockRules", &json!([{"second": ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"]}]))
-            .expect("a list");
+        let (_, several, _) =
+            lock_options("lockRules", &json!([{"second": ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"]}]))
+                .expect("a list");
         assert_eq!(several, ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"], "in the order given");
+        let (_, _, stale) = lock_options("lockRules", &json!([{"stale": "desktop/Cargo.lock"}])).expect("stale");
+        assert_eq!(stale, ["desktop/Cargo.lock"]);
+        let refused = lock_options("lockRules", &json!([{"stale": "Cargo.lock"}])).expect_err("the root");
+        assert!(refused.contains("`stale`"), "{refused}");
         for bad in [
             json!([{"warn": ["bogus"]}]),
             json!([{"warn": [1]}]),
