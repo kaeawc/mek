@@ -43,6 +43,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(12, "stranger_requests", "000012_stranger_requests"),
     migration!(13, "app_sessions", "000013_app_sessions"),
     migration!(14, "accounts", "000014_accounts"),
+    migration!(15, "two_factor", "000015_two_factor"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

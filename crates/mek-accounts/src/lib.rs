@@ -14,11 +14,15 @@
 pub mod address;
 pub mod limit;
 pub mod password;
+pub mod recovery;
+pub mod seal;
 pub mod service;
 pub mod store;
 pub mod token;
+pub mod totp;
+pub mod two_factor;
 
 pub use address::Email;
-pub use service::{Accounts, Policy, Refused, SignedIn};
+pub use service::{Accounts, Policy, Refused, SignIn, SignedIn};
 pub use store::{Account, MemStore, Session, Store, StoreError};
 pub use token::Token;

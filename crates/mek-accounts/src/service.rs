@@ -14,7 +14,8 @@
 use crate::address::Email;
 use crate::limit::{Limits, Rate};
 use crate::password::{self, Cost, Hash, PARAMS, Weak};
-use crate::store::{Account, Session, Store, StoreError};
+use crate::seal::SealKey;
+use crate::store::{Account, Challenge, Session, Store, StoreError};
 use crate::token::{self, Token};
 use mek_core::clock::SharedClock;
 use std::sync::Arc;
@@ -34,6 +35,12 @@ pub struct Policy {
     pub max_keys: usize,
     pub hashing_at_once: usize,
     pub cost: Cost,
+    /// Second-factor codes per account: a 6-digit code is guessable, so few.
+    pub code_per_account: Rate,
+    /// How long a sign-in waits for its second factor.
+    pub challenge_life: Duration,
+    /// How long sudo mode lasts after the person proves it is them.
+    pub sudo_for: Duration,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -50,6 +57,9 @@ impl Default for Policy {
             max_keys: 100_000,
             hashing_at_once: 4,
             cost: PARAMS,
+            code_per_account: Rate { burst: 5, every: Duration::from_mins(1) },
+            challenge_life: Duration::from_mins(5),
+            sudo_for: Duration::from_hours(2),
         }
     }
 }
@@ -66,6 +76,22 @@ pub enum Refused {
     Wrong,
     #[error("too many tries; try again in {} seconds", .0.as_secs())]
     Slow(Duration),
+    /// A second-factor code that is wrong, or was used.
+    #[error("the code is wrong, or was already used")]
+    Code,
+    /// The second step of a sign-in came too late, or without its first.
+    #[error("sign in again: the code came too late")]
+    Expired,
+    #[error("sign in first")]
+    SignedOut,
+    /// A change that needs the person to prove it is them again.
+    #[error("confirm your password or a code first")]
+    Sudo,
+    #[error("two-factor is off")]
+    NotOn,
+    /// The server has no `MEK_ACCOUNTS_KEY`, so it can't keep an authenticator app's secret.
+    #[error("two-factor isn't available on this server")]
+    NoKey,
     /// The store or the system failed; the text is for the log, never for the person.
     #[error("{0}")]
     Failed(String),
@@ -75,6 +101,15 @@ impl From<StoreError> for Refused {
     fn from(e: StoreError) -> Self {
         Refused::Failed(e.to_string())
     }
+}
+
+/// What a right password leads to.
+#[derive(Debug)]
+pub enum SignIn {
+    /// A session.
+    Done(SignedIn),
+    /// The account has two-factor on: a challenge to hand the person, which a code turns into a session.
+    Code { challenge: Token },
 }
 
 /// A new session: its token, to hand the person once, and the account.
@@ -102,14 +137,16 @@ pub fn network(ip: std::net::IpAddr) -> String {
 
 /// Accounts and their sessions.
 pub struct Accounts {
-    store: Arc<dyn Store>,
+    pub(crate) store: Arc<dyn Store>,
     clock: SharedClock,
-    policy: Policy,
+    pub(crate) policy: Policy,
     dummy: Hash,
     hashing: Semaphore,
     sign_in_network: Limits,
-    sign_in_address: Limits,
+    pub(crate) sign_in_address: Limits,
     sign_up_network: Limits,
+    pub(crate) codes: Limits,
+    pub(crate) seal: Option<SealKey>,
 }
 
 impl Accounts {
@@ -121,6 +158,8 @@ impl Accounts {
             sign_in_network: limits(policy.sign_in_per_network),
             sign_in_address: limits(policy.sign_in_per_address),
             sign_up_network: limits(policy.sign_up_per_network),
+            codes: limits(policy.code_per_account),
+            seal: None,
             hashing: Semaphore::new(policy.hashing_at_once.max(1)),
             store,
             clock,
@@ -129,15 +168,26 @@ impl Accounts {
         })
     }
 
+    /// With the key that seals authenticator apps' secrets: two-factor can be turned on.
+    #[must_use]
+    pub fn with_seal(mut self, key: SealKey) -> Self {
+        self.seal = Some(key);
+        self
+    }
+
     pub fn policy(&self) -> &Policy {
         &self.policy
     }
 
-    fn now_ms(&self) -> u64 {
+    pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.clock.unix().as_millis()).unwrap_or(u64::MAX)
     }
 
-    async fn off_workers<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Refused> {
+    pub(crate) fn now_secs(&self) -> u64 {
+        self.clock.unix().as_secs()
+    }
+
+    pub(crate) async fn off_workers<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Refused> {
         let _permit = self.hashing.acquire().await.map_err(|e| Refused::Failed(e.to_string()))?;
         tokio::task::spawn_blocking(work).await.map_err(|e| Refused::Failed(e.to_string()))
     }
@@ -171,8 +221,9 @@ impl Accounts {
         }
     }
 
-    /// Checks an address and a password, and starts a session.
-    pub async fn sign_in(&self, email: &str, password: &str, network: &str) -> Result<SignedIn, Refused> {
+    /// Checks an address and a password, and starts a session, or with two-factor on a challenge for
+    /// the code.
+    pub async fn sign_in(&self, email: &str, password: &str, network: &str) -> Result<SignIn, Refused> {
         self.sign_in_network.take(network).map_err(Refused::Slow)?;
         let Ok(email) = Email::parse(email) else { return Err(Refused::Wrong) };
         if let Err(wait) = self.sign_in_address.take(email.as_str()) {
@@ -187,11 +238,33 @@ impl Accounts {
         self.sign_in_network.give_back(network);
         self.sign_in_address.give_back(email.as_str());
         let account = self.upgrade(account, password).await;
+        if self.store.totp(&account.id).await?.sealed.is_some() {
+            let challenge = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
+            let c = Challenge { digest: challenge.digest(), account: account.id.clone(), created_ms: self.now_ms() };
+            self.store.challenge(&c).await?;
+            return Ok(SignIn::Code { challenge });
+        }
+        Ok(SignIn::Done(self.start(account).await?))
+    }
+
+    /// A new session for an account whose person just proved it is them: sudo mode starts with it.
+    pub(crate) async fn start(&self, account: Account) -> Result<SignedIn, Refused> {
         let token = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
         let now = self.now_ms();
-        let session = Session { digest: token.digest(), account: account.id.clone(), created_ms: now, seen_ms: now };
+        let session = Session { digest: token.digest(), account: account.id.clone(), created_ms: now, seen_ms: now, sudo_ms: Some(now) };
         self.store.start(&session).await?;
         Ok(SignedIn { token, account, session })
+    }
+
+    /// Checks a password for an account already known, under the sign-in limits per address.
+    pub(crate) async fn password_is(&self, account: &Account, password: &str) -> Result<bool, Refused> {
+        self.sign_in_address.take(account.email.as_str()).map_err(Refused::Slow)?;
+        let (hash, typed) = (account.password.clone(), password.to_owned());
+        let right = self.off_workers(move || password::verify(&hash, &typed)).await?;
+        if right {
+            self.sign_in_address.give_back(account.email.as_str());
+        }
+        Ok(right)
     }
 
     /// Keeps a hash at today's cost, now that the password is known to be right. A failure keeps the old
@@ -253,6 +326,14 @@ mod tests {
         Policy { cost: Cost { memory_kib: 64, passes: 1, lanes: 1 }, ..Policy::default() }
     }
 
+    /// The session of a sign-in that needs no code.
+    async fn signed(a: &Accounts, email: &str, password: &str, net: &str) -> Result<SignedIn, Refused> {
+        match a.sign_in(email, password, net).await? {
+            SignIn::Done(s) => Ok(s),
+            SignIn::Code { .. } => panic!("asked for a code"),
+        }
+    }
+
     fn accounts(policy: Policy) -> (Accounts, Arc<MemStore>, Fake) {
         let store = Arc::new(MemStore::new());
         let clock = Fake::default();
@@ -266,7 +347,7 @@ mod tests {
         let kept = store.by_email(&Email::parse("ada@example.com").expect("addr")).await.expect("store").expect("an account");
         assert_eq!(kept.verified_ms, None, "unverified until an email shows it");
         assert!(!kept.password.as_str().contains(PASSWORD));
-        let signed = a.sign_in("ADA@example.com", PASSWORD, NET).await.expect("sign in");
+        let signed = signed(&a, "ADA@example.com", PASSWORD, NET).await.expect("sign in");
         assert_eq!(signed.account.id, kept.id);
         assert_eq!(store.session(&signed.token.digest()).await.expect("store").map(|s| s.account), Some(kept.id.clone()));
         let (who, _) = a.current(signed.token.reveal()).await.expect("current").expect("signed in");
@@ -280,17 +361,17 @@ mod tests {
         let (a, _, _) = accounts(cheap());
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
         assert_eq!(a.sign_up("ada@example.com", "another long passphrase", NET).await, Ok(()));
-        assert_eq!(a.sign_in("ada@example.com", "another long passphrase", NET).await.err(), Some(Refused::Wrong));
-        assert!(a.sign_in("ada@example.com", PASSWORD, NET).await.is_ok());
+        assert_eq!(signed(&a, "ada@example.com", "another long passphrase", NET).await.err(), Some(Refused::Wrong));
+        assert!(signed(&a, "ada@example.com", PASSWORD, NET).await.is_ok());
     }
 
     #[tokio::test]
     async fn a_wrong_password_and_an_unknown_address_answer_alike() {
         let (a, _, _) = accounts(cheap());
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
-        assert_eq!(a.sign_in("ada@example.com", "wrong horse battery", NET).await.err(), Some(Refused::Wrong));
-        assert_eq!(a.sign_in("nobody@example.com", PASSWORD, NET).await.err(), Some(Refused::Wrong));
-        assert_eq!(a.sign_in("not an address", PASSWORD, NET).await.err(), Some(Refused::Wrong));
+        assert_eq!(signed(&a, "ada@example.com", "wrong horse battery", NET).await.err(), Some(Refused::Wrong));
+        assert_eq!(signed(&a, "nobody@example.com", PASSWORD, NET).await.err(), Some(Refused::Wrong));
+        assert_eq!(signed(&a, "not an address", PASSWORD, NET).await.err(), Some(Refused::Wrong));
     }
 
     #[tokio::test]
@@ -310,21 +391,21 @@ mod tests {
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
         for i in 0..10 {
             let net = format!("198.51.100.{i}");
-            assert_eq!(a.sign_in("ada@example.com", "guess guess guess", &net).await.err(), Some(Refused::Wrong));
+            assert_eq!(signed(&a, "ada@example.com", "guess guess guess", &net).await.err(), Some(Refused::Wrong));
         }
-        assert!(matches!(a.sign_in("ada@example.com", PASSWORD, "203.0.113.9").await, Err(Refused::Slow(_))), "the address is slowed");
-        assert!(a.sign_in("ada@example.com", PASSWORD, "203.0.113.9").await.is_err());
+        assert!(matches!(signed(&a, "ada@example.com", PASSWORD, "203.0.113.9").await, Err(Refused::Slow(_))), "the address is slowed");
+        assert!(signed(&a, "ada@example.com", PASSWORD, "203.0.113.9").await.is_err());
         clock.advance(Duration::from_mins(5));
-        assert!(a.sign_in("ada@example.com", PASSWORD, "203.0.113.9").await.is_ok(), "one try back after five minutes");
+        assert!(signed(&a, "ada@example.com", PASSWORD, "203.0.113.9").await.is_ok(), "one try back after five minutes");
     }
 
     #[tokio::test]
     async fn one_network_is_slowed_across_addresses() {
         let (a, _, _) = accounts(cheap());
         for i in 0..20 {
-            assert_eq!(a.sign_in(&format!("user{i}@example.com"), PASSWORD, NET).await.err(), Some(Refused::Wrong));
+            assert_eq!(signed(&a, &format!("user{i}@example.com"), PASSWORD, NET).await.err(), Some(Refused::Wrong));
         }
-        assert!(matches!(a.sign_in("user99@example.com", PASSWORD, NET).await, Err(Refused::Slow(_))));
+        assert!(matches!(signed(&a, "user99@example.com", PASSWORD, NET).await, Err(Refused::Slow(_))));
         for _ in 0..5 {
             a.sign_up(&format!("new{}@example.com", 0), PASSWORD, "192.0.2.200").await.expect("sign up");
         }
@@ -336,7 +417,7 @@ mod tests {
         let (a, _, _) = accounts(cheap());
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
         for _ in 0..30 {
-            a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in");
+            signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
         }
     }
 
@@ -344,14 +425,14 @@ mod tests {
     async fn a_session_lapses_idle_or_old() {
         let (a, store, clock) = accounts(cheap());
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
-        let idle = a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in");
+        let idle = signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
         clock.advance(DAY.saturating_mul(14));
         assert!(a.current(idle.token.reveal()).await.expect("current").is_some(), "14 days to the second");
         clock.advance(DAY.saturating_mul(14).saturating_add(Duration::from_secs(1)));
         assert!(a.current(idle.token.reveal()).await.expect("current").is_none(), "used 14 days ago, and a second");
         assert!(store.session(&idle.token.digest()).await.expect("store").is_none(), "and ended");
 
-        let used = a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in");
+        let used = signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
         for _ in 0..9 {
             clock.advance(DAY.saturating_mul(10));
             assert!(a.current(used.token.reveal()).await.expect("current").is_some());
@@ -364,7 +445,7 @@ mod tests {
     async fn last_use_is_written_once_a_minute() {
         let (a, store, clock) = accounts(cheap());
         a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
-        let s = a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in");
+        let s = signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
         let seen = || async { store.session(&s.token.digest()).await.expect("store").map(|s| s.seen_ms) };
         let first = seen().await;
         clock.advance(Duration::from_secs(59));
@@ -384,11 +465,11 @@ mod tests {
             .create(&Account { id: "old".into(), email: email.clone(), password: old.clone(), created_ms: 0, verified_ms: None })
             .await
             .expect("create");
-        a.sign_in("ada@example.com", PASSWORD, NET).await.expect("sign in");
+        signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
         let now = store.by_id("old").await.expect("store").expect("account").password;
         assert_ne!(now, old);
         assert!(!now.outdated(cheap().cost));
-        assert!(a.sign_in("ada@example.com", PASSWORD, NET).await.is_ok());
+        assert!(signed(&a, "ada@example.com", PASSWORD, NET).await.is_ok());
     }
 
     #[tokio::test]

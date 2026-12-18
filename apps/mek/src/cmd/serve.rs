@@ -298,8 +298,17 @@ fn accounts(
             return Ok(None);
         }
     }
-    let accounts = mek_accounts::Accounts::new(crate::backend::accounts_store(db)?, clock.clone(), mek_accounts::Policy::default())
+    let mut accounts = mek_accounts::Accounts::new(crate::backend::accounts_store(db)?, clock.clone(), mek_accounts::Policy::default())
         .map_err(|e| anyhow::anyhow!("accounts: {e}"))?;
+    // Seals authenticator apps' secrets. Without it, or with a malformed one, two-factor can't be turned
+    // on, and an account that has it can't finish signing in, until it is corrected.
+    match std::env::var("MEK_ACCOUNTS_KEY").ok().filter(|v| !v.trim().is_empty()) {
+        None => tracing::warn!("MEK_ACCOUNTS_KEY is not set: two-factor is off"),
+        Some(text) => match mek_accounts::seal::SealKey::from_base64(&text) {
+            Ok(key) => accounts = accounts.with_seal(key),
+            Err(error) => tracing::error!(%error, "MEK_ACCOUNTS_KEY doesn't read: two-factor is off"),
+        },
+    }
     tracing::info!("sign-up and sign-in on /api/account*, with MEK_ACCOUNTS=on");
     let api = mek_server::accounts::AccountsApi::new(Arc::new(accounts));
     // Fly's proxy names the client in `X-Forwarded-For`, as for strangers' requests.

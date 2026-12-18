@@ -46,6 +46,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |
 | `MEK_ACCOUNTS` | `on` serves sign-up and sign-in ([accounts.md](accounts.md)); not a secret. Leave it unset until mek sends the verification email | the `/api/account*` routes are off, and the boot log names `MEK_ACCOUNTS` |
 | `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD`, `MEK_ADMIN_EMAILS` | Cloudflare Access in front of the pages ([access.md](access.md)) | the pages are public, `/admin/` is off, and the boot log says so |
+| `MEK_ACCOUNTS_KEY` | seals authenticator apps' secrets ([accounts.md](accounts.md)): 32 random bytes in base64 (`openssl rand -base64 32`); a secret, no default. Changing it turns off every account's two-factor in effect, so keep it | two-factor can't be turned on, and an account that has it can't finish signing in; the boot log names `MEK_ACCOUNTS_KEY` |
 | `MEK_PROVENANCE_ORIGIN` | the log's name, in every checkpoint it signs | `mek` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can
