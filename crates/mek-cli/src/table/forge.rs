@@ -261,7 +261,7 @@ pub(super) const PR_DIFF: Operation = op(
 pub(super) const PR_LIST: Operation = op(
     ("pr", "list"),
     Safety::ReadOnly,
-    "Open changes, grouped by what each waits on (you, checks, an agent, or ready to land) with one line saying why, and stale ones with why they are stuck.",
+    "Open changes and lately landed ones, each with what it waits on (`waitsOn`: you, checks, agent, ready, settled) and why (`reason`); stale ones say why they are stuck.",
     &[LIMIT],
     &["number", "reason", "stale", "state", "title", "waitsOn"],
 );

@@ -15,7 +15,7 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "changes", render }
 }
 
-/// An open change, as the list shows it.
+/// A change, as the list shows it: open, or landed or closed lately.
 struct Change {
     number: u32,
     repo: &'static str,
@@ -63,7 +63,7 @@ fn detail(s: &State, c: &Change, p: &Pal) -> El {
         .child(t(format!("#{} {}", c.number, c.title), ui::strong(), p.ink))
         .child(ui::status_word(dot(c.waits), p))
         .child(ui::para(c.why, p.ink))
-        .child(ui::kv("Waits on", c.waits.word(), p))
+        .child(ui::kv("Where it stands", c.waits.title(), p))
         .child(ui::kv("Repository", s.org.path(c.repo), p))
         .child(ui::kv("By", c.by, p))
 }
@@ -86,12 +86,23 @@ const fn fold_key(w: Waits) -> &'static str {
     }
 }
 
-/// Rows a group shows before its fold: what waits on you shows whole; the rest show one.
-fn first_rows(w: Waits) -> usize {
+/// Rows a group shows before its fold. With room for every open change, each group shows whole;
+/// where they don't fit, what waits on you shows whole and the rest show one each. The landed ones
+/// are always one fold line: they need nothing from you.
+fn first_rows(w: Waits, roomy: bool, len: usize) -> usize {
     match w {
-        Waits::You => ui::FIRST_CHOICES,
         Waits::Settled => 0,
+        _ if roomy => len,
+        Waits::You => ui::FIRST_CHOICES,
         _ => 1,
+    }
+}
+
+/// Why a group's rows wait behind its fold.
+const fn fold_why(w: Waits) -> &'static str {
+    match w {
+        Waits::Settled => "Landed or closed lately; nothing waits on you.",
+        _ => "The window is short: the first one shows, the rest wait here.",
     }
 }
 
@@ -125,13 +136,15 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         n => format!("{n} changes wait on you."),
     };
     let sel = s.selected().min(list.len().saturating_sub(1));
+    let open_n = list.iter().filter(|c| c.waits != Waits::Settled).count();
+    let roomy = open_n <= ui::budget(open_n);
     let mut rows = col().key("changes-list").role("list").w_full().gap(ui::sp::X3);
     for &w in Waits::ALL {
         let group: Vec<(usize, &Change)> = list.iter().enumerate().filter(|(_, c)| c.waits == w).map(|(i, c)| (i, *c)).collect();
         if group.is_empty() {
             continue;
         }
-        let first = first_rows(w).min(group.len());
+        let first = first_rows(w, roomy, group.len()).min(group.len());
         let open = s.is_open(fold_key(w));
         // The landed ones are one fold line, with no heading over it.
         let mut sec = if first == 0 {
@@ -144,7 +157,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         }
         if group.len() > first {
             let text = if first == 0 { format!("{} · {}", w.title(), group.len()) } else { crate::fold::more_line(group.len() - first) };
-            sec = sec.child(ui::fold_line(fold_key(w), text, "", open, &p));
+            sec = sec.child(ui::fold_line(fold_key(w), text, fold_why(w), open, &p));
         }
         rows = rows.child(sec);
     }
