@@ -10,24 +10,90 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 const PIPELINE: &str = "apps/mek/tests/pipelines/rust-build.js";
+/// auto-mobile-oss/simee's Linux jobs, as mek calls (#163).
+const SIMEE: &str = "apps/mek/tests/pipelines/simee.js";
 
 /// What a pipeline may call, and the options each call takes. `plan` takes one more argument.
 const ACTIONS: &[(&str, &[&str])] = &[
+    ("check", &["when", "features", "target", "noDefaultFeatures", "cfg", "env", "packages", "profile", "workspace"]),
     ("checkUnsafe", &["when"]),
     ("dependencyPolicy", &["when"]),
-    ("docs", &["when", "features"]),
-    ("format", &["when", "files"]),
-    ("lint", &["when", "features", "target"]),
+    ("docs", &["when", "features", "target", "noDefaultFeatures", "cfg", "env", "packages", "profile", "workspace"]),
+    ("format", &["when", "files", "workspace"]),
+    ("lint", &["when", "features", "target", "noDefaultFeatures", "cfg", "env", "packages", "profile", "workspace"]),
     ("lockRules", &["when", "warn", "allowDuplicate", "second"]),
     ("publicApi", &["when"]),
     ("repoRules", &["when"]),
     ("shellLint", &["when"]),
-    ("shellTest", &["when"]),
-    ("test", &["when", "features", "packages", "env"]),
+    ("shellTest", &["when", "paths"]),
+    ("test", &["when", "features", "noDefaultFeatures", "packages", "env", "profile", "threads", "ignored", "filter", "workspace"]),
     ("textLint", &["when"]),
     ("unusedDependencies", &["when"]),
     ("verify", &["when", "check"]),
 ];
+
+/// The targets a Linux machine can lint, document and check: Windows' through cargo-xwin and its SDK.
+const TARGETS: &[&str] = &["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+
+/// Whether `text` is a name of the shape `first` then `rest`: no spaces, quotes, slashes or `=`, so no option
+/// value can be read as a command, a path out of the repository or a URL.
+fn named(text: &str, first: fn(char) -> bool, rest: fn(char) -> bool) -> bool {
+    let mut chars = text.chars();
+    text.len() <= 64 && chars.next().is_some_and(first) && chars.all(rest)
+}
+
+/// A path in the repository, relative, with no `..`, a glob's `*` allowed only where `glob` says.
+fn in_repository(path: &str, glob: bool) -> bool {
+    let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/') || (glob && c == '*');
+    !path.is_empty()
+        && path.len() <= 200
+        && path.chars().all(ok)
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Checks an option's value, beyond its name: what a machine is given is data, never a command, a URL or a version.
+fn value_of(name: &str, key: &str, value: &Value) -> Result<(), String> {
+    let strings = |each: &dyn Fn(&str) -> bool| match value.as_array() {
+        Some(items) if !items.is_empty() && items.len() <= 64 => items.iter().all(|item| item.as_str().is_some_and(each)),
+        _ => false,
+    };
+    let crate_name = |c: &str| named(c, |c| c.is_ascii_alphabetic(), |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    let ok = match key {
+        "features" => {
+            value == "all"
+                || strings(&|f: &str| match f.split_once('/') {
+                    Some((package, feature)) => crate_name(package) && crate_name(feature),
+                    None => crate_name(f),
+                })
+        }
+        "noDefaultFeatures" => value.is_boolean(),
+        "packages" => strings(&crate_name),
+        "profile" => value
+            .as_str()
+            .is_some_and(|p| named(p, |c| c.is_ascii_lowercase(), |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')),
+        "target" => value.as_str().is_some_and(|t| TARGETS.contains(&t)),
+        "cfg" => strings(&|c: &str| {
+            named(c, |c| c.is_ascii_lowercase() || c == '_', |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        }),
+        "env" => value.as_object().is_some_and(|vars| {
+            vars.iter().all(|(key, value)| {
+                named(key, |c| c.is_ascii_uppercase(), |c| c.is_ascii_alphanumeric() || c == '_')
+                    && !key.starts_with("CARGO")
+                    && !matches!(key.as_str(), "PATH" | "RUSTFLAGS" | "RUSTC" | "RUSTC_WRAPPER" | "HOME" | "LD_PRELOAD")
+                    && value.as_str().is_some_and(|v| v.len() <= 200 && !v.contains("://") && !v.contains(char::is_control))
+            })
+        }),
+        "threads" => value.as_u64().is_some_and(|n| (1..=64).contains(&n)),
+        "ignored" => value == "only" || value == "include",
+        "filter" => value.as_str().is_some_and(|f| !f.is_empty() && f.len() <= 200 && !f.contains(char::is_control)),
+        "workspace" => value.as_str().is_some_and(|w| in_repository(w, false)),
+        "files" => strings(&|f: &str| in_repository(f, false)),
+        "paths" => strings(&|f: &str| in_repository(f, true) && std::path::Path::new(f).extension().is_some_and(|e| e == "sh")),
+        // `when`, and the options whose values are checked as before (`verify`'s `check`, `lockRules`').
+        _ => true,
+    };
+    if ok { Ok(()) } else { Err(format!("{name}: `{key}` can't be {value:.100}")) }
+}
 
 /// The options that name one of a fixed set of things, and the set: `verify` has no default check.
 const CHOICES: &[(&str, &str, &[&str])] = &[("verify", "check", &["loom", "tla"])];
@@ -60,6 +126,8 @@ struct Mek {
     jobs: Arc<watch::Sender<BTreeMap<String, Job>>>,
     /// Which of the plan's checks the change needs.
     needed: Arc<Vec<&'static str>>,
+    /// What `plan({ reach: true })` answers as the crates the change reaches.
+    reached: Arc<Vec<&'static str>>,
     stopping: Arc<AtomicBool>,
     refused: Arc<AtomicBool>,
 }
@@ -85,9 +153,12 @@ fn check(name: &str, options: &[&str], args: &[HostValue]) -> Result<(), HostVal
         if !options.iter().any(|o| *key == **o) {
             return Err(refuse(format!("{name}: there is no option `{key}`")));
         }
-        if matches!(value, HostValue::Undefined) || (*key == "when" && !matches!(value.get("run"), Some(HostValue::Bool(_)))) {
+        if matches!(value, HostValue::Undefined)
+            || (*key == "when" && !matches!(value, HostValue::Bool(_)) && !matches!(value.get("run"), Some(HostValue::Bool(_))))
+        {
             return Err(refuse(format!("{name}: `{key}` has no value")));
         }
+        value_of(name, &key.to_string(), &value.to_json().unwrap_or_default()).map_err(refuse)?;
     }
     Ok(())
 }
@@ -97,6 +168,7 @@ impl Mek {
         Mek {
             jobs: Arc::new(watch::Sender::new(BTreeMap::new())),
             needed: Arc::new(needed.to_vec()),
+            reached: Arc::default(),
             stopping: Arc::default(),
             refused: Arc::default(),
         }
@@ -105,7 +177,8 @@ impl Mek {
     /// Starts the job unless the table has it: the same call in the same run is the same job.
     fn begin(&self, name: &str, args: &[HostValue]) -> Result<String, HostValue> {
         let data = HostValue::array(args.iter().cloned()).to_json().unwrap_or_default();
-        let needed = data.as_array().into_iter().flatten().all(|a| a["when"]["run"] != json!(false));
+        // `when` is a check of the plan, or a boolean the program worked out, as mek's server takes it.
+        let needed = data.as_array().into_iter().flatten().all(|a| a["when"]["run"] != json!(false) && a["when"] != json!(false));
         let key = format!("{name} {data}");
         let mut full = false;
         self.jobs.send_modify(|jobs| {
@@ -148,12 +221,15 @@ impl Mek {
     fn runtime(&self) -> Runtime {
         let mek = self.clone();
         Runtime::make().limits(limits()).globals(move |_| {
-            let needed = mek.needed.clone();
+            let (needed, reached) = (mek.needed.clone(), mek.reached.clone());
             let plan = HostFunction::new_async(move |args, _| {
                 let config = args.first().and_then(HostValue::to_json).unwrap_or_default();
                 let checks = config["check"].as_object().cloned().unwrap_or_default();
                 let decide = |name: &String| (name.clone(), json!({ "run": needed.contains(&name.as_str()), "why": "the test says so" }));
-                let plan: serde_json::Map<String, Value> = checks.keys().map(decide).collect();
+                let mut plan: serde_json::Map<String, Value> = checks.keys().map(decide).collect();
+                if config["reach"] == json!(true) {
+                    plan.insert("reach".to_owned(), json!({ "everything": false, "crates": *reached }));
+                }
                 async move { Ok(HostValue::from_json(&Value::Object(plan))) }
             });
             let actions = ACTIONS.iter().map(|(name, options)| (*name, HostValue::from(mek.action(name, options))));
@@ -317,4 +393,79 @@ async fn a_pipeline_stays_inside_its_limits() {
 fn the_design_shows_the_pipeline_that_runs() {
     let shown = format!("```js\n{}```\n", pipeline());
     assert!(crate::repo_file("docs/design.md").contains(&shown), "docs/design.md must show {PIPELINE} as it is");
+}
+
+fn simee() -> String {
+    crate::repo_file(SIMEE)
+}
+
+/// Every job of simee's pipeline, each with the arguments its `ci.yml` step passes cargo.
+#[tokio::test]
+async fn simees_linux_jobs_run_as_mek_calls() {
+    let mek = Mek { reached: Arc::new(vec!["simee", "simee-core"]), ..Mek::new(&["linux", "mac", "wasm"]) };
+    let run = mek.run(&simee(), &[]);
+    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    let begun = mek.begun();
+    assert_eq!(begun.len(), 18, "{begun:#?}");
+    let codecs = r#"["simee/openh264","simee/hevc","simee/vp9","simee/av1"]"#;
+    for (name, arguments) in [
+        ("lockRules", r#""second":["desktop/Cargo.lock","tear/Cargo.lock","website/Cargo.lock"]"#),
+        ("shellTest", r#""paths":["scripts/ci/test-*.sh","scripts/test-*.sh"]"#),
+        ("test", &format!(r#""env":{{"SIMEE_REQUIRE_FFMPEG":"1"}},"features":{codecs},"profile":"ci","threads":8"#)),
+        ("test", r#""packages":["simee-netshape","simee-mcp","simee-api","simee-api-stream","simee-camera"]"#),
+        (
+            "lint",
+            r#""cfg":["simee_no_apple_sdk"],"env":{"LIBSQLITE3_SYS_USE_PKG_CONFIG":"1"},"noDefaultFeatures":true,"profile":"ci","target":"aarch64-apple-darwin""#,
+        ),
+        ("lint", r#""workspace":"desktop""#),
+        ("lint", r#""target":"x86_64-pc-windows-msvc""#),
+        ("check", r#""packages":["simee-core","simee-body"],"target":"wasm32-unknown-unknown""#),
+    ] {
+        assert!(
+            begun.iter().any(|key| key.starts_with(&format!("{name} ")) && key.contains(arguments)),
+            "{name} {arguments} in {begun:#?}"
+        );
+    }
+    mek.finish(true, |_| true);
+    assert!(mek.green(&run.await.expect("the run")));
+}
+
+/// A change that reaches no crate compiles nothing on Linux: the checks that read no Rust still run.
+#[tokio::test]
+async fn simee_compiles_nothing_when_no_crate_is_reached() {
+    let mek = Mek::new(&["linux"]);
+    let run = mek.run(&simee(), &[]);
+    mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
+    let begun = mek.begun();
+    assert_eq!(begun.len(), 7, "{begun:#?}");
+    assert!(!begun.iter().any(|key| ["lint ", "docs ", "test ", "check "].iter().any(|name| key.starts_with(name))), "{begun:#?}");
+    mek.finish(true, |_| true);
+    assert!(mek.green(&run.await.expect("the run")));
+}
+
+/// The options simee needs take data only: no command, URL, version, path out of the repository or toolchain variable.
+#[tokio::test]
+async fn the_new_options_refuse_what_isnt_data() {
+    for (code, message) in [
+        ("await test({ threads: 0 })", "`threads` can't be"),
+        ("await test({ threads: '8' })", "`threads` can't be"),
+        ("await test({ ignored: 'all' })", "`ignored` can't be"),
+        ("await test({ profile: 'ci --offline' })", "`profile` can't be"),
+        ("await test({ packages: ['a b'] })", "`packages` can't be"),
+        ("await test({ env: { RUSTFLAGS: '-C x' } })", "`env` can't be"),
+        ("await test({ env: { CARGO_HOME: '/tmp' } })", "`env` can't be"),
+        ("await test({ env: { MIRROR: 'https://example.com' } })", "`env` can't be"),
+        ("await lint({ target: 'x86_64-unknown-freebsd' })", "`target` can't be"),
+        ("await lint({ cfg: ['feature=\\\"x\\\"'] })", "`cfg` can't be"),
+        ("await lint({ workspace: '../other' })", "`workspace` can't be"),
+        ("await lint({ features: ['a/b/c'] })", "`features` can't be"),
+        ("await shellTest({ paths: ['scripts/*.py'] })", "`paths` can't be"),
+        ("await check({ version: '1.0' })", "there is no option `version`"),
+    ] {
+        let mek = Mek::new(&["rust"]);
+        let outcome = mek.run(code, &[]).await.expect("the run");
+        let error = outcome.result.as_ref().expect_err(code);
+        assert!(error.message_lossy().contains(message), "{code}: {error:?}");
+        assert!(mek.begun().is_empty(), "{code}");
+    }
 }
