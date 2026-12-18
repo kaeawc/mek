@@ -954,6 +954,37 @@ pub fn deeper_key(chunk: &str) -> &'static str {
     }
 }
 
+/// The choices a desktop or tablet shows before the fold.
+pub const FIRST_CHOICES: usize = 3;
+
+/// The fold over a surface's choices past the first three: one per surface, so opening it on one
+/// leaves another's closed.
+pub fn choices_more_key(chunk: &str) -> &'static str {
+    match chunk {
+        "inbox" => "inbox-choices-more",
+        "repo" => "repo-choices-more",
+        "code" => "code-choices-more",
+        "search" => "search-choices-more",
+        "change" => "change-choices-more",
+        "review" => "review-choices-more",
+        "ci" => "ci-choices-more",
+        "queue" => "queue-choices-more",
+        "pipeline" => "pipeline-choices-more",
+        "issues" => "issues-choices-more",
+        "security" => "security-choices-more",
+        "billing" => "billing-choices-more",
+        "settings" => "settings-choices-more",
+        _ => "choices-more",
+    }
+}
+
+/// A thin mark beside a line of code, in a diff's gutter: who wrote the line, or whether a test ran
+/// it. A transparent one keeps the column.
+pub fn gutter_mark(c: Color, help: &str) -> El {
+    let r = row().w(12.0).h(20.0).justify_center().center_y().child(row().w(3.0).h(16.0).fill(c));
+    if help.is_empty() { r } else { r.help(help.to_string()) }
+}
+
 /// A screen's first view: its one question, an optional sparkline or status under it, and the one
 /// filled button that opens the choices. Tapping the question goes one level deeper, into
 /// `deeper`: everything else, built only when opened.
@@ -989,17 +1020,6 @@ thread_local! {
 /// columns and the body under them; selecting a row opens its detail as a side sheet. Desktop:
 /// the center column, capped at a readable width, and a right pane that previews the focused
 /// card's evidence and the selected item's detail.
-/// The choices a desktop or tablet shows before the fold.
-pub const FIRST_CHOICES: usize = 3;
-const CHOICES_MORE: &str = "choices-more";
-
-/// A thin mark beside a line of code, in a diff's gutter: who wrote the line, or whether a test ran
-/// it. A transparent one keeps the column.
-pub fn gutter_mark(c: Color, help: &str) -> El {
-    let r = row().w(12.0).h(20.0).justify_center().center_y().child(row().w(3.0).h(16.0).fill(c));
-    if help.is_empty() { r } else { r.help(help.to_string()) }
-}
-
 pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under: Option<El>, deeper: impl FnOnce() -> El, p: &Pal) -> El {
     let f = form();
     if f == Form::Phone {
@@ -1031,7 +1051,8 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
     if !cards.is_empty() {
         let two = f == Form::Tablet;
         // At most three before a fold (owner, 2026-12-17): the rest, a click away, in place.
-        let open = s.is_open(CHOICES_MORE);
+        let more_key = choices_more_key(chunk);
+        let open = s.is_open(more_key);
         let shown = if open { cards.len() } else { cards.len().min(FIRST_CHOICES) };
         let mut grid = row().key("choices").w_full().gap(sp::X3).flex_wrap().items_start();
         for (i, c) in cards.iter().enumerate().take(shown) {
@@ -1041,9 +1062,8 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
         center = center.child(grid);
         if cards.len() > FIRST_CHOICES {
             let rest = cards.len() - FIRST_CHOICES;
-            let line =
-                if open { "Fewer choices".to_string() } else { format!("{rest} more {}", if rest == 1 { "choice" } else { "choices" }) };
-            center = center.child(fold_line(CHOICES_MORE, line, "", open, p));
+            let line = format!("{rest} more {}", if rest == 1 { "choice" } else { "choices" });
+            center = center.child(fold_line(more_key, line, "Three come first; the rest change less, or wait.", open, p));
         }
     }
     center = center.child(col().key(format!("{key}-body")).w_full().grow(1.0).shrink().min_h(0.0).gap(sp::X4).child(body));
@@ -1077,7 +1097,9 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .fill(p.ink.alpha(0.025))
                 .scroll(ScrollSpec { stick_bottom: false });
             if !cards.is_empty() {
-                let i = s.preview().unwrap_or(0).min(cards.len() - 1);
+                // Only a card on screen is previewed: a preview past the fold falls back to the first.
+                let on_screen = if s.is_open(choices_more_key(chunk)) { cards.len() } else { cards.len().min(FIRST_CHOICES) };
+                let i = s.preview().filter(|i| *i < on_screen).unwrap_or(0);
                 pane = pane.child(crate::evidence_view(&cards[i], false, p));
             }
             if let Some(side) = side {
