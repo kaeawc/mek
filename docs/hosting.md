@@ -394,6 +394,12 @@ The push to the delivery's receipt is `mek_webhook_delivery_seconds`. A retry af
 in `plan`, `jobs` or `checks`, not `queue`: the clock for `queue` stops at the first take-up. A run
 that another mek already ended has no parts here.
 
+The parts are the spans of the run's trace (`mek_runs::trace`, #190), and the log line `push to
+verdict` prints that tree for each verdict. Whatever time in a span its children don't cover is
+`mek_unattributed_seconds{span=...}`: the owner's rule is that every millisecond of a run is
+attributed (#189), so anything above the first bucket there is a gap to name. Its labels are mek's own
+span names.
+
 Per-repository numbers are not yet measured: the labels carry no repository, so a per-repository
 table needs another way to read them.
 

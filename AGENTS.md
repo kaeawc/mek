@@ -135,7 +135,7 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-jobs` — background jobs: `MemStore`, `PgStore` (feature `postgres`), `Runner`, the `Store` contract suite.
 - `crates/mek-machines` — machines for jobs within the $25 limit.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log, the replay that labels lines (docs/verification/provenance.md).
-- `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs; in memory or Postgres, with the `Store` contract suite and its crash model.
+- `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs, a run's trace and its unattributed time; in memory or Postgres, with the `Store` contract suite and its crash model.
 - `crates/mek-ux` — the app's surfaces and actions as data.
 - `crates/mek-settings` — settings: a server default, values stored for a tenant and a repository with an audit log, `Mek-*` trailers (docs/settings.md); the action log, undo and irreversible exceptions.
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.

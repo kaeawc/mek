@@ -481,7 +481,8 @@ impl<S: Sleeper> Worker<S> {
             Ok(true) => {
                 if let Some(metrics) = &self.metrics {
                     metrics.observe_verdict(timing.push_to_verdict_ms, timing.webhook_ms, timing.run_ms, timing.computed_ms);
-                    stages.observe(metrics, &*self.clock);
+                    let trace = stages.observe(metrics, &*self.clock);
+                    tracing::info!(run, trace = %trace, "push to verdict");
                 }
             }
             Ok(false) => {}
@@ -1355,6 +1356,9 @@ mod tests {
         assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="1.5",part="queue"} 1"#), "{text}");
         assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="0.25",part="plan"} 1"#), "{text}");
         assert_eq!(text.matches("mek_push_to_verdict_part_seconds_count{").count(), 4, "{text}");
+        // The parts cover the run: on the fake clock nothing is left unattributed (#190).
+        assert!(text.contains(r#"mek_unattributed_seconds_count{span="push to verdict"} 1"#), "{text}");
+        assert!(text.contains(r#"mek_unattributed_seconds_bucket{le="0.00025",span="push to verdict"} 1"#), "{text}");
     }
 
     /// The same lockfile blobs at a new merge: the passed answer is reused, and no lockfile contents are re-read.

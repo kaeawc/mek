@@ -23,6 +23,7 @@ pub mod main_runs;
 mod mem;
 #[cfg(feature = "postgres")]
 mod pg;
+pub mod trace;
 
 #[cfg(feature = "postgres")]
 pub use main_runs::PgMainRuns;
