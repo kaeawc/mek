@@ -48,9 +48,9 @@ const SETTLES: Safety = Safety::Limited { idempotent: true };
 pub(super) const ACCESS_AGENTS: Operation = op(
     ("access", "agents"),
     Safety::ReadOnly,
-    "Your agents: each grant, whose it is, what it may do, and what it is doing now.",
+    "Your agents: what each is doing now and whom it waits on (`waitsOn`), the ones waiting on you first; its change, its last action, and its grant: whose it is and what it may do.",
     &[LIMIT],
-    &["doing", "grant", "name", "owner", "scope"],
+    &["change", "doing", "grant", "lastAction", "name", "owner", "scope", "waitsOn"],
 );
 pub(super) const ACCESS_GRANT: Operation = op(
     ("access", "grant"),

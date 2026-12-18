@@ -1,8 +1,10 @@
-//! Agents: each grant, whose it is, what it may do, and what it is doing now. At a repository's
-//! scope, the agents that may act there.
+//! Agents: what each is doing now, and whom it waits on, the ones that wait on you first
+//! (`mek_ux::agent::Now`); its change and last action; its grant in words. Idle agents come last.
+//! At a repository's scope, the agents that may act there.
 
 use mek_ux::Scope;
-use rune::{Cx, El, col};
+use mek_ux::agent::{Now, grant_words};
+use rune::{Cx, El, col, row};
 
 use crate::State;
 use crate::activity::Status;
@@ -13,59 +15,183 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "agents", render }
 }
 
-/// Agent, grant, for whom, what it may do, repositories, doing now.
-type Agent = (&'static str, &'static str, &'static str, &'static str, &'static [&'static str], &'static str);
+/// An agent, as the list shows it.
+struct Agent {
+    name: &'static str,
+    grant: &'static str,
+    /// Whose grant it is.
+    owner: &'static str,
+    may: &'static [&'static str],
+    repos: &'static [&'static str],
+    now: Now,
+    /// What it is doing, in a few words; empty when idle.
+    doing: &'static str,
+    /// Whom or what it waits on, when it waits.
+    waits: &'static str,
+    change: &'static str,
+    last: &'static str,
+    /// Spent today and the grant's limit a day, in cents.
+    spend: (u32, u32),
+}
 
+/// In the list's order: by `Now`, then as they came.
 const AGENTS: &[Agent] = &[
-    ("waaagh-impl", "g-17", "Sam Rivera", "push, open changes, claim issues", &["ledger"], "Waiting on your review of #412"),
-    ("waaagh-fix", "g-21", "Ana Lima", "push, open changes", &["ledger", "gateway"], "Reverting a hunk of #409 in #77"),
-    (
-        "waaagh-ops",
-        "g-ops-3",
-        "Sam Rivera",
-        "alerts, ask for a higher limit",
-        &["ledger", "gateway", "site"],
-        "Upgrading fastparse-x in #418",
-    ),
-    ("review-bot", "g-22", "Sam Rivera", "comment, findings", &["ledger", "gateway", "site", "handbook", "infra"], ""),
+    Agent {
+        name: "waaagh-impl",
+        grant: "g-17",
+        owner: "Sam Rivera",
+        may: &["push", "open changes", "claim issues"],
+        repos: &["ledger"],
+        now: Now::WaitsOnYou,
+        doing: "prorating invoices on plan change",
+        waits: "your approval of 3 billing hunks",
+        change: "ledger #412",
+        last: "pushed patchset 3, 10:36",
+        spend: (210, 500),
+    },
+    Agent {
+        name: "waaagh-ops",
+        grant: "g-ops-3",
+        owner: "Sam Rivera",
+        may: &["send alerts", "ask for a higher limit", "open changes"],
+        repos: &["ledger", "gateway", "site"],
+        now: Now::WaitsOnYou,
+        doing: "upgrading fastparse-x for the advisory",
+        waits: "a person on a dependency change",
+        change: "ledger #418",
+        last: "updated the lock file, 10:41",
+        spend: (140, 200),
+    },
+    Agent {
+        name: "waaagh-fix",
+        grant: "g-21",
+        owner: "Ana Lima",
+        may: &["push", "open changes"],
+        repos: &["ledger", "gateway"],
+        now: Now::Working,
+        doing: "reverting one hunk of #409",
+        waits: "",
+        change: "gateway #77",
+        last: "ran the checks, 10:44",
+        spend: (60, 300),
+    },
+    Agent {
+        name: "review-bot",
+        grant: "g-22",
+        owner: "Sam Rivera",
+        may: &["comment", "file findings"],
+        repos: &["ledger", "gateway", "site", "handbook", "infra"],
+        now: Now::Idle,
+        doing: "",
+        waits: "",
+        change: "",
+        last: "found the rounding in #412, 10:20",
+        spend: (0, 100),
+    },
 ];
 
-fn detail(a: &Agent, p: &Pal) -> El {
-    col()
-        .key("agent-detail")
-        .w_full()
-        .gap(ui::sp::X3)
-        .child(t(a.0, ui::strong(), p.agent))
-        .child(ui::kv("Grant", format!("{} for {}", a.1, a.2), p))
-        .child(ui::kv("May", a.3, p))
-        .child(ui::kv("Where", a.4.join(", "), p))
-        .child(if a.5.is_empty() { t("Idle", ui::small(), p.muted) } else { ui::agent_text(a.0, a.1, a.5, p) })
+fn dollars(cents: u32) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+fn status(now: Now) -> Status {
+    match now {
+        Now::WaitsOnYou => Status::Blocked,
+        Now::WaitsOnOther | Now::Working => Status::Working,
+        Now::Idle => Status::Idle,
+    }
+}
+
+/// The row's second line: whom it waits on, or its change and last action.
+fn second(a: &Agent) -> String {
+    match a.now {
+        Now::WaitsOnYou => format!("waits on you: {}", a.waits),
+        Now::WaitsOnOther => format!("waits on {}", a.waits),
+        Now::Working => format!("{} · {}", a.change, a.last),
+        Now::Idle => format!("idle · last {}", a.last),
+    }
+}
+
+fn detail(s: &State, a: &Agent, p: &Pal) -> El {
+    let trend = if s.feed.series.agents.len() >= 2 { s.feed.series.agents.clone() } else { ui::sample_trend(a.name, 24) };
+    let mut c = col().key("agent-detail").w_full().gap(ui::sp::X3).child(t(a.name, ui::strong(), p.agent));
+    if !a.doing.is_empty() {
+        c = c.child(ui::para(format!("Is {}.", a.doing), p.ink));
+    }
+    if !a.waits.is_empty() {
+        c = c.child(ui::kv("Waits on", a.waits, p));
+    }
+    if !a.change.is_empty() {
+        c = c.child(ui::kv("Change", a.change, p));
+    }
+    c.child(ui::kv("Last", a.last, p))
+        .child(ui::section("agent-grant", &format!("Grant {} for {}", a.grant, a.owner), p))
+        .child(ui::para(grant_words(a.may, a.repos), p.ink))
+        .child(ui::kv("Spent today", format!("{} of {}", dollars(a.spend.0), dollars(a.spend.1)), p))
+        .child(t("A grant is what a person lets an agent do: where it may push and how much it may spend. Every line it writes is marked as its own.", ui::small(), p.muted).wrap())
+        .child(ui::sparkline(&trend, p.agent).help("Its updates, live"))
 }
 
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let list: Vec<_> = AGENTS.iter().filter(|a| s.level() != Scope::Repo || a.4.contains(&s.repo())).collect();
-    let busy = list.iter().filter(|a| !a.5.is_empty()).count();
-    let line = format!("{busy} of {} agents are working.", list.len());
+    let list: Vec<&Agent> = AGENTS.iter().filter(|a| s.level() != Scope::Repo || a.repos.contains(&s.repo())).collect();
+    let on_you = list.iter().filter(|a| a.now == Now::WaitsOnYou).count();
+    let busy = list.iter().filter(|a| a.now != Now::Idle).count();
+    let line = match on_you {
+        0 => format!("{busy} of {} agents are working; none waits on you.", list.len()),
+        1 => "1 agent waits on you.".to_string(),
+        n => format!("{n} agents wait on you."),
+    };
     let items: Vec<El> = list
         .iter()
         .map(|a| {
-            let st = if a.5.is_empty() { Status::Idle } else { Status::Working };
-            ui::cells(&[(24.0, ui::status(st, &p)), (0.0, t(a.0, ui::body(), p.agent)), (80.0, t(a.1, ui::small(), p.muted))])
-                .help(format!("for {}", a.2))
+            let tone = if a.now == Now::WaitsOnYou { p.warn } else { p.muted };
+            row()
+                .w_full()
+                .min_h(ui::hit(44.0))
+                .py(ui::sp::X1)
+                .gap(ui::sp::X3)
+                .center_y()
+                .child(row().w(16.0).justify_center().child(ui::status(status(a.now), &p)))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(
+                            row()
+                                .gap(ui::sp::X2)
+                                .child(t(a.name, ui::body(), p.agent))
+                                .child(t(if a.doing.is_empty() { "idle" } else { a.doing }, ui::body(), p.muted).shrink()),
+                        )
+                        .child(t(second(a), ui::small(), tone)),
+                )
+                .help(format!("grant {} for {}", a.grant, a.owner))
         })
         .collect();
     let sel = s.selected().min(list.len().saturating_sub(1));
-    let rows = ui::rows(s, "agent-list", "fold-agents", items, "Idle agents.", &p);
-    let side = list.get(sel).map_or(col(), |a| detail(a, &p));
-    let trend = if s.feed.series.agents.len() >= 2 { s.feed.series.agents.clone() } else { ui::sample_trend("agents", 24) };
+    let rows = ui::rows(s, "agent-list", "fold-agents", items, "Ranked below the ones above; idle agents last.", &p);
+    let side = list.get(sel).map_or(col(), |a| detail(s, a, &p));
+    let q = if on_you > 0 { crate::choices::waiting(&line) } else { crate::choices::statement(&line, false) };
     col().key("agents").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Agents", "", "agents", &p)).child(ui::ask_q(
         s,
         "agents",
-        Some(crate::choices::statement(&line, false)),
-        Some(ui::sparkline(&trend, p.agent).help("Agent updates, live")),
+        Some(q),
+        None,
         || ui::split(s, "agents-body", rows, side, 380.0, 480.0, false, &p),
         &p,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_are_listed_in_their_order() {
+        assert!(AGENTS.windows(2).all(|w| w[0].now <= w[1].now), "waiting on you first, idle last");
+        assert!(AGENTS.iter().all(|a| a.doing.is_empty() == (a.now == Now::Idle)), "an agent at work says what it does");
+        assert!(AGENTS.iter().all(|a| a.waits.is_empty() == !matches!(a.now, Now::WaitsOnYou | Now::WaitsOnOther)));
+    }
 }

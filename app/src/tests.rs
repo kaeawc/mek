@@ -2221,3 +2221,21 @@ fn changes_group_by_what_they_wait_on() {
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a row opens its change");
 }
+
+/// Agents open on the ones that wait on you, each saying what it is doing and on what it waits;
+/// the side says its grant in words, and no live bar sits under the question.
+#[test]
+fn agents_say_what_they_are_doing() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "agents");
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("wait on you"), "{answer}");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t.starts_with("waits on you:")), "the first says on what it waits");
+    assert!(texts.iter().any(|t| t.starts_with("May push")), "the grant in words");
+    let q = rect(&rt, "answer").expect("the question");
+    let list = rect(&rt, "agent-list").expect("the list");
+    let between = rt.elements().into_iter().filter(|e| on_screen(e) && e.rect[1] > q[1] + q[3] && e.rect[1] + e.rect[3] < list[1]);
+    assert!(between.into_iter().all(|e| e.help.as_deref() != Some("Agent updates, live")), "no bar under the question");
+}

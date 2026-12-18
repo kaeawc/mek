@@ -402,6 +402,10 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   waits on is this list's question, so here each row says why in one line ("4 of 9 checks running, 5
   reused") rather than a tap in. Where the open ones don't fit, each group past what waits on you
   shows one and folds the rest. `mek pr list` names the same group (`mek_ux::change::Waits`).
+- **Agents say what they are doing** (owner, 2026-12-18). The Agents list opens on the agents that
+  wait on you, each saying what it is doing and on what it waits, then those at work with their
+  change and last action; idle ones last. A grant reads as a sentence ("May push and open changes in
+  ledger.") with what it spent today (`mek_ux::agent`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.
