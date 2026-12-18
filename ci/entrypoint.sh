@@ -7,4 +7,4 @@ if [ -n "${MEK_GIT_DIR:-}" ]; then
   mkdir -p "$MEK_GIT_DIR"
   chown "$uid:$uid" "$MEK_GIT_DIR"
 fi
-exec setpriv --reuid="$uid" --regid="$uid" --clear-groups --inh-caps=-all /mek serve "$@"
+exec setpriv --reuid="$uid" --regid="$uid" --clear-groups /mek serve "$@"
