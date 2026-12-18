@@ -163,6 +163,66 @@ pub(crate) struct TreeEntry {
     pub(crate) sha: String,
 }
 
+/// A job of an Actions run that failed: its name, as a stranger may have written it, and its page.
+pub(crate) struct FailedJob {
+    pub(crate) name: String,
+    pub(crate) url: Option<String>,
+}
+
+/// An issue that this App opened: its number and its text.
+pub(crate) struct Written {
+    pub(crate) number: u64,
+    pub(crate) body: String,
+}
+
+/// An issue as GitHub lists it: who opened it, and the App that did, if one did.
+#[derive(Deserialize)]
+pub(crate) struct Listed {
+    number: u64,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    pull_request: Option<serde_json::Value>,
+    #[serde(default)]
+    performed_via_github_app: Option<ByApp>,
+    #[serde(default)]
+    user: Option<User>,
+}
+
+#[derive(Deserialize)]
+struct ByApp {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+/// The most bytes one issue takes in GitHub's list of issues: a body of 65,536 characters, each at most
+/// 12 bytes of JSON (a character outside the BMP as two `\uXXXX` escapes), and 128 KiB for the rest (title,
+/// users, up to 100 labels, assignees, milestone, reactions).
+const MAX_LISTED_ISSUE: usize = 65_536 * 12 + 128 * 1024;
+
+/// Issues to a page: as many of the longest as fit in [`MAX_ANSWER`], so no page is ever too large to read.
+/// 2,097,152 / 917,504 is 2.
+const ISSUES_PER_PAGE: usize = MAX_ANSWER / MAX_LISTED_ISSUE;
+
+/// The most pages of the App's own issues read. Past them mek fails rather than open a second issue.
+const MAX_ISSUE_PAGES: usize = 100;
+
+/// Whether `listed` is the App's own: opened as the App's bot, `login`, a `Bot`. That is the proof: GitHub
+/// leaves `performed_via_github_app` null for what the App does with its installation token, and sets it
+/// for what a person does through the App with a token of their own, whose author is that person. So the
+/// field may be null or `app_id`, never another App.
+pub(crate) fn own(listed: Listed, app_id: u64, login: &str) -> Option<Written> {
+    let by_app = listed.performed_via_github_app.is_none_or(|app| app.id == app_id);
+    let by_bot = listed.user.is_some_and(|user| user.kind == "Bot" && user.login == login);
+    (by_app && by_bot).then(|| Written { number: listed.number, body: listed.body.unwrap_or_default() })
+}
+
 /// A file at a commit.
 pub(crate) enum File {
     Missing,
@@ -213,6 +273,20 @@ impl Github {
     /// more. It lasts an hour; mek uses it for one look at one pull request.
     pub(crate) async fn installation<'a>(&'a self, id: u64, repository: &'a Repository) -> Result<InstallationApi<'a>, Error> {
         self.installation_with(id, repository, PERMISSIONS).await
+    }
+
+    /// The login of the App's bot, `<slug>[bot]`: who GitHub says opened what the App opened.
+    pub(crate) async fn bot_login(&self) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            slug: String,
+        }
+        let what = "reading the App";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        let answer: Answer = read(what, &self.call(what, Method::GET, "/app", &app, false, None).await?)?;
+        let slug = answer.slug;
+        let fits = (1..=100).contains(&slug.len()) && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if fits { Ok(format!("{slug}[bot]")) } else { Err(Error::Answer { what }) }
     }
 
     /// [`Github::installation`], with a token that may do exactly `permissions`.
@@ -456,10 +530,17 @@ impl InstallationApi<'_> {
     /// The names of the jobs of an Actions run's latest attempt that failed or timed out, in the order
     /// GitHub lists them, from every page up to 1,000 jobs; an error past that.
     pub(crate) async fn failed_jobs(&self, run: u64) -> Result<Vec<String>, Error> {
+        Ok(self.failed_job_list(run).await?.into_iter().map(|job| job.name).collect())
+    }
+
+    /// [`InstallationApi::failed_jobs`], each with its page on GitHub.
+    pub(crate) async fn failed_job_list(&self, run: u64) -> Result<Vec<FailedJob>, Error> {
         #[derive(Deserialize)]
         struct Job {
             name: String,
             conclusion: Option<String>,
+            #[serde(default)]
+            html_url: Option<String>,
         }
         #[derive(Deserialize)]
         struct Answer {
@@ -476,7 +557,7 @@ impl InstallationApi<'_> {
             let answer: Answer = self.get(what, &format!("/actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}")).await?;
             let listed = answer.jobs.len();
             seen = u64::try_from(listed).ok().and_then(|listed| seen.checked_add(listed)).ok_or(Error::Answer { what })?;
-            names.extend(answer.jobs.into_iter().filter(failed).map(|job| job.name));
+            names.extend(answer.jobs.into_iter().filter(failed).map(|job| FailedJob { name: job.name, url: job.html_url }));
             if listed < 100 || seen >= answer.total_count {
                 return Ok(names);
             }
@@ -491,6 +572,88 @@ impl InstallationApi<'_> {
         let path = format!("/repos/{}/actions/workflows/{}/dispatches", self.repository, encoded(workflow).replace('/', "%2F"));
         let body = json!({"ref": branch, "inputs": inputs});
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
+    }
+
+    /// An Actions run's page on GitHub.
+    pub(crate) async fn run_url(&self, run: u64) -> Result<Option<String>, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            html_url: Option<String>,
+        }
+        let answer: Answer = self.get("reading the run", &format!("/actions/runs/{run}")).await?;
+        Ok(answer.html_url)
+    }
+
+    /// The pull requests merged as `at`, as number and page: the one that brought a merge to main.
+    pub(crate) async fn merged_pulls(&self, at: &Sha) -> Result<Vec<(u64, Option<String>)>, Error> {
+        #[derive(Deserialize)]
+        struct Listed {
+            number: u64,
+            #[serde(default)]
+            html_url: Option<String>,
+            #[serde(default)]
+            merged_at: Option<String>,
+        }
+        let answer: Vec<Listed> = self.get("listing the commit's pull requests", &format!("/commits/{at}/pulls?per_page=10")).await?;
+        Ok(answer.into_iter().filter(|pull| pull.merged_at.is_some()).map(|pull| (pull.number, pull.html_url)).collect())
+    }
+
+    /// The open issues with `label` that the App's bot `login` opened, newest first. GitHub filters them:
+    /// anyone may open an issue in a public repository and write anything in it, but setting a label takes
+    /// triage, and the creator is who opened it, so a stranger's text is never downloaded. Each is checked
+    /// again ([`own`]). [`ISSUES_PER_PAGE`] to a page; past [`MAX_ISSUE_PAGES`] an error, never a miss.
+    pub(crate) async fn own_open_issues(&self, label: &str, login: &str) -> Result<Vec<Written>, Error> {
+        let what = "listing the open issues";
+        let query = format!("/issues?state=open&labels={}&creator={}&per_page={ISSUES_PER_PAGE}", encoded(label), encoded(login));
+        let mut out = Vec::new();
+        for page in 1..=MAX_ISSUE_PAGES {
+            let listed: Vec<Listed> = self.get(what, &format!("{query}&page={page}")).await?;
+            let count = listed.len();
+            let issues = listed.into_iter().filter(|issue| issue.pull_request.is_none());
+            out.extend(issues.filter_map(|issue| own(issue, self.github.app_id, login)));
+            if count < ISSUES_PER_PAGE {
+                return Ok(out);
+            }
+        }
+        Err(Error::Answer { what })
+    }
+
+    /// Makes the label `name`, unless the repository has it.
+    pub(crate) async fn ensure_label(&self, name: &str, color: &str, description: &str) -> Result<(), Error> {
+        let what = "making a label";
+        let path = format!("/repos/{}/labels", self.repository);
+        let body = json!({"name": name, "color": color, "description": description});
+        let answer = self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?;
+        // GitHub answers 422 for a label it has already.
+        if answer.status == StatusCode::UNPROCESSABLE_ENTITY { Ok(()) } else { success(what, &answer) }
+    }
+
+    /// Opens an issue with `labels`; its number. It needs a token that may write to Issues.
+    pub(crate) async fn open_issue(&self, title: &str, body: &str, labels: &[&str]) -> Result<u64, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            number: u64,
+        }
+        let what = "opening an issue";
+        let path = format!("/repos/{}/issues", self.repository);
+        let body = json!({"title": title, "body": body, "labels": labels});
+        let answer: Answer = read(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)?;
+        Ok(answer.number)
+    }
+
+    /// Writes issue `issue`'s body anew. It needs a token that may write to Issues.
+    pub(crate) async fn edit_issue_body(&self, issue: u64, body: &str) -> Result<(), Error> {
+        let what = "editing an issue";
+        let path = format!("/repos/{}/issues/{issue}", self.repository);
+        success(what, &self.github.call(what, Method::PATCH, &path, &self.token, false, Some(json!({"body": body}))).await?)
+    }
+
+    /// Comments on issue `issue`. It needs a token that may write to Issues.
+    pub(crate) async fn comment(&self, issue: u64, body: &str) -> Result<(), Error> {
+        let what = "commenting on an issue";
+        let path = format!("/repos/{}/issues/{issue}/comments", self.repository);
+        success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(json!({"body": body}))).await?)
     }
 
     /// Every entry in the tree of `at` that has a kind and a blob id, without reading any contents:
