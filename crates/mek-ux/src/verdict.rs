@@ -8,6 +8,8 @@
 pub struct Failing {
     /// The job's name.
     pub job: &'static str,
+    /// The line it points to: "src/billing/period.rs:41".
+    pub at: &'static str,
     /// Main fails the same job the same way: since which merge, and the change that fixes it, if any.
     pub on_main: Option<(u32, Option<u32>)>,
 }
@@ -20,9 +22,9 @@ pub fn question(failing: &[Failing], running: usize) -> String {
             1 => "Nothing fails; 1 job is still running.".to_string(),
             n => format!("Nothing fails; {n} jobs are still running."),
         },
-        [Failing { job, on_main: Some((_, Some(fix))) }] => format!("{job} fails as it does on main; #{fix} fixes both."),
-        [Failing { job, on_main: Some((by, None)) }] => format!("{job} fails as on main since #{by}; nobody fixes it."),
-        [Failing { job, on_main: None }] => format!("{job} fails here and passes on main."),
+        [Failing { job, on_main: Some((_, Some(fix))), .. }] => format!("{job} fails as it does on main; #{fix} fixes it."),
+        [Failing { job, on_main: Some((by, None)), .. }] => format!("{job} fails as on main since #{by}; nobody fixes it."),
+        [Failing { job, on_main: None, .. }] => format!("{job} fails here and passes on main."),
         many => {
             let main = many.iter().filter(|f| f.on_main.is_some()).count();
             match main {
@@ -45,11 +47,11 @@ pub fn cause(f: &Failing) -> &'static str {
 mod tests {
     use super::*;
 
-    const LINT: Failing = Failing { job: "lint", on_main: Some((409, Some(417))) };
+    const LINT: Failing = Failing { job: "lint", at: "src/billing/period.rs:41", on_main: Some((409, Some(417))) };
 
     #[test]
     fn a_failure_main_shares_names_the_fix_and_is_not_this_changes() {
-        assert_eq!(question(&[LINT], 1), "lint fails as it does on main; #417 fixes both.");
+        assert_eq!(question(&[LINT], 1), "lint fails as it does on main; #417 fixes it.");
         assert_eq!(cause(&LINT), "not this change");
         let alone = Failing { on_main: Some((409, None)), ..LINT };
         assert_eq!(question(&[alone], 0), "lint fails as on main since #409; nobody fixes it.");
@@ -57,7 +59,7 @@ mod tests {
 
     #[test]
     fn a_failure_of_its_own_is_this_changes() {
-        let own = Failing { job: "test", on_main: None };
+        let own = Failing { job: "test", at: "tests/refund.rs:12", on_main: None };
         assert_eq!(question(&[own], 0), "test fails here and passes on main.");
         assert_eq!(cause(&own), "this change");
         assert_eq!(question(&[own, own], 0), "2 jobs fail here and pass on main.");

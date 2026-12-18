@@ -1122,7 +1122,7 @@ fn a_changes_checks_say_whose_failure_it_is() {
     let label = |rt: &Runtime<State>, k: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
     };
-    assert_eq!(label(&rt, "answer"), "lint fails as it does on main; #417 fixes both.");
+    assert_eq!(label(&rt, "answer"), "lint fails as it does on main; #417 fixes it.");
     let why = rt.elements().into_iter().filter(|e| e.path.contains("ci-why")).filter_map(|e| e.text).collect::<Vec<_>>();
     assert!(why.iter().any(|t| t == "not this change") && why.iter().any(|t| t.contains("#409")), "{why:?}");
 }

@@ -87,8 +87,8 @@ const STORY: &[Step] = &[
     Step {
         when: 6,
         by: By::Agent,
-        title: "Patchset 3 fixes the lint",
-        body: "clippy::needless_borrow; the checks run again.",
+        title: "Patchset 3 rounds refunds per line",
+        body: "The checks run again. lint stays red: main fails it the same since #409.",
         concept: None,
         files: &["src/billing/invoice.rs"],
     },
@@ -182,7 +182,7 @@ fn story(s: &State, p: &Pal) -> El {
             .fill(p.raised)
             .border(1.0, p.line)
             .child(t("Now", ui::strong(), p.ink))
-            .child(ui::para("Waits on Ana Lima to approve billing/, and on the refund rounding, still open. Lint is red as it is on main; #417 fixes both.", p.ink)),
+            .child(ui::para("Waits on Ana Lima to approve billing/, and on the refund rounding, still open. Lint is red as it is on main; #417 fixes it.", p.ink)),
     )
 }
 

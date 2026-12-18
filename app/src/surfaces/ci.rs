@@ -190,7 +190,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         ui::facts(
             &format!("why {} fails", f.job),
             &[
-                ("Failing", format!("{} · src/billing/period.rs:41", f.job)),
+                ("Failing", format!("{} · {}", f.job, f.at)),
                 ("On main", main),
                 ("Cause", mek_ux::verdict::cause(f).to_string()),
             ],

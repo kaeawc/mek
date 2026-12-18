@@ -85,7 +85,7 @@ const RULE: &[&str] = &["[rule.billing-paths]", "paths = [\"src/billing/**\"]", 
 const QUEUE: &[&str] = &["#412 patchset 3   lint, test-e2e   running", "#415 stacked on #412   waits", "batch #416 + #418   running"];
 
 /// What fails on #412: lint, the same way it fails on main since #409, which #417 fixes.
-pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] = &[mek_ux::verdict::Failing { job: "lint", on_main: Some((409, Some(417))) }];
+pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] = &[mek_ux::verdict::Failing { job: "lint", at: "src/billing/period.rs:41", on_main: Some((409, Some(417))) }];
 
 const LINT: &[&str] = &[
     "error: this expression creates a reference which is immediately dereferenced",
@@ -173,7 +173,7 @@ pub fn question(chunk: &str) -> Option<Question> {
             vec![
                 c(
                     "Wait for #417",
-                    "#412 lands through the queue after #417, tested on main with the fix in.",
+                    "Says when #417's run ends, so #412's lint can run again.",
                     "wait",
                     Some("ci.wait"),
                     ev("lint on period.rs", LINT, 1..3, "Line 41 changed in #409, not here; main fails the same job."),
