@@ -54,7 +54,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek pr checks` | a pull request's checks, and whether they are green |
 | `mek pr list\|view\|diff\|create\|merge\|close`, `mek review view\|approve\|comment\|claim\|handoff\|resolve` | changes and review on mek: designed, and not served yet |
 | `mek inbox list\|done\|snooze\|delegate`, `mek queue list`, `mek flaky list`, `mek pipeline view` | what needs you, main and the queue, flaky tests, the pipeline: designed, not served yet |
-| `mek issue list\|view\|create\|claim\|close\|import`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, security alerts, private advisories: designed, not served yet |
+| `mek issue list\|view\|create\|claim\|close\|import`, `mek milestone list`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, milestones, security alerts, private advisories: designed, not served yet |
 | `mek repo view\|add\|archive\|restore\|export`, `mek code view\|refs`, `mek search code\|repos` | repositories and code: designed, not served yet |
 | `mek billing view\|limit\|request`, `mek access list\|grant\|revoke` | money and who may do what: designed, not served yet. Each is an action in the app too ([crates/mek-ux](crates/mek-ux/README.md)) |
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |

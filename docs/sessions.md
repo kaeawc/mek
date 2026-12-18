@@ -7,7 +7,8 @@ they left off, from mek on the web, the desktop or the command line.
 
 One window of the app as it was left: its panes as a tree of splits, what each pane showed (its path
 under `/app` and how it showed it: the selected row, review's lens and scope, whether the detail was
-open), which pane had the focus, which was maximized, where the tab list sat and the theme. It is text
+open), which pane had the focus, which was maximized, where the tab list sat, what it pins (a `nav` line, only
+when the person changed it from the default preset, so an older reader still reads the rest) and the theme. It is text
 in one format, `mek_ux::session` (crates/mek-ux/src/session.rs), which the app writes, the server checks
 strictly before it keeps anything, and the command line reads. Nothing else of the person's is in it:
 no content of what the panes showed, only where they were.

@@ -10,8 +10,11 @@ Until the backend is served, an action only says which `mek` command would run.
 
 - `src/lib.rs`: the shell. Navigation follows four scopes (`mek_ux::TABS`): you, the
   organization, a directory and a repository, plus a change. There is one tab list (`tab_list`): a
-  sidebar from a tablet up, one row under the top bar on a phone, with the focused pane's scope's
-  tabs, then yours. From a tablet up a person can put it in the row on top instead (`TabPlace`,
+  sidebar from a tablet up, one row under the top bar on a phone. It shows the person's pins
+  (`mek_ux::nav`, `State::pins`; the Solo preset to start), each at the focused pane's scope or the
+  nearest broader one, the open tab wherever it is, then "More" over the rest; the Everything preset
+  shows the focused pane's scope's tabs, then yours. "Customize navigation" (`Sheet::Nav`, the
+  palette's `app.nav.customize`) picks a preset and pins, unpins and reorders. From a tablet up a person can put it in the row on top instead (`TabPlace`,
   the You menu or the palette's `app.tabs.place`, the app's own action like the panes'); it is
   never both. A breadcrumb ("northwind / payments / ledger ▾") is the switcher. It also draws
   the panes, and holds the command palette (Cmd-K or Ctrl-K), the keymap, routes under `/app`, the

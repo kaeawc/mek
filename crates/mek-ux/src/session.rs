@@ -4,12 +4,15 @@
 //! dependency so the app carries no parser of its own.
 //!
 //! The text is lines. A version line, the window's own lines, then the tree of panes in prefix
-//! order: a `split` line is followed by its two sides, a `pane` line is one pane.
+//! order: a `split` line is followed by its two sides, a `pane` line is one pane. The `nav` line
+//! (what the tab list pins, `crate::nav`) is there only when the person changed it from the
+//! default, so a session without one reads as before.
 //!
 //! ```text
 //! mek-session 1
 //! tabs top
 //! theme dark
+//! nav pins changes,milestones,issues
 //! focus 1
 //! max -
 //! split right 500
@@ -21,6 +24,7 @@
 //! that isn't a plain app path, or text over [`MAX_BYTES`] is an error, never a guess.
 #![deny(clippy::arithmetic_side_effects)]
 
+use crate::nav::Pins;
 use std::fmt::{self, Write as _};
 
 /// The first line, and the format's version.
@@ -91,6 +95,8 @@ pub enum Node {
 pub struct Session {
     pub tabs: Tabs,
     pub theme: Theme,
+    /// What the tab list pins. `None`: the default preset.
+    pub pins: Option<Pins>,
     /// The focused pane, counted from 0 in the tree's order.
     pub focus: usize,
     /// The pane shown alone, if one is.
@@ -187,6 +193,7 @@ impl Session {
         Session {
             tabs: Tabs::Side,
             theme: Theme::System,
+            pins: None,
             focus: 0,
             maximized: None,
             root: Node::Pane(Pane { path: path.to_owned(), lens: 0, scope: 3, sel: 0, detail: false }),
@@ -214,6 +221,16 @@ impl Session {
             Theme::Dark => "dark",
         };
         let _ = writeln!(out, "theme {theme}");
+        match &self.pins {
+            Some(Pins::Preset(p)) => {
+                let _ = writeln!(out, "nav preset {}", p.id);
+            }
+            Some(Pins::Own(v)) if v.is_empty() => out.push_str("nav pins -\n"),
+            Some(Pins::Own(v)) => {
+                let _ = writeln!(out, "nav pins {}", v.join(","));
+            }
+            None => {}
+        }
         let _ = writeln!(out, "focus {}", self.focus);
         match self.maximized {
             Some(n) => {
@@ -230,7 +247,7 @@ impl Session {
         if text.len() > MAX_BYTES {
             return Err(Error::TooLong);
         }
-        let mut lines = text.lines().enumerate().map(|(i, l)| (i.saturating_add(1), l));
+        let mut lines = text.lines().enumerate().map(|(i, l)| (i.saturating_add(1), l)).peekable();
         if lines.next().map(|(_, l)| l) != Some(VERSION_LINE) {
             return Err(Error::Version);
         }
@@ -252,6 +269,15 @@ impl Session {
             "dark" => Theme::Dark,
             _ => return Err(Error::Line(n)),
         };
+        let pins = match lines.next_if(|(_, l)| l.starts_with("nav ")) {
+            Some((n, line)) => Some(pins(line).ok_or(Error::Line(n))?),
+            None => None,
+        };
+        let mut field = |name: &str| -> Result<(usize, String), Error> {
+            let (n, line) = lines.next().ok_or(Error::Ended)?;
+            let value = line.strip_prefix(name).and_then(|v| v.strip_prefix(' ')).ok_or(Error::Line(n))?;
+            Ok((n, value.to_owned()))
+        };
         let (n, focus) = field("focus")?;
         let focus = number::<usize>(&focus).ok_or(Error::Line(n))?;
         let (n, max) = field("max")?;
@@ -264,8 +290,21 @@ impl Session {
         if focus >= count || maximized.is_some_and(|m| m >= count) {
             return Err(Error::NoSuchPane);
         }
-        Ok(Session { tabs, theme, focus, maximized, root })
+        Ok(Session { tabs, theme, pins, focus, maximized, root })
     }
+}
+
+/// A `nav` line's pins: `nav preset <id>` or `nav pins <chunk>,<chunk>` (`-` for none), each a
+/// surface that can be pinned, once.
+fn pins(line: &str) -> Option<Pins> {
+    let mut words = line.split(' ').skip(1);
+    let pins = match (words.next(), words.next()) {
+        (Some("preset"), Some(id)) => Pins::preset(id),
+        (Some("pins"), Some("-")) => Some(Pins::Own(Vec::new())),
+        (Some("pins"), Some(list)) => Pins::own(list.split(',')),
+        _ => None,
+    }?;
+    words.next().is_none().then_some(pins)
 }
 
 /// A number as this format writes it: digits only, no sign, no leading zero.
@@ -333,6 +372,7 @@ mod tests {
         Session {
             tabs: Tabs::Top,
             theme: Theme::Dark,
+            pins: Pins::own(["changes", "milestones", "issues"]),
             focus: 2,
             maximized: Some(1),
             root: Node::Split {
@@ -353,12 +393,21 @@ mod tests {
     fn a_session_reads_back_as_written() {
         let s = three();
         let text = s.encode();
-        assert!(text.starts_with("mek-session 1\ntabs top\ntheme dark\nfocus 2\nmax 1\nsplit right 400\n"), "{text}");
+        assert!(
+            text.starts_with("mek-session 1\ntabs top\ntheme dark\nnav pins changes,milestones,issues\nfocus 2\nmax 1\nsplit right 400\n"),
+            "{text}"
+        );
         assert_eq!(Session::decode(&text), Ok(s.clone()));
         assert_eq!(s.panes().len(), 3);
         assert_eq!(s.focused().map(|p| p.path.as_str()), Some("/"));
         let one = Session::single("/northwind/ledger");
-        assert_eq!(Session::decode(&one.encode()), Ok(one));
+        assert!(!one.encode().contains("nav"), "the default pins write no line, so an older reader reads it");
+        assert_eq!(Session::decode(&one.encode()), Ok(one.clone()));
+        for (pins, line) in [(Pins::preset("team"), "nav preset team"), (Pins::own([]), "nav pins -")] {
+            let s = Session { pins, ..one.clone() };
+            assert!(s.encode().contains(&format!("{line}\n")));
+            assert_eq!(Session::decode(&s.encode()), Ok(s));
+        }
     }
 
     #[test]
@@ -380,17 +429,21 @@ mod tests {
         assert_eq!(Session::decode("mek-session 2\n"), Err(Error::Version));
         assert_eq!(swap("tabs top", "tabs left"), Err(Error::Line(2)));
         assert_eq!(swap("theme dark", "theme"), Err(Error::Line(3)));
-        assert_eq!(swap("focus 2", "focus 02"), Err(Error::Line(4)));
+        assert_eq!(swap("nav pins changes", "nav pins review"), Err(Error::Line(4)));
+        assert_eq!(swap("nav pins changes,milestones", "nav pins changes,changes"), Err(Error::Line(4)));
+        assert_eq!(swap("nav pins", "nav preset nobody"), Err(Error::Line(4)));
+        assert_eq!(swap("nav pins changes,milestones,issues", "nav preset solo extra"), Err(Error::Line(4)));
+        assert_eq!(swap("focus 2", "focus 02"), Err(Error::Line(5)));
         assert_eq!(swap("focus 2", "focus 3"), Err(Error::NoSuchPane));
         assert_eq!(swap("max 1", "max 9"), Err(Error::NoSuchPane));
-        assert_eq!(swap("split right 400", "split right 50"), Err(Error::Line(6)));
-        assert_eq!(swap("split right 400", "split left 400"), Err(Error::Line(6)));
-        assert_eq!(swap("detail=0", "detail=2"), Err(Error::Line(7)));
-        assert_eq!(swap("scope=2", "scope=4"), Err(Error::Line(7)));
-        assert_eq!(swap("lens=1 scope", "scope=1 lens"), Err(Error::Line(7)));
-        assert_eq!(swap("/northwind/ledger/checks", "/a/../b"), Err(Error::Line(9)));
-        assert_eq!(Session::decode(&format!("{good}pane / lens=0 scope=0 sel=0 detail=0\n")), Err(Error::Trailing(11)));
-        assert_eq!(Session::decode(&good.replace("max 1\n", "")), Err(Error::Line(5)));
+        assert_eq!(swap("split right 400", "split right 50"), Err(Error::Line(7)));
+        assert_eq!(swap("split right 400", "split left 400"), Err(Error::Line(7)));
+        assert_eq!(swap("detail=0", "detail=2"), Err(Error::Line(8)));
+        assert_eq!(swap("scope=2", "scope=4"), Err(Error::Line(8)));
+        assert_eq!(swap("lens=1 scope", "scope=1 lens"), Err(Error::Line(8)));
+        assert_eq!(swap("/northwind/ledger/checks", "/a/../b"), Err(Error::Line(10)));
+        assert_eq!(Session::decode(&format!("{good}pane / lens=0 scope=0 sel=0 detail=0\n")), Err(Error::Trailing(12)));
+        assert_eq!(Session::decode(&good.replace("max 1\n", "")), Err(Error::Line(6)));
         assert_eq!(Session::decode(&format!("{good}{}", " ".repeat(MAX_BYTES))), Err(Error::TooLong));
         // Seven panes: one over the limit, however the tree is shaped.
         let mut seven = String::from("mek-session 1\ntabs side\ntheme system\nfocus 0\nmax -\n");
@@ -413,6 +466,9 @@ mod tests {
                 "mek-session 1\n",
                 "tabs top\n",
                 "theme dark\n",
+                "nav preset solo\n",
+                "nav pins changes,inbox\n",
+                "nav pins review\n",
                 "focus 0\n",
                 "focus 1\n",
                 "max -\n",

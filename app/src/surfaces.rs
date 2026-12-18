@@ -18,6 +18,7 @@ mod files;
 pub(crate) mod inbox;
 mod insights;
 mod issues;
+mod milestones;
 mod org;
 mod people;
 mod pipeline;
@@ -70,6 +71,11 @@ pub async fn load_inbox() -> Surface {
 #[rune::split("issues")]
 pub async fn load_issues() -> Surface {
     issues::module()
+}
+
+#[rune::split("milestones")]
+pub async fn load_milestones() -> Surface {
+    milestones::module()
 }
 
 #[rune::split("pipeline")]

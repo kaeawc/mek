@@ -233,6 +233,13 @@ pub(super) const ISSUE_VIEW: Operation = op(
     &[ID],
     &["body", "changes", "checks", "closesWhen", "id", "state", "subIssues", "title"],
 );
+pub(super) const MILESTONE_LIST: Operation = op(
+    ("milestone", "list"),
+    Safety::ReadOnly,
+    "Milestones, the least done first: each with its issues closed, ready, claimed and blocked, across the repository or, without one, all of yours.",
+    &[LIMIT, param("state", Kind::Text, Need::Never, "open, closed or all. Default: open.")],
+    &["blocked", "claimed", "closed", "due", "id", "ready", "repository", "title"],
+);
 pub(super) const PIPELINE_VIEW: Operation = op(
     ("pipeline", "view"),
     Safety::ReadOnly,
