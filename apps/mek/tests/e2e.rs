@@ -1848,6 +1848,100 @@ async fn mek_settings_changes_a_repository_and_logs_who() {
     srv.shutdown().await;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The app's sessions: the store on both backends, the routes and `mek session` against a live server.
+// ---------------------------------------------------------------------------------------------
+
+/// The sessions store contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn app_sessions_on_test_backend() {
+    mek_server::sessions::conformance::run(&mek_server::sessions::MemSessions::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_app_session", &[]).await.expect("truncate");
+            drop(conn);
+            mek_server::sessions::conformance::run(&mek_server::sessions::PgSessions::new(pool)).await;
+        }
+    }
+}
+
+const SESSION_ALICE: &str = "e2e-session-alice-token-1111111111111111111";
+const SESSION_BOB: &str = "e2e-session-bob-token-22222222222222222222222";
+const SESSION_AGENT: &str = "e2e-session-agent-token-333333333333333333333";
+
+/// A person keeps a window and reads it back, from the API and from `mek session`; another person sees
+/// none of it, an agent's token is refused, and text that isn't a session is refused before anything is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mek_session_resumes_a_persons_window() {
+    let tokens = mek_server::settings::ApiTokens::parse(&format!(
+        "user:alice acme read {SESSION_ALICE}\nuser:bob acme read {SESSION_BOB}\nagent:bot@alice acme settings:read {SESSION_AGENT}"
+    ))
+    .expect("tokens");
+    let api = mek_server::sessions::SessionsApi::new(tokens, Arc::new(mek_server::sessions::MemSessions::new()));
+    let state = AppState::new(Config { sessions: Some(api), ..Config::default() });
+    let srv = Server::start_app(mek_server::router(state.clone()), state, None).await;
+    let server = srv.url("http", "");
+    let http = client(ClientOptions::default());
+    let send = |method: http::Method, path: &str, token: &str, body: Option<String>| {
+        let http = &http;
+        let url = format!("{server}{path}");
+        let token = token.to_owned();
+        async move {
+            let headers = vec![
+                (http::header::AUTHORIZATION, http::HeaderValue::try_from(format!("Bearer {token}")).expect("header")),
+                (http::header::CONTENT_TYPE, http::HeaderValue::from_static("application/json")),
+            ];
+            http.send(method, &url, &headers, body.map(Into::into)).await.expect("an answer")
+        }
+    };
+    let text = "mek-session 1\ntabs top\ntheme dark\nfocus 1\nmax -\nsplit right 500\n\
+                pane /acme/widgets/changes/412/review lens=0 scope=3 sel=0 detail=0\n\
+                pane /acme/widgets/checks lens=0 scope=3 sel=2 detail=1\n";
+    let body = serde_json::json!({"client": "web", "session": text}).to_string();
+    let put = send(http::Method::PUT, "/api/sessions/w-1", SESSION_ALICE, Some(body.clone())).await;
+    assert_eq!(put.status, 200, "{}", String::from_utf8_lossy(&put.body));
+    let refused = send(http::Method::PUT, "/api/sessions/w-1", SESSION_AGENT, Some(body.clone())).await;
+    assert_eq!(refused.status, 403);
+    assert_eq!(send(http::Method::GET, "/api/sessions", SESSION_AGENT, None).await.status, 403);
+    assert_eq!(send(http::Method::GET, "/api/sessions/w-1", "wrong-token", None).await.status, 401);
+    let bad = serde_json::json!({"client": "web", "session": text.replace("/acme/widgets/checks", "/../etc")}).to_string();
+    assert_eq!(send(http::Method::PUT, "/api/sessions/w-2", SESSION_ALICE, Some(bad)).await.status, 400);
+    assert_eq!(send(http::Method::PUT, "/api/sessions/W", SESSION_ALICE, Some(body)).await.status, 400);
+    let bobs: Value = serde_json::from_slice(&send(http::Method::GET, "/api/sessions", SESSION_BOB, None).await.body).expect("json");
+    assert_eq!(bobs["sessions"], serde_json::json!([]), "another person's");
+    assert_eq!(send(http::Method::GET, "/api/sessions/w-1", SESSION_BOB, None).await.status, 404);
+
+    let mek = |token: &str, args: &[&str]| {
+        std::process::Command::new(mek_bin())
+            .arg("session")
+            .args(args)
+            .env("MEK_TOKEN", token)
+            .env("MEK_URL", &server)
+            .env_remove("DATABASE_URL")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run mek session")
+    };
+    let list = mek(SESSION_ALICE, &["list"]);
+    assert!(list.status.success(), "{list:?}");
+    let list = String::from_utf8_lossy(&list.stdout);
+    assert!(list.starts_with("w-1  web  ") && list.trim_end().ends_with("2  /acme/widgets/checks"), "{list}");
+    let view = mek(SESSION_ALICE, &["view", "w-1"]);
+    let view = String::from_utf8_lossy(&view.stdout);
+    assert!(view.contains("\n  /acme/widgets/changes/412/review\n* /acme/widgets/checks\n"), "{view}");
+    assert!(view.ends_with(&format!("open: {server}/app/acme/widgets/checks\n")), "{view}");
+    let json: Value = serde_json::from_slice(&mek(SESSION_ALICE, &["view", "w-1", "--json", "panes,tabs"]).stdout).expect("json");
+    assert_eq!((json["tabs"].as_str(), json["panes"][1]["detail"].as_bool()), (Some("top"), Some(true)));
+    let agent = mek(SESSION_AGENT, &["list"]);
+    assert!(!agent.status.success() && String::from_utf8_lossy(&agent.stderr).contains("403"), "{agent:?}");
+    srv.shutdown().await;
+}
+
 /// A `MEK_API_TOKENS` that doesn't read leaves the settings routes off, and the boot log says which
 /// entry, never its text. The server still starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -17,6 +17,7 @@ pub mod fold;
 pub mod live;
 pub mod org;
 pub mod panes;
+pub mod session;
 pub mod surfaces;
 pub mod twin;
 pub mod ui;

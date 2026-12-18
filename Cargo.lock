@@ -1524,6 +1524,7 @@ dependencies = [
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
+ "mek-ux",
  "ring",
  "serde",
  "serde_json",
@@ -1587,6 +1588,7 @@ dependencies = [
  "mek-cli",
  "serde",
  "serde_json",
+ "tear-pbt",
 ]
 
 [[package]]

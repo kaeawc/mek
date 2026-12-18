@@ -1991,3 +1991,65 @@ fn model_each_pane_keeps_what_it_shows() {
         }
     }
 }
+
+/// A window kept as a session comes back as it was: its panes, each at its address and showing
+/// what it showed, the focus, the maximized pane, the tab list's place and the theme.
+#[test]
+fn a_kept_window_comes_back_as_it_was() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    rt.update(|s, tx| {
+        s.sel[s.surface] = 2;
+        s.split(Dir::Right, tx);
+        s.go_change(77, tx);
+        s.lens = 1;
+        s.scope = 2;
+        s.detail_open = true;
+        s.split(Dir::Down, tx);
+        s.go_chunk("queue", tx);
+        s.theme = ThemeMode::Dark;
+        s.tab_place = TabPlace::Top;
+    });
+    settle(&mut rt);
+    let kept = session::session_of(&rt.state);
+    assert_eq!(kept.panes().len(), 3);
+    assert_eq!(kept.focus, 2, "the last pane split off has the focus");
+    let text = kept.encode();
+    let back = mek_ux::session::Session::decode(&text).expect("what the app keeps, the server takes");
+    assert_eq!(back, kept);
+
+    let mut fresh = runtime_at((1440.0, 900.0));
+    fresh.update(move |s, tx| s.restore(&back, tx));
+    settle(&mut fresh);
+    let s = &fresh.state;
+    assert_eq!(s.panes.len(), 3);
+    assert_eq!(s.theme, ThemeMode::Dark);
+    assert_eq!(s.tab_place, TabPlace::Top);
+    assert_eq!(s.chunk(), "queue", "the focused pane is the one that had the focus");
+    assert_eq!(session::session_of(s), kept, "keeping it again gives the same session");
+    let leaves = s.panes.leaves();
+    let first = s.panes.view(leaves[0]).expect("first pane");
+    assert_eq!(SURFACES[first.route.surface].chunk, "changes");
+    assert_eq!(first.view.sel[first.route.surface], 2);
+    let second = s.panes.view(leaves[1]).expect("second pane");
+    assert_eq!((second.route.number, second.view.lens, second.view.scope, second.view.detail_open), (77, 1, 2, true));
+    assert_eq!(s.urls.last(), Some(&(false, s.path(s.surface))), "the address is the focused pane's, in place of the one there");
+}
+
+/// A session the command line or another version wrote still opens: one pane at its address, and
+/// a path the app doesn't know opens your inbox.
+#[test]
+fn any_kept_session_opens() {
+    let mut rt = runtime();
+    let one = mek_ux::session::Session::single("/northwind/ledger/changes/9");
+    rt.update(move |s, tx| s.restore(&one, tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 9));
+
+    let mut gone = mek_ux::session::Session::single("/no/such/place/here/at/all");
+    gone.maximized = Some(0);
+    rt.update(move |s, tx| s.restore(&gone, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.surface, 0, "the inbox");
+    assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
+}

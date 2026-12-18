@@ -260,6 +260,63 @@ impl<V: Clone> Layout<V> {
         }
         out
     }
+
+    /// The layout as a plain tree of views, in reading order, to keep it.
+    pub fn tree(&self) -> Tree<V> {
+        fn walk<V: Clone>(l: &Layout<V>, n: &Node) -> Option<Tree<V>> {
+            Some(match n {
+                Node::Leaf(id) => Tree::Pane(l.view(*id)?.clone()),
+                Node::Split { dir, ratio, a, b } => {
+                    Tree::Split { dir: *dir, ratio: *ratio, a: Box::new(walk(l, a)?), b: Box::new(walk(l, b)?) }
+                }
+            })
+        }
+        walk(self, &self.root).unwrap_or_else(|| Tree::Pane(self.views[0].1.clone()))
+    }
+
+    /// Builds a layout from a kept tree: its panes in reading order, pane `focus` focused and
+    /// pane `max` maximized, counted the same way. Past `MAX_PANES` the rest of the tree is left
+    /// out; a focus or maximized pane that isn't there falls back to the first pane and to none.
+    pub fn from_tree(tree: Tree<V>, focus: usize, max: Option<usize>) -> Self {
+        fn build<V>(t: Tree<V>, views: &mut Vec<(PaneId, V)>) -> Node {
+            match t {
+                Tree::Pane(v) => {
+                    let id = views.len() as PaneId;
+                    views.push((id, v));
+                    Node::Leaf(id)
+                }
+                Tree::Split { dir, ratio, a, b } => {
+                    let a = build(*a, views);
+                    if views.len() >= MAX_PANES {
+                        return a;
+                    }
+                    let b = build(*b, views);
+                    let ratio = if ratio.is_finite() { ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO) } else { 0.5 };
+                    Node::Split { dir, ratio, a: Box::new(a), b: Box::new(b) }
+                }
+            }
+        }
+        let mut views = Vec::new();
+        let root = build(tree, &mut views);
+        let ids: Vec<PaneId> = {
+            let mut out = Vec::new();
+            root.leaves_into(&mut out);
+            out
+        };
+        views.retain(|(id, _)| ids.contains(id));
+        let at = |n: usize| ids.get(n).copied();
+        let focus = at(focus).unwrap_or(ids[0]);
+        let max = max.and_then(at);
+        let next = ids.iter().max().map_or(0, |m| m + 1);
+        Self { root, views, focus, max, next }
+    }
+}
+
+/// A layout as a plain tree of views: what a kept session holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tree<V> {
+    Pane(V),
+    Split { dir: Dir, ratio: f32, a: Box<Tree<V>>, b: Box<Tree<V>> },
 }
 
 #[cfg(test)]

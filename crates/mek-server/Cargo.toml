@@ -39,6 +39,7 @@ mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-settings.workspace = true
 mek-telemetry.workspace = true
+mek-ux.workspace = true
 mek-tls.workspace = true
 ring.workspace = true
 serde.workspace = true

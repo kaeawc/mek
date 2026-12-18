@@ -117,6 +117,17 @@ pub(crate) fn settings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_settings:
     Ok(Arc::new(mek_settings::store::MemStore::new()))
 }
 
+/// Where the app's sessions are kept: Postgres when `DATABASE_URL` is set, otherwise in memory (lost on
+/// a restart). It connects only when a session is kept or read.
+pub(crate) fn sessions_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::sessions::Sessions>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_server::sessions::PgSessions::new(p)));
+    }
+    Ok(Arc::new(mek_server::sessions::MemSessions::new()))
+}
+
 /// Where strangers' requests are kept: Postgres when `DATABASE_URL` is set, otherwise in memory (lost on a
 /// restart). It connects only when a request is sent or read.
 pub(crate) fn requests_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::requests::Requests>> {
