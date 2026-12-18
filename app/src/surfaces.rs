@@ -32,7 +32,7 @@ mod settings;
 /// The inbox's fixed sample decisions: clearing them all (with no live one) empties it.
 pub const INBOX_FIXED: usize = 6;
 
-/// Settings: the group that opens first.
+/// Settings: the group that leads the page.
 pub const SETTINGS_FIRST_GROUP: usize = 2;
 
 /// What a loaded chunk gives the shell: its name and how to draw it.
