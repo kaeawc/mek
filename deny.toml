@@ -82,5 +82,4 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # tear (property and model tests, dev-dependency only) is published from git, not crates.io.
-# one-unit's library (mek-github's `plan({ reach: true })`) until its release is on crates.io.
-allow-git = ["https://github.com/anomalyco/tear", "https://github.com/tinkworks/one-unit"]
+allow-git = ["https://github.com/anomalyco/tear"]
