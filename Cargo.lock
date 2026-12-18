@@ -1504,6 +1504,7 @@ version = "0.1.0"
 dependencies = [
  "mek-core",
  "mek-db",
+ "tear-pbt",
  "thiserror",
  "tokio",
 ]

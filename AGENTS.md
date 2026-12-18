@@ -137,7 +137,7 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log, the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs; in memory or Postgres, with the `Store` contract suite and its crash model.
 - `crates/mek-ux` — the app's surfaces and actions as data.
-- `crates/mek-settings` — settings: a server default, values stored on the server for a tenant and a repository with an audit log (`MemStore`, `PgStore`), `Mek-*` commit trailers; a read gives the value and its source (docs/settings.md).
+- `crates/mek-settings` — settings: a server default, values stored for a tenant and a repository with an audit log, `Mek-*` trailers (docs/settings.md); the action log, undo and irreversible exceptions.
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
