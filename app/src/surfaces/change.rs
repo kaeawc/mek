@@ -182,7 +182,7 @@ fn story(s: &State, p: &Pal) -> El {
             .fill(p.raised)
             .border(1.0, p.line)
             .child(t("Now", ui::strong(), p.ink))
-            .child(ui::para("Waits on Ana Lima to approve billing/, and on the refund rounding, still open. Lint is red; patchset 3 runs the checks again.", p.ink)),
+            .child(ui::para("Waits on Ana Lima to approve billing/, and on the refund rounding, still open. Lint is red as it is on main; #417 fixes both.", p.ink)),
     )
 }
 

@@ -84,6 +84,9 @@ const RULE: &[&str] = &["[rule.billing-paths]", "paths = [\"src/billing/**\"]", 
 
 const QUEUE: &[&str] = &["#412 patchset 3   lint, test-e2e   running", "#415 stacked on #412   waits", "batch #416 + #418   running"];
 
+/// What fails on #412: lint, the same way it fails on main since #409, which #417 fixes.
+pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] = &[mek_ux::verdict::Failing { job: "lint", on_main: Some((409, Some(417))) }];
+
 const LINT: &[&str] = &[
     "error: this expression creates a reference which is immediately dereferenced",
     "  --> src/billing/period.rs:41:23",
@@ -165,19 +168,19 @@ pub fn question(chunk: &str) -> Option<Question> {
             v
         }),
         "ci" => q(
-            "Let the agent fix lint?",
+            &mek_ux::verdict::question(CI_FAILING, 1),
             "Decide",
             vec![
                 c(
-                    "Let it fix",
-                    "The agent's patchset 3 removes the borrow; checks run again.",
-                    "agent-fix",
+                    "Wait for #417",
+                    "#412 lands through the queue after #417, tested on main with the fix in.",
+                    "wait",
                     Some("ci.wait"),
-                    ev("lint on period.rs", LINT, 1..3, "One clippy error on a changed line. main passes the same job."),
+                    ev("lint on period.rs", LINT, 1..3, "Line 41 changed in #409, not here; main fails the same job."),
                 ),
                 c(
                     "Find the cause",
-                    "Opens the failing line and what changed it.",
+                    "Opens the failing line and the merge that changed it.",
                     "why",
                     Some("ci.why"),
                     ev("lint on period.rs", LINT, 0..1, "The error names the borrow that is dereferenced at once."),

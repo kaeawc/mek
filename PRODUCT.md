@@ -348,6 +348,9 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Failures come with their cause.** The failing lines (test, assertion, compiler error) sit at the top,
   with the changed lines they point to and whether the same job fails on main. The full log is one step
   away.
+- **A change's failure says whose it is.** A change's Checks ask first whether what fails is this
+  change's fault: a job that fails the same way on main is main's, and the page names the change that
+  fixes it and offers to wait for it; one that fails only here is the change's own.
 - **Flaky is named, never hidden.** A test is called flaky only with evidence: it passed and failed on
   the same inputs. A flaky failure stays red with that evidence beside it; mek never retries it to
   green. Each repository has a list of flaky tests with owners.

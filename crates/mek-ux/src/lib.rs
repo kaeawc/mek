@@ -23,6 +23,7 @@ pub mod rules;
 pub mod session;
 pub mod spend;
 pub mod text;
+pub mod verdict;
 pub mod when;
 pub use author::Author;
 
