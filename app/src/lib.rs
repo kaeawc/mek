@@ -18,6 +18,7 @@ pub mod live;
 pub mod org;
 pub mod panes;
 pub mod surfaces;
+pub mod twin;
 pub mod ui;
 
 use mek_ux::{ACTIONS, SURFACES, Scope, TABS};
@@ -227,7 +228,7 @@ pub struct State {
     pub last: Option<&'static str>,
     /// The live model every surface renders from.
     pub feed: live::Feed,
-    /// Where the feed's records come from: the generator now, the server's push later.
+    /// Where the feed's records come from: mek-fake's twin now, the server's push later.
     pub source: Box<dyn live::Source>,
     /// Whether the feed pulls at all: on in the app, off in unit tests, which drive it.
     pub live: bool,
@@ -324,7 +325,7 @@ impl State {
             detail_open: false,
             last: None,
             feed: live::Feed::default(),
-            source: Box::new(live::Generator::new(1)),
+            source: Box::new(twin::Twin::new(twin::SEED)),
             live: !cfg!(test),
             visible: true,
             held: None,
@@ -521,12 +522,29 @@ impl State {
         }
     }
 
-    /// Opens `repo`: it leads the recent tabs, which keep the current one and two more.
-    pub fn go_repo(&mut self, repo: &str, tx: &mut Tx) {
+    /// Makes `repo` the current repository; it leads the recent tabs.
+    fn enter_repo(&mut self, repo: &str) {
         self.repo = repo.to_string();
         self.recent.retain(|r| r != repo);
         self.recent.insert(0, repo.to_string());
         self.recent.truncate(RECENT);
+    }
+
+    /// Opens `chunk` in `repo` and at change `number`, each when there is one: where a live record
+    /// is.
+    pub fn go_in(&mut self, repo: Option<&str>, number: Option<u32>, chunk: &str, tx: &mut Tx) {
+        if let Some(repo) = repo {
+            self.enter_repo(repo);
+        }
+        if let Some(n) = number {
+            self.number = n;
+        }
+        self.go_chunk(chunk, tx);
+    }
+
+    /// Opens `repo`: it leads the recent tabs, which keep the current one and two more.
+    pub fn go_repo(&mut self, repo: &str, tx: &mut Tx) {
+        self.enter_repo(repo);
         self.sheet = None;
         self.repo_query = TextEdit::new("");
         if matches!(self.level, Scope::Repo | Scope::Change) {
@@ -1207,8 +1225,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.pull(now);
         tx.wake_after(LIVE_EVERY);
     }
-    if let Some(&h) = s.feed.series.health.last() {
-        let red = h < 0.9;
+    // main's moments follow main itself: red while any repository's main is, green when none is.
+    // Before any main is heard of there is nothing green to celebrate.
+    if !s.feed.series.health.is_empty() && s.feed.heard_main() {
+        let red = s.feed.main_red();
         if s.main_red && !red {
             let m = if s.awaiting_first_green { delight::Moment::FirstGreen } else { delight::Moment::MainGreen };
             s.awaiting_first_green = false;
