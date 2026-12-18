@@ -90,6 +90,13 @@ const LINT: &[&str] = &[
     "41 |     let days = used.days_in(&whole.start());",
 ];
 
+/// December so far, in cents, as the server reports it: Billing and its question read it.
+pub(crate) const MONTH: mek_ux::spend::Month = mek_ux::spend::Month { spent: 1482, forecast: 2140, limit: 2500, warn_at: 2000 };
+
+/// The limit the agent asks for, and what its two release branches add at today's pace, in cents.
+pub(crate) const ASKED: u64 = 4000;
+pub(crate) const ASKED_ADDS: u64 = 900;
+
 const SPEND: &[&str] =
     &["Spent so far           $14.82", "Forecast by Dec 31     $21.40", "Two release branches   +$9.00", "Limit                  $25.00"];
 
@@ -185,7 +192,7 @@ pub fn question(chunk: &str) -> Option<Question> {
             ],
         ),
         "billing" => q(
-            "Raise the limit for the agent?",
+            &MONTH.raise_question(ASKED),
             "Decide",
             vec![
                 c(
@@ -206,7 +213,7 @@ pub fn question(chunk: &str) -> Option<Question> {
                     "Ask why",
                     "The agent says which branches need it.",
                     "ask",
-                    Some("billing.request"),
+                    None,
                     ev("December spend", SPEND, 2..3, "Its request names two release branches."),
                 ),
             ],

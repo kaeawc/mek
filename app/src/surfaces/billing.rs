@@ -1,10 +1,14 @@
-//! Billing: the month on one line (spend so far, the forecast and the limit), then the bill by
-//! unit with mek's cost and the markup, by repository, by grant, and what GitHub would charge.
+//! Billing opens on whether the month fits its limit (owner, 2026-12-18, from the organization
+//! pages canvas): the forecast in a sentence (`mek_ux::spend`), the spend against the limit, then
+//! the one decision, an agent's request to raise it. Below: where the money went by repository,
+//! then the bill by unit with mek's cost and the markup, the agent grants, and GitHub's price.
 //! At the limit work waits; nothing is billed past it.
 
-use rune::{Cx, El, col, row};
+use mek_ux::spend::{Fits, dollars};
+use rune::{Cx, El, Tx, col, el, row};
 
 use crate::State;
+use crate::choices::{ASKED, ASKED_ADDS, MONTH};
 use crate::surfaces::Surface;
 use crate::ui::{self, Pal, t};
 
@@ -22,17 +26,21 @@ const UNITS: &[(&str, &str, &str, &str, &str)] = &[
     ("Egress", "3.1 GB", "$0.02", "+$0.01", "$0.03"),
 ];
 
+/// Each repository's spend this month and what reuse saved it, most first.
 const BY_REPO: &[(&str, &str, &str)] =
     &[("ledger", "$8.94", "reuse saved $6.10"), ("gateway", "$4.71", "reuse saved $2.88"), ("site", "$1.17", "reuse saved $0.68")];
+
+fn open_repo(s: &mut State, i: usize, tx: &mut Tx) {
+    if let Some((r, _, _)) = BY_REPO.get(i) {
+        s.go_repo(r, tx);
+    }
+}
 
 const BY_GRANT: &[(&str, &str, &str)] = &[
     ("g-17 waaagh-impl (Sam Rivera)", "$6.20 of $10.00", "queues at its limit"),
     ("g-21 waaagh-fix (Ana Lima)", "$2.05 of $5.00", ""),
     ("g-ops-3 waaagh-ops (Sam Rivera)", "$0.94 of $3.00", "asked for a higher tenant limit"),
 ];
-
-/// Spend by day this month, in dollars.
-const SPEND: &[f32] = &[0.9, 1.6, 2.4, 3.1, 4.4, 5.0, 5.9, 6.8, 7.5, 8.9, 9.6, 10.4, 11.2, 12.1, 12.9, 13.6, 14.82];
 
 /// The items that move the bill; the small ones fold into one line.
 const SHOWN: usize = 3;
@@ -53,15 +61,54 @@ fn table(s: &State, p: &Pal) -> El {
                 break;
             }
         }
-        c = c.child(
-            ui::cells(&[(0.0, t(*unit, ui::body(), p.ink)), (120.0, t(*used, ui::small(), p.muted)), (64.0, t(*price, ui::body(), p.ink))])
-                .help(format!("mek pays {cost} · markup {markup}")),
-        );
+        // What mek pays and the markup, on the row where there is room; a phone has it on hover.
+        let mut cols = vec![(0.0, t(*unit, ui::body(), p.ink)), (120.0, t(*used, ui::small(), p.muted))];
+        if !ui::phone() {
+            cols.push((110.0, t(format!("{cost} {markup}"), ui::small(), p.muted)));
+        }
+        cols.push((64.0, t(*price, ui::body(), p.ink)));
+        c = c.child(ui::cells(&cols).help(format!("mek pays {cost} · markup {markup}")));
     }
     c.child(
-        ui::cells(&[(0.0, t("Total so far", ui::strong(), p.ink)), (120.0, ui::spacer()), (64.0, t("$14.82", ui::strong(), p.ink))])
-            .test_id(""),
+        ui::cells(&if ui::phone() {
+            vec![(0.0, t("Total so far", ui::strong(), p.ink)), (120.0, ui::spacer()), (64.0, t("$14.82", ui::strong(), p.ink))]
+        } else {
+            vec![
+                (0.0, t("Total so far", ui::strong(), p.ink)),
+                (120.0, ui::spacer()),
+                (110.0, ui::spacer()),
+                (64.0, t("$14.82", ui::strong(), p.ink)),
+            ]
+        })
+        .test_id(""),
     )
+}
+
+/// Spend so far, then the rest of the forecast, against the limit, colored by where the month
+/// lands. Flat colors, no gradient.
+fn forecast_meter(p: &Pal) -> El {
+    let c = match MONTH.fits() {
+        Fits::Under => p.ok,
+        Fits::Near => p.warn,
+        Fits::Over => p.bad,
+    };
+    let spent = MONTH.share(MONTH.spent);
+    let to_come = (MONTH.share(MONTH.forecast) - spent).max(0.0);
+    row()
+        .key("spend-meter")
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(p.line)
+        .help(format!(
+            "{} so far; about {} by the month's end; the limit is {}",
+            dollars(MONTH.spent),
+            dollars(MONTH.forecast),
+            dollars(MONTH.limit)
+        ))
+        .child(el().h(6.0).fill(c).grow(spent.max(0.0001)))
+        .child(el().h(6.0).fill(c.alpha(0.35)).grow(to_come.max(0.0001)))
+        .child(el().h(6.0).grow((1.0 - spent - to_come).max(0.0001)))
 }
 
 #[inline(never)]
@@ -71,27 +118,41 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .key("month")
         .w_full()
         .gap(ui::sp::X2)
-        .child(ui::meter("spend-meter", 14.82 / 25.0, p.ok, &p).help("At $25.00 new jobs queue; nothing is billed past it."))
+        .padding(ui::sp::X4)
+        .radius(ui::RADIUS)
+        .border(1.0, p.line)
         .child(
             row()
                 .w_full()
-                .gap(ui::sp::X4)
-                .child(t("Forecast $21.40", ui::small(), p.muted))
-                .child(ui::sparkline(if s.feed.series.spend.len() >= 2 { &s.feed.series.spend } else { SPEND }, p.ok))
+                .gap(ui::sp::X3)
+                .child(t(format!("{} so far", dollars(MONTH.spent)), ui::body(), p.ink))
                 .child(ui::spacer())
-                .child(t("Limit $25.00", ui::small(), p.muted)),
-        );
-    let repos = || {
-        let mut c = col().w_full().gap(ui::sp::X1);
-        for (r, cost, saved) in BY_REPO {
-            c = c.child(ui::cells(&[
-                (0.0, t(*r, ui::body(), p.ink)),
-                (70.0, t(*cost, ui::body(), p.ink)),
-                (140.0, t(*saved, ui::small(), p.muted)),
-            ]));
-        }
-        c
-    };
+                .child(t(format!("limit {}", dollars(MONTH.limit)), ui::small(), p.muted)),
+        )
+        .child(forecast_meter(&p))
+        .child(ui::para("At the limit jobs queue; running ones finish.", p.muted))
+        .child(ui::para(format!("Admins hear at {} and at the limit.", dollars(MONTH.warn_at)), p.muted));
+    let raised = MONTH.with(ASKED_ADDS).clause();
+    let request = col()
+        .w_full()
+        .gap(ui::sp::X1)
+        .child(ui::agent_text(
+            "waaagh-ops",
+            "g-ops-3",
+            &format!("Asks for a {} limit: two release branches add about {}.", dollars(ASKED), dollars(ASKED_ADDS)),
+            &p,
+        ))
+        .child(ui::para(format!("With them, {raised}"), p.muted));
+    let items: Vec<El> = BY_REPO
+        .iter()
+        .map(|(r, cost, saved)| {
+            let mut c = row().w_full().gap(ui::sp::X3).center_y().child(t(*r, ui::body(), p.ink).grow(1.0).shrink());
+            if !ui::phone() {
+                c = c.child(t(*saved, ui::small(), p.muted));
+            }
+            c.child(t(*cost, ui::body(), p.ink))
+        })
+        .collect();
     let grants = || {
         let mut c = col().w_full().gap(ui::sp::X1);
         for (g, used, note) in BY_GRANT {
@@ -99,49 +160,37 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         }
         c
     };
-    let github = || {
-        ui::facts(
-            "the same work on GitHub's runners",
-            &[
-                ("GitHub would charge", "$38.10 for 2,431 runner-minutes".into()),
-                ("mek charged", "$14.82, including the base plan".into()),
-                ("Reuse saved", "$9.66: 1,212 jobs answered from earlier results".into()),
-                ("Measured", "from this month's runs, 2026-12-01 to today".into()),
-            ],
-            &p,
-        )
-    };
-    let limit = || {
-        ui::para(
-            "At $25.00 new jobs queue until the limit is raised or the month resets; running jobs finish, and nothing is billed past it. Billing admins are told at $20.00 and at the limit.",
-            p.muted,
-        )
-    };
-    let request = ui::agent_text("waaagh-ops", "g-ops-3", "Asks to raise the limit to $40 for two release branches.", &p);
-    col().key("billing").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Billing", "December", "billing", &p)).child(ui::ask(
+    let github = ui::facts(
+        "the same work on GitHub's runners",
+        &[
+            ("GitHub would charge", "$38.10 for 2,431 runner-minutes".into()),
+            ("mek charged", "$14.82, with the base plan".into()),
+            ("Reuse saved", "$9.66: 1,212 jobs answered".into()),
+            ("Measured", "this month's runs, Dec 1 to today".into()),
+        ],
+        &p,
+    );
+    let q = crate::choices::question("billing");
+    col().key("billing").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Billing", "December", "billing", &p)).child(ui::ask_q(
         s,
         "billing",
-        Some(ui::sparkline(if s.feed.series.spend.len() >= 2 { &s.feed.series.spend } else { SPEND }, p.ok).help("Spend this month")),
+        q,
+        Some(col().w_full().gap(ui::sp::X3).child(month).child(request)),
         || {
+            let side = col().w_full().gap(ui::sp::X3).child(github).child(ui::para("Prices are mek's cost × 1.3.", p.muted));
             ui::split(
                 s,
                 "billing-body",
-                col().w_full().gap(ui::sp::X4).child(month).child(table(s, &p)).child(ui::more(
-                    s,
-                    "billing-limit",
-                    "At the limit",
-                    limit,
-                    &p,
-                )),
                 col()
                     .w_full()
-                    .gap(ui::sp::X3)
-                    .child(request)
-                    .child(ui::more(s, "billing-repos", "By repository", repos, &p))
-                    .child(ui::more(s, "billing-grants", "Agent grants · 3", grants, &p))
-                    .child(ui::more(s, "billing-github", "Versus GitHub", github, &p)),
-                440.0,
-                520.0,
+                    .gap(ui::sp::X4)
+                    .child(ui::section("billing-where", "Where it went", &p))
+                    .child(ui::rows_to(s, "billing-repos", "fold-billing-repos", items, "Smaller repositories.", Some(open_repo), &p))
+                    .child(ui::more(s, "billing-units", "The bill by unit", || table(s, &p), &p))
+                    .child(ui::more(s, "billing-grants", "Agent grants · 3", grants, &p)),
+                side,
+                380.0,
+                480.0,
                 false,
                 &p,
             )

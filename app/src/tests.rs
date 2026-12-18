@@ -2414,3 +2414,79 @@ fn a_directory_says_what_it_sets_and_inherits() {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some("setting-review.required")).and_then(|e| e.label).unwrap_or_default();
     assert!(label.contains("2 people"), "the settings show the same value: {label}");
 }
+
+/// Insights say what changed since last week and why: worse first, then better, and the trends
+/// that held last, each a sentence rather than a bare line.
+#[test]
+fn insights_say_what_changed_and_why() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "insights", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "Main's pass rate fell from 98% to 84%.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let order: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.ends_with('.') && (l.contains(" rose from ") || l.contains(" fell from ") || l.contains(" held at ")))
+        .skip(1)
+        .take(6)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Main's pass rate fell from 98% to 84%.",
+            "Time to merge rose from 2.4 h to 3.1 h.",
+            "Flaky failures fell from 14 to 6.",
+            "Jobs answered by reuse rose from 63% to 71%.",
+            "Main's median run fell from 2m 31s to 1m 48s.",
+            "Cost a day held at $0.51.",
+        ],
+        "worse, then better, then held"
+    );
+    assert!(texts.iter().any(|l| l.contains("wait for a second reviewer")), "a trend that moved says why");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.go_repo("site", tx);
+        s.go_at(Scope::Repo, "insights", tx);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|l| l.contains("payments/") || l.contains("ledger's main")),
+        "site's page names no cause about other repositories"
+    );
+}
+
+/// Billing opens on whether the month fits its limit, then the agent's request to raise it as the one decision;
+/// where the money went opens each repository.
+#[test]
+fn billing_says_whether_the_month_fits_its_limit() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "Asks for a $40 limit: two release branches add about $9."), "the request is on the first view");
+    assert!(texts.iter().any(|l| l == "With them, you'll spend about $30.40, over the $25 limit."), "and what it would mean");
+    assert!(rt.find("choice-0").is_some(), "the request is the decision");
+    deeper(&mut rt);
+    rt.click("billing-repos-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.repo(), "ledger", "a repository's spend opens the repository");
+    // A phone asks the same question, and its sheet of choices is titled with it.
+    let mut rt = runtime_at((360.0, 740.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let els = rt.elements();
+    let answer = els.iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label.clone()).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    assert!(els.iter().any(|e| e.text.as_deref() == Some("Asks for a $40 limit: two release branches add about $9.")));
+    rt.click("decide");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == &answer), "the sheet's title is the question");
+}
