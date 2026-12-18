@@ -186,9 +186,9 @@ pub(super) const INBOX_DONE: Operation = op(("inbox", "done"), SETTLES, "Mark an
 pub(super) const INBOX_LIST: Operation = op(
     ("inbox", "list"),
     Safety::ReadOnly,
-    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here.",
+    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here and what answering it unblocks; the ones that unblock agents come first, then merges, then people.",
     &[LIMIT],
-    &["id", "kind", "reason", "repository", "title", "url"],
+    &["id", "kind", "reason", "repository", "title", "unblocks", "url"],
 );
 pub(super) const INBOX_SNOOZE: Operation = op(
     ("inbox", "snooze"),

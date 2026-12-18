@@ -11,6 +11,7 @@ use crate::activity::{Kind, Record, Rollup, Status, rollup};
 use crate::fold::{self, Class, Folded};
 use crate::surfaces::Surface;
 use crate::ui::{self, Pal, t};
+use mek_ux::inbox::Unblocks;
 
 pub(crate) fn module() -> Surface {
     Surface { chunk: "inbox", render }
@@ -26,19 +27,32 @@ struct Decision {
     action: &'static str,
     agent: Option<(&'static str, &'static str, &'static str)>,
     why: &'static str,
+    /// What answering it unblocks: the inbox's order (`mek_ux::inbox`).
+    unblocks: Unblocks,
+    /// How long it has waited on you.
+    waited: &'static str,
 }
 
-/// The blocked records routed to you, ranked (by tot, once it is wired).
+/// The blocked records routed to you, ranked by what each answer unblocks: agents, then merges,
+/// then people (`mek_ux::inbox`). How long one has waited doesn't rank it yet; tot will rank
+/// within a tie, once it is wired. Live decisions show above these, newest first, until the
+/// server's records say what they unblock.
 fn decisions() -> Vec<Decision> {
-    vec![
+    let mut v = vec![
         Decision {
             short: "Billing hunks in #412",
             repo: "ledger",
             record: Record::blocked("ledger/412/review", "mek", Kind::Permission)
                 .title("#412 Prorate invoices on plan change: 3 hunks under billing/ wait on you"),
             action: "review.approve",
-            agent: None,
+            agent: Some((
+                "waaagh-impl",
+                "grant g-17 (for Sam Rivera)",
+                "Patchset 3 is pushed. The billing hunks wait on your approval; #415 is stacked on #412 and lands after it.",
+            )),
             why: "you approve changes to billing/ (rule billing-paths)",
+            unblocks: Unblocks::new(1, 2, 0),
+            waited: "12 min",
         },
         Decision {
             short: "Disputed finding on #88",
@@ -52,6 +66,8 @@ fn decisions() -> Vec<Decision> {
                 "The budget is per route, not global; the finding reads it as global. Test retry_budget_per_route covers it.",
             )),
             why: "a blocking finding is disputed and only you decide",
+            unblocks: Unblocks::new(1, 1, 0),
+            waited: "40 min",
         },
         Decision {
             short: "Raise the limit to $40",
@@ -65,6 +81,8 @@ fn decisions() -> Vec<Decision> {
                 "Forecast reaches $21.40 by Dec 31; two release branches will add about $9. Requesting $40.",
             )),
             why: "only a billing admin raises a limit",
+            unblocks: Unblocks::new(1, 0, 0),
+            waited: "1 h",
         },
         Decision {
             short: "fastparse-x bump in #418",
@@ -78,6 +96,8 @@ fn decisions() -> Vec<Decision> {
                 "Opened #418 for the advisory you delegated. Lock diff only; all checks green.",
             )),
             why: "rule deps-need-a-person",
+            unblocks: Unblocks::new(0, 1, 0),
+            waited: "2 h",
         },
         Decision {
             short: "Renew GitHub App access",
@@ -87,6 +107,8 @@ fn decisions() -> Vec<Decision> {
             action: "settings.grant",
             agent: None,
             why: "only an owner can renew an installation",
+            unblocks: Unblocks::new(0, 3, 0),
+            waited: "3 h",
         },
         Decision {
             short: "Docs version for #77",
@@ -100,8 +122,12 @@ fn decisions() -> Vec<Decision> {
                 "Both v2 and v3 docs link to the moved anchors. Fix v3 only, or both?",
             )),
             why: "you filed #77",
+            unblocks: Unblocks::new(1, 0, 1),
+            waited: "1 d",
         },
-    ]
+    ];
+    v.sort_by(|a, b| a.unblocks.rank(&b.unblocks));
+    v
 }
 
 const TITLES: &[(&str, &str)] = &[
@@ -283,7 +309,14 @@ fn decision_row(n: usize, d: &Decision, on: bool, _first: bool, p: &Pal) -> El {
         .gap(ui::sp::X3)
         .center_y()
         .child(ui::status(r.state, p))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(d.short, ui::strong(), p.ink)).child(t(d.repo, ui::small(), p.muted)))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(t(d.short, ui::strong(), p.ink))
+                .child(t(format!("{} · {}", d.repo, d.unblocks.line()), ui::small(), p.muted).key(format!("decision-{n}-unblocks"))),
+        )
         .child(t(ui::action(d.action).label, ui::small(), p.muted));
     let to = ui::action(d.action).surface();
     ui::link_row(format!("decision-{n}"), n, on, p, line)
@@ -299,7 +332,9 @@ fn detail(s: &State, d: &Decision, p: &Pal) -> El {
         .w_full()
         .gap(ui::sp::X3)
         .child(row().child(ui::status_word(r.state, p)))
-        .child(ui::para(r.title.clone().unwrap_or_default(), p.ink));
+        .child(ui::para(r.title.clone().unwrap_or_default(), p.ink))
+        .child(ui::kv("Answering it", d.unblocks.line(), p).key("inbox-unblocks"))
+        .child(ui::kv("Waiting on you", d.waited, p));
     if let Some((agent, grant, said)) = d.agent {
         c = c.child(ui::agent_text(agent, grant, said, p));
     }
@@ -491,11 +526,22 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     // The top decision's question; with none left, a statement and no choice.
     let q = if total == 0 { Some(crate::choices::statement("Nothing needs you.", false)) } else { crate::choices::question("inbox") };
+    // Under the question: how many wait, and why this one is first.
+    let under = (total > 0).then(|| {
+        let first = ds.first().map(|&(_, d)| d.unblocks.line()).unwrap_or_default();
+        let n = if total == 1 { "1 waits on you".to_string() } else { format!("{total} wait on you") };
+        let why = if live.is_empty() && s.cleared == 0 && ds.first().is_some_and(|&(_, d)| d.unblocks != Unblocks::default()) {
+            format!(" · this one {first}")
+        } else {
+            String::new()
+        };
+        t(format!("{n}{why}"), ui::small(), p.muted).key("inbox-count")
+    });
     col().key("inbox").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Inbox", "", "inbox", &p)).child(ui::ask_q(
         s,
         "inbox",
         q,
-        None,
+        under,
         || ui::split(s, "inbox-body", main, detail(s, &all[sel], &p), 380.0, 560.0, false, &p),
         &p,
     ))
@@ -516,5 +562,18 @@ mod tests {
         assert!(f.groups.len() <= 7, "a few fold lines, not rows");
         assert!(decisions().iter().all(|d| d.record.needs_you()));
         assert!(decisions().len() <= 7);
+    }
+
+    /// The decisions that unblock agents come first, then merges; the top one is the one the
+    /// inbox's question asks.
+    #[test]
+    fn what_unblocks_most_comes_first() {
+        let ds = decisions();
+        assert!(ds.windows(2).all(|w| w[0].unblocks.rank(&w[1].unblocks).is_le()), "ranked");
+        assert_eq!(ds[0].short, "Billing hunks in #412");
+        let q = crate::choices::question("inbox").expect("the inbox asks");
+        assert!(q.text.contains("#412"), "the question is the top decision's: {}", q.text);
+        let agents = ds.iter().take_while(|d| d.unblocks.agents > 0).count();
+        assert!(ds[agents..].iter().all(|d| d.unblocks.agents == 0), "every agent-blocking decision is above the rest");
     }
 }
