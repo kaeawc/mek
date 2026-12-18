@@ -1528,7 +1528,12 @@ dependencies = [
 name = "mek-machines"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http",
+ "mek-client",
  "mek-core",
+ "serde",
+ "serde_json",
  "tear-pbt",
  "thiserror",
 ]
