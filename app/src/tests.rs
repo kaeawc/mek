@@ -1156,6 +1156,44 @@ fn a_changes_checks_say_whose_failure_it_is() {
     assert!(why.iter().any(|t| t == "not this change") && why.iter().any(|t| t.contains("#409")), "{why:?}");
 }
 
+/// The pipeline is a graph: the whole of it fits at first, a job opens its quick inspect on the
+/// side without leaving it, its steps and log unfold in place, a stage folds to one node, and the
+/// controls zoom and mark the slowest path.
+#[test]
+fn the_pipeline_graph_inspects_folds_and_zooms_in_place() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "pipeline", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "#412: 2 red, 1 running, 5 reused.");
+    let texts = |rt: &Runtime<State>, under: &str| {
+        rt.elements().into_iter().filter(|e| e.path.contains(under)).filter_map(|e| e.text).collect::<Vec<_>>()
+    };
+    assert!(texts(&rt, "pipeline-inspect").iter().any(|t| t == "lint"), "the first red job is inspected");
+    rt.click("node-test-postgres");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "pipeline", "inspecting stays on the graph");
+    assert!(texts(&rt, "pipeline-inspect").iter().any(|t| t == "test-postgres"));
+    rt.click("pipeline-dive");
+    settle(&mut rt);
+    assert!(texts(&rt, "pipeline-log").iter().any(|t| t.contains("retries_backoff")), "the log unfolds in place");
+    rt.click("stage-2");
+    settle(&mut rt);
+    assert!(rt.find("node-stage-2").is_some() && rt.find("node-lint").is_none(), "a folded stage is one node");
+    rt.click("node-stage-2");
+    settle(&mut rt);
+    assert!(rt.find("node-lint").is_some());
+    rt.click("zoom-in");
+    settle(&mut rt);
+    assert!(rt.state.pipe.is_some(), "zooming moves the camera");
+    rt.click("zoom-fit");
+    settle(&mut rt);
+    assert!(rt.state.pipe.is_none(), "Fit shows the whole graph again");
+    rt.click("slowest");
+    settle(&mut rt);
+    assert!(rt.state.pipe_slowest);
+}
+
 /// The breadcrumb names org, directory and repository, each a way to its scope; with
 /// directories hidden it skips them and the switcher searches.
 #[test]
