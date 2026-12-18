@@ -12,6 +12,7 @@ pub mod agent;
 mod author;
 pub mod change;
 pub mod inbox;
+pub mod nav;
 pub mod repo;
 pub mod rules;
 pub mod session;
@@ -82,6 +83,7 @@ pub static SURFACES: &[Surface] = &[
     surface("repo", "Overview", "/{owner}/{repo}", ("repo", "view")),
     surface("code", "Code", "/{owner}/{repo}/code", ("code", "view")),
     surface("issues", "Issues", "/{owner}/{repo}/issues", ("issue", "list")),
+    surface("milestones", "Milestones", "/milestones", ("milestone", "list")),
     surface("queue", "Checks", "/{owner}/{repo}/checks", ("queue", "list")),
     surface("pipeline", "Pipeline", "/{owner}/{repo}/checks/pipeline", ("pipeline", "view")),
     surface("security", "Security", "/{owner}/{repo}/security", ("alert", "list")),
@@ -122,10 +124,12 @@ pub static TABS: &[Tab] = &[
     tab(Scope::You, "Inbox", "inbox", "/"),
     tab(Scope::You, "Changes", "changes", "/changes"),
     tab(Scope::You, "Issues", "issues", "/issues"),
+    tab(Scope::You, "Milestones", "milestones", "/milestones"),
     tab(Scope::You, "Repositories", "repos", "/repos"),
     tab(Scope::You, "Agents", "agents", "/agents"),
     tab(Scope::Org, "Overview", "org", "/{owner}"),
     tab(Scope::Org, "Repositories", "repos", "/{owner}/-/repos"),
+    tab(Scope::Org, "Milestones", "milestones", "/{owner}/-/milestones"),
     tab(Scope::Org, "Agents", "agents", "/{owner}/-/agents"),
     tab(Scope::Org, "People", "people", "/{owner}/-/people"),
     tab(Scope::Org, "Security", "security", "/{owner}/-/security"),
@@ -139,6 +143,7 @@ pub static TABS: &[Tab] = &[
     tab(Scope::Repo, "Code", "code", "/{owner}/{repo}/code"),
     tab(Scope::Repo, "Changes", "changes", "/{owner}/{repo}/changes"),
     tab(Scope::Repo, "Issues", "issues", "/{owner}/{repo}/issues"),
+    tab(Scope::Repo, "Milestones", "milestones", "/{owner}/{repo}/milestones"),
     tab(Scope::Repo, "Checks", "queue", "/{owner}/{repo}/checks"),
     tab(Scope::Repo, "Agents", "agents", "/{owner}/{repo}/agents"),
     tab(Scope::Repo, "Security", "security", "/{owner}/{repo}/security"),

@@ -75,13 +75,13 @@ answer.
 Four scopes, each a breadcrumb level with its own tabs and its own settings (owner, 2026-12-17,
 after GitHub's layout; its tabs are in the one tab list below):
 
-- **You:** Inbox (home), Changes, Issues, Repositories (with saved views) and Agents, across every
-  organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
+- **You:** Inbox (home), Changes, Issues, Milestones, Repositories (with saved views) and Agents, across
+  every organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
   and the person.
-- **Organization:** Overview, Repositories, Agents, People, Security, Insights, Billing, Settings.
+- **Organization:** Overview, Repositories, Milestones, Agents, People, Security, Insights, Billing, Settings.
 - **Directory** (optional): Overview, Repositories, Settings, its values inherited by what is under it.
 - **Repository:** Overview (its state), Code, Changes (each with Overview, Review, Checks and Files),
-  Issues, Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
+  Issues, Milestones (each milestone's issues closed, ready, claimed and blocked, the least done first), Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
 
 The breadcrumb is the switcher at every level. Settings are grouped the same way at every scope
 (General, Access, Policies, Limits, Integrations), as sections of one page (on a phone, the first
@@ -102,7 +102,19 @@ a quiet line under the step where it first happens, not in a glossary.
 **One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
 on the left from a tablet up, or one row at the top on a phone, never both, and never a second row
 of tabs inside a surface. From a tablet up each person chooses the sidebar or the row at the
-top, from the You menu or the command palette (owner, 2026-12-18); a phone's is always the row. It lists the focused pane's scope's tabs, then yours, one highlighted.
+top, from the You menu or the command palette (owner, 2026-12-18); a phone's is always the row.
+
+**What the tab list pins depends on the person** (owner, 2026-12-18). A solo developer mostly wants
+their open changes and how their milestones are going; a team or an enterprise wants more tools at
+hand. So the list shows a few pinned tabs, then "More" over the rest, and every tab stays in the
+command palette. A person starts from a preset (`mek_ux::nav::PRESETS`): Solo (Changes, Milestones,
+Inbox; a new person's), Team, Admin, or Everything (the scope's tabs, then yours, nothing folded).
+From "Customize navigation" (the sidebar, the You menu or the palette) they pin, unpin and reorder;
+their list is kept in their session. A pin names a surface, not a route: it opens at the scope the
+person is at, or the nearest broader one, so Changes in a repository is that repository's and the
+list never shows a surface twice. A change's own tabs (Overview, Review, Checks, Files) always lead
+inside a change, and the open tab shows wherever it is. Arranging the list is the app's own action,
+like the panes, not a `mek` command.
 What a surface used to switch with tabs of its own is content: settings' groups are sections, and
 review's lens and your repositories' saved views are a choice that opens in place.
 

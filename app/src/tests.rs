@@ -363,6 +363,12 @@ fn runtime_at(size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+/// The tab list with every tab, nothing pinned or folded: the "Everything" preset.
+fn every_tab(rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.pins = mek_ux::nav::Pins::preset("all").expect("the every-tab preset"));
+    settle(rt);
+}
+
 /// Elements that reach past the window's width, outside any box that scrolls sideways.
 fn overflow(rt: &Runtime<State>, w: f32) -> Vec<String> {
     let els = rt.elements();
@@ -421,6 +427,7 @@ fn every_surface_fits_every_size() {
 #[test]
 fn a_phone_has_one_tab_row_at_the_top_and_sheets() {
     let mut rt = runtime_at((360.0, 740.0));
+    every_tab(&mut rt);
     // One row of tabs under the top bar, scrolling sideways: yours at your scope.
     let nav = rect(&rt, "nav").expect("the tab row");
     let top = rect(&rt, "top").expect("the top bar");
@@ -507,7 +514,8 @@ fn what_fits_has_no_fold() {
         let toggles: Vec<_> = rt
             .elements()
             .into_iter()
-            .filter(|e| on_screen(e) && e.expanded.is_some() && e.key.as_deref() != Some("actions-more"))
+            // The tab list's More is what the person chose not to pin, not a fold for room.
+            .filter(|e| on_screen(e) && e.expanded.is_some() && !matches!(e.key.as_deref(), Some("actions-more" | "nav-more")))
             .map(|e| e.path)
             .collect();
         assert!(toggles.is_empty(), "settings at {size:?} has toggles: {toggles:?}");
@@ -1109,6 +1117,7 @@ fn settings_show_where_each_value_comes_from() {
 #[test]
 fn the_breadcrumb_switches_with_directories_shown_and_hidden() {
     let mut rt = runtime_at((1440.0, 900.0));
+    every_tab(&mut rt);
     rt.update(|s, tx| s.go_at(Scope::Repo, "repo", tx));
     settle(&mut rt);
     assert!(rt.find("crumb-org").is_some() && rt.find("crumb-dir-payments").is_some() && rt.find("crumb-repo").is_some());
@@ -1427,6 +1436,7 @@ fn the_tab_list_sits_where_the_person_chose() {
     for &size in SIZES {
         let phone = ui::form_for(size.0) == ui::Form::Phone;
         let mut rt = runtime_at(size);
+        every_tab(&mut rt);
         rt.update(|s, _| s.tab_place = TabPlace::Top);
         for (level, chunk) in [(Scope::You, "inbox"), (Scope::Repo, "queue"), (Scope::Change, "review"), (Scope::Org, "settings")] {
             rt.update(move |s, tx| s.go_at(level, chunk, tx));
@@ -2060,7 +2070,7 @@ fn model_each_pane_keeps_what_it_shows() {
 }
 
 /// A window kept as a session comes back as it was: its panes, each at its address and showing
-/// what it showed, the focus, the maximized pane, the tab list's place and the theme.
+/// what it showed, the focus, the maximized pane, the tab list's place and pins, and the theme.
 #[test]
 fn a_kept_window_comes_back_as_it_was() {
     let mut rt = runtime_at((1440.0, 900.0));
@@ -2076,9 +2086,11 @@ fn a_kept_window_comes_back_as_it_was() {
         s.go_chunk("queue", tx);
         s.theme = ThemeMode::Dark;
         s.tab_place = TabPlace::Top;
+        s.pins.pin("issues");
     });
     settle(&mut rt);
     let kept = session::session_of(&rt.state);
+    assert!(kept.encode().contains("nav pins changes,milestones,inbox,issues\n"), "the pins the person chose");
     assert_eq!(kept.panes().len(), 3);
     assert_eq!(kept.focus, 2, "the last pane split off has the focus");
     let text = kept.encode();
@@ -2092,6 +2104,7 @@ fn a_kept_window_comes_back_as_it_was() {
     assert_eq!(s.panes.len(), 3);
     assert_eq!(s.theme, ThemeMode::Dark);
     assert_eq!(s.tab_place, TabPlace::Top);
+    assert_eq!(s.pins.list(), Some(&["changes", "milestones", "inbox", "issues"][..]));
     assert_eq!(s.chunk(), "queue", "the focused pane is the one that had the focus");
     assert_eq!(session::session_of(s), kept, "keeping it again gives the same session");
     let leaves = s.panes.leaves();
@@ -2352,4 +2365,103 @@ fn the_org_overview_ranks_needs_and_shows_the_tree() {
     rt.click("org-repo-ledger");
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
+}
+
+/// A new person starts on the solo developer's preset (owner, 2026-12-18): the sidebar pins
+/// Changes, Milestones and Inbox, each at the scope they are at, and the rest waits behind More.
+/// The open tab shows wherever it is.
+#[test]
+fn the_solo_preset_pins_changes_milestones_and_inbox() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    assert_eq!(rt.state.pins.preset_id(), Some("solo"));
+    let tabs = |rt: &Runtime<State>| -> Vec<String> {
+        rt.elements().into_iter().filter(|e| !e.exiting && e.role == "tab").filter_map(|e| e.key).collect::<Vec<_>>()
+    };
+    // At your scope, the inbox open.
+    assert_eq!(tabs(&rt), ["tab-changes", "tab-milestones", "tab-inbox"]);
+    // In a repository, Changes and Milestones are the repository's; the inbox stays yours.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "changes", tx));
+    settle(&mut rt);
+    assert_eq!(tabs(&rt), ["tab-changes", "tab-milestones", "nav-inbox"]);
+    rt.click("tab-milestones");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("milestones", Scope::Repo));
+    // More shows every other tab of the repository and yours, each once.
+    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("nav-more")).and_then(|e| e.label).unwrap_or_default();
+    assert!(more.contains("more tabs"), "{more}");
+    rt.click("nav-more");
+    settle(&mut rt);
+    let open = tabs(&rt);
+    for tb in mek_ux::tabs(Scope::Repo) {
+        assert!(open.iter().any(|k| k.ends_with(&format!("-{}", tb.chunk))), "{} behind More", tb.chunk);
+    }
+    let unique: std::collections::BTreeSet<_> = open.iter().map(|k| k.split_once('-').map_or(k.as_str(), |(_, c)| c)).collect();
+    assert_eq!(unique.len(), open.len(), "no surface twice: {open:?}");
+    rt.click("nav-more");
+    settle(&mut rt);
+    // A tab opened from elsewhere shows while it is open.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "security", tx));
+    settle(&mut rt);
+    assert!(rt.find("tab-security").is_some(), "the open tab shows");
+    // A change keeps its own tabs first.
+    rt.update(|s, tx| s.go_change(412, tx));
+    settle(&mut rt);
+    let at_change = tabs(&rt);
+    assert_eq!(&at_change[..4], ["tab-change", "tab-review", "tab-ci", "tab-files"]);
+    assert!(at_change.contains(&"nav-changes".to_string()), "the repository's changes, one press away: {at_change:?}");
+}
+
+/// "Customize navigation" opens from the sidebar, the You menu and the palette; a preset replaces
+/// the pins, and pinning, moving up and unpinning make the list the person's own.
+#[test]
+fn a_person_customizes_their_navigation() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("nav-customize");
+    settle(&mut rt);
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav));
+    rt.click("nav-preset-team");
+    settle(&mut rt);
+    assert_eq!(rt.state.pins.preset_id(), Some("team"));
+    assert!(rt.find("tab-queue").is_none() && rt.find("tab-insights").is_none(), "only an org or a repository has those");
+    rt.click("nav-add-billing");
+    settle(&mut rt);
+    assert_eq!(rt.state.pins.preset_id(), None, "the list is the person's own now");
+    assert_eq!(rt.state.pins.list().and_then(|l| l.last()).copied(), Some("billing"));
+    rt.click("nav-raise-billing");
+    rt.click("nav-unpin-inbox");
+    settle(&mut rt);
+    let list = rt.state.pins.list().expect("pins").to_vec();
+    assert!(!list.contains(&"inbox"));
+    assert_eq!(list.iter().position(|c| *c == "billing"), Some(list.len() - 2));
+    rt.click("nav-preset-all");
+    settle(&mut rt);
+    assert!(rt.find("nav-more").is_none() && rt.find("tabs-group-0").is_some(), "every tab, as before pins");
+    rt.click("sheet-close");
+    settle(&mut rt);
+    rt.click("avatar");
+    settle(&mut rt);
+    rt.click("nav-customize");
+    settle(&mut rt);
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav), "from the You menu");
+    rt.update(|s, _| s.sheet = None);
+    assert!(palette_rows_at("customize", false).contains(&PaletteRow::Nav));
+    assert!(palette_rows_at("pin", true).contains(&PaletteRow::Nav), "a phone too");
+    rt.update(|s, tx| choose(s, PaletteRow::Nav, tx));
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav), "from the palette");
+}
+
+/// A phone's row shows Search, the pins, then More; More shows the rest in place.
+#[test]
+fn a_phone_row_shows_the_pins_then_more() {
+    let mut rt = runtime_at((390.0, 844.0));
+    assert!(rt.find("nav-search").is_some());
+    for chunk in ["changes", "milestones", "inbox"] {
+        assert!(rt.find(&format!("tab-{chunk}")).is_some(), "{chunk} pinned");
+    }
+    assert!(rt.find("tab-repos").is_none());
+    rt.click("tabs-more");
+    settle(&mut rt);
+    assert!(rt.find("tab-repos").is_some() && rt.find("tab-agents").is_some(), "the rest in place");
+    let over = overflow(&rt, 390.0);
+    assert!(over.is_empty(), "{}", over.join("\n"));
 }

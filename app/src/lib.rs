@@ -121,6 +121,10 @@ pub enum TabPlace {
 /// what this window shows, so it is no `mek` command and not in `ACTIONS`.
 pub const TABS_PLACE: &str = "app.tabs.place";
 
+/// The app's own action that opens "Customize navigation": the preset and the pins. Like
+/// [`TABS_PLACE`], it changes only what this person's tab list shows, so it is no `mek` command.
+pub const NAV_CUSTOMIZE: &str = "app.nav.customize";
+
 impl TabPlace {
     /// The other place, which the action moves the tab list to.
     pub fn other(self) -> Self {
@@ -165,6 +169,8 @@ pub enum Sheet {
     Repos,
     /// What to create: an issue, a change, a repository.
     Create,
+    /// Customize navigation: start from a persona's preset, then pin, unpin and reorder.
+    Nav,
 }
 
 /// How a person moves between repositories, set per person: by the org's directories, or by
@@ -232,6 +238,10 @@ pub struct State {
     pub tabs_more: bool,
     /// Whether a tablet's or small desktop's tab row on top shows your tabs, past its scope's.
     pub yours_open: bool,
+    /// What the tab list pins: a persona's preset, or the person's own list (`mek_ux::nav`).
+    pub pins: mek_ux::nav::Pins,
+    /// Whether the sidebar's "More" is open, past the pins.
+    pub nav_more: bool,
     /// Every address set, and whether it was pushed (`true`) or replaced: what Back walks.
     #[cfg(test)]
     pub urls: Vec<(bool, String)>,
@@ -343,6 +353,8 @@ impl State {
             }),
             tabs_more: false,
             yours_open: false,
+            pins: mek_ux::nav::Pins::default(),
+            nav_more: false,
             #[cfg(test)]
             urls: Vec::new(),
             #[cfg(test)]
@@ -793,6 +805,7 @@ pub fn slot_for(chunk: &str) -> Option<SplitSlot<Surface>> {
         "code" => slot(load_code),
         "inbox" => slot(load_inbox),
         "issues" => slot(load_issues),
+        "milestones" => slot(load_milestones),
         "pipeline" => slot(load_pipeline),
         "queue" => slot(load_queue),
         "repo" => slot(load_repo),
@@ -1164,10 +1177,13 @@ pub fn palette_rows_at(query: &str, phone: bool) -> Vec<PaletteRow> {
     let mut rows: Vec<PaletteRow> =
         ACTIONS.iter().filter(|a| hit(&format!("{} {} {}", a.label, a.id, a.cli()))).map(|a| PaletteRow::Action(a.id)).collect();
     rows.extend(SURFACES.iter().enumerate().filter(|(_, s)| hit(&format!("go to {}", s.title))).map(|(i, _)| PaletteRow::Go(i)));
+    if !phone && hit(&format!("tabs tab list sidebar left top row {TABS_PLACE}")) {
+        rows.push(PaletteRow::TabsPlace);
+    }
+    if hit(&format!("customize navigation tabs sidebar pin unpin preset solo team admin {NAV_CUSTOMIZE}")) {
+        rows.push(PaletteRow::Nav);
+    }
     if !phone {
-        if hit(&format!("tabs tab list sidebar left top row {TABS_PLACE}")) {
-            rows.push(PaletteRow::TabsPlace);
-        }
         rows.extend(
             PANE_ACTIONS.iter().enumerate().filter(|(_, a)| hit(&format!("pane {} {}", a.label, a.id))).map(|(i, _)| PaletteRow::Pane(i)),
         );
@@ -1195,6 +1211,8 @@ pub enum PaletteRow {
     Pane(usize),
     /// [`TABS_PLACE`]: moves the tab list to the left or to the top.
     TabsPlace,
+    /// [`NAV_CUSTOMIZE`]: opens "Customize navigation".
+    Nav,
     /// An idea of the app, explained in a line; choosing it goes where it shows.
     Concept(usize),
     /// A thing found by name ([`FINDS`]): a change, code, a repository or an issue; choosing it opens it.
@@ -1303,6 +1321,7 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
             pane_action(s, PANE_ACTIONS[i].id, tx);
         }
         PaletteRow::TabsPlace => s.move_tabs(),
+        PaletteRow::Nav => s.sheet = Some(Sheet::Nav),
         PaletteRow::Find(i) => match FINDS[i].opens {
             Opens::Change(repo, n) => s.go_in(Some(repo), Some(n), "change", tx),
             Opens::Code(repo) => s.go_in(Some(repo), None, "code", tx),
@@ -1454,20 +1473,15 @@ fn tab_list(s: &State, p: &Pal) -> El {
         return tab_row(s, wf == Form::Phone, p);
     }
     let mut list = col().w_full().gap(1.0).key("tabs").role("tablist").label("Tabs");
-    for (n, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
-        list = list.child(
-            row()
-                .key(format!("tabs-group-{n}"))
-                .w_full()
-                .h(28.0)
-                .px(ui::sp::X3)
-                .pt(if n > 0 { ui::sp::X2 } else { 0.0 })
-                .center_y()
-                .child(t(group_name(s, level), ui::meta(), p.muted)),
-        );
-        let own = level == s.level;
-        for tb in tabs {
-            list = list.child(tab_item(s, tb, own, p).w_full().h(32.0).px(ui::sp::X3));
+    if s.pins.list().is_some() {
+        list = pinned_list(s, list, p);
+    } else {
+        for (n, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
+            list = list.child(group_head(s, n, level, p));
+            let own = level == s.level;
+            for tb in tabs {
+                list = list.child(tab_item(s, tb, own, p).w_full().h(32.0).px(ui::sp::X3));
+            }
         }
     }
     col()
@@ -1484,6 +1498,106 @@ fn tab_list(s: &State, p: &Pal) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(row().key("wordmark").w_full().h(32.0).px(ui::sp::X3).center_y().child(t("mek", TextStyle::new(14.0, 700.0), p.ink)))
         .child(list)
+}
+
+/// A group's heading in the sidebar.
+fn group_head(s: &State, n: usize, level: Scope, p: &Pal) -> El {
+    row().key(format!("tabs-group-{n}")).w_full().h(28.0).px(ui::sp::X3).pt(if n > 0 { ui::sp::X2 } else { 0.0 }).center_y().child(t(
+        group_name(s, level),
+        ui::meta(),
+        p.muted,
+    ))
+}
+
+/// Whether `tb` is the tab open in the focused pane.
+fn is_open_tab(s: &State, tb: &mek_ux::Tab) -> bool {
+    s.chunk() == tb.chunk && s.level == tb.scope
+}
+
+/// The sidebar with pins (owner, 2026-12-18): the scope's name, the pinned tabs, the open tab
+/// wherever it is, then "More" over the rest, and the way to change what is pinned.
+fn pinned_list(s: &State, mut list: El, p: &Pal) -> El {
+    let a = mek_ux::nav::arrange(s.level, &s.pins);
+    list = list.child(group_head(s, 0, s.level, p));
+    for tb in &a.shown {
+        list = list.child(tab_item(s, tb, tb.scope == s.level, p).w_full().h(32.0).px(ui::sp::X3));
+    }
+    if !s.nav_more
+        && let Some(tb) = a.more.iter().find(|tb| is_open_tab(s, tb))
+    {
+        list = list.child(tab_item(s, tb, tb.scope == s.level, p).w_full().h(32.0).px(ui::sp::X3));
+    }
+    if !a.more.is_empty() {
+        list = list.child(el().key("nav-rule").w_full().h(1.0).my(ui::sp::X2).fill(p.line));
+        list = list.child(more_toggle(s.nav_more, a.more.len(), false, p).w_full().h(32.0));
+        if s.nav_more {
+            for tb in &a.more {
+                list = list.child(tab_item(s, tb, tb.scope == s.level, p).w_full().h(32.0).px(ui::sp::X3));
+            }
+        }
+    }
+    list.child(nav_customize_button(p).w_full().h(32.0))
+}
+
+/// "More · N" over what no pin shows, or "Fewer" once open: the sidebar's (`top` false) or the
+/// tab row's.
+fn more_toggle(open: bool, n: usize, top: bool, p: &Pal) -> El {
+    let (text_, label) =
+        if open { ("Fewer".to_string(), "Fewer tabs".to_string()) } else { (format!("More · {n}"), format!("{n} more tabs")) };
+    row()
+        .key(if top { "tabs-more" } else { "nav-more" })
+        .role("button")
+        .label(label)
+        .expanded(open)
+        .focusable(true)
+        .h(ui::hit(32.0))
+        .px(ui::sp::X3)
+        .center_y()
+        .radius(ui::RADIUS)
+        .hover(p.ink.alpha(0.05))
+        .on_press(move |s: &mut State| {
+            if top {
+                s.tabs_more = !s.tabs_more;
+            } else {
+                s.nav_more = !s.nav_more;
+            }
+        })
+        .child(t(text_, ui::body(), p.muted))
+}
+
+/// Opens "Customize navigation" ([`NAV_CUSTOMIZE`]).
+fn nav_customize_button(p: &Pal) -> El {
+    row()
+        .key("nav-customize")
+        .role("button")
+        .label("Customize navigation")
+        .focusable(true)
+        .h(ui::hit(32.0))
+        .px(ui::sp::X3)
+        .center_y()
+        .radius(ui::RADIUS)
+        .hover(p.ink.alpha(0.05))
+        .on_press(|s: &mut State| s.sheet = Some(Sheet::Nav))
+        .child(t("Customize…", ui::body(), p.muted))
+}
+
+/// The tab row on top with pins: the pinned tabs, the open tab wherever it is, then "More" at
+/// the row's end, which shows the rest in place.
+fn pinned_row(s: &State, mut list: El, p: &Pal) -> (El, Option<El>) {
+    let a = mek_ux::nav::arrange(s.level, &s.pins);
+    for tb in &a.shown {
+        list = list.child(tab_item(s, tb, tb.scope == s.level, p).h(ui::hit(32.0)).px(ui::sp::X3));
+    }
+    if s.tabs_more && !a.more.is_empty() {
+        list = list.child(el().key("tabs-rule-1").w(1.0).h(20.0).mx(ui::sp::X2).fill(p.line));
+    }
+    for tb in &a.more {
+        if s.tabs_more || is_open_tab(s, tb) {
+            list = list.child(tab_item(s, tb, tb.scope == s.level, p).h(ui::hit(32.0)).px(ui::sp::X3));
+        }
+    }
+    let more = (!a.more.is_empty()).then(|| more_toggle(s.tabs_more, a.more.len(), true, p));
+    (list, more)
 }
 
 /// The tab list as one row at the top. On a phone: Search first, always a tap away, then the
@@ -1511,6 +1625,10 @@ fn tab_row(s: &State, phone: bool, p: &Pal) -> El {
                 .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::You, "search", tx))
                 .child(t("Search", if search { ui::strong() } else { ui::body() }, if search { p.ink } else { p.muted })),
         );
+    }
+    if s.pins.list().is_some() {
+        let (list, more) = pinned_row(s, list, p);
+        return tab_row_frame(list, more, phone, p);
     }
     let all = !phone || s.tabs_more;
     let groups = tab_groups(s.level);
@@ -1572,6 +1690,11 @@ fn tab_row(s: &State, phone: bool, p: &Pal) -> El {
                 .child(t(text_, ui::body(), p.muted)),
         );
     }
+    tab_row_frame(list, more, phone, p)
+}
+
+/// The tab row's frame: what scrolls sideways, then "More" in reach at its end.
+fn tab_row_frame(list: El, more: Option<El>, phone: bool, p: &Pal) -> El {
     row()
         .key("nav")
         .role("navigation")
@@ -1650,6 +1773,10 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
             }
             "Actions"
         }
+        Sheet::Nav => {
+            list = list.child(nav_sheet(s, p));
+            return Some(sheet_frame(list, "Customize navigation", p));
+        }
         Sheet::Repos => {
             list = list.child(repos_view(s, p));
             return Some(sheet_frame(list, "Repositories", p));
@@ -1676,6 +1803,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                     .child(t(s.org.name, ui::body(), p.ink)),
             );
             list = list.child(theme_button(s, p).w_full().h(48.0));
+            list = list.child(nav_customize_button(p).w_full().h(48.0));
             // A phone's tabs are always a row on top: nothing to move there.
             if ui::window_form() != Form::Phone {
                 list = list.child(tabs_place_button(s, p).w_full().h(48.0));
@@ -1709,6 +1837,85 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
         }
     };
     Some(sheet_frame(list, title, p))
+}
+
+/// "Customize navigation" (owner, 2026-12-18): start from a persona's preset, then pin, unpin and
+/// reorder. Everything not pinned stays behind "More" and in the palette, so nothing leaves the
+/// app. The choice is the person's, kept in their session.
+fn nav_sheet(s: &State, p: &Pal) -> El {
+    use mek_ux::nav::{PRESETS, Pins, pinnable, title};
+    let line = |key: String, label: String| row().key(key).role("button").label(label).focusable(true).center_y().radius(ui::RADIUS);
+    let mut c = col().key("nav-sheet").w_full().gap(ui::sp::X1).child(t("Start from", ui::meta(), p.muted));
+    for preset in PRESETS {
+        let on = s.pins.preset_id() == Some(preset.id);
+        c = c.child(
+            line(format!("nav-preset-{}", preset.id), format!("{}: {}", preset.title, preset.who))
+                .role("radio")
+                .a11y_selected(on)
+                .w_full()
+                .min_h(ui::hit(40.0))
+                .px(12.0)
+                .gap(ui::sp::X2)
+                .fill(if on { p.sel } else { rune::Color::TRANSPARENT })
+                .hover(p.ink.alpha(0.05))
+                .on_press(move |s: &mut State| {
+                    s.pins = Pins::Preset(preset);
+                    s.nav_more = false;
+                })
+                .child(t(preset.title, if on { ui::strong() } else { ui::body() }, p.ink))
+                .child(t(preset.who, ui::small(), p.muted).shrink()),
+        );
+    }
+    c = c.child(t("Pinned", ui::meta(), p.muted).pt(ui::sp::X3));
+    match s.pins.list() {
+        None => c = c.child(t("Every tab of where you are, then yours", ui::small(), p.muted).px(12.0)),
+        Some([]) => c = c.child(t("Nothing pinned: every tab is under More", ui::small(), p.muted).px(12.0)),
+        Some(list) => {
+            for (n, chunk) in list.iter().copied().enumerate() {
+                let name = title(chunk);
+                let mut r = row().key(format!("nav-pin-{chunk}")).w_full().h(ui::hit(36.0)).px(12.0).gap(ui::sp::X1).center_y();
+                r = r.child(t(name, ui::body(), p.ink).grow(1.0).shrink());
+                if n > 0 {
+                    r = r.child(
+                        line(format!("nav-raise-{chunk}"), format!("Move {name} up"))
+                            .h(ui::hit(32.0))
+                            .px(ui::sp::X2)
+                            .hover(p.ink.alpha(0.05))
+                            .on_press(move |s: &mut State| s.pins.raise(chunk))
+                            .child(t("Up", ui::label(), p.muted)),
+                    );
+                }
+                r = r.child(
+                    line(format!("nav-unpin-{chunk}"), format!("Unpin {name}"))
+                        .h(ui::hit(32.0))
+                        .px(ui::sp::X2)
+                        .hover(p.ink.alpha(0.05))
+                        .on_press(move |s: &mut State| s.pins.unpin(chunk))
+                        .child(t("Unpin", ui::label(), p.muted)),
+                );
+                c = c.child(r);
+            }
+        }
+    }
+    let rest: Vec<&'static str> = pinnable().filter(|ch| s.pins.list().is_some_and(|l| !l.contains(ch))).collect();
+    if !rest.is_empty() {
+        c = c.child(t("Under More", ui::meta(), p.muted).pt(ui::sp::X3));
+        let mut chips = row().key("nav-rest").w_full().gap(ui::sp::X1).flex_wrap();
+        for chunk in rest {
+            let name = title(chunk);
+            chips = chips.child(
+                line(format!("nav-add-{chunk}"), format!("Pin {name}"))
+                    .h(ui::hit(32.0))
+                    .px(ui::sp::X3)
+                    .border(1.0, p.line)
+                    .hover(p.ink.alpha(0.05))
+                    .on_press(move |s: &mut State| s.pins.pin(chunk))
+                    .child(t(format!("+ {name}"), ui::body(), p.ink)),
+            );
+        }
+        c = c.child(chips);
+    }
+    c
 }
 
 /// A sheet's frame: the bottom of a phone's screen, or a modal in the middle elsewhere.
@@ -2094,6 +2301,7 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
             PaletteRow::TabsPlace => {
                 ("palette-tabs-place".into(), s.tab_place.action_label().to_string(), "Tabs", String::new(), String::new())
             }
+            PaletteRow::Nav => ("palette-nav".into(), "Customize navigation".to_string(), "Tabs", String::new(), String::new()),
             PaletteRow::Find(i) => {
                 let f = &FINDS[i];
                 (format!("palette-find-{i}"), f.text.to_string(), f.kind, String::new(), f.cli.to_string())
@@ -2540,8 +2748,28 @@ macro_rules! scenes {
 }
 
 scenes!(
-    "inbox", "changes", "repos", "agents", "search", "org", "people", "insights", "billing", "dir", "repo", "code", "issues", "queue",
-    "pipeline", "security", "settings", "change", "review", "ci", "files"
+    "inbox",
+    "changes",
+    "repos",
+    "agents",
+    "search",
+    "org",
+    "people",
+    "insights",
+    "billing",
+    "dir",
+    "repo",
+    "code",
+    "issues",
+    "milestones",
+    "queue",
+    "pipeline",
+    "security",
+    "settings",
+    "change",
+    "review",
+    "ci",
+    "files"
 );
 
 /// The app, for the desktop, the web and headless tests.
