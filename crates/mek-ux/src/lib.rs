@@ -20,9 +20,11 @@ pub mod nav;
 pub mod queue;
 pub mod repo;
 pub mod rules;
+pub mod security;
 pub mod session;
 pub mod spend;
 pub mod text;
+pub mod verdict;
 pub mod when;
 pub use author::Author;
 

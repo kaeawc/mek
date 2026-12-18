@@ -113,9 +113,9 @@ pub(super) const ALERT_DISMISS: Operation = op(
 pub(super) const ALERT_LIST: Operation = op(
     ("alert", "list"),
     Safety::ReadOnly,
-    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them.",
+    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them, reachable first.",
     &[LIMIT],
-    &["fix", "id", "kind", "reachable", "severity", "title"],
+    &["clears", "fix", "id", "kind", "reachable", "severity", "title"],
 );
 pub(super) const ALERT_VIEW: Operation = op(
     ("alert", "view"),

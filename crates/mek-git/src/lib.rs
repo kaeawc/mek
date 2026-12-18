@@ -123,6 +123,12 @@ pub enum Error {
     /// `git for-each-ref` printed a line that isn't `<object> <ref>`.
     #[error("reading the refs: unexpected line {0:?}")]
     Refs(String),
+    /// An object id that isn't hex, or a path git's batch protocol can't carry.
+    #[error("not an object id or a path git reads: {0}")]
+    Id(String),
+    /// `git cat-file --batch` stopped, or answered what it never answers.
+    #[error("reading a file: {0}")]
+    Read(String),
 }
 
 /// A ref and the object it names.
@@ -217,6 +223,236 @@ impl Store {
         }
         refs_at(&path)
     }
+}
+
+impl Store {
+    /// Whether `name` has a repository here, which [`Store::fetch`] made.
+    #[must_use]
+    pub fn exists(&self, name: &Name) -> bool {
+        self.path(name).join("HEAD").is_file()
+    }
+
+    /// Whether every one of `objects` (hex ids) is in `name`'s repository. One `git cat-file`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed; [`Error::Id`] for an id that isn't hex.
+    pub fn has(&self, name: &Name, objects: &[&str]) -> Result<bool, Error> {
+        if objects.is_empty() {
+            return Ok(true);
+        }
+        let mut input = String::new();
+        for object in objects {
+            input.push_str(hex(object)?);
+            input.push('\n');
+        }
+        let output = run_with_input("cat-file", git(&self.path(name)).args(["cat-file", "--batch-check=%(objectname)"]), input.as_bytes())?;
+        Ok(!String::from_utf8_lossy(&output.stdout).lines().any(|line| line.ends_with(" missing")))
+    }
+
+    /// Fetches `objects` (commits, by id) from `remote` into `name`'s repository without moving a ref: the
+    /// commits of a pull request that no branch has, such as GitHub's merge of it. Several of these can run
+    /// beside [`Store::fetch`]: git writes objects through temporary files, and this updates no ref.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed; [`Error::Id`] for an id that isn't hex.
+    pub fn fetch_objects(
+        &self,
+        clock: &dyn Clock,
+        name: &Name,
+        remote: &str,
+        token: Option<&Token>,
+        objects: &[&str],
+    ) -> Result<Duration, Error> {
+        let start = clock.now();
+        let mut fetch = git(&self.path(name));
+        if let Some(token) = token {
+            fetch.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "http.extraHeader").env("GIT_CONFIG_VALUE_0", token.header());
+        }
+        fetch.args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote]);
+        for object in objects {
+            fetch.arg(hex(object)?);
+        }
+        run("fetch", &mut fetch)?;
+        Ok(clock.now().saturating_duration_since(start))
+    }
+
+    /// Every file of `commit`'s tree, as `git ls-tree -r` lists them: no directories. One `git ls-tree`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed, or printed an entry it can't read.
+    pub fn tree(&self, name: &Name, commit: &str) -> Result<Vec<Entry>, Error> {
+        let rev = format!("{}^{{tree}}", hex(commit)?);
+        let output = run("ls-tree", git(&self.path(name)).args(["ls-tree", "-r", "-z", "--full-tree", &rev]))?;
+        output.stdout.split(|b| *b == 0).filter(|line| !line.is_empty()).map(Entry::parse).collect()
+    }
+
+    /// The paths that `head` changed since it and `base` met (`base...head`), a rename under both names, as
+    /// GitHub's compare lists them. One `git diff`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed.
+    pub fn changed(&self, name: &Name, base: &str, head: &str) -> Result<Vec<String>, Error> {
+        let range = format!("{}...{}", hex(base)?, hex(head)?);
+        // Without rename detection a rename is a deletion and an addition: both names, as GitHub lists them.
+        let output = run("diff", git(&self.path(name)).args(["diff", "--name-only", "--no-renames", "-z", &range, "--"]))?;
+        Ok(output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect())
+    }
+
+    /// A reader of `name`'s files: one `git cat-file --batch` for as many reads as the caller makes.
+    ///
+    /// # Errors
+    /// [`Error::Start`] if git couldn't be started.
+    pub fn reader(&self, name: &Name) -> Result<Reader, Error> {
+        let mut command = git(&self.path(name));
+        command.args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|source| Error::Start { what: "cat-file", source })?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().map(std::io::BufReader::new);
+        if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
+            return Ok(Reader { child, stdin, stdout });
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(Error::Start { what: "cat-file", source: std::io::Error::other("no pipes") })
+    }
+}
+
+/// A file in a commit's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Git's mode, such as `100644`, `100755`, `120000` or `160000` (a submodule).
+    pub mode: String,
+    /// `blob`, or `commit` for a submodule.
+    pub kind: String,
+    /// The object id, in hex.
+    pub object: String,
+    /// The path from the top of the tree.
+    pub path: String,
+}
+
+impl Entry {
+    /// One `ls-tree -z` entry: `<mode> SP <type> SP <object> TAB <path>`.
+    fn parse(line: &[u8]) -> Result<Entry, Error> {
+        let bad = || Error::Refs(String::from_utf8_lossy(line).into_owned());
+        let tab = line.iter().position(|b| *b == b'\t').ok_or_else(bad)?;
+        let (head, path) = line.split_at(tab);
+        let path = path.get(1..).ok_or_else(bad)?;
+        let head = std::str::from_utf8(head).map_err(|_| bad())?;
+        let mut parts = head.split(' ');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(mode), Some(kind), Some(object), None) if !path.is_empty() => Ok(Entry {
+                mode: mode.to_owned(),
+                kind: kind.to_owned(),
+                object: object.to_owned(),
+                path: String::from_utf8_lossy(path).into_owned(),
+            }),
+            _ => Err(bad()),
+        }
+    }
+}
+
+/// A file read by a [`Reader`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blob {
+    /// No file at that path in that commit, or a directory there.
+    Missing,
+    /// Longer than the caller reads: its length.
+    TooLarge(u64),
+    /// The file's bytes.
+    Bytes(Vec<u8>),
+}
+
+/// One `git cat-file --batch` process, which reads file after file without starting git again. Stopped
+/// when dropped.
+pub struct Reader {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Reader {
+    /// The file at `path` in `commit`, if it has at most `max` bytes.
+    ///
+    /// # Errors
+    /// [`Error::Id`] for a commit id that isn't hex or a path git's batch protocol can't carry (a newline);
+    /// [`Error::Read`] if git stopped or answered what it never answers.
+    pub fn read(&mut self, commit: &str, path: &str, max: usize) -> Result<Blob, Error> {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        if path.contains(['\n', '\r']) || path.is_empty() {
+            return Err(Error::Id(path.escape_debug().to_string()));
+        }
+        let io = |source: std::io::Error| Error::Read(source.to_string());
+        writeln!(self.stdin, "{}:{path}", hex(commit)?).map_err(io)?;
+        self.stdin.flush().map_err(io)?;
+        let mut header = String::new();
+        if self.stdout.read_line(&mut header).map_err(io)? == 0 {
+            return Err(Error::Read("git cat-file stopped".to_owned()));
+        }
+        let header = header.trim_end_matches('\n');
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+            return Ok(Blob::Missing);
+        }
+        let mut parts = header.rsplitn(3, ' ');
+        let (Some(size), Some(kind)) = (parts.next(), parts.next()) else {
+            return Err(Error::Read(format!("unexpected header {header:?}")));
+        };
+        let size: u64 = size.parse().map_err(|_| Error::Read(format!("unexpected header {header:?}")))?;
+        let length = usize::try_from(size).map_err(|_| Error::Read(format!("a file of {size} bytes")))?;
+        // The content and its newline follow even when it isn't read: a tree too, and one too long.
+        let with_newline = size.checked_add(1).ok_or_else(|| Error::Read(format!("a file of {size} bytes")))?;
+        if kind != "blob" || length > max {
+            std::io::copy(&mut (&mut self.stdout).take(with_newline), &mut std::io::sink()).map_err(io)?;
+            return Ok(if kind == "blob" { Blob::TooLarge(size) } else { Blob::Missing });
+        }
+        let mut bytes = vec![0; length];
+        self.stdout.read_exact(&mut bytes).map_err(io)?;
+        let mut newline = [0u8; 1];
+        self.stdout.read_exact(&mut newline).map_err(io)?;
+        Ok(Blob::Bytes(bytes))
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Reader(..)")
+    }
+}
+
+/// `id` if it is an object id in hex: never an option or a revision expression.
+fn hex(id: &str) -> Result<&str, Error> {
+    if (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(Error::Id(id.escape_debug().to_string()))
+    }
+}
+
+/// Runs `command` with `input` on its stdin; its output if it succeeded.
+fn run_with_input(what: &'static str, command: &mut Command, input: &[u8]) -> Result<Output, Error> {
+    use std::io::Write as _;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|source| Error::Start { what, source })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).map_err(|source| Error::Start { what, source })?;
+    }
+    let output = child.wait_with_output().map_err(|source| Error::Start { what, source })?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(Error::Git { what, status: output.status.to_string(), stderr: stderr.trim().chars().take(2000).collect() })
 }
 
 /// `git` in the bare repository at `path`, reading no configuration but the repository's own: no
@@ -366,5 +602,61 @@ mod tests {
         assert!(matches!(err, Error::Git { what: "fetch", .. }), "{err}");
         assert!(!err.to_string().contains("ghs_secret"));
         assert_eq!(store.refs(&name).expect("refs"), before);
+    }
+
+    #[test]
+    fn a_commit_no_branch_has_is_fetched_and_read_without_moving_a_ref() {
+        let scratch = Scratch::new("git-mirror-read");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let url = remote(&source);
+        let store = Store::new(scratch.join("mirror"));
+        let name = Name::parse("o/r").expect("a name");
+        assert!(!store.exists(&name));
+        let before = store.fetch(&System, &name, &url, None).expect("fetch").after;
+        assert!(store.exists(&name));
+        let base = head(&source, "HEAD");
+
+        // A commit on no branch, as GitHub's merge of a pull request is: a file changed, one added, one removed,
+        // an executable, a nested one, and one longer than the reader's limit.
+        let work = |args: &[&str]| {
+            let mut command = git(&source.join(".git"));
+            command.arg("--work-tree").arg(&source).args(args);
+            command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+            command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+            run("test", &mut command).expect("git in the remote");
+        };
+        work(&["checkout", "--quiet", "--detach"]);
+        std::fs::write(source.join("a.txt"), "two\n").expect("write");
+        std::fs::create_dir_all(source.join("d/e")).expect("dir");
+        std::fs::write(source.join("d/e/f.rs"), "fn main() {}\n").expect("write");
+        std::fs::write(source.join("big.txt"), "x".repeat(100)).expect("write");
+        work(&["add", "a.txt", "d/e/f.rs", "big.txt"]);
+        work(&["commit", "--quiet", "-m", "merge"]);
+        let merge = head(&source, "HEAD");
+        work(&["checkout", "--quiet", "main"]);
+
+        assert!(store.has(&name, &[&base]).expect("has"));
+        assert!(!store.has(&name, &[&base, &merge]).expect("has"), "no branch has it yet");
+        store.fetch_objects(&System, &name, &url, None, &[&merge, &base]).expect("fetch the commit");
+        assert!(store.has(&name, &[&base, &merge]).expect("has"));
+        assert_eq!(store.refs(&name).expect("refs"), before, "no ref moved");
+
+        let paths: Vec<String> = store.tree(&name, &merge).expect("tree").into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["a.txt", "big.txt", "d/e/f.rs"]);
+        let entry = store.tree(&name, &merge).expect("tree").into_iter().find(|e| e.path == "d/e/f.rs").expect("nested");
+        assert_eq!((entry.mode.as_str(), entry.kind.as_str()), ("100644", "blob"));
+        assert_eq!(store.changed(&name, &base, &merge).expect("diff"), ["a.txt", "big.txt", "d/e/f.rs"]);
+
+        let mut reader = store.reader(&name).expect("reader");
+        assert_eq!(reader.read(&merge, "a.txt", 10).expect("read"), Blob::Bytes(b"two\n".to_vec()));
+        assert_eq!(reader.read(&base, "a.txt", 10).expect("read"), Blob::Bytes(b"one\n".to_vec()));
+        assert_eq!(reader.read(&merge, "big.txt", 10).expect("read"), Blob::TooLarge(100));
+        assert_eq!(reader.read(&merge, "d", 10).expect("read"), Blob::Missing, "a directory");
+        assert_eq!(reader.read(&base, "d/e/f.rs", 10).expect("read"), Blob::Missing);
+        assert_eq!(reader.read(&merge, "d/e/f.rs", 100).expect("read"), Blob::Bytes(b"fn main() {}\n".to_vec()), "after skipping");
+        assert!(matches!(reader.read(&merge, "a\nb", 10), Err(Error::Id(_))));
+        assert!(matches!(reader.read("HEAD", "a.txt", 10), Err(Error::Id(_))));
+        assert!(matches!(store.tree(&name, "--output=x"), Err(Error::Id(_))));
     }
 }
