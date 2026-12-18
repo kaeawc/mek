@@ -157,7 +157,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .key("main-red")
         .w_full()
         .gap(ui::sp::X2)
-        .child(ui::kv_when("Broke it", ui::ago_min(11), "#409 Round refunds merged", &p))
+        .child(ui::kv_when("Broke it", ui::ago_min(42), "#409 Round refunds merged", &p))
         .child(ui::kv("Failing", "lint: needless borrow, src/billing/period.rs:41", &p))
         .child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it in #417: 1 of 3 jobs done.", &p))
         .child(ui::more(s, "queue-cause", "How mek found the merge", cause, &p));
