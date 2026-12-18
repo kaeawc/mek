@@ -144,9 +144,9 @@ pub(super) const BILLING_REQUEST: Operation = op(
 pub(super) const BILLING_VIEW: Operation = op(
     ("billing", "view"),
     Safety::ReadOnly,
-    "This month: whether it fits its limit, the open requests to raise it, each unit with mek's cost and markup, each repository, GitHub's price.",
+    "This month: whether it fits its limit, the open asks to raise it, each unit with mek's cost and markup, each repository, GitHub's price.",
     &[],
-    &["fits", "forecast", "github", "limit", "repositories", "requests", "spend", "units"],
+    &["asks", "fits", "forecast", "github", "limit", "repositories", "spend", "units"],
 );
 pub(super) const CODE_REFS: Operation = op(
     ("code", "refs"),
