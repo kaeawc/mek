@@ -2309,3 +2309,47 @@ fn agents_say_what_they_are_doing() {
     assert!(between.into_iter().all(|e| e.help.as_deref() != Some("Agent updates, live")), "no bar under the question");
     assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
 }
+
+/// The org's overview leads with a leaked secret, then the inbox's decisions in its order, then shows the org as a tree:
+/// each level tagged with what it sets, in words, and each row opening one level in.
+#[test]
+fn the_org_overview_ranks_needs_and_shows_the_tree() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_at(Scope::Org, "org", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger's main is red") && answer.contains("waaagh-ops is on it"), "{answer}");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l.contains("unblocks 1 agent and 2 merges")), "the top need says what it unblocks");
+    assert!(texts.iter().any(|l| l.contains("2 people review")), "payments/ is tagged with what it sets, in words");
+    assert!(!texts.iter().any(|l| l.contains("review.required")), "no setting names");
+    assert!(rt.find("org-dir-payments").is_some() && rt.find("org-repo-ledger").is_some() && rt.find("org-repo-infra").is_some());
+    rt.click("org-needs-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("security", "ledger"), "a leaked secret comes first");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-needs-1");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("review", "ledger", 412), "then the inbox's top decision");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-root");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "the org's own rules open its settings");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-dir-payments");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("dir", Scope::Dir));
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-repo-ledger");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
+}
