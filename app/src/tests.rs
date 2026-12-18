@@ -2125,3 +2125,20 @@ fn any_kept_session_opens() {
     assert_eq!(rt.state.surface, 0, "the inbox");
     assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
 }
+
+/// At most three choices before a fold, on every surface that asks: the rest open in place.
+#[test]
+fn three_choices_show_before_the_fold() {
+    for chunk in ["review", "inbox"] {
+        let mut rt = runtime_at((1440.0, 900.0));
+        open(&mut rt, chunk);
+        let n = choices::question(chunk).map_or(0, |q| q.choices.len());
+        let shown = |rt: &Runtime<State>| (0..n).filter(|i| rt.find(&format!("choice-{i}")).is_some()).count();
+        assert_eq!(shown(&rt), n.min(ui::FIRST_CHOICES), "{chunk}");
+        if n > ui::FIRST_CHOICES {
+            rt.click("choices-more");
+            settle(&mut rt);
+            assert_eq!(shown(&rt), n, "{chunk}: the fold opens the rest");
+        }
+    }
+}

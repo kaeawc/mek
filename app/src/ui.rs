@@ -989,6 +989,17 @@ thread_local! {
 /// columns and the body under them; selecting a row opens its detail as a side sheet. Desktop:
 /// the center column, capped at a readable width, and a right pane that previews the focused
 /// card's evidence and the selected item's detail.
+/// The choices a desktop or tablet shows before the fold.
+pub const FIRST_CHOICES: usize = 3;
+const CHOICES_MORE: &str = "choices-more";
+
+/// A thin mark beside a line of code, in a diff's gutter: who wrote the line, or whether a test ran
+/// it. A transparent one keeps the column.
+pub fn gutter_mark(c: Color, help: &str) -> El {
+    let r = row().w(12.0).h(20.0).justify_center().center_y().child(row().w(3.0).h(16.0).fill(c));
+    if help.is_empty() { r } else { r.help(help.to_string()) }
+}
+
 pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under: Option<El>, deeper: impl FnOnce() -> El, p: &Pal) -> El {
     let f = form();
     if f == Form::Phone {
@@ -1019,12 +1030,21 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
     let cards = q.as_ref().map_or(&[][..], |q| &q.choices[..]);
     if !cards.is_empty() {
         let two = f == Form::Tablet;
+        // At most three before a fold (owner, 2026-12-17): the rest, a click away, in place.
+        let open = s.is_open(CHOICES_MORE);
+        let shown = if open { cards.len() } else { cards.len().min(FIRST_CHOICES) };
         let mut grid = row().key("choices").w_full().gap(sp::X3).flex_wrap().items_start();
-        for (i, c) in cards.iter().enumerate() {
+        for (i, c) in cards.iter().enumerate().take(shown) {
             let card = crate::choice_card(i, c, i == 0, p);
             grid = grid.child(if two { card.w(((content_w().min(CENTER_MAX) - sp::X3) / 2.0).max(200.0)) } else { card });
         }
         center = center.child(grid);
+        if cards.len() > FIRST_CHOICES {
+            let rest = cards.len() - FIRST_CHOICES;
+            let line =
+                if open { "Fewer choices".to_string() } else { format!("{rest} more {}", if rest == 1 { "choice" } else { "choices" }) };
+            center = center.child(fold_line(CHOICES_MORE, line, "", open, p));
+        }
     }
     center = center.child(col().key(format!("{key}-body")).w_full().grow(1.0).shrink().min_h(0.0).gap(sp::X4).child(body));
     match f {
