@@ -1117,7 +1117,7 @@ fn settings_show_where_each_value_comes_from() {
 /// them, each row says it in words and where it is set, and the side gives the exact key and what
 /// it replaces.
 #[test]
-fn a_repositorys_settings_open_on_what_differs_from_the_org() {
+fn settings_of_a_repository_open_on_what_differs_from_the_org() {
     let mut rt = runtime_at((1440.0, 900.0));
     rt.update(|s, tx| s.go_at(Scope::Repo, "settings", tx));
     settle(&mut rt);
