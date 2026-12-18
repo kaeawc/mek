@@ -61,6 +61,8 @@ pub enum Grant {
 pub enum Action {
     ReadSettings,
     WriteSettings,
+    /// Read a repository's runs as GitHub's checks and statuses (docs/github-api.md).
+    ReadChecks,
 }
 
 /// Who holds a token.
@@ -91,8 +93,9 @@ pub fn allows(tenant: &Scope, grant: Grant, action: Action, scope: &Scope) -> bo
     }
     match (grant, action) {
         (Grant::Role(role), Action::WriteSettings) => role >= Role::Maintain,
-        (Grant::ReadSettings, Action::WriteSettings) => false,
-        (_, Action::ReadSettings) | (Grant::WriteSettings, Action::WriteSettings) => true,
+        // A person with any role reads the checks; no agent's grant names them yet.
+        (Grant::ReadSettings, Action::WriteSettings) | (Grant::ReadSettings | Grant::WriteSettings, Action::ReadChecks) => false,
+        (_, Action::ReadSettings) | (Grant::WriteSettings, Action::WriteSettings) | (Grant::Role(_), Action::ReadChecks) => true,
     }
 }
 
@@ -195,16 +198,31 @@ impl ApiTokens {
     }
 }
 
+/// The token a request presents: `Authorization: Bearer TOKEN`, or `token TOKEN` as `gh` sends it.
+pub(crate) fn presented(headers: &HeaderMap, gh: bool) -> Option<&[u8]> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("token ").filter(|_| gh))?;
+    Some(token.as_bytes())
+}
+
+impl ApiTokens {
+    /// The tenant and grant of the token `presented`, if it is one.
+    pub(crate) fn grant(&self, presented: &[u8]) -> Option<(&Scope, Grant)> {
+        self.find(presented).map(|token| (&token.tenant, token.grant))
+    }
+}
+
 /// The settings routes' state: the tokens, the store, and the server's defaults.
 pub struct SettingsApi {
-    tokens: ApiTokens,
+    tokens: Arc<ApiTokens>,
     store: Arc<dyn Store>,
     server: Layer,
 }
 
 impl SettingsApi {
-    pub fn new(tokens: ApiTokens, store: Arc<dyn Store>) -> Self {
-        SettingsApi { tokens, store, server: Settings::builtin_server() }
+    /// `tokens` may be shared with the other routes that `MEK_API_TOKENS` authorizes.
+    pub fn new(tokens: impl Into<Arc<ApiTokens>>, store: Arc<dyn Store>) -> Self {
+        SettingsApi { tokens: tokens.into(), store, server: Settings::builtin_server() }
     }
 }
 
@@ -638,5 +656,21 @@ mod tests {
         assert!(!allows(&acme, Grant::ReadSettings, Action::WriteSettings, &acme));
         assert!(allows(&acme, Grant::WriteSettings, Action::WriteSettings, &acme));
         assert!(!allows(&acme, Grant::Role(Role::Admin), Action::ReadSettings, &Scope::tenant("other").expect("ok")));
+    }
+
+    /// Any role reads a repository's checks in its own tenant only; an agent's grant names settings,
+    /// not checks.
+    #[test]
+    fn a_person_with_a_role_reads_the_checks() {
+        let acme = Scope::tenant("acme").expect("ok");
+        let widgets = Scope::repository("acme", "widgets").expect("ok");
+        for role in [Role::Read, Role::Triage, Role::Write, Role::Maintain, Role::Admin] {
+            assert!(allows(&acme, Grant::Role(role), Action::ReadChecks, &widgets), "{role:?}");
+        }
+        for grant in [Grant::ReadSettings, Grant::WriteSettings] {
+            assert!(!allows(&acme, grant, Action::ReadChecks, &widgets), "{grant:?}");
+        }
+        let other = Scope::repository("other", "widgets").expect("ok");
+        assert!(!allows(&acme, Grant::Role(Role::Admin), Action::ReadChecks, &other));
     }
 }

@@ -68,14 +68,55 @@ pub fn roomy() -> bool {
     !phone() && height() >= 720.0
 }
 
-/// The window's width, read so the view (or the memo it is in) rebuilds when it changes.
+/// The pane being drawn, while the shell draws one of several (`crate::panes`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drawing {
+    pub id: u32,
+    /// Whether it has the focus: only the focused pane fills its primary button.
+    pub focused: bool,
+    /// Its size in points, when it shares the window with other panes: every layout rule then
+    /// reads the pane's size, not the window's.
+    pub size: Option<(f32, f32)>,
+}
+
+thread_local! {
+    static DRAWING: std::cell::Cell<Option<Drawing>> = const { std::cell::Cell::new(None) };
+}
+
+/// Draws `f` as pane `d`: `width`, `height` and `form` read the pane while it runs.
+pub fn drawing_pane<R>(d: Drawing, f: impl FnOnce() -> R) -> R {
+    let before = DRAWING.with(|x| x.replace(Some(d)));
+    let r = f();
+    DRAWING.with(|x| x.set(before));
+    r
+}
+
+/// The pane being drawn, if the shell is drawing one.
+pub fn drawing() -> Option<Drawing> {
+    DRAWING.with(|x| x.get())
+}
+
+/// The width surfaces lay out in, read so the view (or the memo it is in) rebuilds when the
+/// window's changes: the window's, or the pane's when it shares the window.
 pub fn width() -> f32 {
+    let w = rune::memo::window_width().unwrap_or(1440.0);
+    drawing().and_then(|d| d.size).map_or(w, |s| s.0)
+}
+
+/// The window's height, or the pane's; outside a view build, a desktop's.
+pub fn height() -> f32 {
+    let h = rune::memo::window_size().map_or(900.0, |(_, h)| h);
+    drawing().and_then(|d| d.size).map_or(h, |s| s.1)
+}
+
+/// The window's own width, whatever pane is being drawn: the shell's navigation reads it.
+pub fn window_width() -> f32 {
     rune::memo::window_width().unwrap_or(1440.0)
 }
 
-/// The window's height; outside a view build, a desktop's.
-pub fn height() -> f32 {
-    rune::memo::window_size().map_or(900.0, |(_, h)| h)
+/// The form of the window itself, for the shell's navigation.
+pub fn window_form() -> Form {
+    form_for(window_width())
 }
 
 pub fn form() -> Form {
@@ -86,11 +127,12 @@ pub fn phone() -> bool {
     form() == Form::Phone
 }
 
-/// The navigation's width in each form: none on a phone (it is a bottom bar), a rail on a tablet.
+/// The tab list's width in each form: none on a phone (it is a row at the top), a sidebar
+/// elsewhere, narrower on a tablet.
 pub fn nav_w(f: Form) -> f32 {
     match f {
         Form::Phone => 0.0,
-        Form::Tablet => 76.0,
+        Form::Tablet => 160.0,
         Form::Small | Form::Wide => 196.0,
     }
 }
@@ -110,9 +152,10 @@ pub fn pad() -> f32 {
     if phone() { sp::X4 } else { sp::X6 }
 }
 
-/// The width a surface lays out in.
+/// The width a surface lays out in: the window's less the tab list, or a pane's, less padding.
 pub fn content_w() -> f32 {
-    (width() - nav_w(form()) - 2.0 * pad()).max(0.0)
+    let nav = if drawing().is_some_and(|d| d.size.is_some()) { 0.0 } else { nav_w(form()) };
+    (width() - nav - 2.0 * pad()).max(0.0)
 }
 
 /// The height of something pressed: 44 points on a phone, at least 36 on a tablet.
@@ -324,8 +367,10 @@ pub enum Btn {
 /// The test id every primary button carries, so the tests can count them.
 pub const PRIMARY_ID: &str = "primary";
 
-/// A button's look, without its press: `button` and the inbox's verbs share it.
+/// A button's look, without its press: `button` and the inbox's verbs share it. In a pane
+/// without the focus, a primary is drawn quiet: the screen keeps one filled button.
 pub fn btn(key: String, text_label: &str, kind: Btn, p: &Pal) -> El {
+    let kind = if kind == Btn::Primary && drawing().is_some_and(|d| !d.focused) { Btn::Secondary } else { kind };
     let (fill, fg, edge) = match kind {
         Btn::Primary => (p.accent, p.on_accent, p.accent),
         Btn::Secondary => (Color::TRANSPARENT, p.ink, p.line),
@@ -540,6 +585,65 @@ pub fn more(s: &State, key: &'static str, label_text: &str, inner: impl FnOnce()
         .child(t(label_text, label(), p.muted).grow(1.0).shrink());
     let c = col().key(format!("{key}-more")).w_full().gap(sp::X2).child(head);
     if open { c.child(col().key(format!("{key}-body")).w_full().child(inner())) } else { c }
+}
+
+/// One of a few ways to show the same content (a lens, a saved view): a quiet "Label: current ▸"
+/// line that opens its options in place, one per line, and closes on a pick. Never a row of tabs:
+/// the app has one tab list (owner, 2026-12-17).
+pub fn pick_one(
+    s: &State,
+    key: &'static str,
+    label_text: &str,
+    options: &[&'static str],
+    current: usize,
+    pick: fn(&mut State, usize),
+    p: &Pal,
+) -> El {
+    let open = s.is_open(key);
+    let cur = options.get(current).copied().unwrap_or("");
+    let head = row()
+        .key(key)
+        .role("button")
+        .label(format!("{label_text}: {cur}"))
+        .help(format!("Show by {}", options.join(", ")))
+        .expanded(open)
+        .focusable(true)
+        .h(hit(32.0))
+        .px(sp::X2)
+        .gap(sp::X2)
+        .center_y()
+        .radius(RADIUS)
+        .hover(p.ink.alpha(0.04))
+        .on_press(move |s: &mut State| s.toggle_open(key))
+        .child(t(if open { "▾" } else { "▸" }, small(), p.faint))
+        .child(t(format!("{label_text}: {cur}"), label(), p.muted));
+    if !open {
+        return head;
+    }
+    let mut list = col().key(format!("{key}-options")).role("radiogroup").label(label_text.to_string()).w_full().pl(sp::X6).gap(1.0);
+    for (i, name) in options.iter().enumerate() {
+        let on = i == current;
+        list = list.child(
+            row()
+                .key(format!("{key}-{i}"))
+                .role("radio")
+                .label(*name)
+                .checked(on)
+                .focusable(true)
+                .h(hit(28.0))
+                .px(sp::X2)
+                .center_y()
+                .radius(RADIUS)
+                .fill(if on { p.sel } else { Color::TRANSPARENT })
+                .hover(p.ink.alpha(0.04))
+                .on_press(move |s: &mut State| {
+                    pick(s, i);
+                    s.toggle_open(key);
+                })
+                .child(t(*name, body(), if on { p.ink } else { p.muted })),
+        );
+    }
+    col().key(format!("{key}-pick")).w_full().gap(sp::X1).child(head).child(list)
 }
 
 /// A main column and a side column. The side sits beside the main column only while the main
@@ -909,7 +1013,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .shrink()
                 .min_h(0.0)
                 .child(center.scroll(ScrollSpec { stick_bottom: false }));
-            if s.detail_open
+            if s.detail_open()
                 && let Some(side) = side
             {
                 c = c.child(side_sheet(side, p));
@@ -930,7 +1034,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .fill(p.ink.alpha(0.025))
                 .scroll(ScrollSpec { stick_bottom: false });
             if !cards.is_empty() {
-                let i = s.preview.unwrap_or(0).min(cards.len() - 1);
+                let i = s.preview().unwrap_or(0).min(cards.len() - 1);
                 pane = pane.child(crate::evidence_view(&cards[i], false, p));
             }
             if let Some(side) = side {
@@ -951,29 +1055,40 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
     }
 }
 
-/// A tablet's detail: a sheet over the right half, closed by its button or the scrim.
+/// A tablet's detail: a sheet over the right half, closed by its button or the scrim. In a pane
+/// that shares the window it stays inside the pane and is no modal: each pane keeps its own
+/// detail, and the window has at most one modal side sheet (the lone pane's).
 fn side_sheet(side: El, p: &Pal) -> El {
-    let w = (width() * 0.5).max(320.0);
-    row().key("detail-scrim").absolute(0.0, 0.0).w(width()).h(height()).justify_end().fill(p.ink.alpha(0.12)).child(
-        col()
-            .key("detail-sheet")
-            .role("dialog")
-            .label("Detail")
-            .w(w)
-            .h_full()
-            .padding(sp::X6)
-            .gap(sp::X4)
-            .fill(p.bg)
-            .border_sides([0.0, 0.0, 0.0, 1.0], p.line)
-            .modal(true, |s: &mut State| s.detail_open = false)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(
-                btn("detail-close".into(), "Close", Btn::Secondary, p)
-                    .label("Close the detail")
-                    .on_press(|s: &mut State| s.detail_open = false),
-            )
-            .child(side.w_full()),
-    )
+    let shared = drawing().is_some_and(|d| d.size.is_some());
+    let w = if shared { (width() * 0.6).min(width()) } else { (width() * 0.5).max(320.0) };
+    let sheet = col()
+        .key("detail-sheet")
+        .role(if shared { "complementary" } else { "dialog" })
+        .label("Detail")
+        .w(w)
+        .h_full()
+        .padding(if shared { sp::X4 } else { sp::X6 })
+        .gap(sp::X4)
+        .fill(p.bg)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.line)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(
+            btn("detail-close".into(), "Close", Btn::Secondary, p)
+                .label("Close the detail")
+                .on_press(|s: &mut State| s.detail_open = false),
+        )
+        .child(side.w_full());
+    if shared {
+        return row().key("detail-inset").absolute(0.0, 0.0).w_full().h_full().justify_end().child(sheet);
+    }
+    row()
+        .key("detail-scrim")
+        .absolute(0.0, 0.0)
+        .w(width())
+        .h(height())
+        .justify_end()
+        .fill(p.ink.alpha(0.12))
+        .child(sheet.modal(true, |s: &mut State| s.detail_open = false))
 }
 
 fn question_tone(q: Option<&crate::choices::Question>, p: &Pal) -> Color {
@@ -1084,11 +1199,21 @@ pub fn empty(key: &str, line: &str, way: &str, p: &Pal, f: fn(&mut State)) -> El
 pub const AS_OF: &str = "as of 2026-12-17 10:42 UTC";
 
 /// A long list: only the rows on screen are built (`virtual_rows`), inside its own scroll view.
+///
+/// Rune builds those rows after the view, while it measures, when no pane is being drawn: each
+/// row is built as the pane that built the list (`drawing_pane`), so it reads that pane's view
+/// and width, not the focused pane's or the window's.
 pub fn vlist<K, B>(key: &str, count: usize, row_h_desk: f32, row_key: K, build: B) -> El
 where
     K: for<'a> Fn(&'a State, usize) -> std::borrow::Cow<'a, str> + 'static,
     B: Fn(&State, usize) -> El + 'static,
 {
+    // A `Copy` of three words, taken once per list build: no allocation.
+    let d = drawing();
+    let build = move |s: &State, i: usize| match d {
+        Some(d) => drawing_pane(d, || build(s, i)),
+        None => build(s, i),
+    };
     col()
         .key(key.to_string())
         .role("listbox")
@@ -1160,6 +1285,9 @@ pub fn folded_list(
 /// A row that leads somewhere: one click, tap or Enter opens it (the caller's `on_press`).
 /// Pointing at it or focusing it only previews it, in the detail pane.
 pub fn link_row(key: String, i: usize, selected: bool, p: &Pal, inner: El) -> El {
+    // The pane this row is drawn in: pointing at a row in a pane without the focus previews it
+    // there, not in the focused one.
+    let pane = drawing().map(|d| d.id);
     row()
         .key(key)
         .test_id(ROW_ID)
@@ -1173,12 +1301,12 @@ pub fn link_row(key: String, i: usize, selected: bool, p: &Pal, inner: El) -> El
         .hover(p.ink.alpha(0.05))
         .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
-                s.peek(i);
+                s.peek_at(pane, i);
             }
         })
         .chain_on_focus_within_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
-                s.peek(i);
+                s.peek_at(pane, i);
             }
         })
         .child(inner.grow(1.0).shrink())

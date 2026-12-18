@@ -17,6 +17,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod api;
+mod bisect;
 mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -30,7 +31,9 @@ mod webhook;
 mod worker;
 
 pub use api::{Error, Http, http_client};
-pub use lock::Conclusion;
+pub use bisect::{Bisected, Progress};
+pub use lock::{Conclusion, Verdict};
+pub use pipeline::{VERDICT, check_name, external_id, job_verdict, run_verdict};
 pub use provenance::{Logged, ProvenanceLog};
 pub use settings::{Repository, Settings, SettingsError};
 pub use webhook::{Answer, MAX_DELIVERY, Receiver, Signature};

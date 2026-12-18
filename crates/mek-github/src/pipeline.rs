@@ -27,7 +27,7 @@ const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const FILE: &str = "mek/pull-request.js";
 
 /// The name of mek's verdict: the check a ruleset requires.
-pub(crate) const VERDICT: &str = "mek";
+pub const VERDICT: &str = "mek";
 
 /// The longest pipeline, as psychoscript's own limit on a program's source.
 pub(crate) const MAX_SOURCE: usize = 64 << 10;
@@ -87,7 +87,7 @@ pub(crate) fn conflict() -> Verdict {
 /// The name of a job's check: the function, and its arguments if it has any. A `plan` config can be
 /// long enough that spelling it out makes a name nobody can read (and GitHub may refuse); then the
 /// arguments stand for a short digest, so two different calls still get different names.
-pub(crate) fn check_name(job: &Job) -> String {
+pub fn check_name(job: &Job) -> String {
     match &job.arguments {
         Value::Array(arguments) if arguments.is_empty() => format!("{VERDICT} / {}", job.function),
         arguments => {
@@ -104,7 +104,7 @@ pub(crate) fn check_name(job: &Job) -> String {
 }
 
 /// What a job's check says.
-pub(crate) fn job_verdict(job: &Job) -> Verdict {
+pub fn job_verdict(job: &Job) -> Verdict {
     let Some(answer) = &job.answer else {
         return Verdict::new(Conclusion::Failure, "No answer", "The run ended without an answer for this job.");
     };
@@ -129,8 +129,14 @@ fn with_source(summary: &str, outcome: Outcome, source: Source) -> String {
     if summary.is_empty() { line.to_owned() } else { format!("{summary}\n\n{line}") }
 }
 
+/// The `external_id` of every check mek posts for a pipeline run on these merged files: the files,
+/// with mek's version, which fixes the judge's.
+pub fn external_id(merge: &str) -> String {
+    format!("{} pipeline {merge}", crate::lock::JUDGE)
+}
+
 /// What the run's outcome says, as [`VERDICT`].
-pub(crate) fn run_verdict(run: &Run) -> Verdict {
+pub fn run_verdict(run: &Run) -> Verdict {
     let (conclusion, title) = match run.outcome {
         Some(Outcome::Passed) => (Conclusion::Success, "Passed"),
         Some(Outcome::NoAnswer) => (Conclusion::Failure, "No answer"),

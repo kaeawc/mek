@@ -3,14 +3,31 @@
 mek plans to let `gh` (through `GH_HOST`) and waaagh's scripts point at a mek instance and work
 unchanged. This is the subset of GitHub's REST and GraphQL API those scripts use (#101).
 
-**Nothing is served yet.** mek has no repository mirror (#51), no issue store (#52) and no runs of
-its own exposed over HTTP; its GitHub App posts checks to GitHub instead of serving check runs.
-Every row below is therefore **not served**, with the one thing that would make it served.
+**A commit's checks are served**, from mek's own runs: [Checks and statuses](#checks-and-statuses).
+Nothing else is yet: mek has no repository mirror (#51) and no issue store (#52). Every other row
+below is **not served**, with the one thing that would make it served.
 
 An unserved API shape answers **501 Not Implemented** with the standard error envelope
 (`{"error": {"code": "not_implemented", "message": "..."}}`): any path starting with `/repos/`, and
 exactly `/graphql`, `/user` and `/rate_limit`. Every other unknown path is a **404**; `/repos` with
 no trailing slash does not match and stays 404.
+
+## Who may read
+
+A served route needs a token from `MEK_API_TOKENS` ([settings.md](settings.md)), sent as `gh` sends
+one (`Authorization: token TOKEN`) or as `Bearer TOKEN`. The token is checked first. Errors are
+GitHub's body, `{"message": "..."}`:
+
+| Request | Answer |
+| --- | --- |
+| no token, or one that isn't in `MEK_API_TOKENS` | 401 |
+| a token of another tenant | 404, as GitHub hides a repository from whoever may not read it |
+| an agent's token: its grant (`settings:read`, `settings:write`) names settings, not checks | 403 |
+| a person's token with any role in the tenant | the answer |
+
+Without `MEK_API_TOKENS`, or without a run store (`DATABASE_URL`), the routes stay 501 as above. The
+design's "only the owner can read it" ([design.md](design.md#the-interface)) is kept by the tokens:
+a stranger has none.
 
 ## Pull requests
 
@@ -60,8 +77,8 @@ no trailing slash does not match and stays 404.
 
 | Endpoint or command | Status | What would make it served |
 | --- | --- | --- |
-| `GET repos/{r}/commits/{sha}/check-runs` | not served | mek's own run and check results served over HTTP |
-| `GET repos/{r}/commits/{sha}/status` | not served | a combined status computed from mek's checks |
+| `GET repos/{r}/commits/{sha}/check-runs` | served | |
+| `GET repos/{r}/commits/{sha}/status` | served | |
 | `GET repos/{r}/commits/{sha}/statuses` | not served | mek's own status results served over HTTP |
 | `GET repos/{r}/branches/{b}` | not served | a branch mirror (#51) |
 | `GET repos/{r}/branches/{b}/protection` | not served | branch-protection rules stored and served |
@@ -69,6 +86,28 @@ no trailing slash does not match and stays 404.
 | `GET repos/{r}/rulesets` | not served | repository rulesets stored and served |
 | `GET repos/{r}/rules/branches/{b}` | not served | repository rulesets evaluated for a branch |
 | `GET repos/{r}/compare/{a}...{b}` | not served | a git data mirror holding both refs (#51) |
+
+The two served routes read the runs whose checks go on the commit (at most 20, newest first) and
+answer the checks mek posts on GitHub, with the same names and verdicts: `mek`, the run's verdict,
+then `mek / FUNCTION` for each job, each run's newest first.
+
+- `{sha}` is a full commit id. mek keeps no branches or tags (#51), so a branch, tag or short id is a
+  404, and so is a commit without a run, as GitHub answers for a commit it doesn't know.
+- **check-runs** answers `total_count` and `check_runs`, each with `id`, `name`, `head_sha`, `status`
+  (`in_progress` or `completed`), `conclusion` (`success`, `neutral`, `failure`, or `null` while it
+  runs), `started_at`, `completed_at`, `details_url` (`null`: mek has no page for a run yet),
+  `external_id`, `output.title`, `output.summary`, `app.slug` (`mek`) and `pull_requests` (empty).
+  `filter=latest`, the default, keeps the newest check of each name, `filter=all` every one;
+  `check_name` and `status` filter as on GitHub.
+- **status** answers `state`, `sha`, `total_count` and `statuses`: the newest check of each name as a
+  status (`context` its name, `description` its title, `state` `success` for a passed or neutral check,
+  `failure` or `pending`). `state` is `failure` if one failed, else `pending` if one runs, else
+  `success`. mek posts checks, not statuses, so `GET .../statuses` stays unserved.
+- `per_page` (default 30, at most 100) and `page` (from 1) page both lists, as on GitHub; other values
+  are ignored, as GitHub ignores them. There is no `Link` header yet, so `gh api --paginate` reads the
+  first page only: ask with `per_page=100`, which a commit's checks fit unless it has had many runs.
+- A check's `id` is unique among mek's checks but is not GitHub's: twice the job's number, or twice
+  the run's plus one for its verdict.
 
 ## Runs
 

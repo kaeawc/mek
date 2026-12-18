@@ -1,0 +1,419 @@
+//! A commit's checks and combined status in GitHub's shapes, from mek's runs (docs/github-api.md),
+//! so that `gh api` and waaagh's scripts read them from mek as from GitHub:
+//!
+//! - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs`: `total_count` and `check_runs`, each with
+//!   `name`, `status`, `conclusion`, `started_at`, `completed_at`, `details_url` and `output`.
+//! - `GET /repos/{owner}/{repo}/commits/{ref}/status`: the combined `state`, `statuses` and `total_count`.
+//!
+//! The checks are the ones mek posts on GitHub, with the same names and verdicts: `mek` for a run, and
+//! one per job (`mek_github::check_name`), each run's newest first. `ref` is a full commit id: mek
+//! keeps no branches or tags (#51), and a commit without a run is a 404, as GitHub answers for a
+//! commit it doesn't know.
+//!
+//! The routes are there only with `MEK_API_TOKENS` and a run store. The token comes first (401, as
+//! `Authorization: Bearer TOKEN` or `token TOKEN`, which `gh` sends); a token of another tenant gets a
+//! 404, as GitHub hides a repository from whoever may not read it; an agent's grant, which names
+//! settings only, a 403. Errors are GitHub's `{"message": ...}`.
+#![deny(clippy::arithmetic_side_effects)]
+
+use crate::settings::{Action, ApiTokens, Grant, allows, presented};
+use crate::state::AppState;
+use axum::Json;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use mek_runs::{Commit, Job, Listed, Run, Times};
+use mek_settings::store::Scope;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// GitHub's default page size.
+const PER_PAGE: usize = 30;
+
+/// GitHub's largest page.
+const MAX_PER_PAGE: usize = 100;
+
+/// The check-runs and status routes' state: the tokens of `MEK_API_TOKENS` and the runs.
+pub struct ChecksApi {
+    tokens: Arc<ApiTokens>,
+    runs: Arc<dyn mek_runs::Store>,
+}
+
+impl ChecksApi {
+    /// `tokens` may be shared with the settings routes.
+    pub fn new(tokens: impl Into<Arc<ApiTokens>>, runs: Arc<dyn mek_runs::Store>) -> Self {
+        ChecksApi { tokens: tokens.into(), runs }
+    }
+}
+
+/// GitHub's error body.
+fn refuse(status: StatusCode, message: &str) -> Response {
+    let body = json!({ "message": message, "documentation_url": "https://github.com/tinkworks/mek/blob/main/docs/github-api.md" });
+    (status, Json(body)).into_response()
+}
+
+/// One check, as mek has it: a run's verdict or a job's.
+struct Check {
+    /// Unique among checks: `2 × job` for a job, `2 × run + 1` for a run's verdict.
+    id: Option<i64>,
+    name: String,
+    head: String,
+    files: String,
+    /// `None` while it runs.
+    conclusion: Option<&'static str>,
+    title: Option<String>,
+    summary: Option<String>,
+    times: Times,
+}
+
+impl Check {
+    fn verdict(listed: &Listed, head: &str) -> Check {
+        let run: &Run = &listed.run;
+        let done = run.outcome.is_some().then(|| mek_github::run_verdict(run));
+        Check {
+            id: run.id.checked_mul(2).and_then(|id| id.checked_add(1)),
+            name: mek_github::VERDICT.to_owned(),
+            head: head.to_owned(),
+            files: run.about.files.as_str().to_owned(),
+            conclusion: done.as_ref().map(|v| v.conclusion.as_str()),
+            title: done.as_ref().map(|v| v.title.clone()),
+            summary: done.map(|v| v.summary),
+            times: listed.times,
+        }
+    }
+
+    fn job(run: &Run, job: &Job, times: Times, head: &str) -> Check {
+        let done = job.answer.is_some().then(|| mek_github::job_verdict(job));
+        Check {
+            id: job.id.checked_mul(2),
+            name: mek_github::check_name(job),
+            head: head.to_owned(),
+            files: run.about.files.as_str().to_owned(),
+            conclusion: done.as_ref().map(|v| v.conclusion.as_str()),
+            title: done.as_ref().map(|v| v.title.clone()),
+            summary: done.map(|v| v.summary),
+            times,
+        }
+    }
+
+    fn status(&self) -> &'static str {
+        if self.conclusion.is_some() { "completed" } else { "in_progress" }
+    }
+
+    /// A check run as GitHub's API has it.
+    fn check_run(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "head_sha": self.head,
+            "external_id": mek_github::external_id(&self.files),
+            "url": null,
+            "html_url": null,
+            "details_url": null,
+            "status": self.status(),
+            "conclusion": self.conclusion,
+            "started_at": self.times.started_ms.and_then(utc),
+            "completed_at": self.conclusion.and(self.times.ended_ms).and_then(utc),
+            "output": {
+                "title": self.title,
+                "summary": self.summary,
+                "text": null,
+                "annotations_count": 0,
+                "annotations_url": null,
+            },
+            "check_suite": null,
+            "app": { "slug": "mek", "name": "mek" },
+            "pull_requests": [],
+        })
+    }
+
+    /// A commit status as GitHub's API has it: a neutral check counts as success, as GitHub's own
+    /// rollup counts it.
+    fn state(&self) -> &'static str {
+        match self.conclusion {
+            None => "pending",
+            Some("success" | "neutral") => "success",
+            Some(_) => "failure",
+        }
+    }
+
+    fn commit_status(&self) -> Value {
+        json!({
+            "id": self.id,
+            "state": self.state(),
+            "description": self.title,
+            "target_url": null,
+            "context": self.name,
+            "avatar_url": null,
+            "created_at": self.times.started_ms.and_then(utc),
+            "updated_at": self.times.ended_ms.or(self.times.started_ms).and_then(utc),
+        })
+    }
+}
+
+/// What a request asks for, besides the commit.
+#[derive(Debug, PartialEq, Eq)]
+struct Asked {
+    per_page: usize,
+    page: usize,
+    /// GitHub's `filter=latest`, the default: the newest check of each name. `filter=all`: every one.
+    latest: bool,
+    check_name: Option<String>,
+    status: Option<String>,
+}
+
+/// The query as GitHub reads it: `per_page` 1 to 100 (more is 100), `page` from 1, other values and
+/// unknown parameters ignored. Only a `filter` that is neither `latest` nor `all` is refused.
+fn asked(query: Option<&str>) -> Result<Asked, &'static str> {
+    let mut asked = Asked { per_page: PER_PAGE, page: 1, latest: true, check_name: None, status: None };
+    for pair in query.unwrap_or_default().split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = decoded(value);
+        match name {
+            "per_page" => {
+                if let Ok(n) = value.parse::<usize>()
+                    && n > 0
+                {
+                    asked.per_page = n.min(MAX_PER_PAGE);
+                }
+            }
+            "page" => {
+                if let Ok(n) = value.parse::<usize>()
+                    && n > 0
+                {
+                    asked.page = n;
+                }
+            }
+            "filter" => match value.as_str() {
+                "latest" => asked.latest = true,
+                "all" => asked.latest = false,
+                _ => return Err("`filter` is `latest` or `all`"),
+            },
+            "check_name" => asked.check_name = Some(value),
+            "status" => asked.status = Some(value),
+            _ => {}
+        }
+    }
+    Ok(asked)
+}
+
+/// A query value with its `%XX` escapes and `+` decoded; a broken escape stays as it was.
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(&b) = bytes.get(at) {
+        let hex = bytes.get(at.saturating_add(1)..at.saturating_add(3)).and_then(|h| std::str::from_utf8(h).ok());
+        match (b, hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at = at.saturating_add(3);
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                at = at.saturating_add(1);
+            }
+            _ => {
+                out.push(b);
+                at = at.saturating_add(1);
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The items of page `page` of size `per_page`; none past the end, also where the offset doesn't fit.
+fn page<T>(items: Vec<T>, asked: &Asked) -> Vec<T> {
+    let Some(skip) = asked.page.checked_sub(1).and_then(|n| n.checked_mul(asked.per_page)) else { return Vec::new() };
+    items.into_iter().skip(skip).take(asked.per_page).collect()
+}
+
+/// A moment in milliseconds since the Unix epoch as GitHub writes it, `2026-12-17T09:30:00Z`; `None`
+/// outside the years 1970 to 9999.
+#[expect(clippy::arithmetic_side_effects, reason = "the range is checked first, so nothing below can overflow")]
+fn utc(ms: i64) -> Option<String> {
+    if !(0..=253_402_300_799_999).contains(&ms) {
+        return None;
+    }
+    let seconds = ms / 1000;
+    let (days, of_day) = (seconds / 86_400, seconds % 86_400);
+    // Days to a date, from 0000-03-01 so that the leap day is a year's last (H. Hinnant's civil_from_days).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Some(format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", of_day / 3600, of_day / 60 % 60, of_day % 60))
+}
+
+/// The checks on a commit, after the token and names are checked: GitHub's 401, 404 and 403.
+async fn checks(state: &AppState, headers: &HeaderMap, owner: &str, repo: &str, reference: &str) -> Result<Vec<Check>, Response> {
+    let Some(api) = &state.0.checks else { return Err(crate::error::ApiError::not_found().into_response()) };
+    let Some(grant) = presented(headers, true).and_then(|p| api.tokens.grant(p)) else {
+        return Err(refuse(StatusCode::UNAUTHORIZED, "Bad credentials"));
+    };
+    let Ok(scope) = Scope::repository(owner, repo) else { return Err(refuse(StatusCode::NOT_FOUND, "Not Found")) };
+    let (tenant, grant): (&Scope, Grant) = grant;
+    if !allows(tenant, grant, Action::ReadChecks, &scope) {
+        return Err(if scope.owner() == *tenant {
+            refuse(StatusCode::FORBIDDEN, "Resource not accessible by this token")
+        } else {
+            refuse(StatusCode::NOT_FOUND, "Not Found")
+        });
+    }
+    let no_commit = || refuse(StatusCode::NOT_FOUND, "No commit found for this ref");
+    let Some(head) = Commit::new(&reference.to_ascii_lowercase()) else { return Err(no_commit()) };
+    let name = format!("{owner}/{repo}");
+    let listed = api.runs.at_head(&name, &head).await.map_err(|e| {
+        tracing::error!(error = %e, "the run store failed");
+        refuse(StatusCode::SERVICE_UNAVAILABLE, "The run store failed; try again")
+    })?;
+    if listed.is_empty() {
+        return Err(no_commit());
+    }
+    let mut checks = Vec::new();
+    for l in &listed {
+        checks.push(Check::verdict(l, head.as_str()));
+        checks.extend(l.jobs.iter().map(|(job, times)| Check::job(&l.run, job, *times, head.as_str())));
+    }
+    Ok(checks)
+}
+
+/// Keeps the checks a request asks for: by name and status, and the newest of each name unless it
+/// asks for all.
+fn chosen(checks: Vec<Check>, asked: &Asked) -> Vec<Check> {
+    let mut seen = std::collections::BTreeSet::new();
+    checks
+        .into_iter()
+        .filter(|c| asked.check_name.as_ref().is_none_or(|n| *n == c.name))
+        .filter(|c| asked.status.as_ref().is_none_or(|s| s == c.status()))
+        .filter(|c| !asked.latest || seen.insert(c.name.clone()))
+        .collect()
+}
+
+/// `GET /repos/{owner}/{repo}/commits/{ref}/check-runs`.
+pub(crate) async fn check_runs(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, reference)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let all = match checks(&s, &headers, &owner, &repo, &reference).await {
+        Ok(all) => all,
+        Err(r) => return r,
+    };
+    let asked = match asked(query.as_deref()) {
+        Ok(asked) => asked,
+        Err(why) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, why),
+    };
+    let chosen = chosen(all, &asked);
+    let total = chosen.len();
+    let runs: Vec<Value> = page(chosen, &asked).iter().map(Check::check_run).collect();
+    Json(json!({ "total_count": total, "check_runs": runs })).into_response()
+}
+
+/// `GET /repos/{owner}/{repo}/commits/{ref}/status`: the newest check of each name as a status, and
+/// their combined state, as GitHub combines statuses: `failure` if one failed, else `pending` if one
+/// runs, else `success`.
+pub(crate) async fn status(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, reference)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let all = match checks(&s, &headers, &owner, &repo, &reference).await {
+        Ok(all) => all,
+        Err(r) => return r,
+    };
+    // Statuses take only the page; a combined status is always of the newest of each name.
+    let mut asked = match asked(query.as_deref()) {
+        Ok(asked) => asked,
+        Err(why) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, why),
+    };
+    (asked.latest, asked.check_name, asked.status) = (true, None, None);
+    let chosen = chosen(all, &asked);
+    let states: Vec<&str> = chosen.iter().map(Check::state).collect();
+    let state = if states.contains(&"failure") {
+        "failure"
+    } else if states.contains(&"pending") {
+        "pending"
+    } else {
+        "success"
+    };
+    let sha = chosen.first().map(|c| c.head.clone());
+    let total = chosen.len();
+    let statuses: Vec<Value> = page(chosen, &asked).iter().map(Check::commit_status).collect();
+    Json(json!({ "state": state, "sha": sha, "total_count": total, "statuses": statuses })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moments_are_written_as_github_writes_them() {
+        for (ms, text) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_825_600_000, "2000-02-29T12:00:00Z"),
+            (1_735_689_599_999, "2024-12-31T23:59:59Z"),
+            (1_797_170_709_000, "2026-12-13T14:05:09Z"),
+            (253_402_300_799_999, "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(utc(ms).as_deref(), Some(text), "{ms}");
+        }
+        for out in [-1, 253_402_300_800_000, i64::MAX, i64::MIN] {
+            assert_eq!(utc(out), None, "{out}");
+        }
+    }
+
+    #[test]
+    fn a_query_is_read_as_github_reads_it() {
+        let read = |q: &str| asked(Some(q)).expect("read");
+        assert_eq!(asked(None), Ok(Asked { per_page: 30, page: 1, latest: true, check_name: None, status: None }));
+        assert_eq!(read("per_page=100&page=3").per_page, 100);
+        assert_eq!(read("per_page=101").per_page, 100, "more than 100 is 100");
+        for ignored in ["per_page=0", "per_page=x", "per_page=-1", "per_page=99999999999999999999999", "per_page"] {
+            assert_eq!(read(ignored).per_page, 30, "{ignored}");
+        }
+        for ignored in ["page=0", "page=x", "page=", "page=99999999999999999999999"] {
+            assert_eq!(read(ignored).page, 1, "{ignored}");
+        }
+        assert!(!read("filter=all").latest);
+        assert_eq!(asked(Some("filter=newest")), Err("`filter` is `latest` or `all`"));
+        assert_eq!(read("check_name=mek+%2F%20lint&app_id=1").check_name.as_deref(), Some("mek / lint"));
+        assert_eq!(decoded("%zz%4"), "%zz%4", "a broken escape stays");
+        assert_eq!(decoded("%e2%9c%93"), "\u{2713}");
+    }
+
+    /// A page past the end, also one whose offset doesn't fit in a `usize`, is empty.
+    #[test]
+    fn pages_never_overflow() {
+        let at = |page, per_page| Asked { per_page, page, latest: true, check_name: None, status: None };
+        assert_eq!(page((0..5).collect(), &at(1, 2)), [0, 1]);
+        assert_eq!(page((0..5).collect(), &at(3, 2)), [4]);
+        assert_eq!(page((0..5).collect::<Vec<_>>(), &at(4, 2)), Vec::<i32>::new());
+        assert_eq!(page((0..5).collect::<Vec<_>>(), &at(usize::MAX, 100)), Vec::<i32>::new());
+    }
+
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        /// Any query reads without a panic, and its page size is always GitHub's 1 to 100.
+        #[test]
+        fn any_query_reads() {
+            property(gens::vec(gens::u8_range(0..=255), 0..=64), |_cx, bytes: Vec<u8>| {
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(asked) = asked(Some(&text)) {
+                    assert!((1..=MAX_PER_PAGE).contains(&asked.per_page) && asked.page >= 1);
+                }
+                let _ = decoded(&text);
+            });
+        }
+    }
+}

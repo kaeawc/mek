@@ -13,6 +13,7 @@ mek_library(
         "//crates/mek-github",
         "//crates/mek-jobs",
         "//crates/mek-provenance",
+        "//crates/mek-runs",
         "//crates/mek-settings",
         "//crates/mek-telemetry",
         "//crates/mek-tls",

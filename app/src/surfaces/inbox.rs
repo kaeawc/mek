@@ -193,11 +193,22 @@ fn folded(recs: &[Record]) -> (Vec<Rollup>, Folded) {
 
 /// A decision that arrived on the live feed: blocked, newest first.
 /// A live decision's row, rebuilt only when its record changes (`rune::memo`, keyed by the
-/// record's id, so an update to one row leaves the others as they were).
+/// record's id and the pane it is in, so an update to one row leaves the others as they were, and
+/// two inbox panes keep a row each).
 fn live_row(j: usize, r: &Record, first: bool, p: &Pal) -> El {
     let version = (j, r.state, r.progress, r.title.clone(), r.msg.clone(), first, p.dark, ui::phone());
     let (r, p) = (r.clone(), *p);
-    rune::memo(format!("decision-live-{}", r.id), version, move || build_live_row(j, &r, first, &p))
+    let shared = ui::drawing().filter(|d| d.size.is_some()).map(|d| d.id);
+    rune::memo(live_memo_id(shared, &r.id), version, move || build_live_row(j, &r, first, &p))
+}
+
+/// The memo id, and so the key, of a live decision's row: memo ids are the window's, so in a
+/// pane that shares the window (`shared`) it names the pane too.
+pub(crate) fn live_memo_id(shared: Option<u32>, id: &str) -> String {
+    match shared {
+        Some(pane) => format!("decision-live-{pane}-{id}"),
+        None => format!("decision-live-{id}"),
+    }
 }
 
 /// How many live rows were built: a test-build count, for the test that one update rebuilds one row.

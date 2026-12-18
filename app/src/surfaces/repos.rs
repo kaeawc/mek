@@ -22,14 +22,14 @@ pub(crate) fn main_of(repo: &str) -> Status {
 const VIEWS: &[&str] = &["Yours", "Needs you", "All"];
 
 fn listed(s: &State) -> Vec<&'static str> {
-    let all: Vec<&'static str> = match s.level {
-        Scope::Dir => s.org.repos_in(&s.dir),
+    let all: Vec<&'static str> = match s.level() {
+        Scope::Dir => s.org.repos_in(s.dir()),
         _ => s.org.repos().into_iter().map(|(_, r)| r).collect(),
     };
-    if s.level != Scope::You {
+    if s.level() != Scope::You {
         return all;
     }
-    match s.repo_view {
+    match s.repo_view() {
         0 => all.into_iter().filter(|r| s.recent.iter().any(|x| x == r)).collect(),
         1 => all.into_iter().filter(|r| main_of(r) != Status::Done).collect(),
         _ => all,
@@ -72,7 +72,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         1 => format!("{} repositories; 1 has a red main.", list.len()),
         n => format!("{} repositories; {n} have a red main.", list.len()),
     };
-    let grouped = s.level == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory;
+    let grouped = s.level() == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory;
     let items: Vec<El> = list
         .iter()
         .map(|r| {
@@ -87,23 +87,21 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .collect();
     let sel = s.selected().min(list.len().saturating_sub(1));
     let mut main = col().w_full().gap(ui::sp::X3);
-    if s.level == Scope::You {
-        let mut views = row().key("repo-views").role("tablist").w_full().gap(ui::sp::X2);
-        for (i, v) in VIEWS.iter().enumerate() {
-            let on = s.repo_view == i;
-            views = views.child(
-                ui::btn(format!("repo-view-{i}"), v, ui::Btn::Secondary, &p)
-                    .role("tab")
-                    .a11y_selected(on)
-                    .fill(if on { p.sel } else { rune::Color::TRANSPARENT })
-                    .on_press(move |s: &mut State| {
-                        s.repo_view = i;
-                        s.select(0);
-                        s.detail_open = false;
-                    }),
-            );
-        }
-        main = main.child(views);
+    if s.level() == Scope::You {
+        // The saved views are a choice in the content, not a second row of tabs.
+        main = main.child(ui::pick_one(
+            s,
+            "repo-views",
+            "Showing",
+            VIEWS,
+            s.repo_view(),
+            |s, i| {
+                s.repo_view = i;
+                s.select(0);
+                s.detail_open = false;
+            },
+            &p,
+        ));
     }
     if grouped {
         for d in s.org.dirs() {
@@ -122,7 +120,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     main = main.child(ui::rows_to(s, "repo-list", "fold-repos", items, "Quiet repositories, by name.", Some(open), &p));
     let side = list.get(sel).map_or(col(), |r| detail(s, r, &p));
-    let context = if s.level == Scope::Dir { format!("{}/", s.dir) } else { String::new() };
+    let context = if s.level() == Scope::Dir { format!("{}/", s.dir()) } else { String::new() };
     col().key("repos").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Repositories", &context, "repos", &p)).child(ui::ask_q(
         s,
         "repos",

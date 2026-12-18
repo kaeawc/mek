@@ -107,7 +107,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         c
     };
     let delegated = ui::agent_text("waaagh-ops", "g-ops-3", "Opened #418 to upgrade fastparse-x. Waits for review.", &p);
-    col().key("security").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Security", &s.repo, "security", &p)).child(ui::ask(
+    col().key("security").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Security", s.repo(), "security", &p)).child(ui::ask(
         s,
         "security",
         None,

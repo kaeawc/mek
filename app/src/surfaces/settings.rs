@@ -2,7 +2,7 @@
 //! Access: roles for people and grants for agents, checked by Cedar, with exactly what each can
 //! do and which grant allows it. Removal is never instant: archived, exported, then purged.
 
-use rune::{Cx, El, col, row};
+use rune::{Cx, El, col};
 
 use crate::State;
 use crate::surfaces::Surface;
@@ -24,15 +24,15 @@ const SET_BY: &[(&str, &str)] = &[
 /// the org or a directory is inherited, and says so.
 fn setting(s: &State, key: &'static str, p: &Pal) -> El {
     use crate::org::From;
-    let got = match s.level {
+    let got = match s.level() {
         Scope::Org => s.org.rules.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v, From::Org)),
-        Scope::Dir => s.org.resolve_dir(&s.dir, key),
-        _ => s.org.resolve(&s.repo, key),
+        Scope::Dir => s.org.resolve_dir(s.dir(), key),
+        _ => s.org.resolve(s.repo(), key),
     };
     let (value, from) = got.unwrap_or(("unset", From::Org));
-    let here = match (&from, s.level) {
+    let here = match (&from, s.level()) {
         (From::Org, Scope::Org) | (From::Repo, _) => true,
-        (From::Dir(d), Scope::Dir) => d.rsplit('/').next() == Some(s.dir.as_str()),
+        (From::Dir(d), Scope::Dir) => d.rsplit('/').next() == Some(s.dir()),
         _ => false,
     };
     let source = if here { "set here".to_string() } else { format!("from {}", from.label()) };
@@ -55,6 +55,9 @@ pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ("Limits", &["billing.limit", "ci.machine"]),
     ("Integrations", &[]),
 ];
+
+/// The fold of each group past the first, in `GROUPS` order.
+const GROUP_FOLDS: &[&str] = &["settings-fold-0", "settings-fold-1", "settings-fold-2", "settings-fold-3", "settings-fold-4"];
 
 /// Policies open first: what most often changes.
 pub(crate) const FIRST_GROUP: usize = crate::surfaces::SETTINGS_FIRST_GROUP;
@@ -98,28 +101,23 @@ fn access(p: &Pal) -> El {
     c
 }
 
-fn values(s: &State, keys: &[&'static str], p: &Pal) -> El {
+/// One group's values; `fold` keys its "N more" line, one per group.
+fn values(s: &State, keys: &[&'static str], fold: &'static str, p: &Pal) -> El {
     let mut keys: Vec<&'static str> = keys.to_vec();
     // Values set closest lead; inherited ones follow.
-    keys.sort_by_key(|k| match s.org.resolve(&s.repo, k).map(|x| x.1) {
+    keys.sort_by_key(|k| match s.org.resolve(s.repo(), k).map(|x| x.1) {
         Some(crate::org::From::Repo) => 0,
         Some(crate::org::From::Dir(_)) => 1,
         _ => 2,
     });
-    let mut list = col().key("settings-list").w_full().gap(ui::sp::X1);
-    let open = s.is_open("fold-settings");
+    let mut list = col().key(format!("{fold}-list")).w_full().gap(ui::sp::X1);
+    let open = s.is_open(fold);
     let shown = ui::budget(keys.len());
     for k in keys.iter().take(shown) {
         list = list.child(setting(s, k, p));
     }
     if keys.len() > shown {
-        list = list.child(ui::fold_line(
-            "fold-settings",
-            crate::fold::more_line(keys.len() - shown),
-            "Hover one for where it comes from.",
-            open,
-            p,
-        ));
+        list = list.child(ui::fold_line(fold, crate::fold::more_line(keys.len() - shown), "Hover one for where it comes from.", open, p));
         if open {
             for k in keys.iter().skip(shown) {
                 list = list.child(setting(s, k, p));
@@ -130,7 +128,7 @@ fn values(s: &State, keys: &[&'static str], p: &Pal) -> El {
 }
 
 fn general(s: &State, p: &Pal) -> El {
-    match s.level {
+    match s.level() {
         Scope::Repo => ui::facts(
             "installed and kept",
             &[
@@ -143,7 +141,7 @@ fn general(s: &State, p: &Pal) -> El {
         ),
         Scope::Dir => ui::facts(
             "this directory",
-            &[("Path", format!("{} / {}", s.org.name, s.dir)), ("Repositories", s.org.repos_in(&s.dir).join(", "))],
+            &[("Path", format!("{} / {}", s.org.name, s.dir())), ("Repositories", s.org.repos_in(s.dir()).join(", "))],
             p,
         ),
         _ => ui::facts(
@@ -168,32 +166,28 @@ fn integrations(p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let g = s.settings_group.min(GROUPS.len() - 1);
-    let phone = ui::phone();
-    let mut nav = if phone {
-        row().key("settings-groups").w_full().gap(ui::sp::X1).scroll_x()
-    } else {
-        col().key("settings-groups").w(140.0).gap(ui::sp::X1)
+    // Every group is a section of the one page, Policies first: no second row of tabs (owner,
+    // 2026-12-17: the app has one tab list).
+    // The first is open; the others fold to their name where the window is short of room
+    // (`ui::more`), so a phone shows one group before a fold.
+    let order = std::iter::once(FIRST_GROUP).chain((0..GROUPS.len()).filter(|g| *g != FIRST_GROUP));
+    let mut main = col().key("settings-groups").w_full().gap(ui::sp::X4);
+    for (n, g) in order.enumerate() {
+        let (name, keys) = GROUPS[g];
+        let content = || match name {
+            "General" => general(s, &p),
+            "Access" => access(&p),
+            "Integrations" => integrations(&p),
+            "Policies" => values(s, keys, "fold-settings", &p),
+            _ => values(s, keys, "fold-limits", &p),
+        };
+        let group = col().key(format!("settings-group-{g}")).w_full();
+        main = main.child(if n == 0 {
+            group.child(ui::section(&format!("settings-head-{g}"), name, &p).child(content()))
+        } else {
+            group.child(ui::more(s, GROUP_FOLDS[g], name, content, &p))
+        });
     }
-    .role("tablist")
-    .label("Settings groups");
-    for (i, (name, _)) in GROUPS.iter().enumerate() {
-        let on = i == g;
-        nav = nav.child(
-            ui::btn(format!("settings-group-{i}"), name, ui::Btn::Secondary, &p)
-                .role("tab")
-                .a11y_selected(on)
-                .fill(if on { p.sel } else { rune::Color::TRANSPARENT })
-                .border(0.0, p.line)
-                .on_press(move |s: &mut State| s.settings_group = i),
-        );
-    }
-    let content = match GROUPS[g].0 {
-        "General" => general(s, &p),
-        "Access" => access(&p),
-        "Integrations" => integrations(&p),
-        _ => values(s, GROUPS[g].1, &p),
-    };
     let mut audit = col().key("audit").w_full().gap(ui::sp::X1).child(ui::section("audit-head", "Recent changes", &p));
     let open = s.is_open("fold-audit");
     for (n, (when, who, what)) in AUDIT.iter().enumerate() {
@@ -211,19 +205,14 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         }
         audit = audit.child(ui::cells(&[(0.0, t(*what, ui::body(), p.ink)), (90.0, t(*who, ui::small(), p.muted))]).help(when.to_string()));
     }
-    let main = if phone {
-        col().w_full().gap(ui::sp::X3).child(nav).child(content)
-    } else {
-        row().w_full().gap(ui::sp::X6).items_start().child(nav).child(col().grow(1.0).shrink().min_w(0.0).child(content))
-    };
-    let at = match s.level {
+    let at = match s.level() {
         Scope::Org => s.org.name.to_string(),
-        Scope::Dir => format!("{}/", s.dir),
-        _ => s.repo.clone(),
+        Scope::Dir => format!("{}/", s.dir()),
+        _ => s.repo().to_string(),
     };
     let inherited =
-        GROUPS[FIRST_GROUP].1.iter().filter(|k| !matches!(s.org.resolve(&s.repo, k).map(|x| x.1), Some(crate::org::From::Repo))).count();
-    let line = match s.level {
+        GROUPS[FIRST_GROUP].1.iter().filter(|k| !matches!(s.org.resolve(s.repo(), k).map(|x| x.1), Some(crate::org::From::Repo))).count();
+    let line = match s.level() {
         Scope::Org => format!("{} sets {} defaults.", s.org.name, s.org.rules.len()),
         _ => format!("{inherited} policies are inherited here."),
     };

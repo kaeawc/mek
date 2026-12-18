@@ -7,6 +7,7 @@
 mod api;
 mod app;
 mod bodies;
+pub mod checks;
 mod daemon;
 mod error;
 mod health;

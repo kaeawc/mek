@@ -25,7 +25,7 @@ const CHANGES: &[(u32, &str, &str, &str, Status)] = &[
 ];
 
 fn mine(s: &State) -> Vec<&'static (u32, &'static str, &'static str, &'static str, Status)> {
-    CHANGES.iter().filter(|c| s.level != Scope::Repo || c.1 == s.repo).collect()
+    CHANGES.iter().filter(|c| s.level() != Scope::Repo || c.1 == s.repo()).collect()
 }
 
 fn detail(s: &State, c: &(u32, &'static str, &'static str, &'static str, Status), p: &Pal) -> El {

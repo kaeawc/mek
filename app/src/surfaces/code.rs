@@ -99,14 +99,15 @@ fn toggle_changes(s: &mut State) {
 
 fn side(s: &State, p: &Pal) -> El {
     let mut c = col().key("code-side").w_full().gap(ui::sp::X3);
-    if s.overlays[2] {
+    let ov = s.overlays();
+    if ov[2] {
         c = c.child(ui::section("code-owners", "Owners and rules", p).child(ui::kv("Owners", "Ana Lima, billing team", p)).child(ui::kv(
             "billing-paths",
             "1 person approves",
             p,
         )));
     }
-    if s.overlays[3] {
+    if ov[3] {
         c = c.child(
             ui::section("code-changes", "Open changes", p).child(ui::kv("#412", "Prorate invoices on plan change", p)).child(ui::kv(
                 "#415",
@@ -141,7 +142,7 @@ fn side(s: &State, p: &Pal) -> El {
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let dark = p.dark;
-    let ov = s.overlays;
+    let ov = s.overlays();
     let toggles = row()
         .w_full()
         .flex_wrap()
@@ -157,7 +158,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         20.0,
         |_s: &State, i| format!("line-{i}").into(),
         move |s: &State, i| {
-            let ov = s.overlays;
+            let ov = s.overlays();
             memo(format!("code-line-{i}"), (ov, dark), move || line_view(ov, i, ui::pal(dark)))
         },
     );
