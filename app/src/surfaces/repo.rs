@@ -156,7 +156,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
     let mut main = col().w_full().gap(ui::sp::X3);
-    if let Some((_, who, grant, said)) = FIXING.iter().find(|f| f.0 == r.name && h.red) {
+    if let Some((_, who, grant, said)) = FIXING.iter().find(|f| f.0 == r.name && h.red && h.on_it == Some(f.1)) {
         main = main.child(ui::agent_text(who, &format!("grant {grant}"), said, &p).key("repo-fixing"));
     }
     let main = main

@@ -2556,7 +2556,7 @@ fn a_repository_says_who_fixes_main_then_what_needs_you() {
     deeper(&mut rt);
     rt.click("repo-needs-1");
     settle(&mut rt);
-    assert_ne!(rt.state.chunk(), "repo", "a decision opens where it is decided");
+    assert_eq!((rt.state.chunk(), rt.state.number()), ("review", 412), "the next decision opens where it is decided");
     let mut rt = runtime_at((1440.0, 900.0));
     rt.update(|s, tx| s.go_repo("site", tx));
     settle(&mut rt);
