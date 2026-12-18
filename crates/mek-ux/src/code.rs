@@ -49,23 +49,46 @@ impl Entry {
         parts.join(" · ")
     }
 
+    /// The mark, for a folder counting what is under it: "81% · 2 open changes · 1 fails a check".
+    pub fn marks_with(&self, under: &[Entry]) -> String {
+        if !self.is_dir() {
+            return self.marks();
+        }
+        let mut parts = vec![format!("{}%", self.covered)];
+        match open_changes(under).len() {
+            0 => {}
+            1 => parts.push("1 open change".to_string()),
+            n => parts.push(format!("{n} open changes")),
+        }
+        match under.iter().filter(|e| e.broke.is_some()).count() {
+            0 => {}
+            n => parts.push(format!("{n} fails a check")),
+        }
+        parts.join(" · ")
+    }
+
+    /// Whether it, or anything under it, fails a check on main.
+    pub fn alarm(&self, under: &[Entry]) -> bool {
+        self.broke.is_some() || under.iter().any(|e| e.broke.is_some())
+    }
+
     /// The one thing worth knowing about it, asked first: a folder by its path, a file by its name.
     pub fn question(&self, under: &[Entry]) -> String {
         let name = self.name();
         if self.is_dir() {
             let name = self.path;
-            let open: Vec<u32> = under.iter().flat_map(|e| e.changes.iter().copied()).fold(Vec::new(), |mut v, n| {
-                if !v.contains(&n) {
-                    v.push(n);
-                }
-                v
-            });
+            let open = open_changes(under);
             let least = under.iter().filter(|e| !e.is_dir()).min_by_key(|e| e.covered);
             let changes = match open.len() {
                 0 => "no open changes".to_string(),
                 1 => "1 open change".to_string(),
                 n => format!("{n} open changes"),
             };
+            if let Some(f) = under.iter().find(|e| e.broke.is_some())
+                && let Some((_, _, check)) = f.broke
+            {
+                return format!("{name} has {changes}; {} fails {check} on main.", f.name());
+            }
             return match least {
                 Some(f) => format!("{name} has {changes}; {} is the least covered, at {}%.", f.name(), f.covered),
                 None => format!("{name} has {changes}."),
@@ -80,6 +103,17 @@ impl Entry {
             (None, many) => format!("{name} is {}% covered; {} open changes touch it.", self.covered, many.len()),
         }
     }
+}
+
+/// The open changes touching any of `entries`, each once.
+fn open_changes(entries: &[Entry]) -> Vec<u32> {
+    let mut v = Vec::new();
+    for n in entries.iter().flat_map(|e| e.changes.iter().copied()) {
+        if !v.contains(&n) {
+            v.push(n);
+        }
+    }
+    v
 }
 
 /// The entries under a folder at `i` in a tree listed in order: those after it whose path it starts.
@@ -107,13 +141,17 @@ mod tests {
         e("src/billing/period.rs", 64, &[], Some((409, 41, "lint"))),
         e("src/billing/refund.rs", 93, &[412], None),
         e("src/export/", 98, &[], None),
+        e("src/export/csv.rs", 98, &[], None),
+        e("src/export/json.rs", 91, &[], None),
     ];
 
     #[test]
     fn a_folder_asks_about_its_changes_and_least_covered_file() {
         assert_eq!(under(TREE, 0).len(), 3);
-        assert_eq!(TREE[0].question(under(TREE, 0)), "src/billing/ has 2 open changes; period.rs is the least covered, at 64%.");
-        assert_eq!(TREE[4].question(under(TREE, 4)), "src/export/ has no open changes.");
+        assert_eq!(TREE[0].question(under(TREE, 0)), "src/billing/ has 2 open changes; period.rs fails lint on main.");
+        assert_eq!(TREE[0].marks_with(under(TREE, 0)), "81% · 2 open changes · 1 fails a check");
+        assert!(TREE[0].alarm(under(TREE, 0)) && !TREE[4].alarm(under(TREE, 4)));
+        assert_eq!(TREE[4].question(under(TREE, 4)), "src/export/ has no open changes; json.rs is the least covered, at 91%.");
     }
 
     #[test]

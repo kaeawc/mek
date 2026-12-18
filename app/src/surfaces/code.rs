@@ -47,7 +47,7 @@ fn tree(s: &State, p: &Pal) -> El {
                 break;
             }
         }
-        let tone = if e.broke.is_some() { p.bad } else { p.muted };
+        let tone = if e.alarm(under(TREE, i)) { p.bad } else { p.muted };
         let name = if e.is_dir() { e.path } else { e.name() };
         let inner = col()
             .w_full()
@@ -55,7 +55,7 @@ fn tree(s: &State, p: &Pal) -> El {
             .pl(if e.is_dir() { 0.0 } else { ui::sp::X4 })
             .gap(2.0)
             .child(t(name, ui::mono(), if e.is_dir() { p.accent } else { p.ink }))
-            .child(t(e.marks(), ui::small(), tone));
+            .child(t(e.marks_with(under(TREE, i)), ui::small(), tone));
         c = c.child(ui::select_row(format!("code-tree-{i}"), i, i == sel, p, inner).help(format!("owned by {}", e.owners)));
     }
     c
@@ -227,7 +227,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     col().key("code").w_full().h_full().gap(ui::sp::X3).child(ui::head(s, "Code", file.path, "code", &p)).child(ui::ask_q(
         s,
         "code",
-        Some(crate::choices::statement(&line, e.broke.is_some())),
+        Some(crate::choices::statement(&line, e.alarm(under(TREE, i)))),
         None,
         || {
             col().w_full().h_full().gap(ui::sp::X3).child(toggles).child(ui::split(

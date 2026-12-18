@@ -2656,7 +2656,7 @@ fn code_finds_in_the_tree_then_reads_the_file() {
     let answer = |rt: &Runtime<State>| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default()
     };
-    assert_eq!(answer(&rt), "src/billing/ has 2 open changes; period.rs is the least covered, at 64%.");
+    assert_eq!(answer(&rt), "src/billing/ has 2 open changes; period.rs fails lint on main.");
     deeper(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|l| l == "64% · fails lint on main"), "each file carries its mark");
