@@ -1734,7 +1734,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "one-unit"
 version = "0.3.3"
-source = "git+https://github.com/tinkworks/one-unit?rev=16ad6701a79bf7e816aeb77415d8cc7635d56e6e#16ad6701a79bf7e816aeb77415d8cc7635d56e6e"
+source = "git+https://github.com/tinkworks/one-unit?rev=8fdd1a27dd66a58f337c8d89a1614867e3d9cb74#8fdd1a27dd66a58f337c8d89a1614867e3d9cb74"
 
 [[package]]
 name = "openssl-probe"
