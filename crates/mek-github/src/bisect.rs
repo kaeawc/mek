@@ -1,0 +1,291 @@
+//! The next step of the bisect of a red run on main (#40), from main's Actions runs that mek recorded
+//! (`mek_runs::main_runs`) and the state machine in `mek_runs::bisect`.
+//!
+//! The group is the merges after the newest run before the red one that passed, through the red run's
+//! head, as GitHub's compare lists them on main's line of first parents. The job to rerun is the first
+//! one GitHub lists as failed, other than `ci`, the job that only needs the others ([`AGGREGATE_JOB`]).
+//! Until mek has machines (#49), a test is `ci.yml` started with `job`, `ref` and `test` inputs, which
+//! needs a token that may write to Actions: the bisect asks for one of its own ([`PERMISSIONS`]), so the
+//! App's other tokens don't change. Those runs are `workflow_dispatch` runs, never recorded as main's
+//! (the webhook keeps `push` runs only).
+//!
+//! **mek keeps nothing of a bisect: the caller does** ([`Progress`]). Its group is pinned at the first
+//! step: the answer gives the group's base, the last green head at that moment, and the caller passes it
+//! back, so a run before the red one that later goes green (a rerun) doesn't move the group under it. A
+//! test is started only when the caller doesn't list it as started already, so the same step asked twice
+//! starts nothing more; a caller that crashes between the start and noting it starts it again, at most
+//! once more per crash.
+//!
+//! The red run's failure is the head's result, never flaky here: mek keeps each run's latest attempt
+//! (`mek_runs::main_runs`), and a job that failed and then passed on a retry leaves no failed job in it.
+//! A caller that retests the head records that result like any other.
+
+use crate::api::{Error, Github, Sha};
+use crate::settings::Repository;
+use mek_runs::bisect::{Bisect, Dispatch, RedJob, Step, Tested};
+use mek_runs::{Commit, MainRuns, RunConclusion};
+use serde_json::json;
+
+/// What the bisect's token may do: list main's merges, read a run's jobs and start `ci.yml`.
+pub(crate) const PERMISSIONS: &[(&str, &str)] = &[("actions", "write"), ("contents", "read")];
+
+/// The job of `ci.yml` that only needs the others (`needs: [rust, policy]`): it fails when they do, so
+/// it is never the one bisected.
+pub(crate) const AGGREGATE_JOB: &str = "ci";
+
+/// What the caller keeps of one bisect between its steps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The group's base, as the first step's answer gave it; `None` before the first step.
+    pub base: Option<Commit>,
+    /// How the failed job went at each merge tested so far.
+    pub tested: Vec<(Commit, Tested)>,
+    /// The merges whose test was started and has no result yet.
+    pub started: Vec<Commit>,
+}
+
+/// What the bisect of a run of main came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bisected {
+    /// The run isn't recorded, hasn't ended, or didn't fail: there is nothing to bisect.
+    NotRed,
+    /// No run before it passed, so no merge is known to be good.
+    NoGreenBefore,
+    /// The red run is on the last green run's head: no merge is between them, so the job is flaky.
+    NoMerge,
+    /// GitHub lists no job of the run that failed, other than `ci`, which only needs the others.
+    NoFailedJob,
+    /// The next step, and the group's `base` for [`Progress::base`]. `started` when this call started the
+    /// step's test; a test the caller lists as started isn't started again.
+    Step { base: Commit, step: Step, started: bool },
+}
+
+/// The next step of the bisect of main's run `run`, given the caller's [`Progress`]; a test to run that
+/// isn't started yet is started.
+pub(crate) async fn step(
+    github: &Github,
+    main_runs: &dyn MainRuns,
+    installation: u64,
+    repository: &Repository,
+    run: u64,
+    progress: &Progress,
+) -> Result<Bisected, Error> {
+    let refused = |why: String| Error::Runs(mek_runs::Error::Refused(why));
+    if progress.base.is_none() && !(progress.tested.is_empty() && progress.started.is_empty()) {
+        return Err(refused("a bisect's results without its group's base".to_owned()));
+    }
+    let api = github.installation_with(installation, repository, PERMISSIONS).await?;
+    let repo = api.repository().await?;
+    let red = main_runs.run(repo.id, run).await.map_err(Error::Runs)?;
+    let Some(red) = red.filter(|red| matches!(red.conclusion, Some(RunConclusion::Failure | RunConclusion::TimedOut))) else {
+        return Ok(Bisected::NotRed);
+    };
+    let base = match &progress.base {
+        Some(base) => base.clone(),
+        None => match main_runs.last_green(repo.id, run).await.map_err(Error::Runs)? {
+            Some(green) => green,
+            None => return Ok(Bisected::NoGreenBefore),
+        },
+    };
+    let what = "listing main's merges";
+    let merges = api.merges(&Sha::of(&base), &Sha::of(&red.head_sha)).await?;
+    let merges: Vec<Commit> = merges.iter().map(Sha::commit).collect::<Option<_>>().ok_or(Error::Answer { what })?;
+    let Some(mut bisect) = Bisect::new(merges, false) else { return Ok(Bisected::NoMerge) };
+    let failed = api.failed_jobs(run).await?;
+    let Some(job) = failed.into_iter().find(|job| job != AGGREGATE_JOB) else { return Ok(Bisected::NoFailedJob) };
+    for (at, result) in &progress.tested {
+        bisect.record(at, *result).map_err(|e| refused(e.to_string()))?;
+    }
+    let step = bisect.step(&RedJob { branch: repo.default_branch, job, test: None });
+    let mut started = false;
+    if let Step::Dispatch(dispatch) = &step
+        && !progress.started.contains(&dispatch.at)
+    {
+        api.dispatch(dispatch.workflow, &dispatch.branch, inputs(dispatch)).await?;
+        started = true;
+    }
+    Ok(Bisected::Step { base, step, started })
+}
+
+/// `ci.yml`'s inputs for one test: GitHub takes them as text, and `test` only when it is known.
+fn inputs(dispatch: &Dispatch) -> serde_json::Value {
+    let mut inputs = json!({"job": dispatch.job, "ref": dispatch.at.as_str()});
+    if let Some(test) = &dispatch.test {
+        inputs["test"] = json!(test);
+    }
+    inputs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeGithub, INSTALLATION, REPOSITORY_ID, repository, sha};
+    use crate::{Worker, start};
+    use mek_core::clock::{Fake, SharedClock};
+    use mek_core::retry::Instant;
+    use mek_runs::{MainRun, MemMainRuns, RunStatus};
+    use std::sync::Arc;
+
+    fn commit(n: u8) -> Commit {
+        Commit::new(&sha(n)).expect("a commit")
+    }
+
+    fn main_run(run: u64, head: u8, conclusion: RunConclusion, attempt: i32) -> MainRun {
+        MainRun {
+            repository: mek_runs::Repository { id: REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            run,
+            head_sha: commit(head),
+            status: RunStatus::Completed,
+            conclusion: Some(conclusion),
+            attempt,
+        }
+    }
+
+    /// Run `red`'s jobs: the aggregate `ci` listed first, then more than a page of jobs that passed, then
+    /// `rust`, which failed.
+    fn red_jobs(github: &FakeGithub, red: u64) {
+        let names: Vec<String> = (0..120).map(|i| format!("matrix ({i})")).collect();
+        let mut jobs = vec![("ci", "failure"), ("policy", "success")];
+        jobs.extend(names.iter().map(|name| (name.as_str(), "success")));
+        jobs.push(("rust", "failure"));
+        github.jobs(red, &jobs);
+    }
+
+    /// Main's line is `sha(1)` to `sha(line)`, with these completed runs, the last of them red.
+    async fn main_with(line: u8, runs: &[(u64, u8, RunConclusion)]) -> (Arc<FakeGithub>, Worker<Instant>, Arc<MemMainRuns>) {
+        let pem = mek_testkit::rsa_key();
+        let clock: SharedClock = Arc::new(Fake::default());
+        let github = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        github.main_line(&(1..=line).map(sha).collect::<Vec<_>>());
+        let store = Arc::new(MemMainRuns::default());
+        for &(run, head, conclusion) in runs {
+            store.record(&main_run(run, head, conclusion, 1)).await.expect("record");
+            red_jobs(&github, run);
+        }
+        let settings = FakeGithub::settings(&pem, "https://api.github.com");
+        let (_, worker) = start(settings, github.clone(), clock, Instant::default());
+        (github, worker.with_main_runs(store.clone()), store)
+    }
+
+    /// Main's line is `sha(1)` to `sha(4)`. Run 1 at `sha(1)` passed; run 2 at `sha(4)` failed in `rust`,
+    /// so its group is the three merges `sha(2)`, `sha(3)` and `sha(4)`.
+    async fn red_main() -> (Arc<FakeGithub>, Worker<Instant>) {
+        let (github, worker, _) = main_with(4, &[(1, 1, RunConclusion::Success), (2, 4, RunConclusion::Failure)]).await;
+        (github, worker)
+    }
+
+    fn dispatched(at: u8) -> serde_json::Value {
+        json!({"workflow": "ci.yml", "ref": "trunk", "inputs": {"job": "rust", "ref": sha(at)}})
+    }
+
+    fn progress(base: Option<u8>, tested: &[(u8, Tested)], started: &[u8]) -> Progress {
+        Progress {
+            base: base.map(commit),
+            tested: tested.iter().map(|(at, result)| (commit(*at), *result)).collect(),
+            started: started.iter().copied().map(commit).collect(),
+        }
+    }
+
+    fn dispatch_of(answer: Bisected) -> (Commit, Dispatch, bool) {
+        let Bisected::Step { base, step: Step::Dispatch(dispatch), started } = answer else { panic!("a dispatch: {answer:?}") };
+        (base, dispatch, started)
+    }
+
+    /// A red main with three merges in its group starts `ci.yml` at the middle one, then halves to the
+    /// merge that broke it.
+    #[tokio::test]
+    async fn a_red_main_group_starts_ci_at_its_middle_merge_and_names_the_one_that_broke_it() {
+        let (github, worker) = red_main().await;
+        let step = |progress: Progress| {
+            let worker = &worker;
+            async move { worker.bisect(INSTALLATION, &repository(), 2, &progress).await.expect("a step") }
+        };
+        let (base, first, started) = dispatch_of(step(Progress::default()).await);
+        assert_eq!(
+            (base, first.at.clone(), first.job.as_str(), first.branch.as_str(), started),
+            (commit(1), commit(3), "rust", "trunk", true)
+        );
+        assert_eq!(github.dispatches(), [dispatched(3)]);
+
+        let (_, second, _) = dispatch_of(step(progress(Some(1), &[(3, Tested::Failed)], &[])).await);
+        assert_eq!(second.at, commit(2));
+        assert_eq!(github.dispatches(), [dispatched(3), dispatched(2)]);
+
+        let found = step(progress(Some(1), &[(3, Tested::Failed), (2, Tested::Passed)], &[])).await;
+        let named = Step::Found { merge: commit(3), flaky: false, red_run_only: false };
+        assert_eq!(found, Bisected::Step { base: commit(1), step: named, started: false });
+        assert_eq!(github.dispatches().len(), 2, "an answer starts nothing");
+    }
+
+    /// Regression (review of #40): the job bisected was the first failed one GitHub listed, which may be
+    /// the aggregate `ci`, and only the first page of jobs was read.
+    #[tokio::test]
+    async fn the_job_bisected_is_not_the_aggregate_ci_and_may_be_on_a_later_page() {
+        let (_, worker) = red_main().await;
+        let (_, first, _) = dispatch_of(worker.bisect(INSTALLATION, &repository(), 2, &Progress::default()).await.expect("a step"));
+        assert_eq!(first.job, "rust");
+    }
+
+    /// Regression (review of #40): asking for the same step twice started `ci.yml` twice.
+    #[tokio::test]
+    async fn a_test_already_started_is_not_started_again() {
+        let (github, worker) = red_main().await;
+        let (base, first, started) =
+            dispatch_of(worker.bisect(INSTALLATION, &repository(), 2, &Progress::default()).await.expect("a step"));
+        assert!(started);
+        let again = Progress { base: Some(base), started: vec![first.at.clone()], ..Progress::default() };
+        let (_, same, started) = dispatch_of(worker.bisect(INSTALLATION, &repository(), 2, &again).await.expect("a step"));
+        assert_eq!((same.at, started), (first.at, false));
+        assert_eq!(github.dispatches(), [dispatched(3)], "started once");
+    }
+
+    /// Regression (review of #40): the group's base was read again at each step, so an earlier red run
+    /// rerun to green moved it, and the results already recorded fell outside the group.
+    #[tokio::test]
+    async fn a_bisect_keeps_its_base_when_an_earlier_run_goes_green() {
+        let runs = [(1, 1, RunConclusion::Success), (2, 3, RunConclusion::Failure), (3, 5, RunConclusion::Failure)];
+        let (github, worker, store) = main_with(5, &runs).await;
+        let (base, first, _) = dispatch_of(worker.bisect(INSTALLATION, &repository(), 3, &Progress::default()).await.expect("a step"));
+        assert_eq!((base.clone(), first.at.clone()), (commit(1), commit(3)), "the group is sha(2) to sha(5)");
+        store.record(&main_run(2, 3, RunConclusion::Success, 2)).await.expect("record");
+        assert_eq!(store.last_green(REPOSITORY_ID, 3).await, Ok(Some(commit(3))), "the last green run moved");
+        let next = progress(Some(1), &[(3, Tested::Failed)], &[]);
+        let (base, second, _) = dispatch_of(worker.bisect(INSTALLATION, &repository(), 3, &next).await.expect("a step"));
+        assert_eq!((base, second.at), (commit(1), commit(2)));
+        assert_eq!(github.dispatches().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn results_without_the_groups_base_are_refused() {
+        let (github, worker) = red_main().await;
+        let answer = worker.bisect(INSTALLATION, &repository(), 2, &progress(None, &[(3, Tested::Failed)], &[])).await;
+        assert!(matches!(answer, Err(Error::Runs(mek_runs::Error::Refused(_)))), "{answer:?}");
+        assert_eq!(github.dispatches(), Vec::<serde_json::Value>::new());
+    }
+
+    #[tokio::test]
+    async fn only_a_red_run_after_a_green_one_is_bisected() {
+        let (github, worker) = red_main().await;
+        let none = Progress::default();
+        assert_eq!(worker.bisect(INSTALLATION, &repository(), 1, &none).await.expect("an answer"), Bisected::NotRed, "it passed");
+        assert_eq!(worker.bisect(INSTALLATION, &repository(), 9, &none).await.expect("an answer"), Bisected::NotRed, "no such run");
+        assert_eq!(github.dispatches(), Vec::<serde_json::Value>::new());
+    }
+
+    #[tokio::test]
+    async fn a_result_for_a_commit_outside_the_group_is_refused() {
+        let (github, worker) = red_main().await;
+        let outside = worker.bisect(INSTALLATION, &repository(), 2, &progress(Some(1), &[(1, Tested::Passed)], &[])).await;
+        assert!(matches!(outside, Err(Error::Runs(mek_runs::Error::Refused(_)))), "{outside:?}");
+        assert_eq!(github.dispatches(), Vec::<serde_json::Value>::new());
+    }
+
+    #[test]
+    fn a_dispatch_names_the_job_the_merge_and_the_test_when_known() {
+        let at = Commit::new(&"a".repeat(40)).expect("a commit");
+        let mut dispatch = Dispatch { workflow: "ci.yml", branch: "main".to_owned(), job: "rust".to_owned(), at, test: None };
+        assert_eq!(inputs(&dispatch), json!({"job": "rust", "ref": "a".repeat(40)}));
+        dispatch.test = Some("a_test".to_owned());
+        assert_eq!(inputs(&dispatch), json!({"job": "rust", "ref": "a".repeat(40), "test": "a_test"}));
+    }
+}
