@@ -2380,6 +2380,51 @@ fn the_org_overview_ranks_needs_and_shows_the_tree() {
     assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
 }
 
+/// Insights say what changed since last week and why: worse first, then better, and the trends
+/// that held last, each a sentence rather than a bare line.
+#[test]
+fn insights_say_what_changed_and_why() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "insights", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "Main's pass rate fell from 98% to 84%.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let order: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.ends_with('.') && (l.contains(" rose from ") || l.contains(" fell from ") || l.contains(" held at ")))
+        .skip(1)
+        .take(6)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Main's pass rate fell from 98% to 84%.",
+            "Time to merge rose from 2.4 h to 3.1 h.",
+            "Flaky failures fell from 14 to 6.",
+            "Jobs answered by reuse rose from 63% to 71%.",
+            "Main's median run fell from 2m 31s to 1m 48s.",
+            "Cost a day held at $0.51.",
+        ],
+        "worse, then better, then held"
+    );
+    assert!(texts.iter().any(|l| l.contains("wait for a second reviewer")), "a trend that moved says why");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.go_repo("site", tx);
+        s.go_at(Scope::Repo, "insights", tx);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|l| l.contains("payments/") || l.contains("ledger's main")),
+        "site's page names no cause about other repositories"
+    );
+}
+
 /// Billing opens on whether the month fits its limit, then the agent's request to raise it as the one decision;
 /// where the money went opens each repository.
 #[test]

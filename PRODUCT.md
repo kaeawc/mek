@@ -420,6 +420,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   something else, then those at work with their change and last action; idle ones last. A grant reads
   as a sentence ("May push and open changes in ledger.") with what it spent this month against its
   limit, as Billing shows it (`mek_ux::agent`).
+- **Insights say what changed and why** (owner, 2026-12-18, from the organization pages canvas).
+  Each trend is a sentence of how it moved since last week ("Flaky runs fell from 6 to 1."), with
+  its cause where mek knows it and it is about where you are. What got worse comes first, then what
+  got better; trends that moved less than a tenth (two points, for a percentage) say they held and
+  come last. Its week is the one Checks shows (`mek_ux::insight`).
 - **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
   lists people and agents together, most able first: those who change rules and merge, those who push
   and open changes, agents that only alert and ask, then those who only comment and read. Each row
