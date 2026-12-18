@@ -119,6 +119,13 @@ struct MergeGroup {
 /// sit on its own commit, which nothing else has.
 const CHECKS_REQUESTED: &str = "checks_requested";
 
+/// The part of a `push` event mek uses: which repository, and as which installation to fetch it.
+#[derive(Deserialize)]
+struct PushEvent {
+    repository: EventRepository,
+    installation: Installation,
+}
+
 #[derive(Deserialize)]
 struct EventRepository {
     full_name: String,
@@ -148,6 +155,7 @@ impl Receiver {
             Some(b"pull_request") => self.receive_pull_request(body),
             Some(b"workflow_run") => self.receive_workflow_run(body),
             Some(b"merge_group") => self.receive_merge_group(body),
+            Some(b"push") => self.receive_push(body),
             _ => Answer::Ignored,
         }
     }
@@ -211,6 +219,14 @@ impl Receiver {
         let receipt = time::unix_ms(&*self.clock);
         let kind = Kind::Group(GroupJob { head, base, base_ref: group.base_ref, receipt });
         let job = Job { repository: repository.clone(), kind, installation: event.installation.id };
+        if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
+    }
+
+    /// A push to any ref: the mirror fetches every ref as it is then, so the event says only which repository.
+    fn receive_push(&self, body: &[u8]) -> Answer {
+        let Ok(event) = serde_json::from_slice::<PushEvent>(body) else { return Answer::Malformed };
+        let Some(repository) = self.repositories.iter().find(|r| r.is(&event.repository.full_name)) else { return Answer::Ignored };
+        let job = Job { repository: repository.clone(), kind: Kind::Mirror, installation: event.installation.id };
         if self.queue.push(job) { Answer::Queued } else { Answer::Busy }
     }
 
@@ -292,7 +308,7 @@ mod tests {
     #[test]
     fn everything_else_is_ignored() {
         let receiver = receiver();
-        for event in ["ping", "push", "check_run", "pull_request_review"] {
+        for event in ["ping", "check_run", "pull_request_review"] {
             assert_eq!(send(&receiver, event, &delivery("opened", 5)), Answer::Ignored, "{event}");
         }
         for action in ["closed", "labeled", "assigned", ""] {
@@ -454,6 +470,23 @@ mod tests {
             serde_json::from_slice(&group_delivery("checks_requested", &sha(0x30), &sha(0x20), "refs/heads/trunk")).expect("json");
         body["repository"]["full_name"] = json!("octo/other");
         assert_eq!(send(&receiver, "merge_group", body.to_string().as_bytes()), Answer::Ignored);
+    }
+
+    /// A push queues one mirror fetch per repository, however many pushes wait: the fetch takes every ref.
+    #[test]
+    fn a_push_queues_one_mirror_fetch_per_repository() {
+        let receiver = receiver();
+        let push = |full_name: &str| {
+            json!({"ref": "refs/heads/trunk", "after": sha(1), "repository": {"full_name": full_name}, "installation": {"id": 1}})
+                .to_string()
+                .into_bytes()
+        };
+        assert_eq!(send(&receiver, "push", &push(REPOSITORY)), Answer::Queued);
+        assert_eq!(send(&receiver, "push", &push(&REPOSITORY.to_uppercase())), Answer::Queued, "GitHub ignores case");
+        assert_eq!(receiver.waiting(), 1);
+        assert_eq!(send(&receiver, "push", &push("octo/other")), Answer::Ignored);
+        assert_eq!(send(&receiver, "push", br#"{"repository": {}}"#), Answer::Malformed);
+        assert_eq!(receiver.waiting(), 1);
     }
 
     /// Property (tear-pbt): no bytes panic, and nothing but the right signature gets past the check.

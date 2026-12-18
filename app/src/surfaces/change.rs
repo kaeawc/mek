@@ -15,10 +15,11 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "change", render }
 }
 
-const STACK: &[(u32, &str, &str, Status)] = &[
-    (415, "Rename Plan::tier to Plan::level", "waits on #412", Status::Idle),
-    (412, "Prorate invoices on plan change", "needs Ana on billing/, lint red", Status::Blocked),
-    (410, "Add Period::days with checked math", "landed 09:12", Status::Done),
+/// The stack: number, title, where it stands, its dot, and when it landed (minutes ago).
+const STACK: &[(u32, &str, &str, Status, Option<i64>)] = &[
+    (415, "Rename Plan::tier to Plan::level", "waits on #412", Status::Idle, None),
+    (412, "Prorate invoices on plan change", "needs Ana on billing/, lint red", Status::Blocked, None),
+    (410, "Add Period::days with checked math", "landed", Status::Done, Some(90)),
 ];
 
 /// Who a step is by, which colors its dot.
@@ -33,7 +34,8 @@ enum By {
 /// One step of the story: when, who, what happened, the word for the concept it shows first (and
 /// what it means), and the files it touched.
 struct Step {
-    when: &'static str,
+    /// Minutes before now.
+    when: i64,
     by: By,
     title: &'static str,
     body: &'static str,
@@ -43,7 +45,7 @@ struct Step {
 
 const STORY: &[Step] = &[
     Step {
-        when: "09:38",
+        when: 64,
         by: By::Person,
         title: "Sam Rivera asked waaagh-impl",
         body: "Prorate invoices on a mid-period plan change, from issue #66.",
@@ -51,7 +53,7 @@ const STORY: &[Step] = &[
         files: &[],
     },
     Step {
-        when: "09:40",
+        when: 62,
         by: By::Agent,
         title: "waaagh-impl opened #412",
         body: "Proration moved into one function; invoices and refunds call it.",
@@ -59,7 +61,7 @@ const STORY: &[Step] = &[
         files: &["src/billing/proration.rs", "src/billing/invoice.rs", "src/billing/refund.rs"],
     },
     Step {
-        when: "09:58",
+        when: 44,
         by: By::Agent,
         title: "Rebased on main",
         body: "Approvals on 41 unchanged hunks were kept.",
@@ -67,7 +69,7 @@ const STORY: &[Step] = &[
         files: &[],
     },
     Step {
-        when: "10:20",
+        when: 22,
         by: By::Finding,
         title: "review-bot and lintwise: refunds round the wrong way",
         body: "Up to one cent per line, in the customer's favor. Ana Lima agreed.",
@@ -75,7 +77,7 @@ const STORY: &[Step] = &[
         files: &["src/billing/proration.rs:9"],
     },
     Step {
-        when: "10:31",
+        when: 11,
         by: By::Checks,
         title: "Checks: lint red, 5 reused",
         body: "Run 8815. Five checks had passed with the same inputs at 7c1e9a4.",
@@ -83,7 +85,7 @@ const STORY: &[Step] = &[
         files: &[],
     },
     Step {
-        when: "10:36",
+        when: 6,
         by: By::Agent,
         title: "Patchset 3 fixes the lint",
         body: "clippy::needless_borrow; the checks run again.",
@@ -98,13 +100,19 @@ const EARLIER: &str = "change-earlier";
 
 fn stack(s: &State, p: &Pal) -> El {
     let mut c = col().key("change-stack-rows").w_full().gap(ui::sp::X1);
-    for (n, title, state, st) in STACK {
+    for (n, title, state, st, landed) in STACK {
         let me = *n == s.number() || (*n == 412 && !STACK.iter().any(|x| x.0 == s.number()));
         c = c.child(
             ui::cells(&[
                 (24.0, ui::status(*st, p)),
                 (0.0, t(format!("#{n} {title}"), if me { ui::strong() } else { ui::body() }, p.ink)),
-                (160.0, t(*state, ui::small(), p.muted)),
+                (
+                    160.0,
+                    match landed {
+                        Some(m) => ui::with_when(*state, ui::ago_min(*m), ui::small(), p.muted, p),
+                        None => t(*state, ui::small(), p.muted),
+                    },
+                ),
             ])
             .key(format!("stack-{n}")),
         );
@@ -123,11 +131,14 @@ fn step(i: usize, st: &Step, p: &Pal) -> El {
         .w_full()
         .gap(ui::sp::X1)
         .pb(ui::sp::X4)
-        .child(row().w_full().gap(ui::sp::X2).center_y().child(t(st.title, ui::strong(), p.ink).shrink()).child(t(
-            st.when,
-            ui::small(),
-            p.faint,
-        )))
+        .child(
+            row()
+                .w_full()
+                .gap(ui::sp::X2)
+                .center_y()
+                .child(t(st.title, ui::strong(), p.ink).shrink())
+                .child(ui::when(ui::ago_min(st.when), p)),
+        )
         .child(ui::para(st.body, p.ink));
     if let Some((term, meaning)) = st.concept {
         body = body.child(ui::para(format!("{term} {meaning}"), p.muted).key(format!("story-{i}-concept")));

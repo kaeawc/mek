@@ -6,7 +6,8 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | --- | --- |
 | App | Fly app `mek`, <https://mek.fly.dev>, one `shared-cpu-1x` machine with 1 GB in `iad`, always running ([fly.toml](../fly.toml)) |
 | Image | [ci/Dockerfile](../ci/Dockerfile) with the `postgres` feature, built on Fly's builder |
-| Database | Neon Postgres in AWS us-east-1, next to `iad`. Nothing is stored on Fly: no volume, no Fly Postgres |
+| Database | Neon Postgres in AWS us-east-1, next to `iad`. No Fly Postgres |
+| Git mirrors | one 10 GB Fly volume `mek_git` at `/data`, bare repositories under `MEK_GIT_DIR` ([below](#git-mirrors)) |
 | Health | Fly asks `/healthz` every 15 s. It answers without asking the database |
 | Deploys | [deploy.yml](../.github/workflows/deploy.yml), after CI passes on a push to main |
 
@@ -14,7 +15,8 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 
 | Address | What | Who |
 | --- | --- | --- |
-| `https://mek.fly.dev/` | a static page that says what this is | anyone |
+| `https://mek.fly.dev/` | a static page that says what this is | anyone; only an admin signed in through Cloudflare Access once it is configured ([access.md](access.md)) |
+| `/admin/`, `/app/` | who is signed in; the app | only an admin signed in through Cloudflare Access; `/admin/` is a 404 without it ([access.md](access.md)) |
 | `https://mek.fly.dev/healthz` | `{"status":"ok"}` | anyone |
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
 | `https://mek.fly.dev/daemon/*` | takes a local `mek daemon`'s blobs and change manifests; a 404 before `MEK_DAEMON_TOKEN` is set | whoever has the daemon token. Others get a 401 |
@@ -43,6 +45,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |
 | `MEK_ACCOUNTS` | `on` serves sign-up and sign-in ([accounts.md](accounts.md)); not a secret. Leave it unset until mek sends the verification email | the `/api/account*` routes are off, and the boot log names `MEK_ACCOUNTS` |
+| `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD`, `MEK_ADMIN_EMAILS` | Cloudflare Access in front of the pages ([access.md](access.md)) | the pages are public, `/admin/` is off, and the boot log says so |
 | `MEK_PROVENANCE_ORIGIN` | the log's name, in every checkpoint it signs | `mek` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can
@@ -363,6 +366,25 @@ share its rate limit.
   earlier checkpoint (docs/verification/provenance.md, "Who witnesses").
 - **The key.** Rotating `MEK_PROVENANCE_KEY` starts checkpoints under a new key; receipts signed with
   the old one still verify with the old public key, which `GET /daemon/provenance/checkpoint` showed.
+
+## Git mirrors
+
+mek keeps a bare copy of each repository of `MEK_GITHUB_REPOSITORIES` under `MEK_GIT_DIR` (`/data/git`),
+fetched on every `push` delivery with the App's installation token (#51; epic #183). The owner chose
+bare repositories on a Fly volume, served by `git` itself, and 10 GB as the smallest useful size
+(2026-12-18, #184). So the image is Debian slim with `git`, not distroless, and its entrypoint
+([ci/entrypoint.sh](../ci/entrypoint.sh)) gives the volume to user 65532 before it runs `mek serve` as that user.
+
+- **The volume.** `fly.toml`'s `[mounts]` asks for `mek_git`, 10 GB, at `/data`; `fly deploy` creates it
+  in the machine's region the first time. If a deploy says the machine has no volume, create it once by
+  hand: `fly volumes create mek_git --size 10 --region iad --app mek`. GitHub has every ref too, so a lost
+  volume is fetched again on the next push.
+- **The App.** It must be subscribed to `push` events (`EVENTS` in `crates/mek-github`); its
+  `contents: read` permission is all a fetch needs.
+- **Where the time goes.** Each fetch logs `mirrored` with `token_ms` (asking GitHub for the token),
+  `init_ms`, `fetch_ms` and `refs_ms` (mek-git's steps) and `total_ms`, so no part of it is unaccounted.
+- **Later.** Packs in object storage, probably Cloudflare's, for cheap storage with backups and fast
+  reads anywhere (the owner, 2026-12-18); refs in Postgres.
 
 ## Deploys
 

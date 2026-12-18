@@ -117,7 +117,9 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
         (None, _) => None,
     };
+    let access = access(&clock);
     let state = mek_server::AppState::new(mek_server::Config {
+        access,
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
         // A suspended Neon compute takes a moment to wake.
@@ -222,6 +224,11 @@ fn github_worker(
         worker = worker.with_main_runs(main_runs);
     }
     worker = worker.with_metrics(metrics);
+    // The git mirrors (#51): on a Fly volume in production (fly.toml), off without the variable.
+    if let Some(dir) = std::env::var_os("MEK_GIT_DIR").filter(|dir| !dir.is_empty()) {
+        tracing::info!(dir = %std::path::Path::new(&dir).display(), "git mirrors: fetched on each push");
+        worker = worker.with_mirror(mek_git::Store::new(dir.into()));
+    }
     Ok((receiver, worker))
 }
 
@@ -324,4 +331,33 @@ fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::
     };
     tracing::info!(key = %config.public(), "provenance intake on /daemon/provenance/*");
     Ok(Some(mek_server::provenance::Provenance::new(config, crate::backend::provenance_records(db)?)))
+}
+
+/// Cloudflare Access in front of the pages, when `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD` and
+/// `MEK_ADMIN_EMAILS` are set. Missing or malformed, the pages stay as public as they were and the log
+/// names the variable: a refusal to start would take mek down (docs/access.md).
+fn access(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::access::Access>> {
+    let settings = match mek_server::access::Settings::from_env(|name| std::env::var(name).ok()) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            tracing::info!("MEK_ACCESS_TEAM is not set: /, /app/ are public and /admin/ is off");
+            return None;
+        }
+        Err(variable) => {
+            tracing::warn!(
+                variable,
+                "Cloudflare Access is off: a variable is missing or malformed; /, /app/ are public and /admin/ is off"
+            );
+            return None;
+        }
+    };
+    let source = match mek_server::access::CertsUrl::new(&settings.team) {
+        Ok(source) => source,
+        Err(error) => {
+            tracing::warn!(%error, "Cloudflare Access is off: no HTTP client for its keys");
+            return None;
+        }
+    };
+    tracing::info!(team = %settings.team, admins = settings.admins.len(), "/, /app/ and /admin/ only for an admin signed in through Cloudflare Access");
+    Some(Arc::new(mek_server::access::Access::new(settings, Box::new(source), clock.clone())))
 }

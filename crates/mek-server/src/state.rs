@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub struct Config {
+    /// Cloudflare Access in front of `/`, `/app/` and `/admin/` (`access`). `None`: those pages are
+    /// public, and `/admin/` is a 404.
+    pub access: Option<Arc<crate::access::Access>>,
     pub clock: SharedClock,
     pub ids: Arc<dyn IdGen>,
     pub probe_timeout: Duration,
@@ -51,6 +54,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            access: None,
             clock: Arc::new(System),
             ids: Arc::new(Random::default()),
             probe_timeout: Duration::from_secs(2),
@@ -76,6 +80,7 @@ impl Default for Config {
 pub struct AppState(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
+    pub access: Option<Arc<crate::access::Access>>,
     pub clock: SharedClock,
     pub ids: Arc<dyn IdGen>,
     pub probes: Vec<Arc<dyn Probe>>,
@@ -99,6 +104,7 @@ pub(crate) struct Inner {
 impl AppState {
     pub fn new(cfg: Config) -> Self {
         AppState(Arc::new(Inner {
+            access: cfg.access,
             clock: cfg.clock,
             ids: cfg.ids,
             probes: cfg.probes,

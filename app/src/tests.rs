@@ -2379,3 +2379,157 @@ fn the_org_overview_ranks_needs_and_shows_the_tree() {
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
 }
+
+/// A directory says what it sets, against what the org asks for, and what it inherits; each rule
+/// opens the settings where it is set.
+#[test]
+fn a_directory_says_what_it_sets_and_inherits() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_dir("payments", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "ledger's main is red; here 2 people review.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "What payments/ sets"));
+    assert!(texts.iter().any(|l| l == "northwind: 1 person reviews"), "a rule set here says what it replaces");
+    assert!(texts.iter().any(|l| l == "What it inherits from northwind"));
+    assert!(texts.iter().any(|l| l == "$25.00 a month"), "inherited rules read as words");
+    assert!(!texts.iter().any(|l| l == "1 person reviews"), "a rule set here is not listed as inherited");
+    assert!(!texts.iter().any(|l| l.contains("review.required")), "no setting names");
+    rt.click("dir-inherits-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "an inherited rule opens where it is set");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("dir-sets-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Dir), "a rule set here opens this directory's settings");
+    assert_eq!(rt.state.dir(), "payments");
+    let label =
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("setting-review.required")).and_then(|e| e.label).unwrap_or_default();
+    assert!(label.contains("2 people"), "the settings show the same value: {label}");
+}
+
+/// Insights say what changed since last week and why: worse first, then better, and the trends
+/// that held last, each a sentence rather than a bare line.
+#[test]
+fn insights_say_what_changed_and_why() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "insights", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "Main's pass rate fell from 98% to 84%.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let order: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.ends_with('.') && (l.contains(" rose from ") || l.contains(" fell from ") || l.contains(" held at ")))
+        .skip(1)
+        .take(6)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Main's pass rate fell from 98% to 84%.",
+            "Time to merge rose from 2.4 h to 3.1 h.",
+            "Flaky failures fell from 14 to 6.",
+            "Jobs answered by reuse rose from 63% to 71%.",
+            "Main's median run fell from 2m 31s to 1m 48s.",
+            "Cost a day held at $0.51.",
+        ],
+        "worse, then better, then held"
+    );
+    assert!(texts.iter().any(|l| l.contains("wait for a second reviewer")), "a trend that moved says why");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.go_repo("site", tx);
+        s.go_at(Scope::Repo, "insights", tx);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|l| l.contains("payments/") || l.contains("ledger's main")),
+        "site's page names no cause about other repositories"
+    );
+}
+
+/// Billing opens on whether the month fits its limit, then the agent's request to raise it as the one decision;
+/// where the money went opens each repository.
+#[test]
+fn billing_says_whether_the_month_fits_its_limit() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "Asks for a $40 limit: two release branches add about $9."), "the request is on the first view");
+    assert!(texts.iter().any(|l| l == "With them, you'll spend about $30.40, over the $25 limit."), "and what it would mean");
+    assert!(rt.find("choice-0").is_some(), "the request is the decision");
+    deeper(&mut rt);
+    rt.click("billing-repos-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.repo(), "ledger", "a repository's spend opens the repository");
+    // A phone asks the same question, and its sheet of choices is titled with it.
+    let mut rt = runtime_at((360.0, 740.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let els = rt.elements();
+    let answer = els.iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label.clone()).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    assert!(els.iter().any(|e| e.text.as_deref() == Some("Asks for a $40 limit: two release branches add about $9.")));
+    rt.click("decide");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == &answer), "the sheet's title is the question");
+}
+
+/// A path, a sha or a file name on its own.
+/// The owner, 2026-12-18: paths, files, directories, commit messages and shas are always monospaced.
+#[test]
+fn every_path_and_sha_is_monospaced() {
+    let mut bad = std::collections::BTreeSet::new();
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            let Some(text) = e.text.as_deref() else { continue };
+            let mono = e.text_style.as_ref().and_then(|t| t.family.as_deref()).is_some_and(|f| f.to_lowercase().contains("mono"));
+            if text.trim() != "/" && mek_ux::text::is_code(text) && !mono {
+                bad.insert(format!("{chunk}: {text}"));
+            }
+        }
+    });
+    assert!(bad.is_empty(), "shown in the body font: {bad:#?}");
+}
+
+/// The owner, 2026-12-18: a time delta is a small chip; hover or focus shows the whole moment on
+/// the viewer's clock.
+#[test]
+fn every_moment_is_a_chip_with_the_whole_time() {
+    let mut seen = 0;
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            if e.test_id.as_deref() != Some(ui::WHEN_ID) {
+                continue;
+            }
+            seen += 1;
+            let help = e.help.as_deref().unwrap_or_default();
+            assert!(help.contains("2026") && help.contains(':'), "{chunk}: the whole moment on hover, not {help:?}");
+            let label = e.label.as_deref().unwrap_or_default();
+            assert!(label.contains(help), "{chunk}: a screen reader hears it too: {label:?}");
+        }
+    });
+    assert!(seen > 10, "moments show as chips across the app: {seen}");
+}
+
+#[test]
+fn a_moment_says_how_long_ago_in_words() {
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(12)), "12 min ago");
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(-160)), "in 2 h 40 min");
+}

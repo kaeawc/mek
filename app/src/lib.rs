@@ -1149,7 +1149,7 @@ fn choices_view(s: &State, p: &Pal) -> (El, String) {
 }
 
 fn text_wrap(s: &str, c: rune::Color) -> El {
-    rune::text(s.to_string()).font(ui::small()).color(c).wrap().w_full()
+    ui::words(s.to_string(), ui::small()).color(c).wrap().w_full()
 }
 
 /// The palette's rows for a query, from a tablet up: actions first, then the surfaces to go to.
@@ -1761,7 +1761,7 @@ fn sheet_frame(list: El, title: &str, p: &Pal) -> El {
 }
 
 fn text_wrap_strong(s: &str, c: rune::Color) -> El {
-    rune::text(s.to_string()).font(ui::headline()).color(c).wrap().grow(1.0).shrink()
+    ui::words(s.to_string(), ui::headline()).color(c).wrap().grow(1.0).shrink()
 }
 
 /// A badge as drawn: a count in faint text, or a dot where the color says it ("red").

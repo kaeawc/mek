@@ -49,6 +49,10 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
+/// - `GET /admin/` says which admin is signed in, only when Cloudflare Access is configured
+///
+/// With Cloudflare Access configured (`MEK_ACCESS_*`), `/`, `/app/` and `/admin/` answer only a request
+/// carrying an admin's valid Access token, and 403 any other, the Fly address included (`access`).
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -56,12 +60,18 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub fn router(state: AppState) -> Router {
     let ids = Ids(state.clone());
     let timeout = state.0.request_timeout;
-    let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(fallback);
+    // The pages a person reads, behind Cloudflare Access when it is configured.
+    let mut pages = Router::new().route("/", get(index));
+    if state.0.app.is_some() {
+        pages = pages.route("/app/", get(crate::app::index)).route("/app/{*path}", get(crate::app::file));
+    }
+    if state.0.access.is_some() {
+        pages = pages.route("/admin/", get(admin));
+    }
+    let pages = pages.route_layer(middleware::from_fn_with_state(state.clone(), crate::access::gate));
+    let mut app = Router::new().merge(pages).route("/healthz", get(healthz)).fallback(fallback);
     if state.0.github.is_some() {
         app = app.route("/github/webhook", post(github_webhook));
-    }
-    if state.0.app.is_some() {
-        app = app.route("/app/", get(crate::app::index)).route("/app/{*path}", get(crate::app::file));
     }
     if state.0.daemon.is_some() {
         app = app
@@ -169,6 +179,33 @@ async fn index() -> Response {
         (header::CACHE_CONTROL, "no-cache"),
     ];
     (headers, Html(include_str!("index.html"))).into_response()
+}
+
+/// `/admin/`: who is signed in. The gate has checked the token, so the admin is always there.
+async fn admin(admin: Option<axum::Extension<crate::access::Admin>>) -> Response {
+    let Some(axum::Extension(admin)) = admin else {
+        return ApiError::new(StatusCode::FORBIDDEN, "forbidden", "sign in through mek's Cloudflare Access").into_response();
+    };
+    let headers = [
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    let page = include_str!("admin.html").replace("{email}", &escape(&admin.email));
+    (headers, Html(page)).into_response()
+}
+
+/// Text in HTML: what an email may hold can't open a tag.
+fn escape(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_owned(),
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            '"' => "&quot;".to_owned(),
+            '\'' => "&#39;".to_owned(),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -373,6 +410,49 @@ mod tests {
         let status = resp.status();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// With Cloudflare Access configured, the pages answer only an admin's token; the machines' routes
+    /// keep their own secrets and are never behind it.
+    #[tokio::test]
+    async fn with_access_the_pages_answer_only_an_admin() {
+        use crate::access::tests::{access, token};
+        let send = |app: Router, path: &'static str, token: Option<String>| async move {
+            let mut req = Request::builder().uri(path);
+            if let Some(token) = token {
+                req = req.header(crate::access::HEADER, token);
+            }
+            let resp = app.oneshot(req.body(Body::empty()).expect("request")).await.expect("response");
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let open = router(AppState::new(Config::default()));
+        assert_eq!(send(open.clone(), "/", None).await.0, StatusCode::OK, "without Access, / is as public as it was");
+        assert_eq!(send(open, "/admin/", None).await.0, StatusCode::NOT_FOUND, "without Access, there is no /admin/");
+
+        let (gate, _) = access(mek_core::clock::Fake::at_unix(crate::access::tests::NOW));
+        let app = router(AppState::new(Config { access: Some(Arc::new(gate)), ..Config::default() }));
+        for path in ["/", "/admin/"] {
+            let (code, body) = send(app.clone(), path, None).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{path} without a token");
+            assert!(body.contains("forbidden") && !body.contains("mek admin"), "{path}: {body}");
+            assert_eq!(
+                send(app.clone(), path, Some(token("stranger@example.com"))).await.0,
+                StatusCode::FORBIDDEN,
+                "{path} for a non-admin"
+            );
+            assert_eq!(send(app.clone(), path, Some(token("owner@example.com"))).await.0, StatusCode::OK, "{path} for the admin");
+        }
+        let (_, page) = send(app.clone(), "/admin/", Some(token("owner@example.com"))).await;
+        assert!(page.contains("Signed in as owner@example.com"), "{page}");
+        assert_eq!(send(app.clone(), "/healthz", None).await.0, StatusCode::OK, "Fly's health check needs no sign-in");
+        assert_eq!(send(app, "/nowhere", None).await.0, StatusCode::NOT_FOUND, "an unknown path is still a 404, not a 403");
+    }
+
+    #[test]
+    fn an_email_cant_open_a_tag() {
+        assert_eq!(escape(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#39;");
     }
 
     /// The app is served only when its folder is named, and nothing outside that folder ever is.

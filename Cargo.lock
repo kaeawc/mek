@@ -1341,6 +1341,7 @@ dependencies = [
  "mek-client",
  "mek-core",
  "mek-db",
+ "mek-git",
  "mek-github",
  "mek-jobs",
  "mek-provenance",
@@ -1464,6 +1465,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-git"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "mek-core",
+ "mek-testkit",
+ "thiserror",
+]
+
+[[package]]
 name = "mek-github"
 version = "0.1.0"
 dependencies = [
@@ -1475,6 +1486,7 @@ dependencies = [
  "lock-rules",
  "mek-client",
  "mek-core",
+ "mek-git",
  "mek-provenance",
  "mek-runs",
  "mek-telemetry",
@@ -1551,12 +1563,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "bytes",
  "erk-scan",
  "futures-util",
  "http",
  "hyper",
  "hyper-util",
  "mek-accounts",
+ "mek-client",
  "mek-core",
  "mek-db",
  "mek-github",

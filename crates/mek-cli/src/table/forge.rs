@@ -144,9 +144,9 @@ pub(super) const BILLING_REQUEST: Operation = op(
 pub(super) const BILLING_VIEW: Operation = op(
     ("billing", "view"),
     Safety::ReadOnly,
-    "This month: spend, forecast and limit, then each unit with mek's cost and markup, then each repository, then what GitHub would charge.",
+    "This month: whether it fits its limit, the open asks to raise it, each unit with mek's cost and markup, each repository, GitHub's price.",
     &[],
-    &["forecast", "github", "limit", "repositories", "spend", "units"],
+    &["asks", "fits", "forecast", "github", "limit", "repositories", "spend", "units"],
 );
 pub(super) const CODE_REFS: Operation = op(
     ("code", "refs"),
@@ -289,9 +289,9 @@ pub(super) const QUEUE_LIST: Operation = op(
 pub(super) const QUEUE_TRENDS: Operation = op(
     ("queue", "trends"),
     Safety::ReadOnly,
-    "Trends for an organization or a repository: main's health, time to merge, cost and flake rate.",
+    "Trends against last week: each its name, unit, last week's and this week's value, how it moved and why.",
     &[],
-    &["cost", "flakeRate", "health", "timeToMerge"],
+    &["trends"],
 );
 pub(super) const REPO_ADD: Operation =
     op(("repo", "add"), person(None), "Add a repository to mek and run its pipeline on main at once.", &[], &["repository", "run"]);
@@ -305,9 +305,9 @@ pub(super) const REPO_ARCHIVE: Operation = op(
 pub(super) const REPO_DIR: Operation = op(
     ("repo", "dir"),
     Safety::ReadOnly,
-    "A directory of an organization: its repositories, main's health in each, and the rules they inherit from it.",
+    "A directory: its repositories and main's health in each, its own rules as set (`rules`) and in words: what it sets, what it inherits.",
     &[ID],
-    &["health", "name", "repos", "rules"],
+    &["health", "inherits", "name", "repos", "rules", "sets"],
 );
 pub(super) const REPO_EXPORT: Operation =
     op(("repo", "export"), Safety::ReadOnly, "Export a repository's runs, reviews, issues and provenance.", &[], &["bytes", "url"]);
