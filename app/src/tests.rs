@@ -554,6 +554,7 @@ fn every_corner_is_the_one_radius() {
         ("surfaces/change.rs", include_str!("surfaces/change.rs")),
         ("surfaces/ci.rs", include_str!("surfaces/ci.rs")),
         ("surfaces/code.rs", include_str!("surfaces/code.rs")),
+        ("surfaces/files.rs", include_str!("surfaces/files.rs")),
         ("surfaces/inbox.rs", include_str!("surfaces/inbox.rs")),
         ("surfaces/issues.rs", include_str!("surfaces/issues.rs")),
         ("surfaces/pipeline.rs", include_str!("surfaces/pipeline.rs")),
@@ -2118,6 +2119,33 @@ fn any_kept_session_opens() {
     settle(&mut rt);
     assert_eq!(rt.state.surface, 0, "the inbox");
     assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
+}
+
+/// At most three choices before a fold, on every surface that asks: the rest open in place.
+#[test]
+fn three_choices_show_before_the_fold() {
+    for chunk in ["review", "inbox"] {
+        let mut rt = runtime_at((1440.0, 900.0));
+        open(&mut rt, chunk);
+        let n = choices::question(chunk).map_or(0, |q| q.choices.len());
+        let shown = |rt: &Runtime<State>| (0..n).filter(|i| rt.find(&format!("choice-{i}")).is_some()).count();
+        assert_eq!(shown(&rt), n.min(ui::FIRST_CHOICES), "{chunk}");
+        if n > ui::FIRST_CHOICES {
+            rt.click(ui::choices_more_key(chunk));
+            settle(&mut rt);
+            assert_eq!(shown(&rt), n, "{chunk}: the fold opens the rest");
+        }
+    }
+    // Opening the fold on one surface leaves another's closed.
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    rt.click(ui::choices_more_key("review"));
+    settle(&mut rt);
+    open(&mut rt, "inbox");
+    let n = choices::question("inbox").map_or(0, |q| q.choices.len());
+    if n > ui::FIRST_CHOICES {
+        assert!(rt.find(&format!("choice-{}", ui::FIRST_CHOICES)).is_none(), "the inbox's fold is its own");
+    }
 }
 
 /// A change's files open on the question, the files that need you first; a file opens its diff in
