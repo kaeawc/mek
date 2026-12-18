@@ -142,6 +142,10 @@ const FILES: &[File] = &[
     },
 ];
 
+fn owner(f: &File) -> &'static str {
+    if f.path.starts_with("src/billing/") { "Ana Lima, you" } else { "anyone" }
+}
+
 const SETTLED: &str = "files-settled";
 const GENERATED: &str = "files-generated";
 
@@ -160,9 +164,9 @@ fn file_row(i: usize, f: &File, selected: bool, p: &Pal) -> El {
     let cols = ui::cells(&[
         (16.0, ui::dot(mark)),
         (0.0, t(f.path, ui::mono(), p.ink)),
+        (160.0, t(f.why, ui::small(), p.muted)),
         (40.0, t(format!("+{}", f.add), ui::small(), p.ok)),
         (40.0, t(format!("−{}", f.del), ui::small(), p.bad)),
-        (160.0, t(f.why, ui::small(), p.muted)),
     ]);
     row()
         .key(format!("file-{i}"))
@@ -170,9 +174,9 @@ fn file_row(i: usize, f: &File, selected: bool, p: &Pal) -> El {
         .w_full()
         .px(sp::X2)
         .center_y()
-        .role("option")
+        .role("button")
         .label(format!("{}, +{} −{}, {}", f.path, f.add, f.del, f.why))
-        .a11y_selected(selected)
+        .help(if selected { "Its diff is open below" } else { "Opens its diff here" })
         .expanded(selected)
         .focusable(true)
         .radius(ui::RADIUS)
@@ -223,7 +227,8 @@ fn diff(i: usize, f: &File, p: &Pal) -> El {
         .flex_wrap()
         .center_y()
         .child(row().gap(sp::X1).center_y().child(row().w(3.0).h(12.0).fill(p.agent)).child(t("an agent wrote it", ui::small(), p.muted)))
-        .child(row().gap(sp::X1).center_y().child(row().w(3.0).h(12.0).fill(p.fact)).child(t("a test ran it", ui::small(), p.muted)));
+        .child(row().gap(sp::X1).center_y().child(row().w(3.0).h(12.0).fill(p.fact)).child(t("a test ran it", ui::small(), p.muted)))
+        .child(t(format!("Owner: {}", owner(f)), ui::small(), p.muted));
     let mut open = col()
         .key(format!("file-{i}-open"))
         .w_full()
@@ -238,10 +243,26 @@ fn diff(i: usize, f: &File, p: &Pal) -> El {
     open
 }
 
-/// The rows of `group`, the selected one with its diff under it.
+/// The file open now: the one chosen, unless its group is folded; then the first that needs you.
+fn shown(s: &State) -> usize {
+    let i = s.selected().min(FILES.len() - 1);
+    let visible = match FILES[i].group {
+        Group::NeedsYou => true,
+        Group::Settled => s.is_open(SETTLED),
+        Group::Generated => s.is_open(GENERATED),
+    };
+    if visible { i } else { FILES.iter().position(|f| f.group == Group::NeedsYou).unwrap_or(0) }
+}
+
+/// The rows of `group`, the open one with its diff under it.
 fn group_rows(s: &State, group: Group, p: &Pal) -> El {
-    let sel = s.selected().min(FILES.len() - 1);
-    let mut c = col().key(format!("files-{}", group as u8)).role("listbox").w_full().gap(sp::X1);
+    let sel = shown(s);
+    let name = match group {
+        Group::NeedsYou => "Files that need you",
+        Group::Settled => "Files checks settled",
+        Group::Generated => "Generated files",
+    };
+    let mut c = col().key(format!("files-{}", group as u8)).role("group").label(name).w_full().gap(sp::X1);
     for (i, f) in FILES.iter().enumerate().filter(|(_, f)| f.group == group) {
         c = c.child(file_row(i, f, i == sel, p));
         if i == sel {
@@ -290,20 +311,33 @@ fn facts_line(p: &Pal) -> El {
             "by agent g-22",
             "From the agent's signed edit records, checked against the push.",
         ))
-        .child(fact("fact-rule", "A person approves", p.warn, "src/billing/", "The repository's rule billing-paths; you own billing."))
+        .child(
+            fact(
+                "fact-rule",
+                "A person approves",
+                p.warn,
+                "src/billing/ ›",
+                "The repository's rule billing-paths; you own billing. Opens the review.",
+            )
+            .role("link")
+            .label("A person approves src/billing/: review it")
+            .focusable(true)
+            .radius(ui::RADIUS)
+            .hover(p.ink.alpha(0.04))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.scope = 2;
+                s.go_at(mek_ux::Scope::Change, "review", tx);
+            }),
+        )
 }
 
 /// Beside the list: the selected file's owner, rule and notes.
 fn detail(s: &State, p: &Pal) -> El {
-    let f = &FILES[s.selected().min(FILES.len() - 1)];
+    let f = &FILES[shown(s)];
     let mut c = col().key("file-detail").w_full().gap(sp::X3).child(t(f.path, ui::strong(), p.ink));
     c = c.child(ui::facts(
         "this file",
-        &[
-            ("Changed", format!("+{} −{}", f.add, f.del)),
-            ("Why here", f.why.to_string()),
-            ("Owner", if f.path.starts_with("src/billing/") { "Ana Lima, you".to_string() } else { "anyone".to_string() }),
-        ],
+        &[("Changed", format!("+{} −{}", f.add, f.del)), ("Why here", f.why.to_string()), ("Owner", owner(f).to_string())],
         p,
     ));
     c

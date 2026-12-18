@@ -2141,4 +2141,17 @@ fn a_file_opens_its_diff_in_place() {
     rt.click("file-3");
     settle(&mut rt);
     assert!(rt.find("file-3-diff").is_some(), "a settled file opens the same way");
+    rt.click("files-settled");
+    settle(&mut rt);
+    assert!(rt.find("file-0-diff").is_some(), "folding the open file's group opens the first that needs you");
+    rt.click("fact-rule");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "review", "the rule leads to where you approve");
+
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut phone);
+    phone.click("answer");
+    settle(&mut phone);
+    assert!(phone.find("file-0-diff").is_some(), "a phone opens the same diff, a tap deeper");
 }
