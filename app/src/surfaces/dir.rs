@@ -142,23 +142,15 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         ))
     };
     let agents: Vec<&str> = AGENTS.iter().filter(|a| a.repos.iter().any(|r| repos.contains(r))).map(|a| a.name).collect();
-    let side = ui::facts(
-        "who works here",
-        &[
-            ("Agents", if agents.is_empty() { "none".to_string() } else { agents.join(", ") }),
-            (
-                "Main",
-                red.map_or_else(
-                    || "green in all".to_string(),
-                    |r| match health(r).on_it {
-                        Some(who) => format!("red in {r}; {who} is on it"),
-                        None => format!("red in {r}; nobody is on it"),
-                    },
-                ),
-            ),
-        ],
-        &p,
-    );
+    let on_it = red.map(|r| health(r).on_it.unwrap_or("nobody"));
+    let mut facts = vec![
+        ("Agents", if agents.is_empty() { "none at work".to_string() } else { format!("{} at work", agents.len()) }),
+        ("Main", red.map_or_else(|| "green in all".to_string(), |r| format!("red in {r}"))),
+    ];
+    if let Some(who) = on_it {
+        facts.push(("On it", who.to_string()));
+    }
+    let side = ui::facts("who works here", &facts, &p);
     col().key("dir").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Overview", &format!("{dir}/"), "dir", &p)).child(ui::ask_q(
         s,
         "dir",
