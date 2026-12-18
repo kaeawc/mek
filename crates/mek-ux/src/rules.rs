@@ -70,6 +70,7 @@ pub fn differ_line(org: &str, repo: &str, differ: usize, here: usize) -> String 
     let settings = if differ == 1 { "1 setting differs".to_string() } else { format!("{differ} settings differ") };
     match (differ, here) {
         (0, _) => format!("{repo} uses {org}'s defaults."),
+        (1, 0) => format!("{settings} from {org}, set above {repo}."),
         (_, 0) => format!("{settings} from {org}, all set above {repo}."),
         (_, 1) => format!("{settings} from {org}; 1 is set on {repo}."),
         (_, h) => format!("{settings} from {org}; {h} are set on {repo}."),
@@ -139,7 +140,8 @@ mod tests {
     #[test]
     fn a_repository_says_how_many_settings_differ_and_how_many_it_sets() {
         assert_eq!(differ_line("northwind", "ledger", 3, 1), "3 settings differ from northwind; 1 is set on ledger.");
-        assert_eq!(differ_line("northwind", "site", 1, 0), "1 setting differs from northwind, all set above site.");
+        assert_eq!(differ_line("northwind", "site", 1, 0), "1 setting differs from northwind, set above site.");
+        assert_eq!(differ_line("northwind", "z", 2, 0), "2 settings differ from northwind, all set above z.");
         assert_eq!(differ_line("northwind", "x", 0, 0), "x uses northwind's defaults.");
         assert_eq!(differ_line("northwind", "y", 2, 2), "2 settings differ from northwind; 2 are set on y.");
     }

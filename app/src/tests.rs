@@ -1125,14 +1125,20 @@ fn a_repositorys_settings_open_on_what_differs_from_the_org() {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
     };
     assert_eq!(label(&rt, "answer"), "3 settings differ from northwind; 1 is set on ledger.");
-    assert_eq!(label(&rt, "differ-ci.machine"), "checks run on shared-cpu-2x, set on ledger, replaces shared-cpu-1x");
-    assert_eq!(label(&rt, "differ-review.required"), "2 people review, from payments/, replaces 1 person");
+    assert_eq!(label(&rt, "differ-ci.machine"), "checks run on shared-cpu-2x, set on ledger, replaces shared-cpu-1x from org");
+    assert_eq!(label(&rt, "differ-review.required"), "2 people review, from payments/, replaces 1 person from org");
     assert!(rt.find("differ-billing.limit").is_none(), "the org's own default is not a difference");
     assert!(rt.find("settings-differ-detail").is_some(), "the side names the first");
     rt.click("differ-review.required");
     settle(&mut rt);
     let side = rt.elements().into_iter().filter(|e| e.path.contains("settings-differ-detail")).filter_map(|e| e.text).collect::<Vec<_>>();
     assert!(side.iter().any(|t| t == "review.required") && side.iter().any(|t| t.contains("Sam Rivera")), "{side:?}");
+    // site gets its stale time from web/: the org's audit entry is not who set it.
+    rt.update(|s, tx| s.go_repo("site", tx));
+    settle(&mut rt);
+    assert_eq!(label(&rt, "answer"), "1 setting differs from northwind, set above site.");
+    let side = rt.elements().into_iter().filter(|e| e.path.contains("settings-differ-detail")).filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(side.iter().any(|t| t == "5 days from org") && !side.iter().any(|t| t.contains("Sam Rivera")), "{side:?}");
 }
 
 /// The breadcrumb names org, directory and repository, each a way to its scope; with

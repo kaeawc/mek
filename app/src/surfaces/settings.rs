@@ -13,12 +13,19 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "settings", render }
 }
 
-/// Who last set a value where it is set, from the audit log: shown on hover.
-const SET_BY: &[(&str, &str)] = &[
-    ("review.required", "Sam Rivera · 2026-12-02 · audit #311"),
-    ("billing.limit", "Ana Lima · 2026-11-28 · audit #298"),
-    ("changes.stale_after", "Sam Rivera · 2026-12-02 · audit #312"),
+/// Who last set a value, from the audit log: the key, the level it was set on (as
+/// `From::label` names it), and who. Shown only for the level a value comes from.
+const SET_BY: &[(&str, &str, &str)] = &[
+    ("billing.limit", "org", "Ana Lima · 2026-11-28 · audit #298"),
+    ("changes.stale_after", "org", "Sam Rivera · 2026-12-02 · audit #312"),
+    ("review.required", "payments/", "Sam Rivera · 2026-12-02 · audit #311"),
 ];
+
+/// Who set `key` on the level `from`, if the audit log names it.
+fn set_by(key: &str, from: &crate::org::From) -> Option<&'static str> {
+    let level = from.label();
+    SET_BY.iter().find(|(k, l, _)| *k == key && *l == level).map(|(_, _, b)| *b)
+}
 
 /// One setting as this repository gets it: the value, and where it comes from. A value set on
 /// the org or a directory is inherited, and says so.
@@ -36,7 +43,7 @@ fn setting(s: &State, key: &'static str, p: &Pal) -> El {
         _ => false,
     };
     let source = if here { "set here".to_string() } else { format!("from {}", from.label()) };
-    let by = SET_BY.iter().find(|(k, _)| *k == key).map_or(String::new(), |(_, b)| format!(" · {b}"));
+    let by = set_by(key, &from).map_or(String::new(), |b| format!(" · {b}"));
     ui::cells(&[
         (0.0, t(key, ui::body(), p.ink)),
         (130.0, t(value, ui::small(), p.ink)),
@@ -48,18 +55,24 @@ fn setting(s: &State, key: &'static str, p: &Pal) -> El {
 }
 
 /// A setting this repository gets otherwise than the org's default: the key, its value here,
-/// where that is set, and the value it replaces one level up. Set on the repository first.
-fn differs(s: &State) -> Vec<(&'static str, &'static str, crate::org::From, &'static str)> {
+/// where that is set, and the value it replaces one level up, with its level. A level that sets
+/// the org's own value differs from nothing. Set on the repository first.
+fn differs(s: &State) -> Vec<Differs> {
     use crate::org::From;
     let mut out: Vec<_> = crate::org::KEYS
         .iter()
         .filter_map(|k| {
             let layers = s.org.layers(s.repo(), k);
             let (value, from) = layers.last().cloned()?;
-            if from == From::Org {
+            let org = layers.first().filter(|l| l.1 == From::Org).map_or("unset", |l| l.0);
+            if from == From::Org || value == org {
                 return None;
             }
-            let was = layers.len().checked_sub(2).and_then(|i| layers.get(i)).map_or("unset", |l| l.0);
+            let was = layers
+                .len()
+                .checked_sub(2)
+                .and_then(|i| layers.get(i))
+                .map_or("unset".to_string(), |l| format!("{} from {}", l.0, l.1.label()));
             Some((*k, value, from, was))
         })
         .collect();
@@ -76,9 +89,18 @@ fn set_on(s: &State, from: &crate::org::From) -> String {
 }
 
 /// What differs here: each setting in words, where it is set, and what it replaces.
-fn differ_rows(s: &State, list: &[(&'static str, &'static str, crate::org::From, &'static str)], p: &Pal) -> El {
+fn differ_rows(s: &State, list: &[Differs], p: &Pal) -> El {
     let mut c = col().key("settings-differ").w_full().gap(ui::sp::X1).child(ui::section("settings-differ-head", "What differs here", p));
+    let sel = picked(s, list);
+    let shown = ui::budget(list.len());
+    let open = s.is_open("fold-differ");
     for (i, (key, value, from, was)) in list.iter().enumerate() {
+        if i == shown {
+            c = c.child(ui::fold_line("fold-differ", crate::fold::more_line(list.len() - shown), "Each replaces the org's default.", open, p));
+            if !open {
+                break;
+            }
+        }
         let words = mek_ux::rules::phrase(key, value);
         let on = set_on(s, from);
         let here = *from == crate::org::From::Repo;
@@ -86,7 +108,7 @@ fn differ_rows(s: &State, list: &[(&'static str, &'static str, crate::org::From,
             ui::select_row(
                 format!("differ-{key}"),
                 i,
-                s.selected() == i,
+                sel == i,
                 p,
                 ui::cells(&[
                     (0.0, t(words.clone(), ui::body(), p.ink)),
@@ -101,23 +123,23 @@ fn differ_rows(s: &State, list: &[(&'static str, &'static str, crate::org::From,
 
 /// The selected differing setting, exactly: its key, value, where it is set, what it replaces
 /// and who set it.
-fn differ_detail(s: &State, list: &[(&'static str, &'static str, crate::org::From, &'static str)], p: &Pal) -> Option<El> {
-    let (key, value, from, was) = list.get(s.selected()).or(list.first())?;
-    let by = SET_BY.iter().find(|(k, _)| k == key).map_or("before the audit log".to_string(), |(_, b)| (*b).to_string());
-    Some(
-        ui::facts(
-            "this setting",
-            &[
-                ("Setting", (*key).to_string()),
-                ("Value", (*value).to_string()),
-                ("Set", set_on(s, from)),
-                ("Replaces", (*was).to_string()),
-                ("Set by", by),
-            ],
-            p,
-        )
-        .key("settings-differ-detail"),
-    )
+fn differ_detail(s: &State, list: &[Differs], p: &Pal) -> Option<El> {
+    let (key, value, from, was) = list.get(picked(s, list))?;
+    let mut rows =
+        vec![("Setting", (*key).to_string()), ("Value", (*value).to_string()), ("Set", set_on(s, from)), ("Replaces", was.clone())];
+    if let Some(by) = set_by(key, from) {
+        rows.push(("Set by", by.to_string()));
+    }
+    Some(ui::facts("this setting", &rows, p).key("settings-differ-detail"))
+}
+
+/// One difference: key, value here, where it is set, what it replaces ("1 person from org").
+type Differs = (&'static str, &'static str, crate::org::From, String);
+
+/// The selected difference, the first where the selection is past the list (it is kept per
+/// surface, not per repository): the row and the side always agree.
+fn picked(s: &State, list: &[Differs]) -> usize {
+    if s.selected() < list.len() { s.selected() } else { 0 }
 }
 
 /// The settings' groups, the same at every scope; each names the keys it holds.
