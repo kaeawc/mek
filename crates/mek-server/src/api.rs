@@ -1,3 +1,4 @@
+use crate::accounts;
 use crate::bodies::Unread;
 use crate::checks;
 use crate::daemon;
@@ -43,6 +44,8 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   `MEK_API_TOKENS` names; `GET` lists them to its maintainers, never to an agent (`requests`)
 /// - `GET /api/sessions`, `GET` and `PUT /api/sessions/{id}`: the app's sessions of the person holding
 ///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
+/// - `POST /api/account/signup`, `/signin` and `/signout`, and `GET /api/account`: people's accounts
+///   and their session cookie, only with `MEK_ACCOUNTS=on` (`accounts`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
@@ -102,6 +105,13 @@ pub fn router(state: AppState) -> Router {
     }
     if state.0.sessions.is_some() {
         app = app.route("/api/sessions", get(sessions::list)).route("/api/sessions/{id}", get(sessions::get).put(sessions::put));
+    }
+    if state.0.accounts.is_some() {
+        app = app
+            .route("/api/account", get(accounts::current))
+            .route("/api/account/signin", post(accounts::sign_in))
+            .route("/api/account/signout", post(accounts::sign_out))
+            .route("/api/account/signup", post(accounts::sign_up));
     }
     app.layer(
         ServiceBuilder::new()

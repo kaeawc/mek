@@ -404,19 +404,25 @@ impl RequestsApi {
     }
 
     fn client(&self, parts: &Parts) -> Client {
-        let forwarded = || {
-            // Every value of the header, in order, as one list: its last two entries are the proxy's, the
-            // client's address and then the app's IP. Bytes, not text: what a client put to the left
-            // can't make the proxy's entries unreadable.
-            let mut entries = parts.headers.get_all("x-forwarded-for").iter().flat_map(|v| v.as_bytes().split(|&b| b == b',')).rev();
-            let _app_ip = entries.next()?;
-            let client = entries.next()?;
-            std::str::from_utf8(client).ok()?.trim().parse::<IpAddr>().ok()
-        };
-        let from_proxy = if self.behind_proxy { forwarded() } else { None };
-        let peer = || parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| peer.ip());
-        Client::of(from_proxy.or_else(peer))
+        Client::of(client_ip(parts, self.behind_proxy))
     }
+}
+
+/// The client's address: behind Fly's proxy the next-to-last `X-Forwarded-For` entry, else the
+/// connection's (see [`RequestsApi::behind_proxy`]). `None` without either, as in a test without a socket.
+pub(crate) fn client_ip(parts: &Parts, behind_proxy: bool) -> Option<IpAddr> {
+    let forwarded = || {
+        // Every value of the header, in order, as one list: its last two entries are the proxy's, the
+        // client's address and then the app's IP. Bytes, not text: what a client put to the left
+        // can't make the proxy's entries unreadable.
+        let mut entries = parts.headers.get_all("x-forwarded-for").iter().flat_map(|v| v.as_bytes().split(|&b| b == b',')).rev();
+        let _app_ip = entries.next()?;
+        let client = entries.next()?;
+        std::str::from_utf8(client).ok()?.trim().parse::<IpAddr>().ok()
+    };
+    let from_proxy = if behind_proxy { forwarded() } else { None };
+    let peer = || parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| peer.ip());
+    from_proxy.or_else(peer)
 }
 
 fn refuse(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {

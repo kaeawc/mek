@@ -33,8 +33,12 @@ mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
 mek-runs = { path = "crates/mek-runs", version = "=0.1.0" }
 mek-provenance = { path = "crates/mek-provenance", version = "=0.1.0" }
 mek-settings = { path = "crates/mek-settings", version = "=0.1.0" }
+mek-accounts = { path = "crates/mek-accounts", version = "=0.1.0" }
 
 anyhow = "1"
+# Password hashes (mek-accounts): Argon2id, as OWASP advises. Only the raw function, with `alloc` for its
+# memory: mek-accounts writes the PHC string itself and draws salts from ring, so no `password-hash` or `getrandom`.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "matched-path"] }
 base64 = "0.23"
 bytes = "1"
@@ -175,6 +179,11 @@ debug = false
 opt-level = 3
 [profile.dev.package.rustls]
 opt-level = 2
+# A password hash is meant to be slow: unoptimized, the tests' few Argon2id hashes take seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.dev.build-override]
 opt-level = 0

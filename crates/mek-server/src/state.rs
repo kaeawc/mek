@@ -1,3 +1,4 @@
+use crate::accounts::AccountsApi;
 use crate::bodies::Bodies;
 use crate::checks::ChecksApi;
 use crate::daemon::Daemon;
@@ -44,6 +45,8 @@ pub struct Config {
     /// GitHub's check-runs and status routes over mek's runs (`MEK_API_TOKENS` and a run store).
     /// `None`: their paths answer 501, as every unserved GitHub API shape.
     pub checks: Option<ChecksApi>,
+    /// People's accounts and their sessions (`MEK_ACCOUNTS=on`). `None`: their routes are a 404.
+    pub accounts: Option<AccountsApi>,
     /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
     pub app: Option<std::path::PathBuf>,
 }
@@ -66,6 +69,7 @@ impl Default for Config {
             requests: None,
             sessions: None,
             checks: None,
+            accounts: None,
             app: None,
         }
     }
@@ -90,6 +94,7 @@ pub(crate) struct Inner {
     pub requests: Option<RequestsApi>,
     pub sessions: Option<SessionsApi>,
     pub checks: Option<ChecksApi>,
+    pub accounts: Option<AccountsApi>,
     pub app: Option<std::path::PathBuf>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
@@ -113,6 +118,7 @@ impl AppState {
             requests: cfg.requests,
             sessions: cfg.sessions,
             checks: cfg.checks,
+            accounts: cfg.accounts,
             app: cfg.app,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,

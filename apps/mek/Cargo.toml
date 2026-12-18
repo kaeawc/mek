@@ -21,6 +21,7 @@ path = "src/main.rs"
 otel = ["mek-telemetry/otel", "mek-server/otel", "mek-client/otel"]
 # Postgres migrations, job store and readiness probe (`--database-url`).
 postgres = [
+    "mek-accounts/postgres",
     "mek-db/postgres",
     "mek-jobs/postgres",
     "mek-runs/postgres",
@@ -46,6 +47,7 @@ bytes.workspace = true
 clap.workspace = true
 erk-store.workspace = true
 http.workspace = true
+mek-accounts.workspace = true
 mek-cli.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
@@ -64,6 +66,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The accounts store's contract suite, run against PgStore where a test database is set.
+mek-accounts = { workspace = true, features = ["conformance"] }
 # A GitHub on localhost for the commands that ask about CI.
 mek-cli = { workspace = true, features = ["fake"] }
 # The e2e suite serves the public and the internal router through one helper.
