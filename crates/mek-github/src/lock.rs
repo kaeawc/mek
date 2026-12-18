@@ -429,7 +429,7 @@ pub(crate) fn findings(sections: &[(&str, &[String])]) -> String {
 
 /// One line of visible characters: line breaks, control characters and the ones that reorder or hide text
 /// are written as escapes, and a long line is cut.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     for (n, c) in text.chars().enumerate() {
         if n >= MAX_FINDING {
@@ -444,7 +444,7 @@ fn plain(text: &str) -> String {
     out
 }
 
-fn longest_run(text: &str, of: char) -> usize {
+pub(crate) fn longest_run(text: &str, of: char) -> usize {
     text.split(|c| c != of).map(str::len).max().unwrap_or(0)
 }
 
