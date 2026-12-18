@@ -130,6 +130,35 @@ fn decisions() -> Vec<Decision> {
     v
 }
 
+/// One decision as another surface lists it: the org's Overview ranks the same records the same way.
+pub(crate) struct Need {
+    pub short: &'static str,
+    pub repo: &'static str,
+    /// Where it is decided: the action's surface.
+    pub chunk: &'static str,
+    /// The change or issue it is on, if its title names one.
+    pub number: Option<u32>,
+    pub unblocks: Unblocks,
+}
+
+/// The inbox's decisions in its order, with where each is decided.
+pub(crate) fn needs() -> Vec<Need> {
+    decisions()
+        .into_iter()
+        .map(|d| Need {
+            short: d.short,
+            repo: d.repo,
+            chunk: d.action.split('.').next().unwrap_or("inbox"),
+            number: d
+                .record
+                .title
+                .as_deref()
+                .and_then(|t| t.strip_prefix('#').and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok())),
+            unblocks: d.unblocks,
+        })
+        .collect()
+}
+
 const TITLES: &[(&str, &str)] = &[
     ("ledger", "Batch ledger writes per tenant"),
     ("site", "Fix broken anchors in the docs sidebar"),

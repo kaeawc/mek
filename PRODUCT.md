@@ -416,7 +416,8 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   as a sentence ("May push and open changes in ledger.") with what it spent this month against its
   limit, as Billing shows it (`mek_ux::agent`).
 - **The org shows what each level sets** (proposed 2026-12-18, organization pages canvas). An org's
-  Overview opens on what needs you there, ranked as the inbox ranks it, then the org as a tree: the org,
+  Overview opens on what needs you there: a leaked secret first, then the inbox's decisions in its order.
+  Below them the org as a tree: the org,
   each directory and each repository, each tagged with what it sets in words ("2 people review",
   "lint, test-e2e must pass") and each repository with main's health. Everything under a level
   inherits what it sets (`mek_ux::rules`).

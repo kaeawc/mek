@@ -2,7 +2,7 @@
 //! org as a tree (org > directory > repository), each level tagged with what it sets in words and
 //! each repository with main's health. Every row opens where it is decided or one level in.
 
-use mek_ux::inbox::Unblocks;
+use mek_ux::Scope;
 use mek_ux::rules;
 use rune::{Cx, El, Tx, col, row};
 
@@ -10,6 +10,7 @@ use crate::State;
 use crate::activity::Status;
 use crate::org::Node;
 use crate::surfaces::Surface;
+use crate::surfaces::inbox;
 use crate::surfaces::repos::health;
 use crate::ui::{self, Pal, t};
 
@@ -17,66 +18,26 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "org", render }
 }
 
-/// One thing that needs you in the org, from the sample data.
-struct Need {
-    what: &'static str,
-    repo: &'static str,
-    /// The surface it is decided on.
-    chunk: &'static str,
-    /// The change it is on, if any.
-    number: Option<u32>,
-    unblocks: Unblocks,
-    /// Why it matters when nothing waits on it.
-    why: &'static str,
+/// A leaked secret interrupts, whatever else waits (security.rs): it leads, above the ranked list.
+const INTERRUPT: (&str, &str) = ("Rotate the leaked cloud key", "ledger");
+
+/// The inbox's decisions in the org, in the inbox's order (`mek_ux::inbox`).
+fn needs(s: &State) -> Vec<inbox::Need> {
+    let repos: Vec<&'static str> = s.org.repos().into_iter().map(|(_, r)| r).collect();
+    inbox::needs().into_iter().filter(|n| n.repo == s.org.name || repos.contains(&n.repo)).collect()
 }
 
-const NEEDS: &[Need] = &[
-    Need {
-        what: "Approve 3 billing hunks in #412",
-        repo: "ledger",
-        chunk: "review",
-        number: Some(412),
-        unblocks: Unblocks::new(0, 1, 0),
-        why: "",
-    },
-    Need {
-        what: "Rotate the leaked key",
-        repo: "ledger",
-        chunk: "security",
-        number: None,
-        unblocks: Unblocks::new(0, 0, 0),
-        why: "found 2 h ago",
-    },
-    Need {
-        what: "Answer waaagh-impl on #412: refunds up or to the cent?",
-        repo: "ledger",
-        chunk: "change",
-        number: Some(412),
-        unblocks: Unblocks::new(1, 2, 0),
-        why: "",
-    },
-    Need { what: "Accept 2 outside reports", repo: "ledger", chunk: "issues", number: None, unblocks: Unblocks::new(0, 0, 2), why: "" },
-    Need {
-        what: "Answer a disputed finding on #88",
-        repo: "gateway",
-        chunk: "review",
-        number: Some(88),
-        unblocks: Unblocks::new(0, 1, 0),
-        why: "",
-    },
-];
-
-/// What needs you, by what each unblocks: agents, then merges, then people.
-fn needs() -> Vec<&'static Need> {
-    let mut v: Vec<&Need> = NEEDS.iter().collect();
-    v.sort_by(|a, b| a.unblocks.rank(&b.unblocks));
-    v
-}
-
-/// Opens need `i` where it is decided.
+/// Opens row `i` where it is decided: the interrupt first, then the ranked decisions.
 fn open(s: &mut State, i: usize, tx: &mut Tx) {
-    if let Some(n) = needs().get(i) {
-        s.go_in(Some(n.repo), n.number, n.chunk, tx);
+    if i == 0 {
+        s.go_in(Some(INTERRUPT.1), None, "security", tx);
+    } else if let Some(n) = needs(s).get(i - 1) {
+        let (repo, chunk, number) = (n.repo, n.chunk, n.number);
+        if repo == s.org.name {
+            s.go_at(Scope::Org, chunk, tx);
+        } else {
+            s.go_in(Some(repo), number, chunk, tx);
+        }
     }
 }
 
@@ -103,41 +64,64 @@ fn level(key: String, depth: f32, red: bool, name: String, line: String, tag: St
     r
 }
 
-/// The org as a tree: the org's own rules, each directory with what it sets and its repositories,
-/// then the repositories in no directory.
+/// main's health across `repos`: "1 of 2 mains red", "main green".
+fn mains(repos: &[&str]) -> String {
+    let red = repos.iter().filter(|r| health(r).red).count();
+    match (red, repos.len()) {
+        (0, 1) => "main green".to_string(),
+        (0, n) => format!("{n} mains green"),
+        (r, n) => format!("{r} of {n} mains red"),
+    }
+}
+
+/// The org as a tree: the org's own rules (opening its settings), each directory with what it
+/// sets, nested directories one step further in, and the repositories in each.
 fn tree(s: &State, p: &Pal) -> El {
     let o = s.org;
-    let red_in = |repos: &[&str]| repos.iter().any(|r| health(r).red);
     let all: Vec<&'static str> = o.repos().into_iter().map(|(_, r)| r).collect();
     let mut c = col().key("org-tree").w_full().gap(ui::sp::X1).child(ui::section("org-tree-head", &format!("How {} is set up", o.name), p));
-    c = c.child(level("org-root".into(), 0.0, red_in(&all), o.name.to_string(), String::new(), rules::sets(o.rules, 2), p));
-    let repo_row = |r: &'static str, depth: f32| {
-        let own: Vec<(&str, &str)> = o.repo_rules.iter().filter(|(x, ..)| *x == r).map(|(_, k, v)| (*k, *v)).collect();
-        level(format!("org-repo-{r}"), depth, health(r).red, r.to_string(), health(r).line(), rules::sets(&own, 2), p)
+    c = c.child(
+        level("org-root".into(), 0.0, all.iter().any(|r| health(r).red), o.name.to_string(), mains(&all), rules::sets(o.rules, 2), p)
             .role("link")
             .focusable(true)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.go_repo(r, tx))
-    };
-    for n in o.children {
+            .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::Org, "settings", tx)),
+    );
+    walk(s, o.children, 1.0, c, p)
+}
+
+fn walk(s: &State, nodes: &'static [Node], depth: f32, mut c: El, p: &Pal) -> El {
+    let o = s.org;
+    for n in nodes {
         match n {
             Node::Dir(d) => {
                 let repos = o.repos_in(d.name);
-                let count = match repos.len() {
-                    1 => "1 repository".to_string(),
-                    k => format!("{k} repositories"),
-                };
                 let name = d.name;
                 c = c.child(
-                    level(format!("org-dir-{name}"), 1.0, red_in(&repos), format!("{name}/"), count, rules::sets(d.rules, 2), p)
+                    level(
+                        format!("org-dir-{name}"),
+                        depth,
+                        repos.iter().any(|r| health(r).red),
+                        format!("{name}/"),
+                        mains(&repos),
+                        rules::sets(d.rules, 2),
+                        p,
+                    )
+                    .role("link")
+                    .focusable(true)
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.go_dir(name, tx)),
+                );
+                c = walk(s, d.children, depth + 1.0, c, p);
+            }
+            Node::Repo(r) => {
+                let r = *r;
+                let own: Vec<(&str, &str)> = o.repo_rules.iter().filter(|(x, ..)| *x == r).map(|(_, k, v)| (*k, *v)).collect();
+                c = c.child(
+                    level(format!("org-repo-{r}"), depth, health(r).red, r.to_string(), health(r).line(), rules::sets(&own, 2), p)
                         .role("link")
                         .focusable(true)
-                        .on_press(move |s: &mut State, tx: &mut Tx| s.go_dir(name, tx)),
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.go_repo(r, tx)),
                 );
-                for r in repos {
-                    c = c.child(repo_row(r, 2.0));
-                }
             }
-            Node::Repo(r) => c = c.child(repo_row(r, 1.0)),
         }
     }
     c
@@ -172,14 +156,20 @@ fn side(s: &State, p: &Pal) -> El {
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let o = s.org;
-    let list = needs();
-    let items: Vec<El> = list
-        .iter()
-        .map(|n| {
-            let line = if n.why.is_empty() { n.unblocks.line() } else { n.why.to_string() };
-            col().w_full().gap(2.0).child(t(n.what, ui::body(), p.ink)).child(t(format!("{} · {line}", n.repo), ui::small(), p.muted))
-        })
-        .collect();
+    let list = needs(s);
+    let mut items: Vec<El> = vec![col().w_full().gap(2.0).child(t(INTERRUPT.0, ui::body(), p.ink)).child(t(
+        format!("{} · a leaked secret comes first", INTERRUPT.1),
+        ui::small(),
+        p.bad,
+    ))];
+    items.extend(list.iter().map(|n| {
+        col().w_full().gap(2.0).child(t(n.short, ui::body(), p.ink)).child(t(
+            format!("{} · {}", n.repo, n.unblocks.line()),
+            ui::small(),
+            p.muted,
+        ))
+    }));
+    let count = items.len();
     let main =
         col()
             .w_full()
@@ -189,12 +179,12 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .gap(ui::sp::X1)
                     .child(ui::section("org-needs-head", "Needs you, by what each unblocks", &p))
-                    .child(ui::rows_to(s, "org-needs", "fold-org-needs", items, "What unblocks less.", Some(open), &p)),
+                    .child(ui::rows_to(s, "org-needs", "fold-org-needs", items, "Lower ranked.", Some(open), &p)),
             )
             .child(tree(s, &p));
     let all: Vec<&'static str> = o.repos().into_iter().map(|(_, r)| r).collect();
     let red: Vec<&str> = all.iter().copied().filter(|r| health(r).red).collect();
-    let need = format!("{} need you.", NEEDS.len());
+    let need = format!("{count} to decide.");
     let line = match red.as_slice() {
         [r] => match health(r).on_it {
             Some(who) => format!("{r}'s main is red; {who} is on it. {need}"),

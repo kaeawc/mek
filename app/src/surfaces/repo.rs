@@ -22,14 +22,14 @@ struct Repo {
 const REPOS: &[Repo] = &[
     Repo {
         name: "ledger",
-        main: ("green", Tone::Ok),
+        main: ("red since #409", Tone::Bad),
         needs: "3 changes need you",
         spend: "$8.94",
         about: "Invoices, proration and the tenant ledger.",
     },
     Repo {
         name: "gateway",
-        main: ("red since #409", Tone::Bad),
+        main: ("green", Tone::Ok),
         needs: "1 disputed finding",
         spend: "$4.71",
         about: "Edge routing, retries and rate limits.",

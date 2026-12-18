@@ -2310,7 +2310,7 @@ fn agents_say_what_they_are_doing() {
     assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
 }
 
-/// The org's overview ranks what needs you by what each unblocks, then shows the org as a tree:
+/// The org's overview leads with a leaked secret, then the inbox's decisions in its order, then shows the org as a tree:
 /// each level tagged with what it sets, in words, and each row opening one level in.
 #[test]
 fn the_org_overview_ranks_needs_and_shows_the_tree() {
@@ -2331,7 +2331,17 @@ fn the_org_overview_ranks_needs_and_shows_the_tree() {
     assert!(rt.find("org-dir-payments").is_some() && rt.find("org-repo-ledger").is_some() && rt.find("org-repo-infra").is_some());
     rt.click("org-needs-0");
     settle(&mut rt);
-    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("change", "ledger", 412), "the agent's question opens first");
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("security", "ledger"), "a leaked secret comes first");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-needs-1");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("review", "ledger", 412), "then the inbox's top decision");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-root");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "the org's own rules open its settings");
     let mut rt = start();
     deeper(&mut rt);
     rt.click("org-dir-payments");
