@@ -65,7 +65,8 @@ fn detail(s: &State, repo: &'static str, p: &Pal) -> El {
             ui::sparkline(&ui::sample_trend(repo, 24), if main_of(repo) == Status::Done { p.ok } else { p.bad })
                 .help("main's health, last 24 runs"),
         );
-    c = c.child(ui::para(health(repo).line(), p.ink));
+    let h = health(repo);
+    c = c.child(ui::para(h.line(), p.ink)).child(ui::kv("Spent", h.spend(), p));
     // Its rules in words; the setting's name and where it is set are on Settings.
     for key in crate::org::KEYS.iter().take(3) {
         if let Some((v, from)) = s.org.resolve(repo, key) {

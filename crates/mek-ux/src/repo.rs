@@ -31,7 +31,7 @@ impl Health {
         (other.red, other.waits_on_you, other.agents).cmp(&(self.red, self.waits_on_you, self.agents))
     }
 
-    /// One line of what matters, in words: "main red · waaagh-ops is on it · 2 wait on you".
+    /// One line of what matters, in words: "main red · waaagh-ops is on it · 2 changes wait on you".
     pub fn line(&self) -> String {
         let mut parts = Vec::new();
         if self.red {
@@ -53,10 +53,12 @@ impl Health {
         if parts.is_empty() {
             parts.push("green and quiet".to_string());
         }
-        if self.spend_cents > 0 {
-            parts.push(format!("${}.{:02} today", self.spend_cents / 100, self.spend_cents % 100));
-        }
         parts.join(" · ")
+    }
+
+    /// What it spent today, in dollars: "$2.10 today".
+    pub fn spend(&self) -> String {
+        format!("${}.{:02} today", self.spend_cents / 100, self.spend_cents % 100)
     }
 }
 
@@ -79,7 +81,8 @@ mod tests {
     #[test]
     fn the_line_says_who_is_on_a_red_main() {
         let red = Health { red: true, on_it: Some("waaagh-ops"), waits_on_you: 2, agents: 1, spend_cents: 210 };
-        assert_eq!(red.line(), "main red · waaagh-ops is on it · 2 changes wait on you · 1 agent working · $2.10 today");
+        assert_eq!(red.line(), "main red · waaagh-ops is on it · 2 changes wait on you · 1 agent working");
+        assert_eq!(red.spend(), "$2.10 today");
         assert_eq!(h(true, 0, 0).line(), "main red · nobody is on it");
         assert_eq!(h(false, 0, 0).line(), "green and quiet");
     }
