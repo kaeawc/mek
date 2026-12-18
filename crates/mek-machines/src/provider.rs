@@ -85,3 +85,20 @@ pub trait Provider: Send + Sync {
     /// Machine `id`'s state and what it has cost so far.
     fn status(&self, id: &MachineId) -> impl Future<Output = Result<Status, ProviderError>> + Send;
 }
+
+/// A machine as a listing of the provider's shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The provider's id for it.
+    pub id: MachineId,
+    /// The job it was started for, from its label; `None` for a machine mek didn't start.
+    pub job: Option<String>,
+    /// Where it is in its life.
+    pub state: State,
+}
+
+/// A provider that can list its machines, for the sweep (docs/design.md, "The $25 limit").
+pub trait List: Provider {
+    /// Every machine that isn't gone, mek's and others'.
+    fn list(&self) -> impl Future<Output = Result<Vec<Listed>, ProviderError>> + Send;
+}
