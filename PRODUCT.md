@@ -354,9 +354,10 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   jobs start at once. An agent may request a raise, which reaches a billing admin's inbox; it can never
   raise it itself.
 - **Billing opens on whether the month fits its limit** (owner, 2026-12-18, from the organization
-  pages canvas): the forecast to month end in a sentence ("You'll spend about $21.40, under the $25
-  limit."), the spend so far and the forecast against the limit, then the one decision, an agent's
-  request to raise it, with what the month would come to if granted. Then where the money went by
+  pages canvas): with a request to raise the limit open, the one question carries the forecast
+  ("With about $21.40 of $25 forecast, raise the limit to $40?"); then the spend so far and the
+  forecast against the limit, colored by where the month lands, and the agent's request with what
+  the month would come to if granted. Then where the money went by
   repository (each opens the repository), the bill by unit, the agent grants, and what GitHub would
   have charged (`mek_ux::spend`).
 - **Cost and markup shown per unit.** Each unit shows what mek pays for it and the markup on top.

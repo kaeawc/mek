@@ -4,10 +4,11 @@
 //! then the bill by unit with mek's cost and the markup, the agent grants, and GitHub's price.
 //! At the limit work waits; nothing is billed past it.
 
-use mek_ux::spend::{Month, dollars};
+use mek_ux::spend::{Fits, dollars};
 use rune::{Cx, El, Tx, col, el, row};
 
 use crate::State;
+use crate::choices::{ASKED, ASKED_ADDS, MONTH};
 use crate::surfaces::Surface;
 use crate::ui::{self, Pal, t};
 
@@ -24,12 +25,6 @@ const UNITS: &[(&str, &str, &str, &str, &str)] = &[
     ("Artifact storage", "6.2 GB-month", "$0.12", "+$0.04", "$0.16"),
     ("Egress", "3.1 GB", "$0.02", "+$0.01", "$0.03"),
 ];
-
-/// December so far, in cents, as the server reports it.
-const MONTH: Month = Month { spent: 1482, forecast: 2140, limit: 2500, warn_at: 2000 };
-
-/// What the agent's two release branches add at today's pace, in cents.
-const ASKED_ADDS: u64 = 900;
 
 /// Each repository's spend this month and what reuse saved it, most first.
 const BY_REPO: &[(&str, &str, &str)] =
@@ -66,25 +61,39 @@ fn table(s: &State, p: &Pal) -> El {
                 break;
             }
         }
-        c = c.child(
-            ui::cells(&[(0.0, t(*unit, ui::body(), p.ink)), (120.0, t(*used, ui::small(), p.muted)), (64.0, t(*price, ui::body(), p.ink))])
-                .help(format!("mek pays {cost} · markup {markup}")),
-        );
+        // What mek pays and the markup, on the row where there is room; a phone has it on hover.
+        let mut cols = vec![(0.0, t(*unit, ui::body(), p.ink)), (120.0, t(*used, ui::small(), p.muted))];
+        if !ui::phone() {
+            cols.push((110.0, t(format!("{cost} {markup}"), ui::small(), p.muted)));
+        }
+        cols.push((64.0, t(*price, ui::body(), p.ink)));
+        c = c.child(ui::cells(&cols).help(format!("mek pays {cost} · markup {markup}")));
     }
     c.child(
-        ui::cells(&[(0.0, t("Total so far", ui::strong(), p.ink)), (120.0, ui::spacer()), (64.0, t("$14.82", ui::strong(), p.ink))])
-            .test_id(""),
+        ui::cells(&if ui::phone() {
+            vec![(0.0, t("Total so far", ui::strong(), p.ink)), (120.0, ui::spacer()), (64.0, t("$14.82", ui::strong(), p.ink))]
+        } else {
+            vec![
+                (0.0, t("Total so far", ui::strong(), p.ink)),
+                (120.0, ui::spacer()),
+                (110.0, ui::spacer()),
+                (64.0, t("$14.82", ui::strong(), p.ink)),
+            ]
+        })
+        .test_id(""),
     )
 }
 
-/// Spend so far, then the rest of the forecast, against the limit. Flat colors, no gradient.
+/// Spend so far, then the rest of the forecast, against the limit, colored by where the month
+/// lands. Flat colors, no gradient.
 fn forecast_meter(p: &Pal) -> El {
-    // Cents over the limit's cents, for widths only: a few dollars convert exactly.
-    let part = |c: u64| {
-        f32::from(u16::try_from(c.min(MONTH.limit)).unwrap_or(u16::MAX)) / f32::from(u16::try_from(MONTH.limit).unwrap_or(u16::MAX))
+    let c = match MONTH.fits() {
+        Fits::Under => p.ok,
+        Fits::Near => p.warn,
+        Fits::Over => p.bad,
     };
-    let spent = part(MONTH.spent);
-    let to_come = (part(MONTH.forecast) - spent).max(0.0);
+    let spent = MONTH.share(MONTH.spent);
+    let to_come = (MONTH.share(MONTH.forecast) - spent).max(0.0);
     row()
         .key("spend-meter")
         .w_full()
@@ -97,8 +106,8 @@ fn forecast_meter(p: &Pal) -> El {
             dollars(MONTH.forecast),
             dollars(MONTH.limit)
         ))
-        .child(el().h(6.0).radius(3.0).fill(p.ok).grow(spent.max(0.0001)))
-        .child(el().h(6.0).fill(p.ok.alpha(0.35)).grow(to_come.max(0.0001)))
+        .child(el().h(6.0).fill(c).grow(spent.max(0.0001)))
+        .child(el().h(6.0).fill(c.alpha(0.35)).grow(to_come.max(0.0001)))
         .child(el().h(6.0).grow((1.0 - spent - to_come).max(0.0001)))
 }
 
@@ -121,15 +130,16 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                 .child(t(format!("limit {}", dollars(MONTH.limit)), ui::small(), p.muted)),
         )
         .child(forecast_meter(&p))
-        .child(ui::para(format!("Jobs queue at the limit. Admins hear at {}.", dollars(MONTH.warn_at)), p.muted));
-    let raised = MONTH.with(ASKED_ADDS).sentence().replacen("You'll", "you'll", 1);
+        .child(ui::para("At the limit jobs queue; running ones finish.", p.muted))
+        .child(ui::para(format!("Admins hear at {} and at the limit.", dollars(MONTH.warn_at)), p.muted));
+    let raised = MONTH.with(ASKED_ADDS).clause();
     let request = col()
         .w_full()
         .gap(ui::sp::X1)
         .child(ui::agent_text(
             "waaagh-ops",
             "g-ops-3",
-            &format!("Asks for $40: two release branches add about {}.", dollars(ASKED_ADDS)),
+            &format!("Asks for a {} limit: two release branches add about {}.", dollars(ASKED), dollars(ASKED_ADDS)),
             &p,
         ))
         .child(ui::para(format!("With them, {raised}"), p.muted));
@@ -160,10 +170,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         ],
         &p,
     );
-    let mut q = crate::choices::question("billing");
-    if let Some(q) = q.as_mut() {
-        q.text = MONTH.sentence();
-    }
+    let q = crate::choices::question("billing");
     col().key("billing").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Billing", "December", "billing", &p)).child(ui::ask_q(
         s,
         "billing",

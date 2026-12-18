@@ -2388,13 +2388,25 @@ fn billing_says_whether_the_month_fits_its_limit() {
     rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
     settle(&mut rt);
     let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
-    assert_eq!(answer, "You'll spend about $21.40, under the $25 limit.");
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(texts.iter().any(|l| l == "Asks for $40: two release branches add about $9."), "the request is on the first view");
+    assert!(texts.iter().any(|l| l == "Asks for a $40 limit: two release branches add about $9."), "the request is on the first view");
     assert!(texts.iter().any(|l| l == "With them, you'll spend about $30.40, over the $25 limit."), "and what it would mean");
     assert!(rt.find("choice-0").is_some(), "the request is the decision");
     deeper(&mut rt);
     rt.click("billing-repos-0");
     settle(&mut rt);
     assert_eq!(rt.state.repo(), "ledger", "a repository's spend opens the repository");
+    // A phone asks the same question, and its sheet of choices is titled with it.
+    let mut rt = runtime_at((360.0, 740.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let els = rt.elements();
+    let answer = els.iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label.clone()).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    assert!(els.iter().any(|e| e.text.as_deref() == Some("Asks for a $40 limit: two release branches add about $9.")));
+    rt.click("decide");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == &answer), "the sheet's title is the question");
 }
