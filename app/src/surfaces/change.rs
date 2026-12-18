@@ -70,7 +70,7 @@ const STORY: &[Step] = &[
         when: "10:20",
         by: By::Finding,
         title: "review-bot and lintwise: refunds round the wrong way",
-        body: "Up to one cent per line, in the customer's favour. Ana Lima agreed.",
+        body: "Up to one cent per line, in the customer's favor. Ana Lima agreed.",
         concept: Some(("Blocking:", "a note that keeps the change out of the queue until it is answered.")),
         files: &["src/billing/proration.rs:9"],
     },
