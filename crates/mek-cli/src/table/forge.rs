@@ -261,9 +261,9 @@ pub(super) const PR_DIFF: Operation = op(
 pub(super) const PR_LIST: Operation = op(
     ("pr", "list"),
     Safety::ReadOnly,
-    "Open changes, and stale ones with why they are stuck.",
+    "Open changes, grouped by what each waits on (you, checks, an agent, or ready to land) with one line saying why, and stale ones with why they are stuck.",
     &[LIMIT],
-    &["number", "stale", "state", "title"],
+    &["number", "reason", "stale", "state", "title", "waitsOn"],
 );
 pub(super) const PR_MERGE: Operation = op(
     ("pr", "merge"),

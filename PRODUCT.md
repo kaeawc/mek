@@ -392,6 +392,10 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **The description is the author's, labeled as theirs.** Below it, in a distinct style, mek adds what
   it computed: components touched, policy matches, tests added, provenance. Claims and facts never look
   alike.
+- **Changes group by what they wait on** (owner, 2026-12-18). The Changes list opens on what waits on
+  you, then on checks, then on agents, then what is ready to land; landed ones fold. Each row says why
+  in one line ("4 of 9 checks running, 5 reused"), and `mek pr list` names the same group
+  (`mek_ux::change::Waits`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.
