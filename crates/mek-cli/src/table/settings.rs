@@ -25,7 +25,7 @@ const OWNER: Param = Param {
     need: Need::Never,
     help: "The tenant: a GitHub owner, for all of its repositories. Default: the repository.",
 };
-const SERVER: Param = Param {
+pub(super) const SERVER: Param = Param {
     name: "server",
     kind: Kind::Text,
     need: Need::Never,
@@ -179,7 +179,21 @@ fn server(ctx: &Context, given: Option<String>) -> Result<String, Error> {
 
 async fn ask(ctx: &Context, p: &Params, method: Method, rest: String, body: Option<String>, shape: Shape) -> Result<Answer, Error> {
     let path = format!("{}{rest}", base(ctx, p)?);
-    let server = server(ctx, p.text(SERVER.name))?;
+    let answer = call(ctx, p.text(SERVER.name), method, &path, body, "settings").await?;
+    Ok(Answer::Settings(SettingsView { answer, shape }))
+}
+
+/// Asks mek's server `method path` with `MEK_TOKEN`, and answers its JSON object; `what` names the API
+/// in errors.
+pub(super) async fn call(
+    ctx: &Context,
+    given: Option<String>,
+    method: Method,
+    path: &str,
+    body: Option<String>,
+    what: &'static str,
+) -> Result<Map<String, Value>, Error> {
+    let server = server(ctx, given)?;
     let token = &ctx.mek.token()?.0;
     let mut auth = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| Error::Usage("MEK_TOKEN isn't a header value".into()))?;
     auth.set_sensitive(true);
@@ -187,7 +201,7 @@ async fn ask(ctx: &Context, p: &Params, method: Method, rest: String, body: Opti
     if body.is_some() {
         headers.push((CONTENT_TYPE, HeaderValue::from_static("application/json")));
     }
-    let unreachable = |why: String| Error::Unreachable { what: "settings", host: server.clone(), why };
+    let unreachable = |why: String| Error::Unreachable { what, host: server.clone(), why };
     let http = HttpClient::new(ClientOptions::default()).map_err(|e| unreachable(e.to_string()))?;
     let answer =
         http.send(method, &format!("{server}{path}"), &headers, body.map(Into::into)).await.map_err(|e| unreachable(e.to_string()))?;
@@ -196,8 +210,13 @@ async fn ask(ctx: &Context, p: &Params, method: Method, rest: String, body: Opti
         let why = value["error"]["message"].as_str().unwrap_or("no reason given").to_owned();
         return Err(Error::Refused { host: HOST.into(), status: answer.status.as_u16(), why });
     }
-    let Value::Object(answer) = value else { return Err(Error::Answer { what: "settings", host: HOST.into() }) };
-    Ok(Answer::Settings(SettingsView { answer, shape }))
+    let Value::Object(answer) = value else { return Err(Error::Answer { what, host: HOST.into() }) };
+    Ok(answer)
+}
+
+/// The server the answer came from, to name in a link: `given`, else the context's.
+pub(super) fn server_of(ctx: &Context, given: Option<String>) -> Result<String, Error> {
+    server(ctx, given)
 }
 
 fn text(v: &Value) -> &str {
@@ -249,7 +268,7 @@ fn logged(answer: &Value) -> String {
 
 /// `2026-12-17T14:05:09Z`, from seconds since the epoch (days to a civil date: Howard Hinnant's algorithm).
 #[expect(clippy::arithmetic_side_effects, reason = "bounded: a u64 of seconds is at most 2^64 / 86400 days, far from overflow below")]
-fn utc(unix: u64) -> String {
+pub(super) fn utc(unix: u64) -> String {
     let (days, day) = (unix / 86_400, unix % 86_400);
     let z = days + 719_468;
     let era = z / 146_097;

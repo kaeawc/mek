@@ -101,6 +101,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
         None => None,
     };
+    let sessions = match &tokens {
+        Some(tokens) => Some(mek_server::sessions::SessionsApi::new(tokens.clone(), crate::backend::sessions_store(&a.db)?)),
+        None => None,
+    };
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -124,6 +128,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         provenance,
         settings,
         requests,
+        sessions,
         checks,
         app: a.app_dir.clone(),
         ..Default::default()

@@ -434,6 +434,8 @@ pub const NAVIGATES: &[&str] = &[
     "ci.why",
     "code.refs",
     "code.search",
+    "inbox.resume",
+    "inbox.sessions",
     "issues.view",
     "queue.flaky",
     "repo.search",
