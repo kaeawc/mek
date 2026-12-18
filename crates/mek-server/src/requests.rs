@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_proxys_forwarded_for_tells_clients_apart_only_behind_it() {
+    async fn forwarded_for_from_the_proxy_tells_clients_apart_only_behind_it() {
         // Not behind a proxy: every request from one connection address is one client, whatever it says.
         let (app, _) = app();
         for n in 0..CLIENT_BURST {
