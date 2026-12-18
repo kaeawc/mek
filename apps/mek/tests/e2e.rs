@@ -1852,11 +1852,10 @@ async fn no_agent_token_gets_a_strangers_request_from_any_route() {
     let clock = Arc::new(mek_core::clock::Fake::at_unix(1_700_000_000));
     let state = AppState::new(Config {
         settings: Some(mek_server::settings::SettingsApi::new(tokens.clone(), Arc::new(mek_settings::store::MemStore::new()))),
-        requests: Some(mek_server::requests::RequestsApi::new(
-            tokens.clone(),
-            Arc::new(mek_server::requests::MemRequests::new()),
-            clock.clone(),
-        )),
+        requests: Some(
+            mek_server::requests::RequestsApi::new(tokens.clone(), Arc::new(mek_server::requests::MemRequests::new()), clock.clone())
+                .for_repositories(["acme/widgets"]),
+        ),
         checks: Some(mek_server::checks::ChecksApi::new(tokens, checks_store(None, &clock).await)),
         clock,
         ..Config::default()

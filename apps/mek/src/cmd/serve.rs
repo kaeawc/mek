@@ -43,6 +43,8 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::error!(%error, "the GitHub App is off, and /github/webhook is a 404, until this is corrected");
         None
     });
+    // The repositories mek acts on are the ones that take strangers' requests.
+    let served: Vec<String> = github.iter().flat_map(|s| s.repositories().iter().map(ToString::to_string)).collect();
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
     // A hosted service is deployed before its database exists, and has to pass its health check then.
@@ -87,8 +89,15 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     let requests = match &tokens {
         Some(tokens) => {
-            tracing::info!("strangers' requests on /api/repos/*/requests, for the tenants MEK_API_TOKENS names");
-            Some(mek_server::requests::RequestsApi::new(tokens.clone(), crate::backend::requests_store(&a.db)?, clock.clone()))
+            tracing::info!(
+                repositories = ?served,
+                "strangers' requests on /api/repos/*/requests, kept for these repositories of MEK_GITHUB_REPOSITORIES whose tenant MEK_API_TOKENS names"
+            );
+            let api = mek_server::requests::RequestsApi::new(tokens.clone(), crate::backend::requests_store(&a.db)?, clock.clone())
+                .for_repositories(&served);
+            // On Fly, its proxy appends the client's address and then the app's IP to `X-Forwarded-For`;
+            // elsewhere nothing vouches for that header, so the connection's address is the client.
+            Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api })
         }
         None => None,
     };
