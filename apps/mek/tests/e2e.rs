@@ -1596,6 +1596,144 @@ async fn settings_on_test_backend() {
     }
 }
 
+/// The action log's contract runs in memory always, and on Postgres when a test database is set: the
+/// same steps are refused on both, the waits measured on a fake clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_on_test_backend() {
+    use mek_settings::action::{MemStore, conformance};
+    let clock = mek_core::clock::Fake::default();
+    conformance::run(&MemStore::new(Arc::new(clock.clone())), &clock).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_action RESTART IDENTITY", &[]).await.expect("truncate");
+            drop(conn);
+            let clock = mek_core::clock::Fake::default();
+            conformance::run(&mek_settings::action::PgStore::new(pool, Arc::new(clock.clone())), &clock).await;
+        }
+    }
+}
+
+/// Two steps on one action at once on Postgres, made to overlap: a third connection holds the
+/// action's lock until both appends wait on it. Exactly one passes, two completes or a complete and a
+/// cancel, with the server's default isolation set to REPEATABLE READ, under which a plain row lock
+/// let both pass.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_action_steps_at_once_one_passes_on_test_backend() {
+    use mek_settings::action::{Action, AppendError, Exception, Name, PgStore, Principal, Refused, State, Store};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Some(db) = test_database().await else { return };
+    test_migrator(Some(&db)).up_all().await.expect("migrations");
+    {
+        let pool = mek_db::pg::pool(db.url(), 1).expect("pool");
+        let c = pool.get().await.expect("conn");
+        let name: String = c.query_one("SELECT current_database()", &[]).await.expect("name").get(0);
+        c.batch_execute(&format!("ALTER DATABASE \"{name}\" SET default_transaction_isolation = 'repeatable read'")).await.expect("alter");
+    }
+    let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+    let store = Arc::new(PgStore::new(pool.clone(), Arc::new(mek_core::clock::Fake::default())));
+    let person = |n: &str| Principal::person(Name::new(n).expect("name"));
+    let (alice, bob) = (person("alice"), person("bob"));
+    for (i, cancel) in [false, true].into_iter().enumerate() {
+        let ask = Action::request(alice.clone(), "acme/race", Exception::SecretPurge, 60_000).expect("ok");
+        let req = store.append(&ask).await.expect("request");
+        store.append(&Action::confirm(alice.clone(), &req)).await.expect("confirm");
+        store.append(&Action::override_wait(bob.clone(), &req)).await.expect("override");
+        // Hold the action's lock, the way an append takes it.
+        let mut holder = pool.get().await.expect("conn");
+        let tx = holder.transaction().await.expect("tx");
+        let key = i64::try_from(req.id).expect("id");
+        tx.execute("UPDATE mek_action SET followers = followers WHERE id = $1", &[&key]).await.expect("lock");
+        let second = if cancel { Action::cancel(bob.clone(), &req) } else { Action::complete(bob.clone(), &req) };
+        let spawn = |action: Action| {
+            let store = store.clone();
+            tokio::spawn(async move { store.append(&action).await })
+        };
+        let (a, b) = (spawn(Action::complete(alice.clone(), &req)), spawn(second));
+        // Both wait on the lock before it is let go.
+        let blocked = Arc::new(AtomicBool::new(false));
+        let poller = {
+            let (pool, blocked) = (pool.clone(), blocked.clone());
+            tokio::spawn(async move {
+                let c = pool.get().await.expect("conn");
+                loop {
+                    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+                    if c.query_one(sql, &[]).await.expect("activity").get::<_, i64>(0) >= 2 {
+                        blocked.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+        };
+        mek_core::wait::until(
+            &mek_core::clock::System,
+            &mek_client::TokioSleeper,
+            "both appends to wait on the action's lock",
+            mek_core::wait::Budget::TEST,
+            || blocked.load(Ordering::SeqCst).then_some(()),
+        )
+        .await
+        .expect("both appends waited");
+        poller.await.expect("poller");
+        tx.commit().await.expect("let go");
+        let (a, b) = (a.await.expect("join"), b.await.expect("join"));
+        let won = match (a, b) {
+            (Ok(e), Err(AppendError::Refused(Refused::Wrong { .. }))) | (Err(AppendError::Refused(Refused::Wrong { .. })), Ok(e)) => e,
+            other => panic!("race {i}: expected exactly one to pass: {other:?}"),
+        };
+        let state = store.state(req.id).await.expect("state");
+        assert!(state == Some(State::Completed { by: won.id }) || state == Some(State::Cancelled { by: won.id }), "{state:?}");
+    }
+}
+
+/// Rows a newer mek wrote, with a step or an exception this build doesn't know, are skipped by the
+/// log (`state` answers `Unknown` for an action that has one) instead of failing the whole target; an append that would follow one is not
+/// judged here, and fails as a store error.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_from_a_newer_mek_are_skipped_on_test_backend() {
+    use mek_settings::action::{Action, AppendError, Exception, Name, PgStore, Principal, State, Store};
+    let Some(db) = test_database().await else { return };
+    test_migrator(Some(&db)).up_all().await.expect("migrations");
+    let pool = mek_db::pg::pool(db.url(), 2).expect("pool");
+    let store = PgStore::new(pool.clone(), Arc::new(mek_core::clock::Fake::default()));
+    let alice = Principal::person(Name::new("alice").expect("name"));
+    let target = "acme/newer";
+    let req = store.append(&Action::request(alice.clone(), target, Exception::LegalTakedown, 10).expect("ok")).await.expect("request");
+    let other = store.append(&Action::request(alice.clone(), target, Exception::SecretPurge, 10).expect("ok")).await.expect("request");
+    let c = pool.get().await.expect("conn");
+    let key = i64::try_from(req.id).expect("id");
+    c.execute(
+        "INSERT INTO mek_action (at_ms, person, what, target, step, of_id) VALUES (0, 'alice', 'legal.takedown', $1, 'pause', $2)",
+        &[&target, &key],
+    )
+    .await
+    .expect("a newer step");
+    let row = c
+        .query_one(
+            "INSERT INTO mek_action (at_ms, person, what, target, step, exception, wait_ms) \
+             VALUES (0, 'alice', 'tax.audit', $1, 'request', 'tax-audit', 10) RETURNING id",
+            &[&target],
+        )
+        .await
+        .expect("a newer exception");
+    let newer = u64::try_from(row.get::<_, i64>(0)).expect("id");
+    let log = store.log(target, 100).await.expect("the log reads past rows it doesn't know");
+    assert_eq!(log.iter().map(|e| e.id).collect::<Vec<_>>(), vec![other.id, req.id]);
+    assert_eq!(store.get(newer).await.expect("get"), None);
+    assert_eq!(store.state(newer).await.expect("state"), None);
+    // Its real state is not known here, not the one the readable followers alone would give.
+    assert_eq!(store.state(req.id).await.expect("state"), Some(State::Unknown));
+    assert!(matches!(store.append(&Action::confirm(alice.clone(), &req)).await, Err(AppendError::Store(_))));
+    store.append(&Action::confirm(alice, &other)).await.expect("a thread without them is judged as before");
+}
+
 const SETTINGS_ADMIN: &str = "e2e-admin-token-aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SETTINGS_READER: &str = "e2e-reader-token-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 

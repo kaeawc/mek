@@ -1,0 +1,671 @@
+//! An issue for a red main (#41), with the evidence, for an outside agent to fix forward.
+//!
+//! When the bisect (`bisect.rs`) names the merge that broke main, or a red run has no green run before
+//! it to bisect from, mek opens one issue per cause: the red run and its failed job with links, the merge
+//! named and its pull request, the bisect's steps and results, whether the answer rests on flaky results
+//! or on the red run alone, and an excerpt of the failed job's log. A second red run with the same cause
+//! is a comment on that issue, not another issue; the same run reported twice adds nothing.
+//!
+//! **mek reads only its own issues, never a stranger's text.** It labels each issue it opens [`LABEL`] and
+//! asks GitHub for the open issues with that label that its bot opened: setting a label takes triage, and
+//! GitHub names who opened an issue, so nothing a stranger wrote is downloaded, however large or many.
+//! Each issue listed is checked again: opened by the App's bot, and by no other App. The issue is found by a
+//! marker, never by its title: the body's first line names the cause in an HTML comment, which GitHub
+//! doesn't show, and its second line the runs reported, newest last. mek writes that line anew after each
+//! comment, so it never reads the comments, where anyone may write.
+//!
+//! **What strangers wrote stays text.** A job's name and its log are chosen by whoever opened a pull
+//! request: each line is written with its control characters and those that hide or reorder text as
+//! escapes (`lock::plain`), `@` as the fullwidth `＠`, so no name in it pings anyone, and `#` before a
+//! digit as `＃` and `GH-` as `GH‐`, so it links to no issue. The log is masked first (`scrub.rs`), then
+//! put in a code block no line can end, the name in a code span. A body stays within GitHub's 65,536
+//! characters.
+//!
+//! The App may not write to Issues (docs/hosting.md): the report asks for a token of its own
+//! ([`PERMISSIONS`]), so the App's other tokens don't change, and nothing calls it until the owner grants
+//! that permission. The log is the caller's: mek doesn't read job logs yet.
+
+use crate::api::{Error, FailedJob, Github, Sha};
+use crate::bisect::AGGREGATE_JOB;
+use crate::lock::{longest_run, plain};
+use crate::scrub::scrub;
+use crate::settings::Repository;
+use mek_runs::Commit;
+use mek_runs::bisect::Tested;
+
+/// What the report's token may do: read the run and its jobs, find the merge's pull request, and open
+/// and comment on issues.
+pub(crate) const PERMISSIONS: &[(&str, &str)] = &[("actions", "read"), ("issues", "write"), ("pull_requests", "read")];
+
+/// The longest body of an issue or a comment GitHub takes, in characters; mek counts bytes, never fewer.
+pub(crate) const MAX_BODY: usize = 65_536;
+
+/// The most of the log an issue or a comment quotes, in bytes.
+const MAX_LOG: usize = 16 * 1024;
+
+/// The most results of the bisect listed.
+const MAX_ROWS: usize = 50;
+
+/// The longest job's name shown, in characters.
+const MAX_NAME: usize = 100;
+
+/// The label on every issue mek opens for a red main: GitHub lists mek's issues by it.
+pub(crate) const LABEL: &str = "mek: red main";
+
+/// The runs the body's second line keeps, the newest.
+const MAX_RUNS: usize = 100;
+
+/// The room an issue's body keeps for that line: its 27 bytes of marker and [`MAX_RUNS`] runs of at most 20
+/// digits and a comma.
+const RUNS_ROOM: usize = 2_200;
+
+/// How the body's second line starts.
+const RUNS: &str = "<!-- mek red-main runs=";
+
+/// What made main red, as the bisect answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The merge that broke the job: `Step::Found` of `mek_runs::bisect`.
+    Merge { merge: Commit, flaky: bool, red_run_only: bool },
+    /// No run before the red one passed: no merge is known to be good, so none is named.
+    NoGreenBefore,
+}
+
+/// A red run of main to report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedMain {
+    pub run: u64,
+    pub cause: Cause,
+    /// How the failed job went at each merge the bisect tested, in the order it tested them.
+    pub tested: Vec<(Commit, Tested)>,
+    /// The failed job's log, as GitHub gave it: a stranger's text.
+    pub log: String,
+}
+
+/// What the report did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reported {
+    /// It opened this issue.
+    Opened(u64),
+    /// The issue for the same cause was open: it commented there.
+    Commented(u64),
+    /// This run is in that issue already.
+    Already(u64),
+    /// GitHub lists no job of the run that failed, other than `ci`: there is nothing to report.
+    NoFailedJob,
+}
+
+/// Opens the issue for `red`'s cause, or comments on the one open for it.
+pub(crate) async fn report(github: &Github, installation: u64, repository: &Repository, red: &RedMain) -> Result<Reported, Error> {
+    let api = github.installation_with(installation, repository, PERMISSIONS).await?;
+    let failed = api.failed_job_list(red.run).await?;
+    let Some(job) = failed.into_iter().find(|job| job.name != AGGREGATE_JOB) else { return Ok(Reported::NoFailedJob) };
+    let cause = cause_marker(&red.cause, &job.name);
+    let login = github.bot_login().await?;
+    let issues = api.own_open_issues(LABEL, &login).await?;
+    if let Some(issue) = issues.iter().find(|issue| issue.body.lines().next() == Some(cause.as_str())) {
+        let number = issue.number;
+        let mut runs = runs_in(&issue.body);
+        if runs.contains(&red.run) {
+            return Ok(Reported::Already(number));
+        }
+        let run_url = api.run_url(red.run).await?;
+        // The comment first: lost between the two, a run is reported twice rather than not at all.
+        api.comment(number, &comment(red, &job, run_url.as_deref())).await?;
+        runs.push(red.run);
+        if let Some(body) = with_runs(&issue.body, &runs) {
+            api.edit_issue_body(number, &body).await?;
+        }
+        return Ok(Reported::Commented(number));
+    }
+    let run_url = api.run_url(red.run).await?;
+    let pull = match &red.cause {
+        Cause::Merge { merge, .. } => api.merged_pulls(&Sha::of(merge)).await?.into_iter().next(),
+        Cause::NoGreenBefore => None,
+    };
+    api.ensure_label(LABEL, "b60205", "mek opened this issue: main is red").await?;
+    let body = body(&cause, red, &job, run_url.as_deref(), pull);
+    let number = api.open_issue(&title(&red.cause, &job.name), &body, &[LABEL]).await?;
+    Ok(Reported::Opened(number))
+}
+
+/// The body's first line: the cause, the merge or, with none, the failed job's name as a digest.
+fn cause_marker(cause: &Cause, job: &str) -> String {
+    match cause {
+        Cause::Merge { merge, .. } => format!("<!-- mek red-main cause=merge:{} -->", merge.as_str()),
+        Cause::NoGreenBefore => {
+            let digest = ring::digest::digest(&ring::digest::SHA256, job.as_bytes());
+            let hex: String = digest.as_ref().iter().take(8).map(|b| format!("{b:02x}")).collect();
+            format!("<!-- mek red-main cause=no-green:{hex} -->")
+        }
+    }
+}
+
+/// The body's second line: the runs reported, the newest [`MAX_RUNS`], oldest first.
+fn runs_line(runs: &[u64]) -> String {
+    let newest = runs.get(runs.len().saturating_sub(MAX_RUNS)..).unwrap_or_default();
+    let listed: Vec<String> = newest.iter().map(u64::to_string).collect();
+    format!("{RUNS}{} -->", listed.join(","))
+}
+
+/// The runs the body's second line names.
+fn runs_in(body: &str) -> Vec<u64> {
+    let line = body.lines().nth(1).and_then(|line| line.strip_prefix(RUNS)).and_then(|line| line.strip_suffix(" -->"));
+    line.map_or_else(Vec::new, |runs| runs.split(',').filter_map(|run| run.parse().ok()).collect())
+}
+
+/// `body` with `runs` as its second line, within [`MAX_BODY`], dropping the oldest runs if it must; `None`
+/// if even the newest alone doesn't fit, or `body` has no line after its first.
+fn with_runs(body: &str, runs: &[u64]) -> Option<String> {
+    let (first, rest) = body.split_once('\n')?;
+    let rest = match rest.split_once('\n') {
+        Some((second, after)) if second.starts_with(RUNS) => after,
+        None if rest.starts_with(RUNS) => "",
+        _ => rest,
+    };
+    (0..runs.len()).find_map(|drop| {
+        let out = format!("{first}\n{}\n{rest}", runs_line(runs.get(drop..)?));
+        (out.len() <= MAX_BODY).then_some(out)
+    })
+}
+
+fn title(cause: &Cause, job: &str) -> String {
+    let job = name(job);
+    match cause {
+        Cause::Merge { merge, .. } => format!("Main is red: {job} broke at {}", short(merge)),
+        Cause::NoGreenBefore => format!("Main is red: {job}, with no green run before"),
+    }
+}
+
+fn body(cause_marker: &str, red: &RedMain, job: &FailedJob, run_url: Option<&str>, pull: Option<(u64, Option<String>)>) -> String {
+    let mut head =
+        format!("{cause_marker}\n{}\n## Main is red\n\n{}\n\n### Cause\n\n", runs_line(&[red.run]), failed(red.run, job, run_url));
+    match &red.cause {
+        Cause::Merge { merge, flaky, red_run_only } => {
+            let pull = match pull {
+                Some((number, url)) => format!(", from {}", linked(&format!("#{number}"), url.as_deref())),
+                None => ", from no pull request GitHub lists".to_owned(),
+            };
+            head.push_str(&format!("The bisect names the merge `{}`{pull}.\n", merge.as_str()));
+            if *flaky {
+                head.push_str("\nEvery result that names it was flaky: the job failed, then passed on a retry. Doubt it.\n");
+            }
+            if *red_run_only {
+                head.push_str("\nOnly the red run's own failure names it: it is the run's head, and no test ran there.\n");
+            }
+        }
+        Cause::NoGreenBefore => {
+            head.push_str("No merge is named: no run of main before this one passed, so the bisect has no green run to start from.\n");
+        }
+    }
+    if !red.tested.is_empty() {
+        head.push_str("\n### Bisect\n\n| Merge | The job |\n| --- | --- |\n");
+        for (at, result) in red.tested.iter().take(MAX_ROWS) {
+            head.push_str(&format!("| `{}` | {} |\n", at.as_str(), result_text(*result)));
+        }
+        if let Some(more) = red.tested.len().checked_sub(MAX_ROWS).filter(|more| *more > 0) {
+            head.push_str(&format!("\nAnd {more} more.\n"));
+        }
+    }
+    let tail = "\nmek opened this issue. A later red run with the same cause is added here as a comment.\n";
+    // Room for the runs a later comment adds to the second line.
+    with_log(&head, &red.log, tail, MAX_BODY.saturating_sub(RUNS_ROOM))
+}
+
+fn comment(red: &RedMain, job: &FailedJob, run_url: Option<&str>) -> String {
+    let head = format!("Main is red again with the same cause. {}\n", failed(red.run, job, run_url));
+    with_log(&head, &red.log, "", MAX_BODY)
+}
+
+/// "Run N on main failed in job X", with links.
+fn failed(run: u64, job: &FailedJob, run_url: Option<&str>) -> String {
+    let page = job.url.as_deref().and_then(url).map_or_else(String::new, |url| format!(" ([its page]({url}))"));
+    format!("Run {} on main failed in the job {}{page}.", linked(&run.to_string(), run_url), code(&name(&job.name)))
+}
+
+/// `head`, the log's excerpt, then `tail`: within `max` bytes, the log left out when it can't fit.
+fn with_log(head: &str, log: &str, tail: &str, max: usize) -> String {
+    let room = max.checked_sub(head.len()).and_then(|room| room.checked_sub(tail.len())).unwrap_or(0);
+    let (text, cut) = excerpt(log, room.saturating_sub(4096).min(MAX_LOG));
+    let fence = "`".repeat(longest_run(&text, '`').max(2).saturating_add(1));
+    let how = if cut { "An excerpt of the failed job's log, from its first error, or its end without one" } else { "The failed job's log" };
+    let section = if text.is_empty() { String::new() } else { format!("\n### Log\n\n{how}:\n\n{fence}\n{text}{fence}\n") };
+    let fits = |section: &str| head.len().checked_add(section.len()).and_then(|n| n.checked_add(tail.len())).is_some_and(|n| n <= max);
+    if fits(&section) {
+        format!("{head}{section}{tail}")
+    } else if fits("") {
+        format!("{head}{tail}")
+    } else {
+        // mek's own lines are far shorter than this: still never over.
+        let mut out = head.to_owned();
+        let mut to = max.saturating_sub(1);
+        while !out.is_char_boundary(to) {
+            to = to.saturating_sub(1);
+        }
+        out.truncate(to);
+        out
+    }
+}
+
+/// Lines of the log, its secrets masked (`scrub.rs`), from the first that tells of an error, or else its
+/// last lines, each made plain, at most `room` bytes; and whether lines were left out.
+fn excerpt(log: &str, room: usize) -> (String, bool) {
+    let log = scrub(log);
+    let lines: Vec<&str> = log.lines().collect();
+    let tells = |line: &&str| {
+        let line = line.to_ascii_lowercase();
+        line.contains("error") || line.contains("panicked") || line.contains("failed")
+    };
+    let first = lines.iter().position(tells);
+    let mut taken: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let mut take = |line: &str| -> bool {
+        let line = neutral(line);
+        match used.checked_add(line.len()).and_then(|n| n.checked_add(1)).filter(|n| *n <= room) {
+            Some(n) => {
+                used = n;
+                taken.push(line);
+                true
+            }
+            None => false,
+        }
+    };
+    let shown = if let Some(first) = first {
+        lines.get(first..).unwrap_or_default().iter().take_while(|line| take(line)).count()
+    } else {
+        let shown = lines.iter().rev().take_while(|line| take(line)).count();
+        taken.reverse();
+        shown
+    };
+    let cut = shown < lines.len();
+    let text: String = taken.iter().map(|line| format!("{line}\n")).collect();
+    (text, cut)
+}
+
+/// A stranger's line, plain, and pinging no one.
+fn neutral(line: &str) -> String {
+    plain(line).replace('@', "＠")
+}
+
+/// A job's name as shown: plain, pinging no one, linking to no issue, at most [`MAX_NAME`] characters.
+fn name(raw: &str) -> String {
+    let plain = no_references(&neutral(raw));
+    let mut chars = plain.chars();
+    let mut out: String = chars.by_ref().take(MAX_NAME).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// `text` with no reference GitHub links to an issue or a pull request, here or in another repository, and
+/// so cross-references from it: `#` before a digit (`#1`, `owner/repo#1`) becomes `＃`, and the `-` of
+/// `GH-` before a digit `‐`.
+fn no_references(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: Option<usize>| i.and_then(|i| chars.get(i)).copied();
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in chars.iter().enumerate() {
+        let digit_next = at(i.checked_add(1)).is_some_and(|c| c.is_ascii_digit());
+        let after_gh = at(i.checked_sub(2)).is_some_and(|c| c.eq_ignore_ascii_case(&'g'))
+            && at(i.checked_sub(1)).is_some_and(|c| c.eq_ignore_ascii_case(&'h'));
+        match c {
+            '#' if digit_next => out.push('＃'),
+            '-' if digit_next && after_gh => out.push('‐'),
+            c => out.push(*c),
+        }
+    }
+    out
+}
+
+/// `text` as a code span no backtick in it can end.
+fn code(text: &str) -> String {
+    let fence = "`".repeat(longest_run(text, '`').saturating_add(1));
+    format!("{fence} {text} {fence}")
+}
+
+/// `text`, linked to `url` when GitHub gave one that can't break out of the link.
+fn linked(text: &str, to: Option<&str>) -> String {
+    match to.and_then(url) {
+        Some(to) => format!("[{text}]({to})"),
+        None => text.to_owned(),
+    }
+}
+
+fn url(text: &str) -> Option<&str> {
+    let safe = text.len() <= 2048 && text.bytes().all(|b| b.is_ascii_graphic() && !b"()<>[]\"'`\\".contains(&b));
+    (safe && text.starts_with("https://")).then_some(text)
+}
+
+fn short(merge: &Commit) -> &str {
+    merge.as_str().get(..12).unwrap_or(merge.as_str())
+}
+
+fn result_text(result: Tested) -> &'static str {
+    match result {
+        Tested::Passed => "passed",
+        Tested::Failed => "failed",
+        Tested::Flaky => "failed, then passed on a retry",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeGithub, INSTALLATION, REPOSITORY, repository, sha};
+    use crate::{Worker, start};
+    use mek_core::clock::{Fake, SharedClock};
+    use mek_core::retry::Instant;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn commit(n: u8) -> Commit {
+        Commit::new(&sha(n)).expect("a commit")
+    }
+
+    fn app() -> (Arc<FakeGithub>, Worker<Instant>) {
+        let pem = mek_testkit::rsa_key();
+        let clock: SharedClock = Arc::new(Fake::default());
+        let github = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        let settings = FakeGithub::settings(&pem, "https://api.github.com");
+        let (_, worker) = start(settings, github.clone(), clock, Instant::default());
+        (github, worker)
+    }
+
+    /// Run `run` failed in `rust`, after the aggregate `ci`.
+    fn red_run(github: &FakeGithub, run: u64, job: &str) {
+        github.jobs(run, &[("ci", "failure"), ("policy", "success"), (job, "failure")]);
+    }
+
+    fn found(merge: u8, flaky: bool, red_run_only: bool) -> Cause {
+        Cause::Merge { merge: commit(merge), flaky, red_run_only }
+    }
+
+    fn red(run: u64, cause: Cause, log: &str) -> RedMain {
+        RedMain { run, cause, tested: vec![(commit(3), Tested::Failed), (commit(2), Tested::Passed)], log: log.to_owned() }
+    }
+
+    async fn report(worker: &Worker<Instant>, red: &RedMain) -> Reported {
+        worker.report_red_main(INSTALLATION, &repository(), red).await.expect("a report")
+    }
+
+    fn body_of(issue: &Value) -> &str {
+        issue["body"].as_str().expect("a body")
+    }
+
+    const LOG: &str = "   Compiling mek v0.1.0\nerror[E0308]: mismatched types\n  --> src/lib.rs:1:1\ntest result: FAILED\n";
+
+    #[tokio::test]
+    async fn the_first_red_run_of_a_cause_opens_one_issue_with_the_evidence() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        github.merged_as(&sha(3), 12);
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1000));
+        let issues = github.issues();
+        assert_eq!(issues.len(), 1);
+        let body = body_of(&issues[0]);
+        assert!(issues[0]["title"].as_str().is_some_and(|t| t.contains("rust") && t.contains(&sha(3)[..12])), "{issues:?}");
+        for part in [
+            format!("<!-- mek red-main cause=merge:{} -->\n<!-- mek red-main runs=7 -->\n", sha(3)),
+            format!("Run [7](https://github.com/{REPOSITORY}/actions/runs/7) on main failed in the job ` rust `"),
+            format!("([its page](https://github.com/{REPOSITORY}/actions/runs/7/job/2))"),
+            format!("The bisect names the merge `{}`, from [#12](https://github.com/{REPOSITORY}/pull/12).", sha(3)),
+            format!("| `{}` | failed |\n| `{}` | passed |", sha(3), sha(2)),
+            "```\nerror[E0308]: mismatched types\n  --> src/lib.rs:1:1\ntest result: FAILED\n```".to_owned(),
+        ] {
+            assert!(body.contains(&part), "{part}\nnot in\n{body}");
+        }
+        assert!(body.starts_with("<!-- mek red-main cause=merge:"), "the marker is first");
+        assert!(!body.contains("Compiling"), "the excerpt starts at the first error");
+        assert!(!body.contains("flaky") && !body.contains("Only the red run"), "{body}");
+        assert_eq!(issues[0]["labels"], json!([LABEL]), "labeled, the label made first");
+        assert_eq!(github.labels(), vec![LABEL.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn flaky_and_red_run_only_answers_say_so() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        report(&worker, &red(7, found(3, true, true), LOG)).await;
+        let body = body_of(&github.issues()[0]).to_owned();
+        assert!(body.contains("was flaky") && body.contains("Only the red run's own failure names it"), "{body}");
+        assert!(body.contains("from no pull request GitHub lists"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_second_red_run_with_the_same_cause_comments_and_does_not_open() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        red_run(&github, 8, "rust");
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1000));
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Commented(1000));
+        let issues = github.issues();
+        assert_eq!(issues.len(), 1);
+        let comments = issues[0]["comments"].as_array().expect("comments");
+        assert_eq!(comments.len(), 1);
+        let comment = comments[0].as_str().expect("a comment");
+        assert!(comment.starts_with("Main is red again"), "{comment}");
+        assert!(comment.contains("error[E0308]"), "{comment}");
+        assert!(body_of(&issues[0]).contains("\n<!-- mek red-main runs=7,8 -->\n## Main is red"), "the runs are recorded in the body");
+
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Already(1000), "a run reported twice");
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Already(1000));
+        assert_eq!(github.issues()[0]["comments"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_different_cause_opens_a_second_issue() {
+        let (github, worker) = app();
+        for run in [7, 8, 9, 10] {
+            red_run(&github, run, "rust");
+        }
+        red_run(&github, 11, "policy-check");
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1000));
+        assert_eq!(report(&worker, &red(8, found(4, false, false), LOG)).await, Reported::Opened(1001));
+        assert_eq!(report(&worker, &red(9, Cause::NoGreenBefore, LOG)).await, Reported::Opened(1002));
+        assert_eq!(report(&worker, &red(10, Cause::NoGreenBefore, LOG)).await, Reported::Commented(1002), "the same job");
+        assert_eq!(report(&worker, &red(11, Cause::NoGreenBefore, LOG)).await, Reported::Opened(1003), "another job");
+        let body = body_of(&github.issues()[2]).to_owned();
+        assert!(body.contains("No merge is named: no run of main before this one passed"), "{body}");
+    }
+
+    /// Anyone may open an issue in a public repository, with mek's marker first: only the App's own count.
+    #[tokio::test]
+    async fn an_issue_or_a_comment_a_stranger_wrote_with_the_marker_is_not_mek_s() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        red_run(&github, 8, "rust");
+        let marker = format!("<!-- mek red-main cause=merge:{} -->\n<!-- mek red-main runs=7 -->\n", sha(3));
+        let theirs = github.stranger_issue(&marker);
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1001));
+        github.stranger_comment(1001, "<!-- mek red-main runs=8 -->\n");
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Commented(1001));
+        assert_eq!(github.issues()[usize::try_from(theirs.saturating_sub(1000)).expect("small")]["comments"], json!([]));
+    }
+
+    /// Finding 1 of #41's review: a page of strangers' longest bodies was more than mek reads, so no red main
+    /// was reported; and past 1,000 of them mek no longer saw its own issue and opened another.
+    #[tokio::test]
+    async fn strangers_huge_or_many_issues_and_comments_stop_no_report() {
+        let (github, worker) = app();
+        for run in [7, 8, 9] {
+            red_run(&github, run, "rust");
+        }
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1000));
+        // 65,536 characters of four bytes each: eight of them are more than a whole answer.
+        let huge = "😀".repeat(65_536);
+        for _ in 0..8 {
+            github.stranger_issue(&huge);
+            github.stranger_comment(1000, &huge);
+        }
+        for _ in 0..1_001 {
+            github.stranger_issue("<!-- mek red-main cause=none -->");
+            github.stranger_comment(1000, "a comment");
+        }
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Commented(1000));
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Already(1000));
+        assert_eq!(report(&worker, &red(9, found(3, false, false), LOG)).await, Reported::Commented(1000));
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Already(1000));
+        let mine = github.issues().iter().filter(|issue| issue["labels"] == json!([LABEL])).count();
+        assert_eq!(mine, 1, "no second issue");
+    }
+
+    /// Finding 2 of #41's review: GitHub says the App performed what a person does through it with a token
+    /// of their own. Only the App's bot opening it makes an issue mek's.
+    #[tokio::test]
+    async fn an_issue_a_person_opened_through_the_app_is_not_mek_s() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        let marker = format!("<!-- mek red-main cause=merge:{} -->\n<!-- mek red-main runs=7 -->\n", sha(3));
+        github.person_issue_through_app(&marker, LABEL);
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1001));
+    }
+
+    #[test]
+    fn only_the_app_s_bot_counts_as_mek() {
+        let listed = |login: &str, kind: &str, app: Value| {
+            let listed = json!({"number": 1, "body": "b", "user": {"login": login, "type": kind}, "performed_via_github_app": app});
+            serde_json::from_value::<crate::api::Listed>(listed).expect("an issue")
+        };
+        let own = |listed| crate::api::own(listed, 7, "mek[bot]").is_some();
+        assert!(own(listed("mek[bot]", "Bot", json!({"id": 7}))));
+        assert!(!own(listed("someone", "User", json!({"id": 7}))), "a person through the App");
+        assert!(!own(listed("mek[bot]", "User", json!({"id": 7}))));
+        assert!(!own(listed("other[bot]", "Bot", json!({"id": 7}))), "another App's bot");
+        assert!(!own(listed("mek[bot]", "Bot", json!({"id": 8}))), "another App");
+        assert!(own(listed("mek[bot]", "Bot", Value::Null)), "as GitHub answers for the installation token");
+        assert!(!own(listed("someone", "User", Value::Null)));
+    }
+
+    /// Regression (re-review of #41): GitHub leaves `performed_via_github_app` null on an issue the App opens
+    /// with its installation token. Requiring the App's id there, mek never found its issue and opened a new
+    /// one for every red run.
+    #[tokio::test]
+    async fn mek_finds_its_issue_though_github_names_no_app_on_it() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        red_run(&github, 8, "rust");
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::Opened(1000));
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Commented(1000));
+        assert_eq!(report(&worker, &red(8, found(3, false, false), LOG)).await, Reported::Already(1000));
+        assert_eq!(github.issues().len(), 1);
+    }
+
+    /// Finding 3 of #41's review: what a job prints that was made from a secret isn't masked by GitHub.
+    #[tokio::test]
+    async fn a_secret_in_the_log_is_masked_before_it_is_posted() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust");
+        let token = format!("ghs_{}", "a1B2c3D4e5F6g7H8i9J0".repeat(2));
+        let log = format!("error: push refused\nremote: https://x-access-token:{token}@github.com/o/r\nAPI_KEY=hunter2value\n");
+        report(&worker, &red(7, found(3, false, false), &log)).await;
+        let body = body_of(&github.issues()[0]).to_owned();
+        assert!(!body.contains(&token) && !body.contains("hunter2value"), "{body}");
+        assert!(body.contains("error: push refused") && body.contains(crate::scrub::MASK), "{body}");
+    }
+
+    /// Finding 4 of #41's review: a job's name in the title must not cross-reference an issue anywhere.
+    #[tokio::test]
+    async fn references_in_a_job_s_name_link_to_no_issue() {
+        let (github, worker) = app();
+        red_run(&github, 7, "fix #12 octo/other#34 GH-56 gh-7 #x");
+        report(&worker, &red(7, found(3, false, false), LOG)).await;
+        let issue = &github.issues()[0];
+        for text in [issue["title"].as_str().expect("a title"), body_of(issue)] {
+            let job = text.split("fix ").nth(1).expect("the name");
+            assert!(!job.contains("#1") && !job.contains("#3") && !job.to_ascii_lowercase().contains("gh-"), "{text}");
+        }
+        let title = issue["title"].as_str().expect("a title");
+        assert!(title.contains("fix ＃12 octo/other＃34 GH‐56 gh‐7 #x"), "{title}");
+    }
+
+    #[test]
+    fn the_runs_line_keeps_the_newest_runs_within_the_limit() {
+        let body = "<!-- cause -->\n<!-- mek red-main runs=7 -->\nrest\n";
+        assert_eq!(runs_in(body), vec![7]);
+        let with = with_runs(body, &[7, 8]).expect("a body");
+        assert_eq!(with, "<!-- cause -->\n<!-- mek red-main runs=7,8 -->\nrest\n");
+        assert_eq!(with_runs("<!-- cause -->\nedited\n", &[9]).as_deref(), Some("<!-- cause -->\n<!-- mek red-main runs=9 -->\nedited\n"));
+        let many: Vec<u64> = (0..250).map(|n| u64::MAX - n).collect();
+        let kept = runs_in(&with_runs(body, &many).expect("a body"));
+        assert_eq!(kept.len(), MAX_RUNS);
+        assert_eq!(kept.last(), many.last());
+        let full = format!("<!-- cause -->\n{}\n{}", runs_line(&many), "x".repeat(MAX_BODY.saturating_sub(RUNS_ROOM)));
+        assert!(with_runs(&full, &many).is_some_and(|body| body.len() <= MAX_BODY));
+        assert!(runs_line(&many).len() <= RUNS_ROOM);
+    }
+
+    #[tokio::test]
+    async fn no_failed_job_but_ci_reports_nothing() {
+        let (github, worker) = app();
+        github.jobs(7, &[("ci", "failure"), ("rust", "success")]);
+        assert_eq!(report(&worker, &red(7, found(3, false, false), LOG)).await, Reported::NoFailedJob);
+        assert_eq!(github.issues(), Vec::<Value>::new());
+    }
+
+    #[tokio::test]
+    async fn a_huge_log_and_many_results_stay_within_github_s_limit() {
+        let (github, worker) = app();
+        let job = "j`".repeat(5_000);
+        red_run(&github, 7, &job);
+        red_run(&github, 8, &job);
+        let line = format!("error: {}\n", "x`é".repeat(3_000));
+        let log = line.repeat(2_000);
+        let mut many = red(7, found(3, false, false), &log);
+        many.tested = (0..1_000u32).map(|_| (commit(3), Tested::Flaky)).collect();
+        report(&worker, &many).await;
+        many.run = 8;
+        report(&worker, &many).await;
+        let issue = &github.issues()[0];
+        let body = body_of(issue);
+        assert!(body.len() <= MAX_BODY, "{}", body.len());
+        assert!(body.contains("And 950 more."), "the results are cut");
+        assert!(body.contains("An excerpt of the failed job's log"), "the log is cut and says so");
+        let comment = issue["comments"][0].as_str().expect("a comment");
+        assert!(comment.len() <= MAX_BODY, "{}", comment.len());
+        assert!(issue["title"].as_str().is_some_and(|t| t.chars().count() <= 256));
+    }
+
+    #[test]
+    fn a_body_never_passes_the_limit_whatever_its_parts() {
+        for head in [0, 1_000, 60_000, 70_000] {
+            let head = "h".repeat(head);
+            let log = "error: ".repeat(20_000);
+            assert!(with_log(&head, &log, "tail", MAX_BODY).len() <= MAX_BODY);
+        }
+    }
+
+    #[tokio::test]
+    async fn hostile_names_and_logs_are_cleaned_and_ping_no_one() {
+        let (github, worker) = app();
+        red_run(&github, 7, "rust @owner\x1b]0;title\x07 `x` \u{202e}");
+        let log = "error: \x1b[31mred\x1b[0m cc @someone and @org/team\r\n```\n# a heading\n\u{200b}hidden\n";
+        report(&worker, &red(7, found(3, false, false), log)).await;
+        let issue = &github.issues()[0];
+        let (title, body) = (issue["title"].as_str().expect("a title"), body_of(issue));
+        for text in [title, body] {
+            assert!(!text.contains('@'), "a mention: {text}");
+            assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "a control character: {text:?}");
+            assert!(!text.contains(['\u{202e}', '\u{200b}']), "hidden or reordering: {text:?}");
+        }
+        assert!(body.contains("＠someone") && body.contains("＠org/team"), "{body}");
+        assert!(body.contains("`` rust ＠owner"), "the name is a code span its backticks can't end: {body}");
+        assert!(body.contains("````\nerror:"), "a fence longer than the log's: {body}");
+    }
+
+    #[test]
+    fn only_a_plain_https_url_is_linked() {
+        assert_eq!(linked("7", Some("https://github.com/a/b/actions/runs/7")), "[7](https://github.com/a/b/actions/runs/7)");
+        for bad in ["http://x", "https://x/a) [y](https://evil", "https://x y", "javascript:alert(1)"] {
+            assert_eq!(linked("7", Some(bad)), "7", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_log_without_an_error_shows_its_end() {
+        let (text, cut) = excerpt("a\nb\nc\nd\n", 4);
+        assert_eq!((text.as_str(), cut), ("c\nd\n", true));
+        let (text, cut) = excerpt("a\nb\n", 100);
+        assert_eq!((text.as_str(), cut), ("a\nb\n", false));
+    }
+}

@@ -220,6 +220,17 @@ impl<S: Sleeper> Worker<S> {
         crate::bisect::step(&self.github, &*self.main_runs, installation, repository, run, progress).await
     }
 
+    /// Opens an issue for main's red run with the evidence, or comments on the one open for its cause
+    /// (`red_main.rs`). Nothing calls it on its own yet: the App may not write to Issues.
+    pub async fn report_red_main(
+        &self,
+        installation: u64,
+        repository: &crate::Repository,
+        red: &crate::RedMain,
+    ) -> Result<crate::Reported, Error> {
+        crate::red_main::report(&self.github, installation, repository, red).await
+    }
+
     async fn attempts(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
         let receipt = match &job.kind {
             Kind::Pull(pull) => Some(pull.receipt),

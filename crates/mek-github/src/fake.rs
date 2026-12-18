@@ -157,7 +157,51 @@ struct State {
     jobs: BTreeMap<u64, Vec<(String, String)>>,
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
     dispatches: Vec<Value>,
+    /// The tokens that may write to Issues.
+    issues_tokens: Vec<String>,
+    /// The pull request each merge commit came from.
+    merged: BTreeMap<String, u64>,
+    /// Every issue, oldest first; numbered from 1000 up.
+    issues: Vec<Issue>,
+    /// The repository's labels.
+    labels: Vec<String>,
 }
+
+/// Who wrote an issue or a comment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Author {
+    /// The App, as its bot.
+    App,
+    /// A person, not through the App.
+    Stranger,
+    /// A person, through the App with a token of their own: GitHub says the App performed it.
+    PersonThroughApp,
+}
+
+impl Author {
+    fn json(self) -> (Value, Value) {
+        let (login, kind) = if self == Author::App { (APP_LOGIN, "Bot") } else { ("a-stranger", "User") };
+        // As on GitHub: null for what the App does with its installation token.
+        let app = if self == Author::PersonThroughApp { json!({"id": APP_ID}) } else { Value::Null };
+        (json!({"login": login, "type": kind}), app)
+    }
+}
+
+struct Issue {
+    title: String,
+    body: String,
+    by: Author,
+    labels: Vec<String>,
+    /// Each comment's text and who wrote it.
+    comments: Vec<(String, Author)>,
+}
+
+/// The first issue's number.
+const FIRST_ISSUE: u64 = 1000;
+
+/// The App's slug, and so its bot's login.
+const APP_SLUG: &str = "mek-fake";
+const APP_LOGIN: &str = "mek-fake[bot]";
 
 /// The fake. It knows the App by its public key.
 pub struct FakeGithub {
@@ -369,6 +413,47 @@ impl FakeGithub {
         lock(&self.state).dispatches.clone()
     }
 
+    /// The commit `merge` is pull request `number`'s merge.
+    pub fn merged_as(&self, merge: &str, number: u64) {
+        lock(&self.state).merged.insert(merge.to_owned(), number);
+    }
+
+    /// Someone other than the App opens an issue with this body; its number. Without triage they can't
+    /// label it.
+    pub fn stranger_issue(&self, body: &str) -> u64 {
+        lock(&self.state).open_issue("a stranger's", body, Author::Stranger, Vec::new())
+    }
+
+    /// A person opens an issue through the App, with a token of their own, and with triage labels it
+    /// `label`; its number.
+    pub fn person_issue_through_app(&self, body: &str, label: &str) -> u64 {
+        lock(&self.state).open_issue("a person's", body, Author::PersonThroughApp, vec![label.to_owned()])
+    }
+
+    /// Someone other than the App comments on issue `number`.
+    pub fn stranger_comment(&self, number: u64, body: &str) {
+        if let Some(issue) = lock(&self.state).issue(number) {
+            issue.comments.push((body.to_owned(), Author::Stranger));
+        }
+    }
+
+    /// Every issue, oldest first, as `{number, title, body, labels, comments}`, each comment as its text.
+    pub fn issues(&self) -> Vec<Value> {
+        let state = lock(&self.state);
+        let numbers = (FIRST_ISSUE..).zip(&state.issues);
+        numbers
+            .map(|(number, issue)| {
+                let comments: Vec<&String> = issue.comments.iter().map(|(body, _)| body).collect();
+                json!({"number": number, "title": issue.title, "body": issue.body, "labels": issue.labels, "comments": comments})
+            })
+            .collect()
+    }
+
+    /// The repository's labels.
+    pub fn labels(&self) -> Vec<String> {
+        lock(&self.state).labels.clone()
+    }
+
     /// The commits whose `Cargo.lock` was read, in order.
     pub fn files_read(&self) -> Vec<String> {
         lock(&self.state).files_read.clone()
@@ -424,6 +509,8 @@ impl FakeGithub {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let answer = if path == format!("/app/installations/{INSTALLATION}/access_tokens") && *method == Method::POST {
             if self.is_app(&bearer) { state.token(&body) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if path == "/app" && *method == Method::GET {
+            if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {
             refused(StatusCode::UNAUTHORIZED)
         } else if let Some(rest) = path.strip_prefix(&format!("/repos/{REPOSITORY}")) {
@@ -447,13 +534,17 @@ impl State {
         let asked = |permissions: &[(&str, &str)]| body["permissions"] == json!(permissions.iter().copied().collect::<BTreeMap<_, _>>());
         let name = REPOSITORY.split_once('/').map(|(_, name)| name);
         let actions = asked(crate::bisect::PERMISSIONS);
-        if body["repositories"] != json!([name]) || !(asked(PERMISSIONS) || actions) {
+        let issues = asked(crate::red_main::PERMISSIONS);
+        if body["repositories"] != json!([name]) || !(asked(PERMISSIONS) || actions || issues) {
             return refused(StatusCode::UNPROCESSABLE_ENTITY);
         }
         let token = format!("ghs_FakeInstallationToken{:04}", self.tokens.len());
         self.tokens.push(token.clone());
         if actions {
             self.actions_tokens.push(token.clone());
+        }
+        if issues {
+            self.issues_tokens.push(token.clone());
         }
         if matches!(self.trouble.front(), Some(Trouble::TokenAsText)) {
             self.trouble.pop_front();
@@ -564,6 +655,16 @@ impl State {
         if let Some(actions) = path.strip_prefix("/actions/") {
             return self.actions(method, actions, headers, &body);
         }
+        if let Some(issues) = path.strip_prefix("/issues") {
+            return self.issues(method, issues, headers, &body);
+        }
+        if path == "/labels" && *method == Method::POST {
+            return self.label(headers, &body);
+        }
+        if let Some(at) = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("/pulls?per_page=10")) {
+            let pulls: Vec<Value> = self.merged.get(at).into_iter().map(|n| json!({"number": n, "html_url": format!("https://github.com/{REPOSITORY}/pull/{n}"), "merged_at": "2026-12-01T00:00:00Z"})).collect();
+            return ok(&json!(pulls));
+        }
         let listed = path.strip_prefix("/commits/").and_then(|p| p.strip_suffix("&per_page=100"));
         let listed = listed.and_then(|p| p.split_once(&format!("/check-runs?app_id={APP_ID}&filter=")));
         // `latest` is the latest check of each name.
@@ -595,11 +696,18 @@ impl State {
             return jobs.map_or_else(
                 || refused(StatusCode::NOT_FOUND),
                 |(jobs, page)| {
-                    let listed = jobs.iter().skip(page.saturating_sub(1).saturating_mul(100)).take(100);
-                    let listed: Vec<Value> = listed.map(|(name, conclusion)| json!({"name": name, "conclusion": conclusion})).collect();
+                    let first = page.saturating_sub(1).saturating_mul(100);
+                    let listed = jobs.iter().enumerate().skip(first).take(100);
+                    let page = |i: usize| format!("https://github.com/{REPOSITORY}/actions/runs/{run}/job/{i}");
+                    let listed: Vec<Value> = listed
+                        .map(|(i, (name, conclusion))| json!({"name": name, "conclusion": conclusion, "html_url": page(i)}))
+                        .collect();
                     ok(&json!({"total_count": jobs.len(), "jobs": listed}))
                 },
             );
+        }
+        if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()).filter(|run| self.jobs.contains_key(run)) {
+            return ok(&json!({"id": run, "html_url": format!("https://github.com/{REPOSITORY}/actions/runs/{run}")}));
         }
         let Some(workflow) =
             path.strip_prefix("workflows/").and_then(|p| p.strip_suffix("/dispatches")).filter(|_| *method == Method::POST)
@@ -612,6 +720,101 @@ impl State {
         }
         self.dispatches.push(json!({"workflow": decoded(workflow), "ref": body["ref"], "inputs": body["inputs"]}));
         (StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
+    }
+
+    fn open_issue(&mut self, title: &str, body: &str, by: Author, labels: Vec<String>) -> u64 {
+        self.issues.push(Issue { title: title.to_owned(), body: body.to_owned(), by, labels, comments: Vec::new() });
+        FIRST_ISSUE.saturating_add(u64::try_from(self.issues.len()).unwrap_or(u64::MAX)).saturating_sub(1)
+    }
+
+    fn issue(&mut self, number: u64) -> Option<&mut Issue> {
+        let at = usize::try_from(number.checked_sub(FIRST_ISSUE)?).ok()?;
+        self.issues.get_mut(at)
+    }
+
+    fn may_write_issues(&self, headers: &HeaderMap) -> bool {
+        let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        bearer.is_some_and(|bearer| self.issues_tokens.iter().any(|token| token == bearer))
+    }
+
+    /// `POST /labels`: 422 for a label the repository has, as on GitHub.
+    fn label(&mut self, headers: &HeaderMap, body: &Value) -> Answered {
+        if !self.may_write_issues(headers) {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        let name = body["name"].as_str().unwrap_or_default().to_owned();
+        if name.is_empty() || self.labels.contains(&name) {
+            return refused(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        self.labels.push(name);
+        (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec())
+    }
+
+    /// `/issues…`: the open issues, newest first, `per_page` to a page, filtered by `labels` and `creator`
+    /// as on GitHub; opening one (only with labels the repository has), editing its body and commenting,
+    /// which only a token that may write to Issues can. What the App wrote says so in
+    /// `performed_via_github_app` and `user`, as on GitHub.
+    fn issues(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: &Value) -> Answered {
+        if *method == Method::GET {
+            let Some(query) = path.strip_prefix('?') else { return refused(StatusCode::NOT_FOUND) };
+            let query: BTreeMap<&str, String> =
+                query.split('&').filter_map(|part| part.split_once('=')).map(|(k, v)| (k, decoded(v))).collect();
+            let number = |name: &str| query.get(name).and_then(|n| n.parse::<usize>().ok());
+            let (Some(per_page), Some(page)) = (number("per_page").filter(|n| (1..=100).contains(n)), number("page")) else {
+                return refused(StatusCode::UNPROCESSABLE_ENTITY);
+            };
+            if query.get("state").map(String::as_str) != Some("open") {
+                return refused(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            let wanted = |issue: &Issue| {
+                let labeled =
+                    query.get("labels").is_none_or(|labels| labels.split(',').all(|label| issue.labels.iter().any(|l| l == label)));
+                let creator = issue.by.json().0["login"].as_str().unwrap_or_default().to_owned();
+                labeled && query.get("creator").is_none_or(|wanted| *wanted == creator)
+            };
+            let numbers: Vec<(u64, &Issue)> = (FIRST_ISSUE..).zip(&self.issues).filter(|(_, issue)| wanted(issue)).collect();
+            let numbers = numbers.into_iter().rev().skip(page.saturating_sub(1).saturating_mul(per_page)).take(per_page);
+            let listed: Vec<Value> = numbers
+                .map(|(number, issue)| {
+                    let (user, app) = issue.by.json();
+                    let labels: Vec<Value> = issue.labels.iter().map(|name| json!({"name": name})).collect();
+                    json!({"number": number, "body": issue.body, "user": user, "labels": labels, "performed_via_github_app": app})
+                })
+                .collect();
+            return ok(&json!(listed));
+        }
+        if !self.may_write_issues(headers) {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        let text = |field: &str| body[field].as_str().unwrap_or_default().to_owned();
+        if path.is_empty() && *method == Method::POST {
+            let labels: Vec<String> =
+                body["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            if !labels.iter().all(|label| self.labels.contains(label)) {
+                return refused(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            let number = self.open_issue(&text("title"), &text("body"), Author::App, labels);
+            return (StatusCode::CREATED, HeaderMap::new(), json!({"number": number}).to_string().into_bytes());
+        }
+        let new_body = text("body");
+        let Some(rest) = path.strip_prefix('/') else { return refused(StatusCode::NOT_FOUND) };
+        if *method == Method::PATCH {
+            return match rest.parse().ok().and_then(|n| self.issue(n)) {
+                Some(issue) => {
+                    issue.body = new_body;
+                    ok(&json!({}))
+                }
+                None => refused(StatusCode::NOT_FOUND),
+            };
+        }
+        let commented = rest.strip_suffix("/comments").and_then(|n| n.parse().ok()).filter(|_| *method == Method::POST);
+        match commented.and_then(|n| self.issue(n)) {
+            Some(issue) => {
+                issue.comments.push((new_body, Author::App));
+                (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec())
+            }
+            None => refused(StatusCode::NOT_FOUND),
+        }
     }
 
     /// A compare of `base...head` on main's line ([`FakeGithub::main_line`]): the commits after `base`
