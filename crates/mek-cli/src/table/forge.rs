@@ -314,9 +314,9 @@ pub(super) const REPO_EXPORT: Operation =
 pub(super) const REPO_ORG: Operation = op(
     ("repo", "org"),
     Safety::ReadOnly,
-    "An organization: what needs you there, and main's health per directory.",
+    "An organization: what needs you, by what each unblocks; its directories and repositories, with main's health and what each sets.",
     &[],
-    &["directories", "health", "needsYou", "repos"],
+    &["directories", "health", "needsYou", "repos", "sets"],
 );
 pub(super) const REPO_RESTORE: Operation =
     op(("repo", "restore"), person(None), "Restore an archived repository within its 30 days.", &[], &["repository", "restoredAt"]);
