@@ -46,7 +46,8 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
 /// - `POST /api/account/signup`, `/signin`, `/signin/code`, `/signout` and `/sudo`, the two-factor
 ///   routes under `/api/account/2fa/`, the mailed links' `/verify`, `/verify/resend`, `/reset/start`
-///   and `/reset`, and `GET /api/account`: people's accounts and their session cookie, only with
+///   and `/reset`, the passkey routes under `/api/account/passkey/` and `/api/account/passkeys`, and
+///   `GET /api/account`: people's accounts and their session cookie, only with
 ///   `MEK_ACCOUNTS=on` (`accounts`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
@@ -115,6 +116,12 @@ pub fn router(state: AppState) -> Router {
             .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
             .route("/api/account/2fa/totp", post(accounts::totp_start))
             .route("/api/account/2fa/totp/confirm", post(accounts::totp_confirm))
+            .route("/api/account/passkey/challenge", post(accounts::passkey_challenge))
+            .route("/api/account/passkey/signin", post(accounts::passkey_sign_in))
+            .route("/api/account/passkeys", get(accounts::passkeys))
+            .route("/api/account/passkeys/add", post(accounts::passkey_add))
+            .route("/api/account/passkeys/options", post(accounts::passkey_options))
+            .route("/api/account/passkeys/remove", post(accounts::passkey_remove))
             .route("/api/account/reset", post(accounts::reset))
             .route("/api/account/reset/start", post(accounts::reset_start))
             .route("/api/account/signin", post(accounts::sign_in))

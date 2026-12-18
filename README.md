@@ -108,6 +108,12 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /api/account/2fa/totp/confirm` | public | `{"code": "..."}` from that secret: two-factor on, and ten recovery codes, shown once |
 | `POST /api/account/2fa/recovery` | public | ten new recovery codes in place of the old, in sudo mode |
 | `POST /api/account/2fa/off` | public | two-factor off, in sudo mode |
+| `GET /api/account/passkeys` | public | the signed-in account's passkeys: id, name, when added and last used |
+| `POST /api/account/passkeys/options` | public | in sudo mode, the options for `navigator.credentials.create()` (ES256 or Ed25519, a discoverable credential, user verification, no attestation); 501 without a public address |
+| `POST /api/account/passkeys/add` | public | `{"credential": <the browser's toJSON()>, "name": "..."}` in sudo mode: the new passkey (201); 20 per account |
+| `POST /api/account/passkeys/remove` | public | `{"id": "..."}` in sudo mode: 204, or 404 |
+| `POST /api/account/passkey/challenge` | public | `{"for": "signin" \| "code" \| "sudo"}`: the options for `navigator.credentials.get()`, for a sign-in without a password (rate-limited per network), the second step of one with (its challenge cookie) or sudo mode; good for 5 minutes, once |
+| `POST /api/account/passkey/signin` | public | `{"credential": <the browser's toJSON()>}`: a session from a passkey that verified its person, with no code asked. `/signin/code` and `/sudo` take `{"passkey": ...}` too |
 | `POST /api/account/verify` | public | `{"token": "..."}` from the link mek mailed at sign-up: the address is verified (204), or 400 `bad_link` for a link that is wrong, used or over a day old |
 | `POST /api/account/verify/resend` | public | mails the signed-in account a new verification link (202); 3 mails per address per 20 minutes |
 | `POST /api/account/reset/start` | public | `{"email": "..."}`: 202 whether or not the address has an account; if it has, a reset link good for an hour is mailed to it. Rate-limited per network and per address |

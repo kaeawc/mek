@@ -55,6 +55,8 @@ tower-http.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# `webauthn::soft`, a software authenticator for the passkey routes' tests.
+mek-accounts = { workspace = true, features = ["conformance"] }
 mek-github = { workspace = true, features = ["fake"] }
 mek-testkit.workspace = true
 tear-pbt.workspace = true

@@ -5,6 +5,7 @@
 use crate::address::Email;
 use crate::password::Hash;
 use crate::token::Digest;
+use crate::webauthn::PublicKey;
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
 use std::collections::HashMap;
@@ -84,6 +85,59 @@ pub struct MailToken {
     pub digest: Digest,
     pub account: String,
     pub purpose: Purpose,
+    pub created_ms: u64,
+}
+
+/// A passkey: the key an authenticator made for mek, and what a sign-in with it last said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passkey {
+    /// The credential's id, in base64url: unique across accounts.
+    pub id: String,
+    pub account: String,
+    pub key: PublicKey,
+    /// The authenticator's signature counter; 0 if it keeps none.
+    pub counter: u32,
+    /// What its person calls it.
+    pub name: String,
+    pub created_ms: u64,
+    pub used_ms: Option<u64>,
+}
+
+/// What a passkey challenge was issued for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ceremony {
+    /// Adding a passkey.
+    Register,
+    /// Signing in with a passkey alone.
+    SignIn,
+    /// The second step of a sign-in with a password.
+    Second,
+    /// Sudo mode.
+    Sudo,
+}
+
+impl Ceremony {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ceremony::Register => "register",
+            Ceremony::SignIn => "signin",
+            Ceremony::Second => "second",
+            Ceremony::Sudo => "sudo",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Ceremony> {
+        [Ceremony::Register, Ceremony::SignIn, Ceremony::Second, Ceremony::Sudo].into_iter().find(|c| c.as_str() == s)
+    }
+}
+
+/// A WebAuthn challenge mek issued, by its SHA-256: taken once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasskeyChallenge {
+    pub digest: Digest,
+    /// The account it is for; `None` for a sign-in that names no one until the passkey does.
+    pub account: Option<String>,
+    pub ceremony: Ceremony,
     pub created_ms: u64,
 }
 
@@ -172,6 +226,27 @@ pub trait Store: Send + Sync {
 
     /// Drops every link of `purpose` mailed for an account, as once one of them was used.
     fn drop_mail_tokens<'a>(&'a self, account: &'a str, purpose: Purpose) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Keeps a new passkey; [`StoreError::Taken`] if its credential id is kept already.
+    fn add_passkey<'a>(&'a self, passkey: &'a Passkey) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// An account's passkeys, oldest first.
+    fn passkeys<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Passkey>, StoreError>>;
+
+    fn passkey<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<Option<Passkey>, StoreError>>;
+
+    /// Removes an account's passkey; answers whether it had it.
+    fn remove_passkey<'a>(&'a self, account: &'a str, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Notes a sign-in with a passkey whose counter is now `counter`, at once, so two sign-ins racing with
+    /// one counter can't both pass: only if it went forward, or stays 0 for one that keeps none.
+    fn use_passkey<'a>(&'a self, id: &'a str, counter: u32, at_ms: u64) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Keeps a challenge, and drops those issued before `stale_before_ms`, which no one can use now.
+    fn passkey_challenge<'a>(&'a self, challenge: &'a PasskeyChallenge, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Takes a challenge: it is gone after this.
+    fn take_passkey_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<PasskeyChallenge>, StoreError>>;
 }
 
 /// Accounts in memory, for tests and a server without a database: lost on a restart.
@@ -188,6 +263,8 @@ struct Mem {
     recovery: HashMap<String, Vec<Digest>>,
     challenges: HashMap<Digest, Challenge>,
     mail_tokens: HashMap<Digest, MailToken>,
+    passkeys: Vec<Passkey>,
+    passkey_challenges: HashMap<Digest, PasskeyChallenge>,
 }
 
 impl MemStore {
@@ -390,15 +467,73 @@ impl Store for MemStore {
             Ok(())
         })
     }
+
+    fn add_passkey<'a>(&'a self, passkey: &'a Passkey) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if !m.accounts.contains_key(&passkey.account) {
+                return Err(StoreError::Store(format!("no account {}", passkey.account)));
+            }
+            if m.passkeys.iter().any(|p| p.id == passkey.id) {
+                return Err(StoreError::Taken);
+            }
+            m.passkeys.push(passkey.clone());
+            Ok(())
+        })
+    }
+
+    fn passkeys<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Passkey>, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).passkeys.iter().filter(|p| p.account == account).cloned().collect()) })
+    }
+
+    fn passkey<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<Option<Passkey>, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).passkeys.iter().find(|p| p.id == id).cloned()) })
+    }
+
+    fn remove_passkey<'a>(&'a self, account: &'a str, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let before = m.passkeys.len();
+            m.passkeys.retain(|p| p.account != account || p.id != id);
+            Ok(m.passkeys.len() < before)
+        })
+    }
+
+    fn use_passkey<'a>(&'a self, id: &'a str, counter: u32, at_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let Some(p) = m.passkeys.iter_mut().find(|p| p.id == id) else { return Ok(false) };
+            if counter > p.counter || (counter == 0 && p.counter == 0) {
+                p.counter = counter;
+                p.used_ms = Some(at_ms);
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+
+    fn passkey_challenge<'a>(&'a self, challenge: &'a PasskeyChallenge, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            m.passkey_challenges.retain(|_, c| c.created_ms >= stale_before_ms);
+            m.passkey_challenges.insert(challenge.digest.clone(), challenge.clone());
+            Ok(())
+        })
+    }
+
+    fn take_passkey_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<PasskeyChallenge>, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).passkey_challenges.remove(digest)) })
+    }
 }
 
 /// The store's contract, for the memory store here and Postgres in the e2e tests.
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance {
-    use super::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError, TotpState};
+    use super::{Account, Ceremony, Challenge, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store, StoreError, TotpState};
     use crate::address::Email;
     use crate::password::Hash;
     use crate::token::Digest;
+    use crate::webauthn::PublicKey;
 
     const HASH: &str = "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
     const OTHER: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
@@ -427,6 +562,57 @@ pub mod conformance {
         a_challenge_is_taken_once(store).await;
         a_mailed_link_is_taken_once_for_its_purpose(store).await;
         an_address_is_verified_once(store).await;
+        passkeys_are_kept_counted_and_removed(store).await;
+        a_passkey_challenge_is_taken_once_and_stale_ones_go(store).await;
+    }
+
+    /// A credential id is kept once across accounts; a counter only goes forward, or stays 0.
+    pub async fn passkeys_are_kept_counted_and_removed(store: &dyn Store) {
+        store.create(&account("p1a1", "pat@example.com")).await.expect("create");
+        store.create(&account("p1a2", "quinn@example.com")).await.expect("create");
+        let key = |b: u8| PublicKey::Ed25519(vec![b; 32]);
+        let passkey = |id: &str, account: &str, counter| Passkey {
+            id: id.into(),
+            account: account.into(),
+            key: key(7),
+            counter,
+            name: "laptop".into(),
+            created_ms: 3_000,
+            used_ms: None,
+        };
+        store.add_passkey(&passkey("cred-a", "p1a1", 5)).await.expect("add");
+        store.add_passkey(&passkey("cred-z", "p1a1", 0)).await.expect("add");
+        assert_eq!(store.add_passkey(&passkey("cred-a", "p1a2", 0)).await, Err(StoreError::Taken), "an id is one passkey's");
+        assert_eq!(store.passkeys("p1a1").await.expect("list").len(), 2);
+        assert_eq!(store.passkeys("p1a2").await.expect("list"), []);
+        assert_eq!(store.passkey("cred-a").await.expect("read"), Some(passkey("cred-a", "p1a1", 5)));
+
+        assert!(!store.use_passkey("cred-a", 5, 4_000).await.expect("use"), "not forward");
+        assert!(store.use_passkey("cred-a", 6, 4_000).await.expect("use"));
+        let used = store.passkey("cred-a").await.expect("read").expect("there");
+        assert_eq!((used.counter, used.used_ms), (6, Some(4_000)));
+        assert!(store.use_passkey("cred-z", 0, 4_100).await.expect("use"), "keeps none");
+        assert!(store.use_passkey("cred-z", 0, 4_200).await.expect("use"), "still none");
+        assert!(!store.use_passkey("nope", 9, 4_000).await.expect("use"));
+
+        assert!(!store.remove_passkey("p1a2", "cred-a").await.expect("remove"), "another account's");
+        assert!(store.remove_passkey("p1a1", "cred-a").await.expect("remove"));
+        assert_eq!(store.passkey("cred-a").await.expect("read"), None);
+    }
+
+    pub async fn a_passkey_challenge_is_taken_once_and_stale_ones_go(store: &dyn Store) {
+        store.create(&account("p2a1", "rae@example.com")).await.expect("create");
+        let challenge = |d: &str, account: Option<&str>, at| PasskeyChallenge {
+            digest: Digest::stored(d.repeat(64)),
+            account: account.map(str::to_owned),
+            ceremony: Ceremony::Sudo,
+            created_ms: at,
+        };
+        store.passkey_challenge(&challenge("e", Some("p2a1"), 1_000), 0).await.expect("keep");
+        store.passkey_challenge(&challenge("f", None, 9_000), 5_000).await.expect("keep, dropping the stale");
+        assert_eq!(store.take_passkey_challenge(&challenge("e", None, 0).digest).await.expect("take"), None, "stale, dropped");
+        assert_eq!(store.take_passkey_challenge(&challenge("f", None, 0).digest).await.expect("take"), Some(challenge("f", None, 9_000)));
+        assert_eq!(store.take_passkey_challenge(&challenge("f", None, 0).digest).await.expect("take"), None, "taken once");
     }
 
     /// A link is taken once and only for what it was sent for; dropping an account's links of one

@@ -8,15 +8,18 @@
 //! - [`store`]: where accounts and sessions are kept: in memory, or Postgres (feature `postgres`).
 //! - [`service`]: sign-up, sign-in, the signed-in account and sign-out, over a store and a clock.
 //! - [`two_factor`]: an authenticator app, recovery codes and sudo mode.
+//! - [`webauthn`], [`cbor`] and [`passkeys`]: passkeys, checked on `ring`.
 //! - [`mail`] and [`links`]: the letters mek mails, and the links in them that verify an address and
 //!   reset a password.
 //!
 //! `mek serve` serves these only with `MEK_ACCOUNTS=on` (docs/accounts.md).
 
 pub mod address;
+pub mod cbor;
 pub mod limit;
 pub mod links;
 pub mod mail;
+pub mod passkeys;
 pub mod password;
 pub mod recovery;
 pub mod seal;
@@ -25,6 +28,7 @@ pub mod store;
 pub mod token;
 pub mod totp;
 pub mod two_factor;
+pub mod webauthn;
 
 pub use address::Email;
 pub use mail::{Mail, Mailer, Outbox};

@@ -51,6 +51,12 @@ pub struct Policy {
     pub mail_per_address: Rate,
     /// Password resets asked from one network.
     pub reset_per_network: Rate,
+    /// How long a passkey challenge can be answered.
+    pub passkey_life: Duration,
+    /// Passkey sign-ins started from one network.
+    pub passkey_per_network: Rate,
+    /// Passkeys one account may have.
+    pub max_passkeys: usize,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -74,6 +80,9 @@ impl Default for Policy {
             reset_life: Duration::from_hours(1),
             mail_per_address: Rate { burst: 3, every: Duration::from_mins(20) },
             reset_per_network: Rate { burst: 5, every: Duration::from_mins(10) },
+            passkey_life: Duration::from_mins(5),
+            passkey_per_network: Rate { burst: 20, every: Duration::from_secs(30) },
+            max_passkeys: 20,
         }
     }
 }
@@ -106,6 +115,15 @@ pub enum Refused {
     /// A mailed link that isn't one, was used, or is too old.
     #[error("the link is wrong, used or too old: ask for a new one")]
     Link,
+    /// A passkey that isn't this account's, didn't verify, or answered a challenge mek didn't ask.
+    #[error("the passkey didn't work: try again")]
+    Passkey,
+    /// The server doesn't know its public address, which passkeys are bound to.
+    #[error("passkeys aren't available on this server")]
+    NoPasskeys,
+    /// The account has as many passkeys as it may.
+    #[error("remove a passkey first: an account has at most {0}")]
+    TooManyPasskeys(usize),
     /// The server has no `MEK_ACCOUNTS_KEY`, so it can't keep an authenticator app's secret.
     #[error("two-factor isn't available on this server")]
     NoKey,
@@ -167,6 +185,8 @@ pub struct Accounts {
     pub(crate) post: Option<Post>,
     pub(crate) mails: Limits,
     pub(crate) reset_network: Limits,
+    pub(crate) passkey_network: Limits,
+    pub(crate) rp: Option<crate::webauthn::RelyingParty>,
 }
 
 /// What sends the letters, in the background.
@@ -200,6 +220,8 @@ impl Accounts {
             codes: limits(policy.code_per_account),
             mails: limits(policy.mail_per_address),
             reset_network: limits(policy.reset_per_network),
+            passkey_network: limits(policy.passkey_per_network),
+            rp: None,
             seal: None,
             post: None,
             hashing: Semaphore::new(policy.hashing_at_once.max(1)),
@@ -221,6 +243,13 @@ impl Accounts {
     #[must_use]
     pub fn with_mail(mut self, mailer: Arc<dyn Mailer>, base: &str) -> Self {
         self.post = Some(Post { mailer, letters: Letters::new(base) });
+        self
+    }
+
+    /// With mek's public address, which passkeys are bound to.
+    #[must_use]
+    pub fn with_relying_party(mut self, rp: crate::webauthn::RelyingParty) -> Self {
+        self.rp = Some(rp);
         self
     }
 
