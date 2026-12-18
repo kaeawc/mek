@@ -2318,16 +2318,20 @@ fn people_say_who_can_do_what() {
     rt.update(|s, tx| s.go_at(Scope::Org, "people", tx));
     settle(&mut rt);
     let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
-    assert!(answer.contains("4 people, 4 agents"), "{answer}");
+    assert_eq!(answer, "8 members: 4 people, 4 agents; 2 change rules.");
     deeper(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|l| l == "agent · can push and open changes · ledger"), "an agent reads as what its grant allows");
     assert!(texts.iter().any(|l| l == "can change rules and merge · northwind"), "a role reads as what it allows");
-    let order: Vec<String> =
-        texts.iter().filter(|l| ["Sam Rivera", "Lee Park", "waaagh-impl", "Kim Oduya"].contains(&l.as_str())).cloned().collect();
-    assert_eq!(order.first().map(String::as_str), Some("Sam Rivera"), "most able first: {order:?}");
+    assert!(texts.iter().any(|l| l == "agent · can send alerts and ask · 3 repositories"), "a grant that only alerts says so");
+    let names = ["Sam Rivera", "Ana Lima", "Lee Park", "waaagh-impl", "waaagh-fix", "waaagh-ops", "Kim Oduya", "review-bot"];
+    let order: Vec<&str> = texts.iter().map(String::as_str).filter(|l| names.contains(l)).take(names.len()).collect();
+    assert_eq!(order, names, "rules, then push, then ask, then comment; people before agents within each");
     rt.click("people-list-3");
     settle(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    assert!(texts.iter().any(|l| l.contains("g-17, given by Sam Rivera")), "the detail names the grant and who gave it");
+    assert!(texts.iter().any(|l| l.contains("g-17 for Sam Rivera")), "the detail names the grant and whose it is");
+    rt.click("people-agent");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "agents", "an agent's detail opens what it is doing");
 }

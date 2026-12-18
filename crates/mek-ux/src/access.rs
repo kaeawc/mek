@@ -9,6 +9,8 @@ pub enum Can {
     Rules,
     /// Push and open changes; a change merges once its review passes.
     Push,
+    /// An agent that may only alert and ask (for a limit, an answer); it never changes code.
+    Ask,
     /// Comment, file findings and read; nothing it does changes code.
     Comment,
 }
@@ -23,9 +25,16 @@ impl Can {
         }
     }
 
-    /// An agent's grant: one that may push pushes; any other only comments or asks.
+    /// An agent's grant: one that may push pushes, one that may comment comments, any other only
+    /// alerts and asks.
     pub fn of_grant(may: &[&str]) -> Self {
-        if may.contains(&"push") { Can::Push } else { Can::Comment }
+        if may.contains(&"push") {
+            Can::Push
+        } else if may.contains(&"comment") {
+            Can::Comment
+        } else {
+            Can::Ask
+        }
     }
 
     /// The few words a row shows.
@@ -33,6 +42,7 @@ impl Can {
         match self {
             Can::Rules => "can change rules and merge",
             Can::Push => "can push and open changes",
+            Can::Ask => "can send alerts and ask",
             Can::Comment => "can comment and read",
         }
     }
@@ -49,9 +59,10 @@ mod tests {
         assert_eq!(Can::of_role("write"), Can::Push);
         assert_eq!(Can::of_role("read"), Can::Comment);
         assert_eq!(Can::of_grant(&["push", "open changes"]), Can::Push);
-        assert_eq!(Can::of_grant(&["send alerts"]), Can::Comment);
-        let mut v = [Can::Comment, Can::Rules, Can::Push];
+        assert_eq!(Can::of_grant(&["comment", "file findings"]), Can::Comment);
+        assert_eq!(Can::of_grant(&["send alerts", "ask for a higher limit"]), Can::Ask);
+        let mut v = [Can::Comment, Can::Ask, Can::Rules, Can::Push];
         v.sort();
-        assert_eq!(v, [Can::Rules, Can::Push, Can::Comment]);
+        assert_eq!(v, [Can::Rules, Can::Push, Can::Ask, Can::Comment]);
     }
 }

@@ -2,9 +2,10 @@
 //! (`mek_ux::access::Can`). A person acts through a role, an agent through a grant a person gave;
 //! each row says what it allows, in words, and where.
 
+use mek_ux::Scope;
 use mek_ux::access::Can;
 use mek_ux::agent::grant_words;
-use rune::{Cx, El, col};
+use rune::{Cx, El, Tx, col};
 
 use crate::State;
 use crate::surfaces::Surface;
@@ -18,7 +19,7 @@ pub(crate) fn module() -> Surface {
 /// Name, role, where, through which rule.
 const PEOPLE: &[(&str, &str, &str, &str)] = &[
     ("Sam Rivera", "admin", "northwind", "role admin on the org"),
-    ("Ana Lima", "maintain, billing", "payments/", "role maintain on payments/; billing on the org"),
+    ("Ana Lima", "maintain, billing", "ledger", "role maintain on ledger; billing on the org"),
     ("Lee Park", "write", "web/", "role write on web/"),
     ("Kim Oduya", "read", "northwind", "role read on the org"),
 ];
@@ -57,7 +58,7 @@ fn members() -> Vec<Member> {
             many => format!("{} repositories", many.len()),
         };
         let spent = if a.spend.1 == 0 {
-            "nothing; it has no budget".to_string()
+            "nothing; no machine time".to_string()
         } else {
             format!("{} of {} this month", dollars(a.spend.0), dollars(a.spend.1))
         };
@@ -66,7 +67,7 @@ fn members() -> Vec<Member> {
             agent: true,
             can: Can::of_grant(a.may),
             at,
-            facts: vec![("Grant", format!("{}, given by {}", a.grant, a.owner)), ("Allows", grant_words(a.may, a.repos)), ("Spent", spent)],
+            facts: vec![("Grant", format!("{} for {}", a.grant, a.owner)), ("Allows", grant_words(a.may, a.repos)), ("Spent", spent)],
         }
     }));
     v.sort_by_key(|m| m.can);
@@ -103,12 +104,25 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         })
         .collect();
     let sel = s.selected().min(all.len() - 1);
-    let rows = ui::rows(s, "people-list", "fold-people", items, "Those who only comment and read.", &p);
+    let rows = ui::rows(s, "people-list", "fold-people", items, "Fewer rights, fewest last.", &p);
     let agents = all.iter().filter(|m| m.agent).count();
     let rules = all.iter().filter(|m| m.can == Can::Rules).count();
-    let line = format!("{} can act here: {} people, {agents} agents. {rules} change rules.", all.len(), all.len() - agents);
+    let many = |n: usize, one: &str, more: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {more}") };
+    let line = format!(
+        "{} members: {}, {}; {} rules.",
+        all.len(),
+        many(all.len() - agents, "person", "people"),
+        many(agents, "agent", "agents"),
+        if rules == 1 { "1 changes".to_string() } else { format!("{rules} change") }
+    );
     let mut side = col().w_full().gap(ui::sp::X3).child(detail(&all[sel], &p));
-    if let Some(h) = ui::hint(s, "members", "Agents are members too: each acts under a grant a person gave, with a spend limit.", &p) {
+    if all[sel].agent {
+        side = side.child(
+            ui::link_row("people-agent".to_string(), 0, false, &p, t("What it is doing now", ui::body(), p.accent))
+                .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::Org, "agents", tx)),
+        );
+    }
+    if let Some(h) = ui::hint(s, "members", "Agents are members too: each acts under a grant for a person, and only as it allows.", &p) {
         side = side.child(h);
     }
     col().key("people").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "People", s.org.name, "people", &p)).child(ui::ask_q(
