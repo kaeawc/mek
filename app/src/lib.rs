@@ -73,6 +73,9 @@ pub const PANE_ACTIONS: &[PaneAction] = &[
     PaneAction { id: "app.pane.previous", label: "Previous pane", key: "mod+backslash p", chord: None },
 ];
 
+/// What Cmd-W dispatches: `app.pane.close`, or on the last pane closing the window.
+pub const CLOSE_OR_WINDOW: &str = "app.pane.close-or-window";
+
 /// Runs pane action `id` on the focused pane.
 fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     match id {
@@ -81,15 +84,20 @@ fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         "app.pane.maximize" => {
             s.panes.toggle_max();
         }
-        // The last pane closes the window, as Cmd-W does everywhere else (owner, 2026-12-18).
-        "app.pane.close" if s.panes.len() == 1 => {
-            #[cfg(test)]
-            {
-                s.window_closed = true;
+        // Cmd-W: the focused pane, or the window when it is the last (owner, 2026-12-18). Only
+        // the key does this; the palette, the header and the chord close a pane and never the
+        // window. On the web the window is the page: closing it would stop the app and leave a
+        // blank canvas, and the browser closes its own tab on Cmd-W.
+        CLOSE_OR_WINDOW if s.panes.len() == 1 => {
+            if !cfg!(target_arch = "wasm32") {
+                #[cfg(test)]
+                {
+                    s.window_closed = true;
+                }
+                tx.close_window();
             }
-            tx.close_window();
         }
-        "app.pane.close" => {
+        "app.pane.close" | CLOSE_OR_WINDOW => {
             let id = s.panes.focus();
             s.close_pane(id, tx);
         }
@@ -822,7 +830,7 @@ pub fn rune_keys(key: &str) -> String {
 pub fn keymap() -> Keymap {
     let mut km = Keymap::new().bind("mod+k", PALETTE);
     for a in PANE_ACTIONS {
-        km = km.bind(a.key, a.id);
+        km = km.bind(a.key, if a.id == "app.pane.close" { CLOSE_OR_WINDOW } else { a.id });
         if let Some(chord) = a.chord {
             km = km.bind(chord, a.id);
         }
@@ -2314,8 +2322,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(shell);
     // A phone shows one pane: nothing there splits, so neither the keys nor the palette offer it.
     if f != Form::Phone {
-        for a in PANE_ACTIONS {
-            let id = a.id;
+        for id in PANE_ACTIONS.iter().map(|a| a.id).chain([CLOSE_OR_WINDOW]) {
             root = root.on_action_id(id, move |s: &mut State, tx: &mut Tx| pane_action(s, id, tx));
         }
     }

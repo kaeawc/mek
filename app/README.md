@@ -26,7 +26,10 @@ Until the backend is served, an action only says which `mek` command would run.
   and close as in a terminal (owner, 2026-12-18; Ctrl off macOS), and Cmd-W on the last pane
   closes the window. The rest are one prefix, Cmd-\ (Ctrl-\ off macOS), then a plain key, so
   none is a browser's or a desktop's. A browser tab keeps Cmd-W and doesn't pass it to the page
-  (outside an installed app window), so the three also have a chord under the prefix:
+  (outside an installed app window), so the three also have a chord under the prefix. The
+  chord, the palette and the pane's header close a pane but never the window, and on the web
+  Cmd-W on the last pane does nothing, since the window is the page. Off macOS, Ctrl-D and
+  Ctrl-W reach the keymap even while a text field has focus:
 
   | Keys | Action |
   | --- | --- |

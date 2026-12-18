@@ -1787,10 +1787,31 @@ fn cmd_d_splits_and_cmd_w_closes() {
     assert!(!rt.state.panes.visible().contains(&down));
     pane_key(&mut rt, Key::Text("x".into()));
     assert_eq!(rt.state.panes.len(), 1, "the chord closes one too");
-    assert!(!rt.state.window_closed);
+    // The last pane: the chord and the palette close nothing; only Cmd-W closes the window.
+    pane_key(&mut rt, Key::Text("x".into()));
+    rt.update(|s, tx| {
+        pane_action(s, "app.pane.close", tx);
+    });
+    assert!(!rt.state.window_closed, "only Cmd-W closes the window");
     cmd(&mut rt, "w", false);
     assert_eq!(rt.state.panes.len(), 1);
     assert!(rt.state.window_closed, "the last pane's Cmd-W closes the window");
+    // A host may send the shifted letter.
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.key(KeyEvent { key: Key::Text("D".into()), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.len(), 2, "Shift-Cmd-D as D splits too");
+}
+
+/// A phone shows one pane: Cmd-D and Cmd-W change nothing there.
+#[test]
+fn a_phone_ignores_the_pane_keys() {
+    let mut rt = runtime_at((390.0, 844.0));
+    cmd(&mut rt, "d", false);
+    cmd(&mut rt, "d", true);
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 1);
+    assert!(!rt.state.window_closed);
 }
 
 /// A phone shows one pane: no split in the palette or the keys; Search is one tap; the tab row
