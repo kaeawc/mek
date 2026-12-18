@@ -64,7 +64,7 @@ pub(super) const ACCESS_LIST: Operation = op(
     Safety::ReadOnly,
     "Who and which agents can do what here, and which grant allows it.",
     &[LIMIT],
-    &["actions", "grant", "kind", "role", "who"],
+    &["actions", "can", "grant", "kind", "role", "who"],
 );
 pub(super) const ACCESS_REVOKE: Operation =
     op(("access", "revoke"), person(None), "Take a person's role or an agent's grant away.", &[TO], &["grant", "revokedAt", "to"]);

@@ -415,6 +415,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   something else, then those at work with their change and last action; idle ones last. A grant reads
   as a sentence ("May push and open changes in ledger.") with what it spent this month against its
   limit, as Billing shows it (`mek_ux::agent`).
+- **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
+  lists people and agents together, most able first: those who change rules and merge, those who push
+  and open changes, then those who only comment and read. Each row says what its role or grant
+  allows, in words, and where; an agent's detail names its grant, who gave it and what it spent
+  (`mek_ux::access`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.
