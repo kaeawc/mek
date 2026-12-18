@@ -273,22 +273,40 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | Function | Does | With |
 | --- | --- | --- |
 | `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell) | ci-verdict and one-unit, no machine |
-| `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock` | lock-rules, no machine |
+| `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list) | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
 | `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
-| `format({ files })` | rustfmt | the repository's toolchain |
-| `lint({ features, target })` | clippy, warnings fail | the toolchain |
-| `docs({ features })` | rustdoc, broken links fail | the toolchain |
-| `test({ features, packages, env })` | the tests | nextest |
+| `format({ files, workspace })` | rustfmt | the repository's toolchain |
+| `lint({ features, target, ... })` | clippy, warnings fail; takes the build options below | the toolchain |
+| `check({ packages, target, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below | the toolchain |
+| `docs({ features, ... })` | rustdoc, broken links fail; takes the build options below | the toolchain |
+| `test({ features, packages, env, profile, threads, ignored, filter, workspace })` | the tests; `ignored` is `"only"` or `"include"`, `filter` a nextest filterset, `threads` 1 to 64 | nextest |
 | `textLint()` | spelling and links (typos, relative links in the Markdown) | pinned in mek's image |
 | `shellLint()` | shell scripts and workflows (shellcheck, actionlint, zizmor) | pinned in mek's image |
-| `shellTest()` | the shell scripts' own tests (`scripts/*.test.sh`); the lint is `shellLint` | pinned in mek's image |
+| `shellTest({ paths })` | the shell scripts' own tests (`scripts/*.test.sh`, or the `.sh` globs `paths` names); the lint is `shellLint` | pinned in mek's image |
 | `checkUnsafe()` | `unsafe` only in the crates the repository lists as boundaries | no machine |
 | `verify({ check })` | `check` is `"tla"` (TLC on the specs) or `"loom"` (the `cfg(loom)` tests); nothing else, and no default | Java and the pinned `tla2tools.jar`; the toolchain |
 | `dependencyPolicy()`, `unusedDependencies()`, `publicApi()` | cargo-deny, cargo-shear, cargo-semver-checks | pinned in mek's image |
 
 All but `plan` also take `when`. `change` is data: the pull request's number, commits and labels.
+
+The build options of `lint`, `docs` and `check`, most of them also `test`'s, are what auto-mobile-oss/simee's Linux jobs
+pass cargo (#163):
+
+- `features`: `"all"`, or a list of features, each `feature` or `package/feature`. `noDefaultFeatures`: true or false.
+- `packages`: package names; none is the workspace.
+- `profile`: a cargo profile by name, such as `"ci"`.
+- `target`: `x86_64-unknown-linux-gnu` (the default), `aarch64-apple-darwin`, `x86_64-pc-windows-msvc` (cargo-xwin and its
+  SDK, pinned in mek's image) or `wasm32-unknown-unknown`. A target other than the machine's is linted, documented and
+  checked, never linked or run.
+- `cfg`: names for `--cfg`, on that target's rustflags, such as `simee_no_apple_sdk`.
+- `env`: the build's environment, by name, such as `LIBSQLITE3_SYS_USE_PKG_CONFIG`. No `CARGO*`, `RUSTC*`, `RUSTFLAGS`,
+  `PATH`, `HOME` or `LD_PRELOAD`, and no value with `://`.
+- `workspace`: the directory of another workspace in the repository, such as `desktop`; the root's by default.
+
+Every option is one of the job's inputs, and none is a command, a URL or a version: a name with spaces, quotes or `=`,
+a path with `..` and a target not in the list are refused.
 
 "The toolchain" is the one `rust-toolchain.toml` pins; every other tool is mek's. A machine runs mek's
 own image, so it has the same tools as the server. ci-setup gets the code, the toolchain and the cache

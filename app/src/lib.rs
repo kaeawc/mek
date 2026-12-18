@@ -17,6 +17,7 @@ pub mod fold;
 pub mod live;
 pub mod org;
 pub mod panes;
+pub mod session;
 pub mod surfaces;
 pub mod twin;
 pub mod ui;
@@ -949,6 +950,7 @@ fn repos_view(s: &State, p: &Pal) -> El {
             .child(t(name, ui::body(), p.ink))
     };
     let field = text_input(&s.repo_query, ui::body())
+        .color(p.ink)
         .key("repo-find")
         .w_full()
         .h(ui::hit(36.0))
@@ -1172,6 +1174,9 @@ pub fn palette_rows_at(query: &str, phone: bool) -> Vec<PaletteRow> {
     }
     if !q.is_empty() {
         rows.extend(
+            FINDS.iter().enumerate().filter(|(_, f)| hit(&format!("{} {} {}", f.kind, f.text, f.cli))).map(|(i, _)| PaletteRow::Find(i)),
+        );
+        rows.extend(
             CONCEPTS
                 .iter()
                 .enumerate()
@@ -1192,7 +1197,51 @@ pub enum PaletteRow {
     TabsPlace,
     /// An idea of the app, explained in a line; choosing it goes where it shows.
     Concept(usize),
+    /// A thing found by name ([`FINDS`]): a change, code, a repository or an issue; choosing it opens it.
+    Find(usize),
 }
+
+/// Where a found thing opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// A change, in its repository.
+    Change(&'static str, u32),
+    /// A repository's code, where its symbols' references are.
+    Code(&'static str),
+    /// A repository's overview.
+    Repo(&'static str),
+}
+
+impl Opens {
+    /// The surface it opens.
+    pub const fn chunk(self) -> &'static str {
+        match self {
+            Opens::Change(..) => "change",
+            Opens::Code(_) => "code",
+            Opens::Repo(_) => "repo",
+        }
+    }
+}
+
+/// A thing the palette finds by name, with the `mek` command that shows the same: the read of the
+/// surface it opens, or an action there.
+pub struct Find {
+    pub kind: &'static str,
+    pub text: &'static str,
+    pub cli: &'static str,
+    pub opens: Opens,
+}
+
+/// What the palette searches besides its commands (sample data, as the surfaces' own): search and
+/// commands in one list, each row naming the `mek` command it stands for.
+pub const FINDS: &[Find] = &[
+    Find { kind: "Change", text: "#412 Prorate invoices on plan change", cli: "mek pr view 412", opens: Opens::Change("ledger", 412) },
+    Find { kind: "Change", text: "#418 Upgrade fastparse-x", cli: "mek pr view 418", opens: Opens::Change("ledger", 418) },
+    Find { kind: "Change", text: "#77 Revert one hunk of #409", cli: "mek pr view 77", opens: Opens::Change("gateway", 77) },
+    Find { kind: "Code", text: "fn charge_customer · ledger", cli: "mek code refs charge_customer", opens: Opens::Code("ledger") },
+    Find { kind: "Repository", text: "ledger", cli: "mek repo view ledger", opens: Opens::Repo("ledger") },
+    Find { kind: "Repository", text: "gateway", cli: "mek repo view gateway", opens: Opens::Repo("gateway") },
+];
 
 /// An idea the app relies on: its name, the words someone might type, one line, and where it
 /// shows (a surface, and a folded line to open there).
@@ -1254,6 +1303,11 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
             pane_action(s, PANE_ACTIONS[i].id, tx);
         }
         PaletteRow::TabsPlace => s.move_tabs(),
+        PaletteRow::Find(i) => match FINDS[i].opens {
+            Opens::Change(repo, n) => s.go_in(Some(repo), Some(n), "change", tx),
+            Opens::Code(repo) => s.go_in(Some(repo), None, "code", tx),
+            Opens::Repo(repo) => s.go_repo(repo, tx),
+        },
         PaletteRow::Concept(i) => {
             let c = &CONCEPTS[i];
             s.go_chunk(c.chunk, tx);
@@ -2040,6 +2094,10 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
             PaletteRow::TabsPlace => {
                 ("palette-tabs-place".into(), s.tab_place.action_label().to_string(), "Tabs", String::new(), String::new())
             }
+            PaletteRow::Find(i) => {
+                let f = &FINDS[i];
+                (format!("palette-find-{i}"), f.text.to_string(), f.kind, String::new(), f.cli.to_string())
+            }
             PaletteRow::Concept(i) => {
                 let c = &CONCEPTS[i];
                 let title = SURFACES.iter().find(|sf| sf.chunk == c.chunk).map_or("", |sf| sf.title);
@@ -2105,6 +2163,7 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
         })
         .child(
             text_input(&pal_state.query, ui::body())
+                .color(p.ink)
                 .key("palette-input")
                 .w_full()
                 .h(if phone { 52.0 } else { 36.0 })

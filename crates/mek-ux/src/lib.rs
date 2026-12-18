@@ -8,7 +8,12 @@
 //! - every operation is reachable from the app, so nothing is only a command;
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
+pub mod agent;
 mod author;
+pub mod change;
+pub mod inbox;
+pub mod repo;
+pub mod session;
 pub use author::Author;
 
 /// A surface of the app: one screen, and one WebAssembly chunk on the web.
@@ -153,6 +158,8 @@ pub fn tabs(scope: Scope) -> impl Iterator<Item = &'static Tab> {
 pub static ACTIONS: &[Action] = &[
     action("inbox.delegate", "Hand to an agent", Some("shift-d"), ("inbox", "delegate")),
     action("inbox.done", "Done", Some("e"), ("inbox", "done")),
+    action("inbox.resume", "Resume where you left off", None, ("session", "view")),
+    action("inbox.sessions", "Your sessions", None, ("session", "list")),
     action("inbox.snooze", "Snooze", Some("s"), ("inbox", "snooze")),
     action("repo.add", "Add a repository", None, ("repo", "add")),
     action("repo.search", "Find a repository", Some("cmd-shift-o"), ("search", "repos")),

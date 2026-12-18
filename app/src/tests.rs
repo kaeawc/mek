@@ -184,14 +184,8 @@ fn going_somewhere_is_a_row_key_or_palette_never_a_button() {
 /// A list row with a destination opens it on one click; pointing at it only previews.
 #[test]
 fn a_row_that_leads_somewhere_opens_on_click() {
-    for (chunk, level) in [
-        ("changes", Scope::You),
-        ("repos", Scope::You),
-        ("dir", Scope::Dir),
-        ("org", Scope::Org),
-        ("files", Scope::Change),
-        ("search", Scope::You),
-    ] {
+    for (chunk, level) in [("changes", Scope::You), ("repos", Scope::You), ("dir", Scope::Dir), ("org", Scope::Org), ("search", Scope::You)]
+    {
         let mut rt = runtime_at((1440.0, 900.0));
         rt.update(move |s, tx| {
             s.dir = "payments".into();
@@ -560,6 +554,7 @@ fn every_corner_is_the_one_radius() {
         ("surfaces/change.rs", include_str!("surfaces/change.rs")),
         ("surfaces/ci.rs", include_str!("surfaces/ci.rs")),
         ("surfaces/code.rs", include_str!("surfaces/code.rs")),
+        ("surfaces/files.rs", include_str!("surfaces/files.rs")),
         ("surfaces/inbox.rs", include_str!("surfaces/inbox.rs")),
         ("surfaces/issues.rs", include_str!("surfaces/issues.rs")),
         ("surfaces/pipeline.rs", include_str!("surfaces/pipeline.rs")),
@@ -2062,4 +2057,255 @@ fn model_each_pane_keeps_what_it_shows() {
             assert_eq!((v.route.surface, v.route.level, v.view.lens), oracle[&id], "pane {id} shows what it showed");
         }
     }
+}
+
+/// A window kept as a session comes back as it was: its panes, each at its address and showing
+/// what it showed, the focus, the maximized pane, the tab list's place and the theme.
+#[test]
+fn a_kept_window_comes_back_as_it_was() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    rt.update(|s, tx| {
+        s.sel[s.surface] = 2;
+        s.split(Dir::Right, tx);
+        s.go_change(77, tx);
+        s.lens = 1;
+        s.scope = 2;
+        s.detail_open = true;
+        s.split(Dir::Down, tx);
+        s.go_chunk("queue", tx);
+        s.theme = ThemeMode::Dark;
+        s.tab_place = TabPlace::Top;
+    });
+    settle(&mut rt);
+    let kept = session::session_of(&rt.state);
+    assert_eq!(kept.panes().len(), 3);
+    assert_eq!(kept.focus, 2, "the last pane split off has the focus");
+    let text = kept.encode();
+    let back = mek_ux::session::Session::decode(&text).expect("what the app keeps, the server takes");
+    assert_eq!(back, kept);
+
+    let mut fresh = runtime_at((1440.0, 900.0));
+    fresh.update(move |s, tx| s.restore(&back, tx));
+    settle(&mut fresh);
+    let s = &fresh.state;
+    assert_eq!(s.panes.len(), 3);
+    assert_eq!(s.theme, ThemeMode::Dark);
+    assert_eq!(s.tab_place, TabPlace::Top);
+    assert_eq!(s.chunk(), "queue", "the focused pane is the one that had the focus");
+    assert_eq!(session::session_of(s), kept, "keeping it again gives the same session");
+    let leaves = s.panes.leaves();
+    let first = s.panes.view(leaves[0]).expect("first pane");
+    assert_eq!(SURFACES[first.route.surface].chunk, "changes");
+    assert_eq!(first.view.sel[first.route.surface], 2);
+    let second = s.panes.view(leaves[1]).expect("second pane");
+    assert_eq!((second.route.number, second.view.lens, second.view.scope, second.view.detail_open), (77, 1, 2, true));
+    assert_eq!(s.urls.last(), Some(&(false, s.path(s.surface))), "the address is the focused pane's, in place of the one there");
+}
+
+/// A session the command line or another version wrote still opens: one pane at its address, and
+/// a path the app doesn't know opens your inbox.
+#[test]
+fn any_kept_session_opens() {
+    let mut rt = runtime();
+    let one = mek_ux::session::Session::single("/northwind/ledger/changes/9");
+    rt.update(move |s, tx| s.restore(&one, tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 9));
+
+    let mut gone = mek_ux::session::Session::single("/no/such/place/here/at/all");
+    gone.maximized = Some(0);
+    rt.update(move |s, tx| s.restore(&gone, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.surface, 0, "the inbox");
+    assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
+}
+
+/// At most three choices before a fold, on every surface that asks: the rest open in place.
+#[test]
+fn three_choices_show_before_the_fold() {
+    for chunk in ["review", "inbox"] {
+        let mut rt = runtime_at((1440.0, 900.0));
+        open(&mut rt, chunk);
+        let n = choices::question(chunk).map_or(0, |q| q.choices.len());
+        let shown = |rt: &Runtime<State>| (0..n).filter(|i| rt.find(&format!("choice-{i}")).is_some()).count();
+        assert_eq!(shown(&rt), n.min(ui::FIRST_CHOICES), "{chunk}");
+        if n > ui::FIRST_CHOICES {
+            rt.click(ui::choices_more_key(chunk));
+            settle(&mut rt);
+            assert_eq!(shown(&rt), n, "{chunk}: the fold opens the rest");
+        }
+    }
+    // Opening the fold on one surface leaves another's closed.
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    rt.click(ui::choices_more_key("review"));
+    settle(&mut rt);
+    open(&mut rt, "inbox");
+    let n = choices::question("inbox").map_or(0, |q| q.choices.len());
+    if n > ui::FIRST_CHOICES {
+        assert!(rt.find(&format!("choice-{}", ui::FIRST_CHOICES)).is_none(), "the inbox's fold is its own");
+    }
+}
+
+/// A change's files open on the question, the files that need you first; a file opens its diff in
+/// place, with who wrote each line and whether a test ran it; the settled files wait behind a fold.
+#[test]
+fn a_file_opens_its_diff_in_place() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.starts_with("Can #412 merge?"), "{answer}");
+    assert!(rt.find("file-0-diff").is_some(), "the first file that needs you is open");
+    assert!(rt.find("file-3").is_none(), "the settled files are folded");
+    rt.click("file-1");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "files", "a file opens in place, not on another surface");
+    assert!(rt.find("file-1-diff").is_some() && rt.find("file-0-diff").is_none(), "one diff open: the chosen file's");
+    assert!(!rt.state.detail_open, "no sheet over the diff");
+    rt.click("files-settled");
+    settle(&mut rt);
+    rt.click("file-3");
+    settle(&mut rt);
+    assert!(rt.find("file-3-diff").is_some(), "a settled file opens the same way");
+    rt.click("files-settled");
+    settle(&mut rt);
+    assert!(rt.find("file-0-diff").is_some(), "folding the open file's group opens the first that needs you");
+    rt.click("fact-rule");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "review", "the rule leads to where you approve");
+
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut phone);
+    phone.click("answer");
+    settle(&mut phone);
+    assert!(phone.find("file-0-diff").is_some(), "a phone opens the same diff, a tap deeper");
+}
+
+/// A change's Overview tells its story: the latest steps, each concept named where it first
+/// happens, the earlier steps behind one fold, then what waits now.
+#[test]
+fn a_change_tells_its_story() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "change", tx));
+    settle(&mut rt);
+    assert!(rt.find("change-story").is_some() && rt.find("story-now").is_some());
+    let steps = |rt: &Runtime<State>| (0..10).filter(|i| rt.find(&format!("story-{i}")).is_some()).count();
+    assert_eq!(steps(&rt), 3, "the latest three steps, the rest folded");
+    assert!(rt.find("story-4-concept").is_some(), "reuse is named where it happens");
+    rt.click("change-earlier");
+    settle(&mut rt);
+    assert_eq!(steps(&rt), 6, "the fold opens the earlier steps in place");
+    assert!(rt.find("story-0-concept").is_some(), "the grant is named at the ask");
+}
+
+/// Repositories lead with what is wrong: a red main first, saying who is on it, then where
+/// something waits on you or agents work; the side says its rules in words, not setting names.
+#[test]
+fn repositories_lead_with_what_is_wrong() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.repo_view = 2;
+        s.go_at(Scope::You, "repos", tx);
+    });
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger") && answer.contains("on it"), "{answer}");
+    deeper(&mut rt);
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(labels.iter().any(|l| l.contains("Approvals a change needs")), "the rules in words");
+    assert!(!labels.iter().any(|l| l == "review.required"), "no setting names on the list's side");
+    assert!(org::KEYS.iter().all(|k| org::plain(k) != "Setting"), "every setting has its words");
+    let opens = |i: usize| {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| {
+            s.repo_view = 2;
+            s.go_at(Scope::You, "repos", tx);
+        });
+        settle(&mut rt);
+        deeper(&mut rt);
+        rt.click(&format!("repo-list-{i}"));
+        settle(&mut rt);
+        rt.state.repo().to_string()
+    };
+    assert_eq!(opens(0), "ledger", "the red one is first and opens");
+    assert_eq!(opens(2), "infra", "an agent at work ranks above quiet ones listed before it");
+}
+
+/// Changes open on what waits on you, then checks, agents and what is ready; each group past its
+/// first rows, and the landed ones, wait behind a fold; a row opens its change.
+#[test]
+fn changes_group_by_what_they_wait_on() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    deeper(&mut rt);
+    let top = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
+    let you = top(&rt, "changes-you").expect("waiting on you");
+    let checks = top(&rt, "changes-checks").expect("waiting on checks");
+    assert!(you < checks, "you come before checks");
+    assert!(rt.find("changes-list-0").is_some() && rt.find("changes-list-1").is_some(), "what waits on you shows whole");
+    assert!(rt.find("changes-list-5").is_none(), "the landed ones are folded");
+    rt.click("changes-landed");
+    settle(&mut rt);
+    assert!(rt.find("changes-list-5").is_some(), "the fold opens in place");
+    rt.click("changes-list-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a row opens its change");
+}
+
+/// Search answers first: where it is defined and what changed it, then where it is used, then the
+/// changes that touch it, each opening. The palette finds the same things by name beside its
+/// commands, each row naming its `mek` command.
+#[test]
+fn search_answers_first_and_the_palette_finds_things() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "search");
+    deeper(&mut rt);
+    let answer = rect(&rt, "search-answer").expect("the answer");
+    let used = rect(&rt, "search-used").expect("where it is");
+    assert!(answer[1] < used[1], "the answer comes first");
+    rt.click("search-change-412");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a change that touches it opens");
+
+    assert!(!palette_rows("").iter().any(|r| matches!(r, PaletteRow::Find(_))), "only when asked");
+    let rows = palette_rows("412");
+    let i = rows.iter().find_map(|r| if let PaletteRow::Find(i) = r { Some(*i) } else { None }).expect("#412 is found");
+    assert_eq!(FINDS[i].cli, "mek pr view 412");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(move |s, tx| choose(s, PaletteRow::Find(i), tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("change", "ledger", 412));
+    for f in FINDS {
+        let mut words = f.cli.split_whitespace().skip(1);
+        let (g, v) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let chunk = f.opens.chunk();
+        let reads = SURFACES.iter().any(|s| s.chunk == chunk && s.reads == (g, v));
+        let acts = ACTIONS.iter().any(|a| a.surface() == chunk && a.command == (g, v));
+        assert!(reads || acts, "{}: the command of where it opens ({chunk})", f.cli);
+        if let Opens::Change(_, n) = f.opens {
+            assert!(f.text.starts_with(&format!("#{n} ")), "{}: its title is the change's", f.text);
+        }
+    }
+}
+
+/// Agents open on the ones that wait on you, each saying what it is doing and on what it waits;
+/// the side says its grant in words, and no live bar sits under the question.
+#[test]
+fn agents_say_what_they_are_doing() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "agents");
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("waits on you"), "{answer}");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t.starts_with("waits on you:")), "the first says on what it waits");
+    assert!(texts.iter().any(|t| t.starts_with("May push")), "the grant in words");
+    let q = rect(&rt, "answer").expect("the question");
+    let list = rect(&rt, "agent-list").expect("the list");
+    let between = rt.elements().into_iter().filter(|e| on_screen(e) && e.rect[1] > q[1] + q[3] && e.rect[1] + e.rect[3] < list[1]);
+    assert!(between.into_iter().all(|e| e.help.as_deref() != Some("Agent updates, live")), "no bar under the question");
+    assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
 }

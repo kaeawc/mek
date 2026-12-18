@@ -14,6 +14,7 @@ mod health;
 pub mod provenance;
 pub mod requests;
 mod serve;
+pub mod sessions;
 pub mod settings;
 mod state;
 pub mod unpushed;

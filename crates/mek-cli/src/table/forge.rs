@@ -48,9 +48,9 @@ const SETTLES: Safety = Safety::Limited { idempotent: true };
 pub(super) const ACCESS_AGENTS: Operation = op(
     ("access", "agents"),
     Safety::ReadOnly,
-    "Your agents: each grant, whose it is, what it may do, and what it is doing now.",
+    "Your agents: what each is doing now and whom it waits on (`waitsOn`), the ones waiting on you first; its change, its last action, and its grant: whose it is, what it may do, and what it spent this month against its limit.",
     &[LIMIT],
-    &["doing", "grant", "name", "owner", "scope"],
+    &["change", "doing", "grant", "lastAction", "name", "owner", "scope", "spend", "waitsOn"],
 );
 pub(super) const ACCESS_GRANT: Operation = op(
     ("access", "grant"),
@@ -186,9 +186,9 @@ pub(super) const INBOX_DONE: Operation = op(("inbox", "done"), SETTLES, "Mark an
 pub(super) const INBOX_LIST: Operation = op(
     ("inbox", "list"),
     Safety::ReadOnly,
-    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here.",
+    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here and what answering it unblocks; the ones that unblock agents come first, then merges, then people.",
     &[LIMIT],
-    &["id", "kind", "reason", "repository", "title", "url"],
+    &["id", "kind", "reason", "repository", "title", "unblocks", "url"],
 );
 pub(super) const INBOX_SNOOZE: Operation = op(
     ("inbox", "snooze"),
@@ -261,9 +261,9 @@ pub(super) const PR_DIFF: Operation = op(
 pub(super) const PR_LIST: Operation = op(
     ("pr", "list"),
     Safety::ReadOnly,
-    "Open changes, and stale ones with why they are stuck.",
+    "Open changes and lately landed ones, each with what it waits on (`waitsOn`: you, checks, agent, ready, settled) and why (`reason`); stale ones say why they are stuck.",
     &[LIMIT],
-    &["number", "stale", "state", "title"],
+    &["number", "reason", "stale", "state", "title", "waitsOn"],
 );
 pub(super) const PR_MERGE: Operation = op(
     ("pr", "merge"),
@@ -374,9 +374,9 @@ pub(super) const SEARCH_CODE: Operation = op(
 pub(super) const SEARCH_REPOS: Operation = op(
     ("search", "repos"),
     Safety::ReadOnly,
-    "Find repositories: yours first, then public ones.",
+    "Find repositories: yours first, a red main before the rest, then what waits on you, then where agents work; then public ones. Each says whether its main is red and who is on it.",
     &[QUERY, LIMIT],
-    &["description", "name", "public", "url"],
+    &["agents", "description", "main", "name", "onIt", "public", "url", "waitsOnYou"],
 );
 fn not_yet(_: &super::Context, _: super::Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(std::future::ready(Err(Error::Unsupported {

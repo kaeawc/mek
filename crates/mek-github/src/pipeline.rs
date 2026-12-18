@@ -254,9 +254,13 @@ fn second_path(function: &str, path: &str) -> Result<String, String> {
     if ok { Ok(path.to_owned()) } else { Err(refuse("must be the path of a `Cargo.lock` in the repository")) }
 }
 
-/// A `lockRules` call's options and second lockfile, refusing what it doesn't understand: a kind that
-/// doesn't exist is refused, not ignored, and so is a non-string anywhere.
-fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Option<String>), String> {
+/// The most lockfiles `second` may name: simee has three beside its root one.
+const MAX_SECOND: usize = 8;
+
+/// A `lockRules` call's options and the other lockfiles it judges beside the root one, refusing what it
+/// doesn't understand: a kind that doesn't exist is refused, not ignored, and so is a non-string anywhere.
+/// `second` is one path or a list of them, each named once.
+fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Vec<String>), String> {
     let empty = Map::new();
     let fields = options_of(arguments).unwrap_or(&empty);
     let mut options = LockOptions::default();
@@ -276,9 +280,26 @@ fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Optio
     }
     options.allow_duplicate = strings(function, fields, "allowDuplicate")?;
     let second = match fields.get("second") {
-        None => None,
-        Some(Value::String(path)) => Some(second_path(function, path)?),
-        Some(_) => return Err(format!("{function}: `second` must be a string")),
+        None => Vec::new(),
+        Some(Value::String(path)) => vec![second_path(function, path)?],
+        Some(Value::Array(paths)) => {
+            if paths.is_empty() || paths.len() > MAX_SECOND {
+                return Err(format!("{function}: `second` names 1 to {MAX_SECOND} lockfiles"));
+            }
+            let mut out: Vec<String> = Vec::new();
+            for path in paths {
+                let Some(path) = path.as_str() else {
+                    return Err(format!("{function}: `second` must be a string or a list of strings"));
+                };
+                let path = second_path(function, path)?;
+                if out.contains(&path) {
+                    return Err(format!("{function}: `second` names `{path}` twice"));
+                }
+                out.push(path);
+            }
+            out
+        }
+        Some(_) => return Err(format!("{function}: `second` must be a string or a list of strings")),
     };
     Ok((options, second))
 }
@@ -410,6 +431,15 @@ fn reach_value(reach: &one_unit::reach::Reach, all: &[String]) -> (Value, Vec<St
             json!({"everything": true, "why": why, "crates": all, "changed": all, "dependents": []}),
             vec![format!("reach: every crate ({why})")],
         ),
+    }
+}
+
+/// The worse of two conclusions: a failure over a neutral answer over a success.
+fn worse(a: Conclusion, b: Conclusion) -> Conclusion {
+    match (a, b) {
+        (Conclusion::Failure, _) | (_, Conclusion::Failure) => Conclusion::Failure,
+        (Conclusion::Neutral, _) | (_, Conclusion::Neutral) => Conclusion::Neutral,
+        _ => Conclusion::Success,
     }
 }
 
@@ -701,9 +731,7 @@ impl Context<'_> {
         let checked = lock_options("lockRules", arguments).ok();
         let Some((_, second)) = checked else { return Ok(None) };
         let mut paths = vec!["Cargo.lock"];
-        if let Some(second) = &second {
-            paths.push(second);
-        }
+        paths.extend(second.iter().map(String::as_str));
         let mut slots: Vec<(String, Kind, String)> = Vec::new();
         let mut facts: Vec<(String, String)> = vec![("judge".to_owned(), JUDGE.to_owned())];
         for (slot, at) in [("base", self.base), ("merge", self.merge)] {
@@ -785,8 +813,9 @@ impl Context<'_> {
         Ok(file)
     }
 
-    /// The root `Cargo.lock` of the target, and of the merge, and the `second` one when asked: each
-    /// judged the same way, in its own section. With no options this is exactly the verdict as before.
+    /// The root `Cargo.lock` of the target, and of the merge, and each `second` one when asked: each
+    /// judged the same way, in its own section. With no options this is exactly the verdict as before, and
+    /// with one `second` the answer is as before too: `second` holds that lockfile's conclusion and title.
     async fn lock_rules(&self, job: &Job) -> Result<Answer, Error> {
         let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
         let (options, second) = lock_options("lockRules", &job.arguments).map_err(refused)?;
@@ -794,7 +823,7 @@ impl Context<'_> {
             .judge
             .judge_with(self.github.lockfile(self.base).await?, self.github.lockfile(self.merge).await?, &options, "Cargo.lock")
             .await?;
-        let Some(second_path) = second else {
+        if second.is_empty() {
             let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
             let value = json!({
                 "ok": outcome == Outcome::Passed,
@@ -802,31 +831,38 @@ impl Context<'_> {
                 "title": verdict.title,
             });
             return Answer::new(outcome, value, &verdict.summary).map_err(Error::Runs);
-        };
-        let other = self
-            .judge
-            .judge_with(
-                self.github.file("reading Cargo.lock", self.base, &second_path, crate::lock::MAX_LOCK).await?,
-                self.github.file("reading Cargo.lock", self.merge, &second_path, crate::lock::MAX_LOCK).await?,
-                &options,
-                &second_path,
-            )
-            .await?;
-        let conclusion = match (verdict.conclusion, other.conclusion) {
-            (Conclusion::Failure, _) | (_, Conclusion::Failure) => Conclusion::Failure,
-            (Conclusion::Neutral, _) | (_, Conclusion::Neutral) => Conclusion::Neutral,
-            _ => Conclusion::Success,
-        };
-        let title = format!("{}; {}", verdict.title, other.title);
-        let summary = format!("**`Cargo.lock`**\n\n{}\n\n**`{second_path}`**\n\n{}", verdict.summary, other.summary);
+        }
+        let mut conclusion = verdict.conclusion;
+        let mut titles = vec![verdict.title.clone()];
+        let mut sections = vec![format!("**`Cargo.lock`**\n\n{}", verdict.summary)];
+        let mut others = Vec::new();
+        for path in &second {
+            let other = self
+                .judge
+                .judge_with(
+                    self.github.file("reading Cargo.lock", self.base, path, crate::lock::MAX_LOCK).await?,
+                    self.github.file("reading Cargo.lock", self.merge, path, crate::lock::MAX_LOCK).await?,
+                    &options,
+                    path,
+                )
+                .await?;
+            conclusion = worse(conclusion, other.conclusion);
+            titles.push(other.title.clone());
+            sections.push(format!("**`{path}`**\n\n{}", other.summary));
+            others.push(json!({"path": path, "conclusion": other.conclusion.as_str(), "title": other.title}));
+        }
         let outcome = if conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
-        let value = json!({
+        let mut value = json!({
             "ok": outcome == Outcome::Passed,
             "conclusion": conclusion.as_str(),
-            "title": title,
-            "second": {"conclusion": other.conclusion.as_str(), "title": other.title},
+            "title": titles.join("; "),
         });
-        Answer::new(outcome, value, &summary).map_err(Error::Runs)
+        // One `second` answers as it always did, with an object; a list answers with a list, in its order.
+        value["second"] = match (options_of(&job.arguments).and_then(|fields| fields.get("second")), others.as_slice()) {
+            (Some(Value::String(_)), [one]) => json!({"conclusion": one["conclusion"], "title": one["title"]}),
+            _ => Value::Array(others),
+        };
+        Answer::new(outcome, value, &sections.join("\n\n")).map_err(Error::Runs)
     }
 
     /// The crates the change of `reaching` reaches, from one-unit's `reach`, with no checkout: the workspace's
@@ -1209,10 +1245,13 @@ mod tests {
     fn lockrules_options_are_refused_when_they_arent_understood() {
         let no_options = lock_options("lockRules", &json!([])).expect("no options");
         assert_eq!(no_options.0.warn.len(), 2, "today's warnings by default");
-        assert!(no_options.1.is_none());
+        assert_eq!(no_options.1, [] as [String; 0]);
         let (options, second) =
             lock_options("lockRules", &json!([{"warn": [], "allowDuplicate": ["a"], "second": "desktop/Cargo.lock"}])).expect("understood");
-        assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second.as_deref() == Some("desktop/Cargo.lock"));
+        assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second == ["desktop/Cargo.lock"]);
+        let (_, several) = lock_options("lockRules", &json!([{"second": ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"]}]))
+            .expect("a list");
+        assert_eq!(several, ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"], "in the order given");
         for bad in [
             json!([{"warn": ["bogus"]}]),
             json!([{"warn": [1]}]),
@@ -1221,6 +1260,11 @@ mod tests {
             json!([{"second": "Cargo.lock"}]),
             json!([{"second": "../Cargo.lock"}]),
             json!([{"second": "desktop/other.lock"}]),
+            json!([{"second": []}]),
+            json!([{"second": ["a/Cargo.lock", "a/Cargo.lock"]}]),
+            json!([{"second": ["a/Cargo.lock", 1]}]),
+            json!([{"second": ["Cargo.lock"]}]),
+            json!([{"second": (0..=MAX_SECOND).map(|n| format!("c{n}/Cargo.lock")).collect::<Vec<_>>()}]),
         ] {
             assert!(lock_options("lockRules", &bad).is_err(), "{bad}");
         }
