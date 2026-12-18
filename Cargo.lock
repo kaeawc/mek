@@ -1432,6 +1432,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-machines"
+version = "0.1.0"
+dependencies = [
+ "mek-core",
+ "tear-pbt",
+ "thiserror",
+]
+
+[[package]]
 name = "mek-provenance"
 version = "0.1.0"
 dependencies = [

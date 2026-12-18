@@ -202,7 +202,7 @@ the jobs that need a machine take its answer. The exact commit goes in that file
 [returns the run's id](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
 mek follows the id: the run's own commit is the branch's, whatever it tests.
 
-The server's $6.70 leaves $18.30 a month. That buys about 200 hours with 2 CPUs or 50 with 8.
+The server's $6.70 for 30 days leaves $18.30 a month ($18.07 in a 31-day month). That buys about 200 hours with 2 CPUs or 50 with 8.
 
 ## The interface
 

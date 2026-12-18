@@ -29,6 +29,7 @@ crate.from_cargo(
         "//crates/mek-fake:Cargo.toml",
         "//crates/mek-github:Cargo.toml",
         "//crates/mek-jobs:Cargo.toml",
+        "//crates/mek-machines:Cargo.toml",
         "//crates/mek-provenance:Cargo.toml",
         "//crates/mek-runs:Cargo.toml",
         "//crates/mek-server:Cargo.toml",
