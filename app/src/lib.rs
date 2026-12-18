@@ -53,22 +53,28 @@ pub struct PaneAction {
     pub label: &'static str,
     /// In Rune's keymap syntax.
     pub key: &'static str,
+    /// The same under the pane prefix, where `key` is one stroke: a browser tab keeps Cmd-W for
+    /// itself, so the prefix still closes a pane there.
+    pub chord: Option<&'static str>,
 }
 
-/// The pane keys: one prefix, Cmd-\ (Ctrl-\ off macOS), then a plain key. No browser or desktop
-/// takes the prefix (Cmd-Opt-arrows switch browser tabs, Ctrl-Alt-arrows Linux workspaces, F6 goes
-/// to the address bar, Cmd-Shift-\ is Safari's tab overview), and the second key held with Cmd
-/// by mistake does nothing that loses work: never W, never Enter (Cmd-Enter merges).
+/// The pane keys (owner, 2026-12-18): Cmd-D splits right, Shift-Cmd-D splits down and Cmd-W
+/// closes the focused pane, as in a terminal, with Ctrl off macOS. The rest are one prefix,
+/// Cmd-\ (Ctrl-\ off macOS), then a plain key, so none is a browser's or a desktop's. Each of the
+/// three also has its chord under the prefix: a browser tab never hands Cmd-W to the page.
 pub const PANE_PREFIX: &str = "mod+backslash";
 
 pub const PANE_ACTIONS: &[PaneAction] = &[
-    PaneAction { id: "app.pane.split-right", label: "Split right", key: "mod+backslash right" },
-    PaneAction { id: "app.pane.split-down", label: "Split down", key: "mod+backslash down" },
-    PaneAction { id: "app.pane.maximize", label: "Maximize or restore the pane", key: "mod+backslash f" },
-    PaneAction { id: "app.pane.close", label: "Close the pane", key: "mod+backslash x" },
-    PaneAction { id: "app.pane.next", label: "Next pane", key: "mod+backslash n" },
-    PaneAction { id: "app.pane.previous", label: "Previous pane", key: "mod+backslash p" },
+    PaneAction { id: "app.pane.split-right", label: "Split right", key: "mod+d", chord: Some("mod+backslash right") },
+    PaneAction { id: "app.pane.split-down", label: "Split down", key: "mod+shift+d", chord: Some("mod+backslash down") },
+    PaneAction { id: "app.pane.maximize", label: "Maximize or restore the pane", key: "mod+backslash f", chord: None },
+    PaneAction { id: "app.pane.close", label: "Close the pane", key: "mod+w", chord: Some("mod+backslash x") },
+    PaneAction { id: "app.pane.next", label: "Next pane", key: "mod+backslash n", chord: None },
+    PaneAction { id: "app.pane.previous", label: "Previous pane", key: "mod+backslash p", chord: None },
 ];
+
+/// What Cmd-W dispatches: `app.pane.close`, or on the last pane closing the window.
+pub const CLOSE_OR_WINDOW: &str = "app.pane.close-or-window";
 
 /// Runs pane action `id` on the focused pane.
 fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
@@ -78,7 +84,20 @@ fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         "app.pane.maximize" => {
             s.panes.toggle_max();
         }
-        "app.pane.close" => {
+        // Cmd-W: the focused pane, or the window when it is the last (owner, 2026-12-18). Only
+        // the key does this; the palette, the header and the chord close a pane and never the
+        // window. On the web the window is the page: closing it would stop the app and leave a
+        // blank canvas, and the browser closes its own tab on Cmd-W.
+        CLOSE_OR_WINDOW if s.panes.len() == 1 => {
+            if !cfg!(target_arch = "wasm32") {
+                #[cfg(test)]
+                {
+                    s.window_closed = true;
+                }
+                tx.close_window();
+            }
+        }
+        "app.pane.close" | CLOSE_OR_WINDOW => {
             let id = s.panes.focus();
             s.close_pane(id, tx);
         }
@@ -215,6 +234,9 @@ pub struct State {
     /// Every address set, and whether it was pushed (`true`) or replaced: what Back walks.
     #[cfg(test)]
     pub urls: Vec<(bool, String)>,
+    /// Whether the last pane's close asked for the window to close.
+    #[cfg(test)]
+    pub window_closed: bool,
     /// The pane under the pointer: its header shows its buttons, as the focused one's does.
     pub pane_hover: Option<PaneId>,
     /// Index into `SURFACES` of the focused pane's surface.
@@ -322,6 +344,8 @@ impl State {
             yours_open: false,
             #[cfg(test)]
             urls: Vec::new(),
+            #[cfg(test)]
+            window_closed: false,
             pane_hover: None,
             surface: 0,
             level: Scope::You,
@@ -848,7 +872,10 @@ pub fn rune_keys(key: &str) -> String {
 pub fn keymap() -> Keymap {
     let mut km = Keymap::new().bind("mod+k", PALETTE);
     for a in PANE_ACTIONS {
-        km = km.bind(a.key, a.id);
+        km = km.bind(a.key, if a.id == "app.pane.close" { CLOSE_OR_WINDOW } else { a.id });
+        if let Some(chord) = a.chord {
+            km = km.bind(chord, a.id);
+        }
     }
     for a in ACTIONS {
         if let Some(k) = a.key {
@@ -2403,8 +2430,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(shell);
     // A phone shows one pane: nothing there splits, so neither the keys nor the palette offer it.
     if f != Form::Phone {
-        for a in PANE_ACTIONS {
-            let id = a.id;
+        for id in PANE_ACTIONS.iter().map(|a| a.id).chain([CLOSE_OR_WINDOW]) {
             root = root.on_action_id(id, move |s: &mut State, tx: &mut Tx| pane_action(s, id, tx));
         }
     }
