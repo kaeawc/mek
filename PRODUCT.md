@@ -94,8 +94,10 @@ were reused), who wrote the lines, and the rule that asks for a person, which op
 files that need you come first, each saying what it asks of you; the ones the checks settled and the
 generated ones wait behind a fold each. Choosing a file opens its diff in place, one at a time, with two thin marks
 beside each line number: who wrote the line (an agent or a person) and whether a test ran it on this
-push. Review gets the same treatment next, and the change's Overview becomes its story: the ask,
-each push, the checks run or reused, the review, and what waits now.
+push. Review's diff uses the same marks. The change's Overview is its story: the ask, each push,
+the checks run or reused, what review found, and what waits now; the latest three steps show and the
+earlier ones wait behind one fold. Each of mek's words (a grant, agent lines, reuse, a blocking note) is said in
+a quiet line under the step where it first happens, not in a glossary.
 
 **One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
 on the left from a tablet up, or one row at the top on a phone, never both, and never a second row

@@ -2183,3 +2183,20 @@ fn a_file_opens_its_diff_in_place() {
     settle(&mut phone);
     assert!(phone.find("file-0-diff").is_some(), "a phone opens the same diff, a tap deeper");
 }
+
+/// A change's Overview tells its story: the latest steps, each concept named where it first
+/// happens, the earlier steps behind one fold, then what waits now.
+#[test]
+fn a_change_tells_its_story() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "change", tx));
+    settle(&mut rt);
+    assert!(rt.find("change-story").is_some() && rt.find("story-now").is_some());
+    let steps = |rt: &Runtime<State>| (0..10).filter(|i| rt.find(&format!("story-{i}")).is_some()).count();
+    assert_eq!(steps(&rt), 3, "the latest three steps, the rest folded");
+    assert!(rt.find("story-4-concept").is_some(), "reuse is named where it happens");
+    rt.click("change-earlier");
+    settle(&mut rt);
+    assert_eq!(steps(&rt), 6, "the fold opens the earlier steps in place");
+    assert!(rt.find("story-0-concept").is_some(), "the grant is named at the ask");
+}
