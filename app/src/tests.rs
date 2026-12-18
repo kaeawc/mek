@@ -2233,3 +2233,24 @@ fn repositories_lead_with_what_is_wrong() {
     assert_eq!(opens(0), "ledger", "the red one is first and opens");
     assert_eq!(opens(2), "infra", "an agent at work ranks above quiet ones listed before it");
 }
+
+/// Changes open on what waits on you, then checks, agents and what is ready; each group past its
+/// first rows, and the landed ones, wait behind a fold; a row opens its change.
+#[test]
+fn changes_group_by_what_they_wait_on() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    deeper(&mut rt);
+    let top = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
+    let you = top(&rt, "changes-you").expect("waiting on you");
+    let checks = top(&rt, "changes-checks").expect("waiting on checks");
+    assert!(you < checks, "you come before checks");
+    assert!(rt.find("changes-list-0").is_some() && rt.find("changes-list-1").is_some(), "what waits on you shows whole");
+    assert!(rt.find("changes-list-5").is_none(), "the landed ones are folded");
+    rt.click("changes-landed");
+    settle(&mut rt);
+    assert!(rt.find("changes-list-5").is_some(), "the fold opens in place");
+    rt.click("changes-list-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a row opens its change");
+}

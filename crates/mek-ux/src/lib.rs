@@ -9,6 +9,7 @@
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
 mod author;
+pub mod change;
 pub mod inbox;
 pub mod repo;
 pub mod session;

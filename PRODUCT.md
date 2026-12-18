@@ -401,6 +401,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   is on it ("ledger's main is red; waaagh-ops is on it"), then the repositories where something
   waits on you or agents work, each in one line of words with main's last runs beside it; the quiet
   ones come last. Its rules show in words; setting names are on Settings (`mek_ux::repo::Health`).
+- **Changes group by what they wait on** (owner, 2026-12-18). The Changes list opens on what waits on
+  you, then on checks, then on agents, then what is ready to land; landed ones fold. What a change
+  waits on is this list's question, so here each row says why in one line ("4 of 9 checks running, 5
+  reused") rather than a tap in. Where the open ones don't fit, each group past what waits on you
+  shows one and folds the rest. `mek pr list` names the same group (`mek_ux::change::Waits`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.
