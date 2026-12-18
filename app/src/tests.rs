@@ -1424,6 +1424,111 @@ fn one_tab_list_at_every_width() {
     }
 }
 
+/// A person moves the tab list to the top from a tablet up (owner, 2026-12-18): it is then a
+/// row over the panes, the only tab list, every tab in it, and the panes take the window's
+/// width; moving it back makes it the sidebar again. A phone's is a row whatever is chosen.
+#[test]
+fn the_tab_list_sits_where_the_person_chose() {
+    for &size in SIZES {
+        let phone = ui::form_for(size.0) == ui::Form::Phone;
+        let mut rt = runtime_at(size);
+        rt.update(|s, _| s.tab_place = TabPlace::Top);
+        for (level, chunk) in [(Scope::You, "inbox"), (Scope::Repo, "queue"), (Scope::Change, "review"), (Scope::Org, "settings")] {
+            rt.update(move |s, tx| s.go_at(level, chunk, tx));
+            settle(&mut rt);
+            let els = rt.elements();
+            assert_eq!(els.iter().filter(|e| !e.exiting && e.role == "tablist").count(), 1, "{chunk} at {size:?}: one tab list");
+            let nav = rect(&rt, "nav").expect("the tab list");
+            let panes = rect(&rt, "panes").expect("the panes");
+            assert!(nav[1] + nav[3] <= panes[1] + 0.5 && (nav[2] - size.0).abs() < 1.0, "{chunk} at {size:?}: a row on top: {nav:?}");
+            assert!(panes[0] < 0.5 && (panes[2] - size.0).abs() < 1.0, "{chunk} at {size:?}: the panes take the width: {panes:?}");
+            let tabs = els.iter().filter(|e| !e.exiting && e.role == "tab").count();
+            if !phone {
+                let groups = tab_groups(level);
+                let all: usize = groups.iter().map(|(_, t)| t.len()).sum();
+                assert!(rt.find("nav-search").is_none(), "the top bar keeps search");
+                if ui::form_for(size.0) == ui::Form::Wide || groups.len() == 1 {
+                    assert_eq!(tabs, all, "{chunk} at {size:?}: every tab, nothing folded");
+                    assert!(rt.find("tabs-more").is_none());
+                } else {
+                    assert_eq!(tabs, groups[0].1.len(), "{chunk} at {size:?}: the scope's tabs, yours folded");
+                    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tabs-more")).expect("Yours");
+                    assert!(more.label.as_deref().is_some_and(|l| l.starts_with("Yours")), "its name is what it shows: {:?}", more.label);
+                    rt.click("tabs-more");
+                    settle(&mut rt);
+                    let open = rt.elements().iter().filter(|e| !e.exiting && e.role == "tab").count();
+                    assert_eq!(open, all, "{chunk} at {size:?}: Yours shows them in place");
+                    assert!(!rt.state.tabs_more, "a phone's More is its own");
+                    rt.click("tabs-more");
+                    settle(&mut rt);
+                }
+            }
+            let over = overflow(&rt, size.0);
+            assert!(over.is_empty(), "{chunk} at {size:?} reaches past the window:\n{}", over.join("\n"));
+        }
+        // Split, the panes share what is under the row.
+        if !phone {
+            rt.update(|s, tx| s.split(Dir::Right, tx));
+            settle(&mut rt);
+            let nav = rect(&rt, "nav").expect("the tab list");
+            for id in rt.state.panes.visible() {
+                let r = pane_rect(&rt, id);
+                assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "pane {id} at {size:?} under the row: {r:?}");
+            }
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
+            settle(&mut rt);
+            let id = rt.state.panes.focus();
+            let r = pane_rect(&rt, id);
+            assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "maximized at {size:?} under the row: {r:?}");
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
+            rt.update(|s, tx| {
+                let id = s.panes.focus();
+                s.close_pane(id, tx);
+            });
+        }
+        rt.update(|s, _| s.tab_place = TabPlace::Side);
+        settle(&mut rt);
+        let nav = rect(&rt, "nav").expect("the tab list");
+        if phone {
+            assert!((nav[2] - size.0).abs() < 1.0, "a phone's stays a row: {nav:?}");
+        } else {
+            assert!(nav[0] < 0.5 && nav[3] > size.1 * 0.5 && nav[2] < size.0 * 0.5, "back on the left at {size:?}: {nav:?}");
+        }
+    }
+}
+
+/// The place is chosen from the You menu and the palette, from a tablet up; a phone offers
+/// neither, since its tabs have one place.
+#[test]
+fn the_tabs_move_from_the_menu_and_the_palette() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("avatar");
+    settle(&mut rt);
+    rt.click("tabs-place");
+    settle(&mut rt);
+    assert_eq!(rt.state.tab_place, TabPlace::Top, "the menu moves them to the top");
+    assert!(palette_rows_at("tabs", false).contains(&PaletteRow::TabsPlace));
+    assert!(!palette_rows_at("tabs", true).contains(&PaletteRow::TabsPlace), "not on a phone");
+    rt.update(|s, tx| {
+        open_palette(s, tx);
+    });
+    settle(&mut rt);
+    assert!(rt.find("palette-tabs-place").is_some());
+    rt.update(|s, _| s.yours_open = true);
+    rt.update(|s, tx| choose(s, PaletteRow::TabsPlace, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.tab_place, TabPlace::Side, "the palette moves them back");
+    assert!(!rt.state.yours_open, "moving folds your tabs again");
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.click("avatar");
+    settle(&mut phone);
+    assert!(phone.find("tabs-place").is_none(), "nothing to move on a phone");
+}
+
 fn pane_rect(rt: &Runtime<State>, id: PaneId) -> [f32; 4] {
     rect(rt, &format!("pane-{id}")).unwrap_or_else(|| panic!("pane {id} is drawn"))
 }
