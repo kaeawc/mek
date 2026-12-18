@@ -1752,6 +1752,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lockrules_second_can_name_several_lockfiles() {
+        let pipeline = "await lockRules({second: ['desktop/Cargo.lock', 'tear/Cargo.lock', 'website/Cargo.lock']});";
+        for (tear_checksum, conclusion) in [("two", "failure"), ("one", "success")] {
+            let app = pipeline_app(pipeline, &lockfile("three"));
+            for path in ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"] {
+                app.github.file_at(&sha(3), path, &lockfile("one"));
+                app.github.file_at(&sha(9), path, &lockfile(if path == "tear/Cargo.lock" { tear_checksum } else { "one" }));
+            }
+            app.deliver("opened");
+            app.work().await;
+            let (_, got, summary) = app.started("mek / lockRules");
+            assert_eq!(got, conclusion, "{summary}");
+            for path in ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"] {
+                assert!(summary.contains(&format!("**`{path}`**")), "{path}: {summary}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_bad_lockrules_option_is_refused() {
         for pipeline in ["await lockRules({warn: ['bogus']});", "await lockRules({warn: [1]});", "await lockRules({allowDuplicate: 'a'});"]
         {
