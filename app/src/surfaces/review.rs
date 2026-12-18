@@ -218,7 +218,7 @@ fn diff_line(i: usize, p: Pal) -> El {
     let block = i / DIFF.len();
     let uncovered = sign == '+' && (i % DIFF.len() == 8 || i % DIFF.len() == 9) && block == 0;
     // The same two marks as a change's files: who wrote the line, and whether a test ran it.
-    let (who, who_help) = if sign == '+' { (p.agent, "agent g-22 wrote this line") } else { (Color::TRANSPARENT, "") };
+    let (who, who_help) = if sign == '+' { (p.agent, "waaagh-impl wrote this line, under grant g-17") } else { (Color::TRANSPARENT, "") };
     let (tested, help) = match sign {
         '+' if uncovered => (p.bad, "no test ran this line"),
         '+' if i % 5 == 2 => (p.fact, "a test ran it, and mutants were killed: proration::rounds_down, proration::refund_31_30 (passed)"),

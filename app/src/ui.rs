@@ -1159,7 +1159,7 @@ fn side_sheet(side: El, p: &Pal) -> El {
 fn question_tone(q: Option<&crate::choices::Question>, p: &Pal) -> Color {
     match q {
         Some(q) if q.alarm => p.bad,
-        Some(q) if !q.choices.is_empty() => p.warn,
+        Some(q) if !q.choices.is_empty() || q.waits => p.warn,
         _ => p.ok,
     }
 }

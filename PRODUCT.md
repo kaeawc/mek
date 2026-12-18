@@ -88,6 +88,15 @@ The breadcrumb is the switcher at every level. Settings are grouped the same way
 open and the rest a tap away), and show which scope
 each value comes from. A tab shows a count only when it means something needs the person.
 
+**A change's files answer whether it can merge** (owner, 2026-12-18, from three explored
+directions). Files opens on that question and, under it, what answers it: the checks (and how many
+were reused), who wrote the lines, and the rule that asks for a person, which opens the review. The
+files that need you come first, each saying what it asks of you; the ones the checks settled and the
+generated ones wait behind a fold each. Choosing a file opens its diff in place, one at a time, with two thin marks
+beside each line number: who wrote the line (an agent or a person) and whether a test ran it on this
+push. Review gets the same treatment next, and the change's Overview becomes its story: the ask,
+each push, the checks run or reused, the review, and what waits now.
+
 **One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
 on the left from a tablet up, or one row at the top on a phone, never both, and never a second row
 of tabs inside a surface. From a tablet up each person chooses the sidebar or the row at the
