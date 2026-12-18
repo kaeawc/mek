@@ -9,6 +9,7 @@ mek_library(
     compile_data = ["src/index.html"],
     dev_deps = ["//crates/mek-testkit"],
     deps = [
+        "//crates/mek-accounts",
         "//crates/mek-core",
         "//crates/mek-github",
         "//crates/mek-jobs",

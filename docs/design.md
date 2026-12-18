@@ -16,7 +16,8 @@ database faked in its tests. [Reference](#reference), the second half, is for lo
 - A fork never gets a machine. mek answers what needs none, and GitHub's runners do the rest.
 - mek spends at most $25 a month and enforces it. At the limit it starts the repository's `ci.yml`
   on GitHub's runners instead, so its GitHub App may write to Actions.
-- Only the owner can read results, for now: sign-in with GitHub, one allowed account.
+- Only the owner can read results, for now: sign-in with GitHub, one allowed account. People's own
+  accounts, with an email address, a password and two-factor, are coming ([accounts.md](accounts.md)).
 
 Decided by the owner on 2026-12-13, for where mek goes after CI. The milestones on GitHub carry them. The
 platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, trust and governance:

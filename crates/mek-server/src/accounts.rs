@@ -1,0 +1,375 @@
+//! People's accounts (owner, 2026-12-18; docs/accounts.md): sign-up and sign-in with an email address
+//! and a password, and a session in a cookie.
+//!
+//! - `POST /api/account/signup` with `{"email": "...", "password": "..."}`: 202, the same whether or not
+//!   the address had an account.
+//! - `POST /api/account/signin`, the same body: 200 with the account and a session cookie, or 401 that
+//!   says only that the address or the password is wrong.
+//! - `POST /api/account/signout`: 204, and the cookie is cleared.
+//! - `GET /api/account`: the signed-in account, or 401.
+//!
+//! The session is the cookie [`COOKIE`]: `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, so no script
+//! reads it and no other site sends it with a change. Every `POST` needs `Content-Type:
+//! application/json` and an `Origin` that is this server's own; nothing here answers another site's
+//! preflight, so the browser stops a cross-site one first. Every answer is `Cache-Control: no-store`.
+//! The routes are there only with `MEK_ACCOUNTS=on` (apps/mek `serve`).
+#![deny(clippy::arithmetic_side_effects)]
+
+use crate::error::ApiError;
+use crate::requests::client_ip;
+use crate::state::AppState;
+use axum::Json;
+use axum::extract::{Request as HttpRequest, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use mek_accounts::service::network;
+use mek_accounts::{Account, Accounts, Refused};
+use serde_json::json;
+use std::sync::Arc;
+
+/// The session cookie's name. `__Host-`: the browser keeps it only from HTTPS, for this host alone and
+/// the whole path.
+pub const COOKIE: &str = "__Host-mek_session";
+
+/// The longest body: an address, a password at its limit in 4-byte characters, and the rest.
+const MAX_JSON: usize = 2048;
+
+/// The routes' state.
+pub struct AccountsApi {
+    accounts: Arc<Accounts>,
+    behind_proxy: bool,
+}
+
+impl AccountsApi {
+    pub fn new(accounts: Arc<Accounts>) -> Self {
+        AccountsApi { accounts, behind_proxy: false }
+    }
+
+    /// Tells networks apart by Fly's `X-Forwarded-For`, as strangers' requests do
+    /// (`RequestsApi::behind_proxy`).
+    #[must_use]
+    pub fn behind_proxy(mut self) -> Self {
+        self.behind_proxy = true;
+        self
+    }
+}
+
+fn refuse(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    private(ApiError::new(status, code, message).into_response())
+}
+
+/// An answer no cache keeps.
+fn private(mut r: Response) -> Response {
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn refused(r: &Refused) -> Response {
+    match r {
+        Refused::Address(e) => refuse(StatusCode::BAD_REQUEST, "bad_email", e.to_string()),
+        Refused::Weak(e) => refuse(StatusCode::BAD_REQUEST, "weak_password", e.to_string()),
+        Refused::Wrong => refuse(StatusCode::UNAUTHORIZED, "wrong", r.to_string()),
+        Refused::Slow(wait) => {
+            let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, "slow_down", r.to_string());
+            resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+            resp
+        }
+        Refused::Failed(e) => {
+            tracing::error!(error = %e, "accounts failed");
+            refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "accounts are unavailable; try again")
+        }
+    }
+}
+
+/// The account as the API shows it.
+fn shown(a: &Account) -> serde_json::Value {
+    json!({ "id": a.id, "email": a.email.as_str(), "verified": a.verified_ms.is_some(), "createdAt": a.created_ms })
+}
+
+/// The session token the request's cookie holds, if any.
+fn presented(headers: &HeaderMap) -> Option<String> {
+    let prefix = format!("{COOKIE}=");
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+fn set_cookie(r: &mut Response, value: &str, max_age: u64) {
+    let cookie = format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+    if let Ok(v) = HeaderValue::try_from(cookie) {
+        r.headers_mut().append(header::SET_COOKIE, v);
+    }
+}
+
+/// Whether `Origin` is this server: the same host and port as the request was sent to.
+fn same_origin(headers: &HeaderMap, uri: &http::Uri) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else { return false };
+    let Some(authority) = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) else { return false };
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).or_else(|| uri.authority().map(http::uri::Authority::as_str));
+    host.is_some_and(|h| h.eq_ignore_ascii_case(authority))
+}
+
+/// The checks every `POST` passes first: same origin (403), JSON (415), its size (413). Then the body.
+async fn form(request: HttpRequest) -> Result<(http::request::Parts, Option<Sent>), Response> {
+    let (parts, body) = request.into_parts();
+    if !same_origin(&parts.headers, &parts.uri) {
+        return Err(refuse(StatusCode::FORBIDDEN, "cross_origin", "send this from mek's own pages"));
+    }
+    let json = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json")));
+    if !json {
+        return Err(refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json", "send `Content-Type: application/json`"));
+    }
+    let too_large = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("the body is over {MAX_JSON} bytes"));
+    if crate::daemon::content_length(&parts.headers).is_some_and(|length| length > MAX_JSON) {
+        return Err(too_large());
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_JSON).await else { return Err(too_large()) };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok((parts, None));
+    }
+    match serde_json::from_slice::<Sent>(&bytes) {
+        Ok(sent) => Ok((parts, Some(sent))),
+        Err(_) => Err(refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"email\": \"...\", \"password\": \"...\"}`")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sent {
+    email: String,
+    password: String,
+}
+
+fn network_of(api: &AccountsApi, parts: &http::request::Parts) -> String {
+    client_ip(parts, api.behind_proxy).map_or_else(|| "unknown".to_owned(), network)
+}
+
+fn malformed() -> Response {
+    refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"email\": \"...\", \"password\": \"...\"}`")
+}
+
+/// `POST /api/account/signup`.
+pub(crate) async fn sign_up(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form(request).await {
+        Ok((parts, Some(sent))) => (parts, sent),
+        Ok(_) => return malformed(),
+        Err(r) => return r,
+    };
+    match api.accounts.sign_up(&sent.email, &sent.password, &network_of(api, &parts)).await {
+        Ok(()) => private(
+            (
+                StatusCode::ACCEPTED,
+                Json(json!({ "status": "accepted", "message": "if the address can have an account, it has one now: sign in" })),
+            )
+                .into_response(),
+        ),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/signin`.
+pub(crate) async fn sign_in(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form(request).await {
+        Ok((parts, Some(sent))) => (parts, sent),
+        Ok(_) => return malformed(),
+        Err(r) => return r,
+    };
+    match api.accounts.sign_in(&sent.email, &sent.password, &network_of(api, &parts)).await {
+        Ok(signed) => {
+            tracing::info!(account = %signed.account.id, "signed in");
+            let mut r = private(Json(shown(&signed.account)).into_response());
+            set_cookie(&mut r, signed.token.reveal(), api.accounts.policy().lifetime.as_secs());
+            r
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/signout`: ends the cookie's session, if it holds one, and clears the cookie.
+pub(crate) async fn sign_out(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let parts = match form(request).await {
+        Ok((parts, _)) => parts,
+        Err(r) => return r,
+    };
+    if let Some(token) = presented(&parts.headers)
+        && let Err(r) = api.accounts.sign_out(&token).await
+    {
+        return refused(&r);
+    }
+    let mut r = private(StatusCode::NO_CONTENT.into_response());
+    set_cookie(&mut r, "", 0);
+    r
+}
+
+/// `GET /api/account`.
+pub(crate) async fn current(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let Some(token) = presented(&headers) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first") };
+    match api.accounts.current(&token).await {
+        Ok(Some((account, _))) => private(Json(shown(&account)).into_response()),
+        Ok(None) => refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first"),
+        Err(r) => refused(&r),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Config;
+    use axum::body::Body;
+    use mek_accounts::password::Cost;
+    use mek_accounts::{MemStore, Policy};
+    use mek_core::clock::Fake;
+    use tower::ServiceExt as _;
+
+    const HOST: &str = "mek.example";
+    const ORIGIN: &str = "https://mek.example";
+
+    fn app() -> axum::Router {
+        let policy = Policy { cost: Cost { memory_kib: 64, passes: 1, lanes: 1 }, ..Policy::default() };
+        let accounts = Accounts::new(Arc::new(MemStore::new()), Arc::new(Fake::default()), policy).expect("accounts");
+        let state = AppState::new(Config { accounts: Some(AccountsApi::new(Arc::new(accounts))), ..Config::default() });
+        crate::router(state)
+    }
+
+    struct Answer {
+        status: StatusCode,
+        headers: HeaderMap,
+        body: serde_json::Value,
+    }
+
+    async fn send(
+        app: &axum::Router,
+        path: &str,
+        body: Option<&str>,
+        edit: impl FnOnce(http::request::Builder) -> http::request::Builder,
+    ) -> Answer {
+        let method = if body.is_some() || path.ends_with("signout") { "POST" } else { "GET" };
+        let req = edit(HttpRequest::builder().method(method).uri(path).header(header::HOST, HOST));
+        let resp = app.clone().oneshot(req.body(Body::from(body.unwrap_or("").to_owned())).expect("request")).await.expect("response");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16).await.expect("body");
+        Answer { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null) }
+    }
+
+    fn browser(b: http::request::Builder) -> http::request::Builder {
+        b.header(header::ORIGIN, ORIGIN).header(header::CONTENT_TYPE, "application/json")
+    }
+
+    const ADA: &str = r#"{"email": "ada@example.com", "password": "correct horse battery"}"#;
+
+    fn cookie_of(a: &Answer) -> String {
+        let set = a.headers.get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).expect("a cookie").to_owned();
+        set.split(';').next().expect("name=value").to_owned()
+    }
+
+    #[tokio::test]
+    async fn sign_up_sign_in_read_and_sign_out() {
+        let app = app();
+        let up = send(&app, "/api/account/signup", Some(ADA), browser).await;
+        assert_eq!(up.status, StatusCode::ACCEPTED);
+        assert_eq!(up.headers.get(header::CACHE_CONTROL).map(HeaderValue::as_bytes), Some(&b"no-store"[..]));
+        let again = send(&app, "/api/account/signup", Some(ADA), browser).await;
+        assert_eq!((again.status, &again.body), (up.status, &up.body), "a taken address answers alike");
+
+        let signed = send(&app, "/api/account/signin", Some(ADA), browser).await;
+        assert_eq!(signed.status, StatusCode::OK);
+        assert_eq!((signed.body["email"].as_str(), signed.body["verified"].as_bool()), (Some("ada@example.com"), Some(false)));
+        let set = signed.headers.get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).expect("a cookie");
+        assert!(set.starts_with("__Host-mek_session="), "{set}");
+        assert!(set.ends_with("; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=7776000"), "{set}");
+        let cookie = cookie_of(&signed);
+
+        let me = send(&app, "/api/account", None, |b| b.header(header::COOKIE, format!("theme=dark; {cookie}"))).await;
+        assert_eq!((me.status, me.body["email"].as_str()), (StatusCode::OK, Some("ada@example.com")));
+        assert_eq!(send(&app, "/api/account", None, |b| b).await.status, StatusCode::UNAUTHORIZED);
+
+        let out = send(&app, "/api/account/signout", None, |b| browser(b).header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(out.status, StatusCode::NO_CONTENT);
+        assert_eq!(cookie_of(&out), "__Host-mek_session=");
+        let after = send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(after.status, StatusCode::UNAUTHORIZED, "the session ended on the server, not only in the browser");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_and_no_account_answer_alike() {
+        let app = app();
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let wrong =
+            send(&app, "/api/account/signin", Some(r#"{"email": "ada@example.com", "password": "wrong horse battery"}"#), browser).await;
+        let none =
+            send(&app, "/api/account/signin", Some(r#"{"email": "bob@example.com", "password": "correct horse battery"}"#), browser).await;
+        assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+        assert_eq!((wrong.status, &wrong.body), (none.status, &none.body));
+        assert!(wrong.headers.get(header::SET_COOKIE).is_none());
+    }
+
+    #[tokio::test]
+    async fn another_sites_post_is_refused() {
+        let app = app();
+        for (origin, ok) in [
+            (None, false),
+            (Some("https://evil.example"), false),
+            (Some("https://mek.example.evil.example"), false),
+            (Some("null"), false),
+            (Some("https://MEK.example"), true),
+        ] {
+            let a = send(&app, "/api/account/signin", Some(ADA), |b| {
+                let b = b.header(header::CONTENT_TYPE, "application/json");
+                match origin {
+                    Some(o) => b.header(header::ORIGIN, o),
+                    None => b,
+                }
+            })
+            .await;
+            assert_eq!(a.status == StatusCode::FORBIDDEN, !ok, "{origin:?}: {}", a.status);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_form_is_checked_before_anything_is_done() {
+        let app = app();
+        let form =
+            send(&app, "/api/account/signup", Some(ADA), |b| b.header(header::ORIGIN, ORIGIN).header(header::CONTENT_TYPE, "text/plain"))
+                .await;
+        assert_eq!(form.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "a form post another site could make without a preflight");
+        let big = format!(r#"{{"email": "a@example.com", "password": "{}"}}"#, "x".repeat(MAX_JSON));
+        assert_eq!(send(&app, "/api/account/signup", Some(&big), browser).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+        let extra = r#"{"email": "a@example.com", "password": "correct horse battery", "admin": true}"#;
+        assert_eq!(send(&app, "/api/account/signup", Some(extra), browser).await.status, StatusCode::BAD_REQUEST);
+        let weak = send(&app, "/api/account/signup", Some(r#"{"email": "a@example.com", "password": "short"}"#), browser).await;
+        assert_eq!((weak.status, weak.body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("weak_password")));
+        let bad = send(&app, "/api/account/signup", Some(r#"{"email": "nope", "password": "correct horse battery"}"#), browser).await;
+        assert_eq!(bad.body["error"]["code"].as_str(), Some("bad_email"));
+    }
+
+    #[tokio::test]
+    async fn too_many_tries_answer_429_with_retry_after() {
+        let app = app();
+        let mut last = None;
+        for _ in 0..21 {
+            last = Some(send(&app, "/api/account/signin", Some(ADA), browser).await);
+        }
+        let last = last.expect("an answer");
+        assert_eq!(last.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(last.headers.get(header::RETRY_AFTER).is_some());
+    }
+
+    #[tokio::test]
+    async fn without_accounts_the_routes_are_a_404() {
+        let app = crate::router(AppState::new(Config::default()));
+        assert_eq!(send(&app, "/api/account", None, |b| b).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(send(&app, "/api/account/signin", Some(ADA), browser).await.status, StatusCode::NOT_FOUND);
+    }
+}

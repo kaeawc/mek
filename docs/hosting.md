@@ -42,6 +42,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `MEK_PROVENANCE_KEY` | the provenance log's signing key, base64 PKCS#8 Ed25519 (`mek hook keygen --key <file>` writes one); a secret, no default | the provenance routes are off, and the boot log names `MEK_PROVENANCE_KEY` |
 | `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |
+| `MEK_ACCOUNTS` | `on` serves sign-up and sign-in ([accounts.md](accounts.md)); not a secret. Leave it unset until mek sends the verification email | the `/api/account*` routes are off, and the boot log names `MEK_ACCOUNTS` |
 | `MEK_PROVENANCE_ORIGIN` | the log's name, in every checkpoint it signs | `mek` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can

@@ -19,9 +19,9 @@ workspace = true
 [features]
 otel = ["mek-telemetry/otel"]
 # The database readiness probe.
-postgres = ["dep:mek-db", "mek-db/postgres", "mek-settings/postgres"]
+postgres = ["dep:mek-db", "mek-db/postgres", "mek-accounts/postgres", "mek-settings/postgres"]
 # The unpushed and provenance stores' contract suites, for the e2e tests (dev-dependency in apps/mek).
-conformance = ["mek-settings/conformance"]
+conformance = ["mek-accounts/conformance", "mek-settings/conformance"]
 
 [dependencies]
 axum.workspace = true
@@ -31,6 +31,7 @@ futures-util.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+mek-accounts.workspace = true
 mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
 mek-github.workspace = true

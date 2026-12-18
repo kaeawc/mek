@@ -1965,6 +1965,70 @@ async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// People's accounts: the store on both backends, and `mek serve` with and without MEK_ACCOUNTS.
+// ---------------------------------------------------------------------------------------------
+
+/// The accounts store contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accounts_on_test_backend() {
+    mek_accounts::store::conformance::run(&mek_accounts::MemStore::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_account_session, mek_account", &[]).await.expect("truncate");
+            drop(conn);
+            mek_accounts::store::conformance::run(&mek_accounts::store::PgStore::new(pool)).await;
+        }
+    }
+}
+
+/// With `MEK_ACCOUNTS=on`, a person signs up, signs in and reads their account through `mek serve`, with
+/// the session in its cookie; without it, the routes are a 404 and the boot log says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mek_serve_signs_a_person_in_only_with_accounts_on() {
+    let http = client(ClientOptions::default());
+    let (off, log) = serve_with(&[]);
+    assert!(log.contains("MEK_ACCOUNTS is not set"), "{log}");
+    let public = logged_url(&log, "listening on ").unwrap_or_else(|| panic!("never listened:\n{log}"));
+    assert_eq!(http.send(http::Method::GET, &format!("{public}/api/account"), &[], None).await.expect("an answer").status, 404);
+    drop(off);
+
+    let (on, log) = serve_with(&[("MEK_ACCOUNTS", "on")]);
+    let public = logged_url(&log, "listening on ").unwrap_or_else(|| panic!("never listened:\n{log}"));
+    let origin = http::HeaderValue::try_from(public.trim_end_matches('/')).expect("origin");
+    let json = http::HeaderValue::from_static("application/json");
+    let form = vec![(http::header::ORIGIN, origin), (http::header::CONTENT_TYPE, json)];
+    let body = r#"{"email": "Ada@Example.com", "password": "correct horse battery"}"#;
+    let up = http.send(http::Method::POST, &format!("{public}/api/account/signup"), &form, Some(body.into())).await.expect("an answer");
+    assert_eq!(up.status, 202, "{}", String::from_utf8_lossy(&up.body));
+    let signed = http.send(http::Method::POST, &format!("{public}/api/account/signin"), &form, Some(body.into())).await.expect("an answer");
+    assert_eq!(signed.status, 200, "{}", String::from_utf8_lossy(&signed.body));
+    let cookie = signed
+        .headers
+        .get(http::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .expect("a session cookie")
+        .to_owned();
+    let me = http
+        .send(
+            http::Method::GET,
+            &format!("{public}/api/account"),
+            &[(http::header::COOKIE, http::HeaderValue::try_from(cookie).expect("cookie"))],
+            None,
+        )
+        .await
+        .expect("an answer");
+    let me: Value = serde_json::from_slice(&me.body).expect("json");
+    assert_eq!((me["email"].as_str(), me["verified"].as_bool()), (Some("ada@example.com"), Some(false)));
+    drop(on);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Strangers' requests: the store on both backends, and no operation, tool or agent token reaching them.
 // ---------------------------------------------------------------------------------------------
 

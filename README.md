@@ -97,6 +97,10 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET, POST /api/repos/{owner}/{repo}/requests` | public | strangers' requests ([docs/requests.md](docs/requests.md)): `POST {"title": "...", "body": "..."}` from anyone, no token, kept for a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names; `GET` lists them to a person with `maintain` or `admin`, never to an agent. A 404 until `MEK_API_TOKENS` is set |
 | `GET /api/sessions` | public | your app sessions, newest first ([docs/sessions.md](docs/sessions.md)): what each window showed, to pick up where you left off; a person's token from `MEK_API_TOKENS`, never an agent's, a 404 until it is set |
 | `GET, PUT /api/sessions/{id}` | public | one session; `PUT {"client": "web", "session": "..."}` keeps a window as it is now, checked strictly; the same token |
+| `GET /api/account` | public | the signed-in account ([docs/accounts.md](docs/accounts.md)): its id, address and whether it is verified, from the session cookie; 401 without one. A 404 until `MEK_ACCOUNTS=on` |
+| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}` makes an account, unverified; 202 whether or not the address had one. JSON from mek's own origin only, rate-limited per network |
+| `POST /api/account/signin` | public | the same body: the account and a `__Host-mek_session` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`), or 401 that never says which part was wrong; rate-limited per network and per address |
+| `POST /api/account/signout` | public | ends the cookie's session on the server and clears the cookie |
 | `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` | public | a commit's checks from mek's runs, in GitHub's shape ([docs/github-api.md](docs/github-api.md)); a token from `MEK_API_TOKENS` with a role in the tenant. Answers 501 until it and `DATABASE_URL` are set |
 | `GET /repos/{owner}/{repo}/commits/{ref}/status` | public | the same checks as GitHub's combined status; the same token |
 | `GET /app/` | public | the app's web build (Rune, one WebAssembly chunk per surface), with sample data; a 404 unless `mek serve --app-dir` names it |

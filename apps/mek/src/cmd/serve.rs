@@ -105,6 +105,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         Some(tokens) => Some(mek_server::sessions::SessionsApi::new(tokens.clone(), crate::backend::sessions_store(&a.db)?)),
         None => None,
     };
+    let accounts = accounts(&a.db, &clock)?;
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -130,6 +131,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         requests,
         sessions,
         checks,
+        accounts,
         app: a.app_dir.clone(),
         ..Default::default()
     });
@@ -270,6 +272,31 @@ fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
             None
         }
     }
+}
+
+/// People's accounts, with `MEK_ACCOUNTS=on`. Off by default until mek sends the verification email
+/// (docs/accounts.md): any other value leaves them off and says so.
+fn accounts(
+    db: &crate::backend::DbArgs,
+    clock: &mek_core::clock::SharedClock,
+) -> anyhow::Result<Option<mek_server::accounts::AccountsApi>> {
+    match std::env::var("MEK_ACCOUNTS").ok().as_deref().map(str::trim) {
+        None | Some("") => {
+            tracing::info!("MEK_ACCOUNTS is not set: sign-up and sign-in are off, and /api/account* answers 404");
+            return Ok(None);
+        }
+        Some("on") => {}
+        Some(_) => {
+            tracing::warn!("MEK_ACCOUNTS is neither `on` nor empty: sign-up and sign-in are off");
+            return Ok(None);
+        }
+    }
+    let accounts = mek_accounts::Accounts::new(crate::backend::accounts_store(db)?, clock.clone(), mek_accounts::Policy::default())
+        .map_err(|e| anyhow::anyhow!("accounts: {e}"))?;
+    tracing::info!("sign-up and sign-in on /api/account*, with MEK_ACCOUNTS=on");
+    let api = mek_server::accounts::AccountsApi::new(Arc::new(accounts));
+    // Fly's proxy names the client in `X-Forwarded-For`, as for strangers' requests.
+    Ok(Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api }))
 }
 
 fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::provenance::Provenance>> {

@@ -25,8 +25,8 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   mek speaks only the standard remote-execution protocol (REAPI) to it, so other backends (BuildBuddy,
   NativeLink) can be added later to make a customer's migration easier.
 - **Hosted, with tenants.** This replaces "one owner per install, no tenants". The free tier: sign-up with
-  GitHub, 3 repositories by default (the operator can raise it at once for a big user), one CI worker at a
-  time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
+  GitHub or with an email address and a password (owner, 2026-12-18: [accounts.md](accounts.md)), 3
+  repositories by default (the operator can raise it at once for a big user), one CI worker at a time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
   per tenant may come to the free tier if there is income.
 - **Pricing is linear** (owner, 2026-12-16): paid plans scale with the concurrency bought, and with every
   other cost mek incurs for the tenant, at one markup over mek's cost. The markup is lower than GitHub's and
