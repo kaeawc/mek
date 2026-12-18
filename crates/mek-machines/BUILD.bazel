@@ -4,5 +4,8 @@ exports_files(["Cargo.toml"])
 
 mek_library(
     name = "mek-machines",
-    deps = ["//crates/mek-core"],
+    deps = [
+        "//crates/mek-client",
+        "//crates/mek-core",
+    ],
 )
