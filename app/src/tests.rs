@@ -2217,7 +2217,19 @@ fn repositories_lead_with_what_is_wrong() {
     let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(labels.iter().any(|l| l.contains("Approvals a change needs")), "the rules in words");
     assert!(!labels.iter().any(|l| l == "review.required"), "no setting names on the list's side");
-    rt.click("repo-list-0");
-    settle(&mut rt);
-    assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"), "the red one is first and opens");
+    assert!(org::KEYS.iter().all(|k| org::plain(k) != "Setting"), "every setting has its words");
+    let opens = |i: usize| {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| {
+            s.repo_view = 2;
+            s.go_at(Scope::You, "repos", tx);
+        });
+        settle(&mut rt);
+        deeper(&mut rt);
+        rt.click(&format!("repo-list-{i}"));
+        settle(&mut rt);
+        rt.state.repo().to_string()
+    };
+    assert_eq!(opens(0), "ledger", "the red one is first and opens");
+    assert_eq!(opens(2), "infra", "an agent at work ranks above quiet ones listed before it");
 }

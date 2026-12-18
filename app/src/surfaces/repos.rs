@@ -27,6 +27,7 @@ pub(crate) fn health(repo: &str) -> Health {
         "ledger" => (Some("waaagh-ops"), 2, 2, 210),
         "gateway" => (None, 0, 1, 140),
         "site" => (None, 0, 0, 10),
+        "infra" => (None, 0, 1, 30),
         _ => (None, 0, 0, 0),
     };
     Health { red, on_it, waits_on_you, agents, spend_cents }
@@ -45,13 +46,33 @@ fn listed(s: &State) -> Vec<&'static str> {
     } else {
         match s.repo_view() {
             0 => all.into_iter().filter(|r| s.recent.iter().any(|x| x == r)).collect(),
-            1 => all.into_iter().filter(|r| !health(r).quiet()).collect(),
+            1 => all
+                .into_iter()
+                .filter(|r| {
+                    let h = health(r);
+                    h.red || h.waits_on_you > 0
+                })
+                .collect(),
             _ => all,
         }
     };
     // What is wrong first, then what waits on you, then where agents work; the quiet ones last.
+    // Grouped by directory, that order holds within each directory, and the directories keep theirs.
     list.sort_by(|a, b| health(a).rank(&health(b)));
+    if grouped(s) {
+        let order: Vec<&str> = s.org.repos().into_iter().map(|(ds, _)| ds.first().map_or("", |d| d.name)).collect();
+        let at = |r: &str| {
+            let dir = s.org.dirs_of(r).and_then(|ds| ds.first().map(|d| d.name)).unwrap_or("");
+            order.iter().position(|d| *d == dir).unwrap_or(usize::MAX)
+        };
+        list.sort_by_key(|r| at(r));
+    }
     list
+}
+
+/// Whether the organization's list is grouped by directory.
+fn grouped(s: &State) -> bool {
+    s.level() == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory
 }
 
 fn detail(s: &State, repo: &'static str, p: &Pal) -> El {
@@ -70,7 +91,7 @@ fn detail(s: &State, repo: &'static str, p: &Pal) -> El {
     // Its rules in words; the setting's name and where it is set are on Settings.
     for key in crate::org::KEYS.iter().take(3) {
         if let Some((v, from)) = s.org.resolve(repo, key) {
-            c = c.child(ui::kv(crate::org::plain(key), v, p).help(format!("{key}, {}", from.label())));
+            c = c.child(ui::kv(crate::org::plain(key), format!("{v} · {}", from.label()), p).help(*key));
         }
     }
     c
@@ -96,7 +117,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         },
         (n, _) => format!("{} repositories; {n} have a red main.", list.len()),
     };
-    let grouped = s.level() == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory;
+    let grouped = grouped(s);
     let items: Vec<El> = list
         .iter()
         .map(|r| {
@@ -165,7 +186,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         "repo-list",
         "fold-repos",
         items,
-        "Quiet ones last: green, nothing waits on you, no agent at work.",
+        "Ranked below the ones above: what is wrong first, the quiet ones last.",
         Some(open),
         &p,
     ));

@@ -374,7 +374,7 @@ pub(super) const SEARCH_CODE: Operation = op(
 pub(super) const SEARCH_REPOS: Operation = op(
     ("search", "repos"),
     Safety::ReadOnly,
-    "Find repositories: yours first, a red main before the rest, then what waits on you; then public ones. Each says whether its main is red and who is on it.",
+    "Find repositories: yours first, a red main before the rest, then what waits on you, then where agents work; then public ones. Each says whether its main is red and who is on it.",
     &[QUERY, LIMIT],
     &["agents", "description", "main", "name", "onIt", "public", "url", "waitsOnYou"],
 );
