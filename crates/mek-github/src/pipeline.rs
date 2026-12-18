@@ -23,6 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 /// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
 const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The one-unit that `plan({ reach: true })` answers with, one of that job's inputs.
+const ONE_UNIT: &str = "one-unit 0.3.3";
+
 /// Where a repository has its pipeline.
 pub(crate) const FILE: &str = "mek/pull-request.js";
 
@@ -36,10 +39,13 @@ pub(crate) const MAX_SOURCE: usize = 64 << 10;
 /// Every function but `plan` takes `when`; `plan`'s one object is its config, whose keys are listed here.
 const FUNCTIONS: &[(&str, &[&str])] = &[
     ("lockRules", &["allowDuplicate", "second", "warn", "when"]),
-    ("plan", &["check", "full", "nothing", "strict"]),
+    ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
 ];
+
+/// The most `Cargo.toml` files `plan({ reach: true })` reads: past them it answers every crate.
+const MAX_MANIFESTS: usize = 300;
 
 /// The longest file `repoRules()` reads, and the most it reads in one call.
 const MAX_TEXT: usize = 512 << 10;
@@ -248,9 +254,13 @@ fn second_path(function: &str, path: &str) -> Result<String, String> {
     if ok { Ok(path.to_owned()) } else { Err(refuse("must be the path of a `Cargo.lock` in the repository")) }
 }
 
-/// A `lockRules` call's options and second lockfile, refusing what it doesn't understand: a kind that
-/// doesn't exist is refused, not ignored, and so is a non-string anywhere.
-fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Option<String>), String> {
+/// The most lockfiles `second` may name: simee has three beside its root one.
+const MAX_SECOND: usize = 8;
+
+/// A `lockRules` call's options and the other lockfiles it judges beside the root one, refusing what it
+/// doesn't understand: a kind that doesn't exist is refused, not ignored, and so is a non-string anywhere.
+/// `second` is one path or a list of them, each named once.
+fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Vec<String>), String> {
     let empty = Map::new();
     let fields = options_of(arguments).unwrap_or(&empty);
     let mut options = LockOptions::default();
@@ -270,9 +280,26 @@ fn lock_options(function: &str, arguments: &Value) -> Result<(LockOptions, Optio
     }
     options.allow_duplicate = strings(function, fields, "allowDuplicate")?;
     let second = match fields.get("second") {
-        None => None,
-        Some(Value::String(path)) => Some(second_path(function, path)?),
-        Some(_) => return Err(format!("{function}: `second` must be a string")),
+        None => Vec::new(),
+        Some(Value::String(path)) => vec![second_path(function, path)?],
+        Some(Value::Array(paths)) => {
+            if paths.is_empty() || paths.len() > MAX_SECOND {
+                return Err(format!("{function}: `second` names 1 to {MAX_SECOND} lockfiles"));
+            }
+            let mut out: Vec<String> = Vec::new();
+            for path in paths {
+                let Some(path) = path.as_str() else {
+                    return Err(format!("{function}: `second` must be a string or a list of strings"));
+                };
+                let path = second_path(function, path)?;
+                if out.contains(&path) {
+                    return Err(format!("{function}: `second` names `{path}` twice"));
+                }
+                out.push(path);
+            }
+            out
+        }
+        Some(_) => return Err(format!("{function}: `second` must be a string or a list of strings")),
     };
     Ok((options, second))
 }
@@ -289,15 +316,18 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
     let Some(fields) = options_of(arguments) else {
         return Err("plan: takes one object, the config".to_owned());
     };
-    only("plan", fields, &["check", "full", "nothing", "strict"])?;
+    only("plan", fields, &["check", "full", "nothing", "reach", "strict"])?;
     for key in ["full", "nothing"] {
         strings("plan", fields, key)?;
     }
-    if let Some(strict) = fields.get("strict")
-        && !strict.is_boolean()
-    {
-        return Err("plan: `strict` must be true or false".to_owned());
+    for key in ["reach", "strict"] {
+        if let Some(flag) = fields.get(key)
+            && !flag.is_boolean()
+        {
+            return Err(format!("plan: `{key}` must be true or false"));
+        }
     }
+    let reach = fields.get("reach") == Some(&Value::Bool(true));
     let Some(checks) = fields.get("check").and_then(Value::as_object) else {
         return Err("plan: `check` must name the checks".to_owned());
     };
@@ -307,6 +337,9 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
     for (name, check) in checks {
         if name == "why" {
             return Err("plan: a check can't be called `why`: it holds each check's reason".to_owned());
+        }
+        if reach && name == "reach" {
+            return Err("plan: a check can't be called `reach` beside `reach: true`: it holds the crates".to_owned());
         }
         let Some(check) = check.as_object() else {
             return Err(format!("plan: check `{name:.100}` must be an object"));
@@ -326,8 +359,88 @@ fn plan_config(arguments: &Value) -> Result<ci_verdict::Config, String> {
             ));
         }
     }
-    let settings: ci_verdict::Settings = serde_json::from_value(Value::Object(fields.clone())).map_err(|e| format!("plan: {e:.200}"))?;
+    let mut fields = fields.clone();
+    fields.remove("reach");
+    let settings: ci_verdict::Settings = serde_json::from_value(Value::Object(fields)).map_err(|e| format!("plan: {e:.200}"))?;
     ci_verdict::Config::new(settings).map_err(|e| format!("plan: {e:.200}"))
+}
+
+/// Whether a `plan` call asked for the crates the change reaches (`reach: true`).
+fn plan_reach(arguments: &Value) -> bool {
+    options_of(arguments).and_then(|fields| fields.get("reach")) == Some(&Value::Bool(true))
+}
+
+/// The changed paths that can reach a crate: those `plan`'s `nothing` doesn't cover, matched as ci-verdict
+/// matches them. A config with no `nothing` keeps every path.
+fn reaching_paths(arguments: &Value, changed: &[String]) -> Result<Vec<String>, String> {
+    let nothing = options_of(arguments).map(|fields| strings("plan", fields, "nothing")).transpose()?.unwrap_or_default();
+    if nothing.is_empty() {
+        return Ok(changed.to_vec());
+    }
+    // `nothing` gives way to a check that names a path, so the one check here names a path no repository
+    // has: a path that `nothing` covers leaves it off, and any other path is one that nothing covers, which
+    // runs everything. Were that path there after all, it would be kept, which is the safe side.
+    let settings = json!({"nothing": nothing, "check": {"reach": {"paths": [".mek/reach/none"]}}});
+    let settings: ci_verdict::Settings = serde_json::from_value(settings).map_err(|e| format!("plan: {e:.200}"))?;
+    let config = ci_verdict::Config::new(settings).map_err(|e| format!("plan: {e:.200}"))?;
+    Ok(changed
+        .iter()
+        .filter(|path| config.plan(std::slice::from_ref(*path)).checks.get("reach").is_none_or(|check| check.run))
+        .cloned()
+        .collect())
+}
+
+/// The workspace manifests to read for `reach`: every `Cargo.toml` that isn't in a directory with a
+/// `Cargo.lock` of its own (another workspace), by path and blob id, sorted by path.
+fn workspace_manifests(entries: &[TreeEntry]) -> Vec<&TreeEntry> {
+    let others: Vec<&str> = entries.iter().filter_map(|entry| entry.path.strip_suffix("/Cargo.lock")).collect();
+    let mut manifests: Vec<&TreeEntry> = entries
+        .iter()
+        .filter(|entry| entry.kind != Kind::Submodule && entry.kind != Kind::Link)
+        .filter(|entry| entry.path == "Cargo.toml" || entry.path.ends_with("/Cargo.toml"))
+        .filter(|entry| {
+            let dir = entry.path.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/');
+            !others.iter().any(|other| dir == *other || dir.starts_with(&format!("{other}/")))
+        })
+        .collect();
+    manifests.sort_by(|a, b| a.path.cmp(&b.path));
+    manifests
+}
+
+/// A manifest's `[package] name`, or `None` for a virtual manifest or one that isn't TOML.
+fn package_name(text: &str) -> Option<String> {
+    let table: toml::Table = text.parse().ok()?;
+    table.get("package")?.get("name")?.as_str().map(str::to_owned)
+}
+
+/// What `plan({ reach: true })` answers, as data for the program: `crates` is always the list to act on —
+/// the changed crates and their dependents, or every crate when it can't tell (`everything`, with `why`).
+fn reach_value(reach: &one_unit::reach::Reach, all: &[String]) -> (Value, Vec<String>) {
+    match reach {
+        one_unit::reach::Reach::Crates { changed, dependents } => {
+            let mut crates: Vec<String> = changed.iter().chain(dependents).cloned().collect();
+            crates.sort();
+            let line = if crates.is_empty() {
+                "reach: no crate".to_owned()
+            } else {
+                format!("reach: {} crates ({} changed, {} using them)", crates.len(), changed.len(), dependents.len())
+            };
+            (json!({"everything": false, "crates": crates, "changed": changed, "dependents": dependents}), vec![line])
+        }
+        one_unit::reach::Reach::Everything(why) => (
+            json!({"everything": true, "why": why, "crates": all, "changed": all, "dependents": []}),
+            vec![format!("reach: every crate ({why})")],
+        ),
+    }
+}
+
+/// The worse of two conclusions: a failure over a neutral answer over a success.
+fn worse(a: Conclusion, b: Conclusion) -> Conclusion {
+    match (a, b) {
+        (Conclusion::Failure, _) | (_, Conclusion::Failure) => Conclusion::Failure,
+        (Conclusion::Neutral, _) | (_, Conclusion::Neutral) => Conclusion::Neutral,
+        _ => Conclusion::Success,
+    }
 }
 
 /// Checks one call's own arguments beyond the options it may take: `plan`'s config and `lockRules`' kinds
@@ -586,7 +699,24 @@ impl Context<'_> {
                 for name in self.changed_files().await? {
                     facts.push(("changed".to_owned(), name));
                 }
-                Ok(Some(digest(function, arguments, &facts, &[])))
+                // With `reach`, the answer also reads the workspace's manifests and `Cargo.lock` at the merge,
+                // and `Cargo.lock` at the base: their blob ids fix it, and one-unit's version fixes the rest.
+                let mut slots: Vec<(String, Kind, String)> = Vec::new();
+                if plan_reach(arguments) {
+                    facts.push(("one-unit".to_owned(), ONE_UNIT.to_owned()));
+                    let entries = self.tree_entries(self.merge).await?;
+                    for manifest in workspace_manifests(&entries) {
+                        slots.push((format!("merge:{}", manifest.path), manifest.kind, manifest.sha.clone()));
+                    }
+                    for (slot, at) in [("base", self.base), ("merge", self.merge)] {
+                        let entries = self.tree_entries(at).await?;
+                        match entries.iter().find(|entry| entry.path == "Cargo.lock") {
+                            Some(entry) => slots.push((format!("{slot}:Cargo.lock"), entry.kind, entry.sha.clone())),
+                            None => facts.push((format!("{slot}:Cargo.lock"), "missing".to_owned())),
+                        }
+                    }
+                }
+                Ok(Some(digest(function, arguments, &facts, &slots)))
             }
             _ => Ok(None),
         }
@@ -601,9 +731,7 @@ impl Context<'_> {
         let checked = lock_options("lockRules", arguments).ok();
         let Some((_, second)) = checked else { return Ok(None) };
         let mut paths = vec!["Cargo.lock"];
-        if let Some(second) = &second {
-            paths.push(second);
-        }
+        paths.extend(second.iter().map(String::as_str));
         let mut slots: Vec<(String, Kind, String)> = Vec::new();
         let mut facts: Vec<(String, String)> = vec![("judge".to_owned(), JUDGE.to_owned())];
         for (slot, at) in [("base", self.base), ("merge", self.merge)] {
@@ -685,8 +813,9 @@ impl Context<'_> {
         Ok(file)
     }
 
-    /// The root `Cargo.lock` of the target, and of the merge, and the `second` one when asked: each
-    /// judged the same way, in its own section. With no options this is exactly the verdict as before.
+    /// The root `Cargo.lock` of the target, and of the merge, and each `second` one when asked: each
+    /// judged the same way, in its own section. With no options this is exactly the verdict as before, and
+    /// with one `second` the answer is as before too: `second` holds that lockfile's conclusion and title.
     async fn lock_rules(&self, job: &Job) -> Result<Answer, Error> {
         let refused = |e: String| Error::Runs(mek_runs::Error::Refused(e));
         let (options, second) = lock_options("lockRules", &job.arguments).map_err(refused)?;
@@ -694,7 +823,7 @@ impl Context<'_> {
             .judge
             .judge_with(self.github.lockfile(self.base).await?, self.github.lockfile(self.merge).await?, &options, "Cargo.lock")
             .await?;
-        let Some(second_path) = second else {
+        if second.is_empty() {
             let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
             let value = json!({
                 "ok": outcome == Outcome::Passed,
@@ -702,31 +831,88 @@ impl Context<'_> {
                 "title": verdict.title,
             });
             return Answer::new(outcome, value, &verdict.summary).map_err(Error::Runs);
-        };
-        let other = self
-            .judge
-            .judge_with(
-                self.github.file("reading Cargo.lock", self.base, &second_path, crate::lock::MAX_LOCK).await?,
-                self.github.file("reading Cargo.lock", self.merge, &second_path, crate::lock::MAX_LOCK).await?,
-                &options,
-                &second_path,
-            )
-            .await?;
-        let conclusion = match (verdict.conclusion, other.conclusion) {
-            (Conclusion::Failure, _) | (_, Conclusion::Failure) => Conclusion::Failure,
-            (Conclusion::Neutral, _) | (_, Conclusion::Neutral) => Conclusion::Neutral,
-            _ => Conclusion::Success,
-        };
-        let title = format!("{}; {}", verdict.title, other.title);
-        let summary = format!("**`Cargo.lock`**\n\n{}\n\n**`{second_path}`**\n\n{}", verdict.summary, other.summary);
+        }
+        let mut conclusion = verdict.conclusion;
+        let mut titles = vec![verdict.title.clone()];
+        let mut sections = vec![format!("**`Cargo.lock`**\n\n{}", verdict.summary)];
+        let mut others = Vec::new();
+        for path in &second {
+            let other = self
+                .judge
+                .judge_with(
+                    self.github.file("reading Cargo.lock", self.base, path, crate::lock::MAX_LOCK).await?,
+                    self.github.file("reading Cargo.lock", self.merge, path, crate::lock::MAX_LOCK).await?,
+                    &options,
+                    path,
+                )
+                .await?;
+            conclusion = worse(conclusion, other.conclusion);
+            titles.push(other.title.clone());
+            sections.push(format!("**`{path}`**\n\n{}", other.summary));
+            others.push(json!({"path": path, "conclusion": other.conclusion.as_str(), "title": other.title}));
+        }
         let outcome = if conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
-        let value = json!({
+        let mut value = json!({
             "ok": outcome == Outcome::Passed,
             "conclusion": conclusion.as_str(),
-            "title": title,
-            "second": {"conclusion": other.conclusion.as_str(), "title": other.title},
+            "title": titles.join("; "),
         });
-        Answer::new(outcome, value, &summary).map_err(Error::Runs)
+        // One `second` answers as it always did, with an object; a list answers with a list, in its order.
+        value["second"] = match (options_of(&job.arguments).and_then(|fields| fields.get("second")), others.as_slice()) {
+            (Some(Value::String(_)), [one]) => json!({"conclusion": one["conclusion"], "title": one["title"]}),
+            _ => Value::Array(others),
+        };
+        Answer::new(outcome, value, &sections.join("\n\n")).map_err(Error::Runs)
+    }
+
+    /// The crates the change of `reaching` reaches, from one-unit's `reach`, with no checkout: the workspace's
+    /// manifests and `Cargo.lock` at the merge, and `Cargo.lock` at the base when the change edits it. Whatever
+    /// can't be read answers every crate, never none.
+    async fn reach(&self, reaching: &[String]) -> Result<(Value, Vec<String>), Error> {
+        let entries = self.tree_entries(self.merge).await?;
+        let manifests = workspace_manifests(&entries);
+        let mut packages: Vec<(String, String)> = Vec::new();
+        let mut unread = None;
+        if manifests.len() > MAX_MANIFESTS {
+            unread = Some(format!("the workspace has over {MAX_MANIFESTS} Cargo.toml files"));
+        }
+        for manifest in manifests.iter().take(MAX_MANIFESTS) {
+            match self.text_at(self.merge, &manifest.path).await? {
+                Text::Read(text) => {
+                    if let Some(name) = package_name(&text) {
+                        let dir = manifest.path.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/');
+                        packages.push((name, dir.to_owned()));
+                    }
+                }
+                Text::Missing | Text::Unreadable(_) => {
+                    unread.get_or_insert_with(|| format!("{} can't be read", manifest.path));
+                }
+            }
+        }
+        let mut all: Vec<String> = packages.iter().map(|(name, _)| name.clone()).collect();
+        all.sort();
+        all.dedup();
+        if let Some(why) = unread {
+            return Ok(reach_value(&one_unit::reach::Reach::Everything(why), &all));
+        }
+        let lock = match self.text_at(self.merge, "Cargo.lock").await? {
+            Text::Read(text) => text,
+            Text::Missing | Text::Unreadable(_) => {
+                return Ok(reach_value(&one_unit::reach::Reach::Everything("Cargo.lock can't be read".to_owned()), &all));
+            }
+        };
+        let old_lock = if reaching.iter().any(|path| path == "Cargo.lock") {
+            match self.text_at(self.base, "Cargo.lock").await? {
+                Text::Read(text) => Some(text),
+                Text::Missing | Text::Unreadable(_) => None,
+            }
+        } else {
+            None
+        };
+        let placed: Vec<one_unit::reach::Package<'_>> = packages.iter().map(|(name, dir)| one_unit::reach::Package { name, dir }).collect();
+        let paths: Vec<&str> = reaching.iter().map(String::as_str).collect();
+        let reach = one_unit::reach::reach(&lock, old_lock.as_deref(), &placed, &paths);
+        Ok(reach_value(&reach, &all))
     }
 
     /// Which named checks the change needs, and why: the changed files are what a compare of the
@@ -745,6 +931,12 @@ impl Context<'_> {
             lines.push(format!("{name}: {} ({})", if check.run { "runs" } else { "doesn't run" }, check.why));
         }
         value.insert("why".to_owned(), Value::Object(why));
+        if plan_reach(&job.arguments) {
+            let reaching = reaching_paths(&job.arguments, &changed).map_err(refused)?;
+            let (reach, line) = self.reach(&reaching).await?;
+            value.insert("reach".to_owned(), reach);
+            lines.extend(line);
+        }
         let summary = findings(&[("Plan", &lines)]);
         Answer::new(Outcome::Passed, Value::Object(value), &summary).map_err(Error::Runs)
     }
@@ -1053,10 +1245,13 @@ mod tests {
     fn lockrules_options_are_refused_when_they_arent_understood() {
         let no_options = lock_options("lockRules", &json!([])).expect("no options");
         assert_eq!(no_options.0.warn.len(), 2, "today's warnings by default");
-        assert!(no_options.1.is_none());
+        assert_eq!(no_options.1, [] as [String; 0]);
         let (options, second) =
             lock_options("lockRules", &json!([{"warn": [], "allowDuplicate": ["a"], "second": "desktop/Cargo.lock"}])).expect("understood");
-        assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second.as_deref() == Some("desktop/Cargo.lock"));
+        assert!(options.warn.is_empty() && options.allow_duplicate == ["a"] && second == ["desktop/Cargo.lock"]);
+        let (_, several) = lock_options("lockRules", &json!([{"second": ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"]}]))
+            .expect("a list");
+        assert_eq!(several, ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"], "in the order given");
         for bad in [
             json!([{"warn": ["bogus"]}]),
             json!([{"warn": [1]}]),
@@ -1065,9 +1260,50 @@ mod tests {
             json!([{"second": "Cargo.lock"}]),
             json!([{"second": "../Cargo.lock"}]),
             json!([{"second": "desktop/other.lock"}]),
+            json!([{"second": []}]),
+            json!([{"second": ["a/Cargo.lock", "a/Cargo.lock"]}]),
+            json!([{"second": ["a/Cargo.lock", 1]}]),
+            json!([{"second": ["Cargo.lock"]}]),
+            json!([{"second": (0..=MAX_SECOND).map(|n| format!("c{n}/Cargo.lock")).collect::<Vec<_>>()}]),
         ] {
             assert!(lock_options("lockRules", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reach_keeps_the_paths_nothing_doesnt_cover() {
+        let changed = ["docs/a.md".to_owned(), "crates/x/src/lib.rs".to_owned(), "README.md".to_owned()];
+        let kept = reaching_paths(&json!([{"nothing": ["docs/**", "*.md"], "check": {"r": {"always": true}}}]), &changed).expect("kept");
+        assert_eq!(kept, ["crates/x/src/lib.rs"]);
+        let all = reaching_paths(&json!([{"check": {"r": {"always": true}}}]), &changed).expect("all");
+        assert_eq!(all, changed, "no `nothing`: every path can reach a crate");
+    }
+
+    #[test]
+    fn reach_reads_the_manifests_of_this_workspace_only() {
+        let entry = |path: &str| TreeEntry { path: path.to_owned(), kind: Kind::File, sha: "s".to_owned() };
+        let entries = [
+            entry("Cargo.toml"),
+            entry("crates/a/Cargo.toml"),
+            entry("desktop/Cargo.lock"),
+            entry("desktop/Cargo.toml"),
+            entry("desktop/sub/Cargo.toml"),
+            entry("desktopx/Cargo.toml"),
+            entry("crates/a/Cargo.toml.orig"),
+        ];
+        let paths: Vec<&str> = workspace_manifests(&entries).iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["Cargo.toml", "crates/a/Cargo.toml", "desktopx/Cargo.toml"]);
+        assert_eq!(package_name("[package]\nname = \"a\"\n").as_deref(), Some("a"));
+        assert_eq!(package_name("[workspace]\nmembers = []\n"), None, "a virtual manifest names no package");
+        assert_eq!(package_name("not toml ["), None);
+    }
+
+    #[test]
+    fn a_plan_with_reach_takes_a_boolean_and_no_check_called_reach() {
+        assert!(plan_config(&json!([{"check": {"r": {"always": true}}, "reach": true}])).is_ok());
+        assert!(plan_config(&json!([{"check": {"r": {"always": true}}, "reach": "yes"}])).is_err());
+        assert!(plan_config(&json!([{"check": {"reach": {"always": true}}, "reach": true}])).is_err());
+        assert!(plan_config(&json!([{"check": {"reach": {"always": true}}}])).is_ok(), "without `reach` the name is free");
     }
 
     #[test]

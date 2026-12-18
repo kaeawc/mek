@@ -223,6 +223,19 @@ they are there, or GitHub refuses every token:
 and the event `Workflow run`, subscribed in the App's settings. The code handles `workflow_run`; that a
 delivery is recorded for a run on main is still to be seen (redeliver one from the App's Advanced tab).
 
+Judging the merge queue's groups (#160) needs one more, which mek doesn't ask for in its tokens, so it can be
+added at any time:
+
+| Permission | Level | For |
+| --- | --- | --- |
+| Merge queues | read | the `merge_group` event |
+
+and the event `Merge group`, subscribed in the App's settings. A `checks_requested` group on the default
+branch gets the checks of the base's pipeline (never one that the group brings) on the group's own commit,
+or the check on `Cargo.lock` where the base has no pipeline. Its run is main's, so it reuses a pull
+request's answers for the same inputs. For the queue to land on `mek`, the branch's ruleset requires `mek`
+and the merge queue is turned on.
+
 ### Switching it on
 
 mek has to be deployed first (steps 3 and 4 above). No secret is shown, saved in a file or typed.
