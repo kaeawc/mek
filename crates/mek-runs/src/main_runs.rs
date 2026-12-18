@@ -133,6 +133,13 @@ pub trait MainRuns: Send + Sync {
     /// the recorded run before it, as recorded at that moment, and `None` for the first run (it covers
     /// from the default branch's beginning). `None` when no such run is recorded.
     fn coverage(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Coverage>, Error>>;
+
+    /// A run as recorded; `None` when no such run is recorded.
+    fn run(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<MainRun>, Error>>;
+
+    /// The head of the newest run before `run` that passed: where a bisect of a red `run` starts (#40).
+    /// `None` when none before it passed.
+    fn last_green(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Commit>, Error>>;
 }
 
 /// In-memory [`MainRuns`], for tests: the same rules as Postgres, and nothing left after a restart.
@@ -176,12 +183,18 @@ impl Inner {
     fn coverage(&self, repository: u64, id: u64) -> Option<Coverage> {
         self.runs.get(&(repository, id)).map(|row| (row.previous.clone(), row.about.head_sha.clone()))
     }
+
+    fn last_green(&self, repository: u64, id: u64) -> Option<Commit> {
+        let before = self.runs.range((repository, 0)..(repository, id)).rev();
+        before.map(|(_, row)| &row.about).find(|run| run.conclusion == Some(RunConclusion::Success)).map(|run| run.head_sha.clone())
+    }
 }
 
-/// A run that is already recorded only moves forward: a conclusion only arrives once.
+/// A run that is already recorded only moves forward: a conclusion only arrives once per attempt, and an
+/// earlier attempt's conclusion, delivered late, never replaces a later attempt's.
 fn merge(row: &mut Row, run: &MainRun) {
     row.about.status = row.about.status.max(run.status);
-    if let Some(conclusion) = run.conclusion {
+    if let Some(conclusion) = run.conclusion.filter(|_| run.attempt >= row.about.attempt) {
         row.about.conclusion = Some(conclusion);
     }
     row.about.attempt = row.about.attempt.max(run.attempt);
@@ -199,6 +212,14 @@ impl MainRuns for MemMainRuns {
     fn coverage(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Coverage>, Error>> {
         ready(Ok(lock(&self.inner).coverage(repository, run)))
     }
+
+    fn run(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<MainRun>, Error>> {
+        ready(Ok(lock(&self.inner).runs.get(&(repository, run)).map(|row| row.about.clone())))
+    }
+
+    fn last_green(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Commit>, Error>> {
+        ready(Ok(lock(&self.inner).last_green(repository, run)))
+    }
 }
 
 impl MemMainRuns {
@@ -212,7 +233,7 @@ impl MemMainRuns {
 #[cfg(feature = "postgres")]
 mod pg {
     use super::{Coverage, MainRun, MainRuns, RunConclusion, RunStatus};
-    use crate::{Commit, Error};
+    use crate::{Commit, Error, Repository};
     use mek_core::cache::BoxFut;
     use mek_db::pg::tokio_postgres::Row;
     use mek_db::pg::{Pool, PooledClient};
@@ -270,15 +291,13 @@ mod pg {
             let id = i64::try_from(run.run).map_err(err)?;
             if let Some(row) = rows.iter().find(|row| row.get::<_, i64>(0) == id) {
                 let current = status(row)?;
+                // An earlier attempt's conclusion, delivered late, never replaces a later attempt's.
+                let update = "UPDATE mek_main_run SET status = $3, \
+                     conclusion = CASE WHEN $5 >= attempt THEN COALESCE($4, conclusion) ELSE conclusion END, \
+                     attempt = GREATEST(attempt, $5) WHERE repository = $1 AND run = $2";
                 tx.execute(
-                    "UPDATE mek_main_run SET status = $3, conclusion = $4, attempt = $5 WHERE repository = $1 AND run = $2",
-                    &[
-                        &repository,
-                        &id,
-                        &run.status.max(current).as_str(),
-                        &run.conclusion.or(conclusion(row)?).map(RunConclusion::as_str),
-                        &run.attempt.max(row.get::<_, i32>("attempt")),
-                    ],
+                    update,
+                    &[&repository, &id, &run.status.max(current).as_str(), &run.conclusion.map(RunConclusion::as_str), &run.attempt],
                 )
                 .await
                 .map_err(err)?;
@@ -316,6 +335,40 @@ mod pg {
             let previous = row.get::<_, Option<&str>>("previous").map(commit).transpose()?;
             Ok(Some((previous, commit(row.get("head_sha"))?)))
         }
+
+        async fn read_run(&self, repository: u64, id: u64) -> Result<Option<MainRun>, Error> {
+            let (number, run) = (i64::try_from(repository).map_err(err)?, i64::try_from(id).map_err(err)?);
+            let c = self.client().await?;
+            let row = c
+                .query_opt(
+                    "SELECT name, head_sha, status, conclusion, attempt FROM mek_main_run WHERE repository = $1 AND run = $2",
+                    &[&number, &run],
+                )
+                .await
+                .map_err(err)?;
+            let Some(row) = row else { return Ok(None) };
+            Ok(Some(MainRun {
+                repository: Repository { id: repository, name: row.get("name") },
+                run: id,
+                head_sha: commit(row.get("head_sha"))?,
+                status: status(&row)?,
+                conclusion: conclusion(&row)?,
+                attempt: row.get("attempt"),
+            }))
+        }
+
+        async fn last_green_run(&self, repository: u64, id: u64) -> Result<Option<Commit>, Error> {
+            let (repository, id) = (i64::try_from(repository).map_err(err)?, i64::try_from(id).map_err(err)?);
+            let c = self.client().await?;
+            let row = c
+                .query_opt(
+                    "SELECT head_sha FROM mek_main_run WHERE repository = $1 AND run < $2 AND conclusion = 'success' ORDER BY run DESC LIMIT 1",
+                    &[&repository, &id],
+                )
+                .await
+                .map_err(err)?;
+            row.map(|row| commit(row.get("head_sha"))).transpose()
+        }
     }
 
     impl MainRuns for PgMainRuns {
@@ -325,6 +378,14 @@ mod pg {
 
         fn coverage(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Coverage>, Error>> {
             Box::pin(self.coverage_run(repository, run))
+        }
+
+        fn run(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<MainRun>, Error>> {
+            Box::pin(self.read_run(repository, run))
+        }
+
+        fn last_green(&self, repository: u64, run: u64) -> BoxFut<'_, Result<Option<Commit>, Error>> {
+            Box::pin(self.last_green_run(repository, run))
         }
     }
 }
@@ -372,7 +433,56 @@ pub mod conformance {
             an_in_progress_run_is_not_replaced_by_a_newer_requested_one(&*s),
             a_run_with_no_earlier_one_covers_from_the_beginning(&*s),
             a_run_only_moves_forward(&*s),
+            a_run_reads_back_as_recorded(&*s),
+            a_red_run_starts_from_the_last_green_run_before_it(&*s),
+            a_late_earlier_attempt_never_replaces_a_later_conclusion(&*s),
         );
+    }
+
+    /// A rerun's attempt 2 passed; attempt 1's failure, delivered after it, changes nothing.
+    pub async fn a_late_earlier_attempt_never_replaces_a_later_conclusion(s: &dyn MainRuns) {
+        let first = completed(run("main_runs/attempts", 3, 1, RunStatus::Requested), RunConclusion::Failure);
+        let second = MainRun { attempt: 2, ..completed(first.clone(), RunConclusion::Success) };
+        s.record(&second).await.expect("record");
+        s.record(&first).await.expect("record");
+        assert_eq!(s.run(first.repository.id, 3).await, Ok(Some(second.clone())));
+        let later = MainRun { attempt: 3, ..completed(first.clone(), RunConclusion::Failure) };
+        s.record(&later).await.expect("record");
+        assert_eq!(s.run(first.repository.id, 3).await, Ok(Some(later)), "a later attempt's conclusion replaces it");
+    }
+
+    pub async fn a_run_reads_back_as_recorded(s: &dyn MainRuns) {
+        let requested = run("main_runs/read", 2, 4, RunStatus::Requested);
+        assert_eq!(s.run(requested.repository.id, 2).await, Ok(None));
+        s.record(&requested).await.expect("record");
+        assert_eq!(s.run(requested.repository.id, 2).await, Ok(Some(requested.clone())));
+        let done = MainRun { attempt: 2, ..completed(requested.clone(), RunConclusion::Failure) };
+        s.record(&done).await.expect("record");
+        assert_eq!(s.run(requested.repository.id, 2).await, Ok(Some(done)));
+    }
+
+    /// The newest run before the red one that passed, skipping red runs between them and ignoring runs
+    /// after it.
+    pub async fn a_red_run_starts_from_the_last_green_run_before_it(s: &dyn MainRuns) {
+        let name = "main_runs/last_green";
+        for (id, head, conclusion) in [
+            (1, 1, RunConclusion::Success),
+            (2, 2, RunConclusion::Success),
+            (3, 3, RunConclusion::Failure),
+            (4, 4, RunConclusion::Cancelled),
+            (5, 5, RunConclusion::Failure),
+            (6, 6, RunConclusion::Success),
+        ] {
+            let requested = run(name, id, head, RunStatus::Requested);
+            s.record(&requested).await.expect("record");
+            s.record(&completed(requested, conclusion)).await.expect("record");
+        }
+        let repository = repository(name).id;
+        assert_eq!(s.last_green(repository, 5).await, Ok(Some(commit(2))));
+        assert_eq!(s.last_green(repository, 3).await, Ok(Some(commit(2))));
+        assert_eq!(s.last_green(repository, 2).await, Ok(Some(commit(1))));
+        assert_eq!(s.last_green(repository, 1).await, Ok(None), "none before the first");
+        assert_eq!(s.last_green(repository, 9).await, Ok(Some(commit(6))));
     }
 
     pub async fn a_run_is_recorded_once(s: &dyn MainRuns) {
@@ -515,7 +625,7 @@ mod tests {
         fn apply(state: &mut Vec<Reference>, run: &MainRun) {
             if let Some(row) = state.iter_mut().find(|row| row.run == run.run) {
                 row.status = row.status.max(run.status);
-                if let Some(conclusion) = run.conclusion {
+                if let Some(conclusion) = run.conclusion.filter(|_| run.attempt >= row.attempt) {
                     row.conclusion = Some(conclusion);
                 }
                 row.attempt = row.attempt.max(run.attempt);
@@ -577,6 +687,10 @@ mod tests {
                     for (run, _, previous) in &expected {
                         let head = Commit::new(&format!("{run:040x}")).expect("a commit");
                         prop_assert_eq!(lock(&store.inner).coverage(repository.id, *run), Some((previous.clone(), head)));
+                    }
+                    for run in 0..=5 {
+                        let green = model.iter().rev().find(|row| row.run < run && row.conclusion == Some(RunConclusion::Success));
+                        prop_assert_eq!(lock(&store.inner).last_green(repository.id, run), green.map(|row| row.head.clone()));
                     }
                 }
             })
