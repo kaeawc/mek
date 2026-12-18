@@ -1112,6 +1112,21 @@ fn settings_show_where_each_value_comes_from() {
     assert!(label(&rt, "setting-billing.limit").contains("from org"));
 }
 
+/// A change's Checks say first whose failure it is: lint fails the same way on main, so the page
+/// names main's fix and offers to wait for it, and the card under the question says so.
+#[test]
+fn a_changes_checks_say_whose_failure_it_is() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "ci", tx));
+    settle(&mut rt);
+    let label = |rt: &Runtime<State>, k: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(label(&rt, "answer"), "lint fails as it does on main; #417 fixes it.");
+    let why = rt.elements().into_iter().filter(|e| e.path.contains("ci-why")).filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(why.iter().any(|t| t == "not this change") && why.iter().any(|t| t.contains("#409")), "{why:?}");
+}
+
 /// The breadcrumb names org, directory and repository, each a way to its scope; with
 /// directories hidden it skips them and the switcher searches.
 #[test]
