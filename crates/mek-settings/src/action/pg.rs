@@ -7,7 +7,8 @@
 //! never both pass and their times follow the order they were taken in.
 //!
 //! A row this build can't read because a newer mek wrote it (a step or an exception it doesn't know)
-//! is skipped by [`Store::get`], [`Store::log`] and [`Store::state`]; an append that would follow one
+//! is skipped by [`Store::get`] and [`Store::log`]; [`Store::state`] of an action that has one is
+//! [`State::Unknown`], so a purge a newer mek completed never shows as cancellable; an append that would follow one
 //! fails, since its rules are unknown here. A row that is malformed in a way no mek writes is an error.
 
 use super::{Action, AppendError, Entry, Exception, MAX_LOG, Name, Principal, Refused, State, Step, Store, StoreError, at_ms, chained};
@@ -150,12 +151,16 @@ impl Store for PgStore {
         Box::pin(async move {
             let client = self.pool.get().await.map_err(|e| StoreError::Store(store(e)))?;
             let of = async |id: u64| -> Result<Option<State>, StoreError> {
-                let Some(Thread { entry: Some(thread), followers, .. }) = thread(&**client, id, false).await.map_err(StoreError::Store)?
+                let Some(Thread { entry: Some(thread), followers, unknown }) =
+                    thread(&**client, id, false).await.map_err(StoreError::Store)?
                 else {
                     return Ok(None);
                 };
                 if State::start(&thread.action.step).is_none() {
                     return Ok(None);
+                }
+                if unknown > 0 {
+                    return Ok(Some(State::Unknown));
                 }
                 State::of(&thread, &followers).map(Some).map_err(|e| StoreError::Store(e.to_string()))
             };
@@ -164,6 +169,9 @@ impl Store for PgStore {
             while let State::Reversible { undone_by: Some(u) } = state {
                 undos.push(u);
                 state = of(u).await?.ok_or_else(|| StoreError::Store(format!("undo {u} is missing")))?;
+                if state == State::Unknown {
+                    return Ok(Some(State::Unknown));
+                }
             }
             Ok(Some(chained(first, &undos)))
         })

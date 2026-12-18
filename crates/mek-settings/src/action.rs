@@ -342,6 +342,11 @@ pub enum State {
     Cancelled {
         by: u64,
     },
+    /// Only from [`Store::state`]: the action has followers this build can't read (a step from a newer
+    /// mek), so its real state is not known here. It may be completed or cancelled already: nothing
+    /// treats it as cancellable or completable, and a step that follows it is refused as wrong.
+    /// [`MemStore`] never answers it (it holds only what this build wrote).
+    Unknown,
 }
 
 /// Why a step was refused.
@@ -395,6 +400,7 @@ impl State {
             State::Confirmed { .. } => "confirmed",
             State::Completed { .. } => "completed",
             State::Cancelled { .. } => "cancelled",
+            State::Unknown => "in a state this mek can't read",
         }
     }
 
@@ -471,12 +477,14 @@ pub trait Store: Send + Sync {
     /// (written by a newer mek) is not judged: that is an [`AppendError::Store`].
     fn append<'a>(&'a self, action: &'a Action) -> BoxFut<'a, Result<Entry, AppendError>>;
 
-    /// Entry `id`, if there is one this build can read.
+    /// Entry `id`, if there is one this build can read. (Unlike [`Store::state`], `get` and `log` skip
+    /// rows they can't read.)
     fn get(&self, id: u64) -> BoxFut<'_, Result<Option<Entry>, StoreError>>;
 
     /// Where the action `id` starts stands: `None` if there is no such entry, it follows another or
     /// this build doesn't know its step. A reversible action is followed down its chain of undos, so
-    /// one undone and redone is [`State::Redone`]. Steps this build doesn't know are skipped.
+    /// one undone and redone is [`State::Redone`]. An action with followers this build doesn't know (a step
+    /// from a newer mek) is [`State::Unknown`], never the state the readable ones alone would give.
     fn state(&self, id: u64) -> BoxFut<'_, Result<Option<State>, StoreError>>;
 
     /// The newest `limit` entries (at most [`MAX_LOG`]) on `target`, newest first. Entries this build
@@ -581,7 +589,7 @@ pub mod conformance {
 
     /// Entries keep who acted, for whom and under which grant; an undo is recorded once and a redo
     /// shows; an exception is confirmed by a person, never an agent, waits on the clock, and completes
-    /// early only when a person overrides. Then [`checks_again`] and [`races`].
+    /// early only when a person overrides. Then [`checks_again`] and [`races_smoke`].
     pub async fn run(store: &dyn Store, clock: &Fake) {
         let alice = Principal::person(name("alice"));
         let bob = Principal::person(name("bob"));
@@ -680,7 +688,7 @@ pub mod conformance {
         assert_eq!(store.log("acme/gadgets", usize::MAX).await.expect("log").len(), MAX_LOG);
 
         checks_again(store).await;
-        races(store).await;
+        races_smoke(store).await;
     }
 
     /// The store checks what it is given again: an action built by hand gets the constructors'
@@ -725,8 +733,10 @@ pub mod conformance {
         }
     }
 
-    /// Two steps on one action at once: two completes, or a complete and a cancel. Exactly one passes.
-    pub async fn races(store: &dyn Store) {
+    /// A smoke test, not a proof of exclusion: two steps on one action, polled together on one thread,
+    /// so on memory they run one after the other. Exactly one passes. The proof on Postgres is the
+    /// e2e test that holds the action's row lock while two appends wait on it.
+    pub async fn races_smoke(store: &dyn Store) {
         let (alice, bob) = (Principal::person(name("alice")), Principal::person(name("bob")));
         let ready = async |exception| {
             let req = store.append(&Action::request(alice.clone(), "acme/race", exception, 60_000).expect("ok")).await.expect("append");
@@ -845,8 +855,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_steps_at_once_on_memory_one_passes() {
-        conformance::races(&MemStore::new(Arc::new(Fake::default()))).await;
+    async fn two_steps_polled_together_on_memory_one_passes_smoke() {
+        conformance::races_smoke(&MemStore::new(Arc::new(Fake::default()))).await;
     }
 
     /// The governance rule: an agent may ask, never confirm or override; the person it acts for may

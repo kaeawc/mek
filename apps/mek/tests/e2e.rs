@@ -1693,7 +1693,7 @@ async fn two_action_steps_at_once_one_passes_on_test_backend() {
 }
 
 /// Rows a newer mek wrote, with a step or an exception this build doesn't know, are skipped by the
-/// log and by `state` instead of failing the whole target; an append that would follow one is not
+/// log (`state` answers `Unknown` for an action that has one) instead of failing the whole target; an append that would follow one is not
 /// judged here, and fails as a store error.
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1728,7 +1728,8 @@ async fn actions_from_a_newer_mek_are_skipped_on_test_backend() {
     assert_eq!(log.iter().map(|e| e.id).collect::<Vec<_>>(), vec![other.id, req.id]);
     assert_eq!(store.get(newer).await.expect("get"), None);
     assert_eq!(store.state(newer).await.expect("state"), None);
-    assert_eq!(store.state(req.id).await.expect("state"), Some(State::Requested { wait_ms: 10 }));
+    // Its real state is not known here, not the one the readable followers alone would give.
+    assert_eq!(store.state(req.id).await.expect("state"), Some(State::Unknown));
     assert!(matches!(store.append(&Action::confirm(alice.clone(), &req)).await, Err(AppendError::Store(_))));
     store.append(&Action::confirm(alice, &other)).await.expect("a thread without them is judged as before");
 }
