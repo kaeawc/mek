@@ -12,6 +12,7 @@ pub mod agent;
 mod author;
 pub mod change;
 pub mod inbox;
+pub mod repo;
 pub mod session;
 pub use author::Author;
 

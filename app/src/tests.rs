@@ -2201,6 +2201,39 @@ fn a_change_tells_its_story() {
     assert!(rt.find("story-0-concept").is_some(), "the grant is named at the ask");
 }
 
+/// Repositories lead with what is wrong: a red main first, saying who is on it, then where
+/// something waits on you or agents work; the side says its rules in words, not setting names.
+#[test]
+fn repositories_lead_with_what_is_wrong() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.repo_view = 2;
+        s.go_at(Scope::You, "repos", tx);
+    });
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger") && answer.contains("on it"), "{answer}");
+    deeper(&mut rt);
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(labels.iter().any(|l| l.contains("Approvals a change needs")), "the rules in words");
+    assert!(!labels.iter().any(|l| l == "review.required"), "no setting names on the list's side");
+    assert!(org::KEYS.iter().all(|k| org::plain(k) != "Setting"), "every setting has its words");
+    let opens = |i: usize| {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| {
+            s.repo_view = 2;
+            s.go_at(Scope::You, "repos", tx);
+        });
+        settle(&mut rt);
+        deeper(&mut rt);
+        rt.click(&format!("repo-list-{i}"));
+        settle(&mut rt);
+        rt.state.repo().to_string()
+    };
+    assert_eq!(opens(0), "ledger", "the red one is first and opens");
+    assert_eq!(opens(2), "infra", "an agent at work ranks above quiet ones listed before it");
+}
+
 /// Changes open on what waits on you, then checks, agents and what is ready; each group past its
 /// first rows, and the landed ones, wait behind a fold; a row opens its change.
 #[test]
