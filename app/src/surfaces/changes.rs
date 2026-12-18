@@ -96,13 +96,18 @@ fn first_rows(w: Waits) -> usize {
 }
 
 fn change_row(i: usize, c: &Change, sel: usize, p: &Pal) -> El {
-    let line = row().w_full().min_h(ui::hit(44.0)).py(ui::sp::X1).gap(ui::sp::X3).center_y().child(ui::status(dot(c.waits), p)).child(
-        col().grow(1.0).shrink().min_w(0.0).child(t(format!("#{} {}", c.number, c.title), ui::body(), p.ink)).child(t(
+    let line = row()
+        .w_full()
+        .min_h(ui::hit(44.0))
+        .py(ui::sp::X1)
+        .gap(ui::sp::X3)
+        .center_y()
+        .child(row().w(16.0).justify_center().child(ui::status(dot(c.waits), p)))
+        .child(col().grow(1.0).shrink().min_w(0.0).child(t(format!("#{} {}", c.number, c.title), ui::body(), p.ink)).child(t(
             format!("{} · {}", c.repo, c.why),
             ui::small(),
             p.muted,
-        )),
-    );
+        )));
     ui::link_row(format!("changes-list-{i}"), i, i == sel, p, line)
         .label(format!("#{} {}", c.number, c.title))
         .help(format!("by {}", c.by))
@@ -128,7 +133,12 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         }
         let first = first_rows(w).min(group.len());
         let open = s.is_open(fold_key(w));
-        let mut sec = ui::section(&format!("changes-{}", w.word()), &format!("{} · {}", w.title(), group.len()), &p);
+        // The landed ones are one fold line, with no heading over it.
+        let mut sec = if first == 0 {
+            col().key(format!("changes-{}", w.word())).w_full()
+        } else {
+            ui::section(&format!("changes-{}", w.word()), &format!("{} · {}", w.title(), group.len()), &p)
+        };
         for &(i, c) in group.iter().take(if open { group.len() } else { first }) {
             sec = sec.child(change_row(i, c, sel, &p));
         }
@@ -142,7 +152,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     col().key("changes").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Changes", "", "changes", &p)).child(ui::ask_q(
         s,
         "changes",
-        Some(crate::choices::statement(&line, false)),
+        Some(if needs > 0 { crate::choices::waiting(&line) } else { crate::choices::statement(&line, false) }),
         None,
         || ui::split(s, "changes-body", rows, side, 380.0, 480.0, false, &p),
         &p,
