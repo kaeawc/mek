@@ -13,7 +13,7 @@ One pull request each, in this order. Until step 2, `mek serve` serves accounts 
 2. **Email**: the verification link, password reset, and emails for a new sign-in, a changed password and
    changed two-factor. Waits on the owner's choice of email provider.
 3. **Authenticator app (TOTP) and recovery codes**, and sudo mode: a fresh password or second factor before
-   anything sensitive, kept for 2 hours.
+   anything sensitive, kept for 2 hours (migration `000015_two_factor`). Built.
 4. **Passkeys and security keys** (WebAuthn), as a second factor and for passwordless sign-in. `webauthn-rs`
    needs OpenSSL, which mek doesn't build with, so mek verifies ES256 and Ed25519 itself on `ring`.
 5. **Devices and the security log**: every signed-in device with sign-out of one or all, every sign-in,
@@ -44,6 +44,14 @@ One pull request each, in this order. Until step 2, `mek serve` serves accounts 
   network is its /64. A refused try isn't counted, a form refused before hashing costs nothing, and a
   sign-in that succeeds gives its tries back, so guessing at someone's address slows it but never locks
   its owner out. 429 answers carry `Retry-After`.
+- **Two-factor**: codes from an authenticator app (RFC 6238: HMAC-SHA-1, 30 seconds, 6 digits, one step
+  early or late), never the same step twice, even by two sign-ins at once; or one of ten recovery codes
+  (`xxxxx-xxxxx`, 40 random bits each, kept as SHA-256, used once). A sign-in with two-factor on sets a
+  `__Host-mek_challenge` cookie instead of a session, good for 5 minutes and 5 codes a minute per account.
+- **The app's secret** is sealed with AES-256-GCM under `MEK_ACCOUNTS_KEY`, bound to the account's id. Without
+  the key, two-factor can't be turned on, and an account that has it can't finish signing in: it fails closed.
+- **Sudo mode**: turning two-factor on or off and new recovery codes need a sign-in, a password or a code
+  within the last 2 hours (`POST /api/account/sudo`), as on GitHub.
 - **Hashing** runs off the async workers, at most 4 at a time, so a burst of sign-ins slows sign-ins only.
 - **Logs** never hold a password, a token, a hash or an address: a sign-in logs the account's id.
 

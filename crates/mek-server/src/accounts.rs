@@ -23,7 +23,7 @@ use axum::extract::{Request as HttpRequest, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mek_accounts::service::network;
-use mek_accounts::{Account, Accounts, Refused};
+use mek_accounts::{Account, Accounts, Refused, SignIn, SignedIn};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -69,6 +69,12 @@ fn refused(r: &Refused) -> Response {
         Refused::Address(e) => refuse(StatusCode::BAD_REQUEST, "bad_email", e.to_string()),
         Refused::Weak(e) => refuse(StatusCode::BAD_REQUEST, "weak_password", e.to_string()),
         Refused::Wrong => refuse(StatusCode::UNAUTHORIZED, "wrong", r.to_string()),
+        Refused::Code => refuse(StatusCode::UNAUTHORIZED, "wrong_code", r.to_string()),
+        Refused::Expired => refuse(StatusCode::UNAUTHORIZED, "expired", r.to_string()),
+        Refused::SignedOut => refuse(StatusCode::UNAUTHORIZED, "signed_out", r.to_string()),
+        Refused::Sudo => refuse(StatusCode::FORBIDDEN, "sudo", r.to_string()),
+        Refused::NotOn => refuse(StatusCode::CONFLICT, "two_factor_off", r.to_string()),
+        Refused::NoKey => refuse(StatusCode::NOT_IMPLEMENTED, "no_key", r.to_string()),
         Refused::Slow(wait) => {
             let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, "slow_down", r.to_string());
             resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
@@ -86,9 +92,9 @@ fn shown(a: &Account) -> serde_json::Value {
     json!({ "id": a.id, "email": a.email.as_str(), "verified": a.verified_ms.is_some(), "createdAt": a.created_ms })
 }
 
-/// The session token the request's cookie holds, if any.
-fn presented(headers: &HeaderMap) -> Option<String> {
-    let prefix = format!("{COOKIE}=");
+/// The value of the cookie `name`, if the request has it.
+fn presented(headers: &HeaderMap, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -97,8 +103,8 @@ fn presented(headers: &HeaderMap) -> Option<String> {
         .find_map(|c| c.trim().strip_prefix(prefix.as_str()).map(str::to_owned))
 }
 
-fn set_cookie(r: &mut Response, value: &str, max_age: u64) {
-    let cookie = format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+fn set_cookie(r: &mut Response, name: &str, value: &str, max_age: u64) {
+    let cookie = format!("{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}");
     if let Ok(v) = HeaderValue::try_from(cookie) {
         r.headers_mut().append(header::SET_COOKIE, v);
     }
@@ -112,8 +118,9 @@ fn same_origin(headers: &HeaderMap, uri: &http::Uri) -> bool {
     host.is_some_and(|h| h.eq_ignore_ascii_case(authority))
 }
 
-/// The checks every `POST` passes first: same origin (403), JSON (415), its size (413). Then the body.
-async fn form(request: HttpRequest) -> Result<(http::request::Parts, Option<Sent>), Response> {
+/// The checks every `POST` passes first: same origin (403), JSON (415), its size (413). Then the body,
+/// as `T` (400); an empty body is `T`'s default.
+async fn form<T: serde::de::DeserializeOwned + Default>(request: HttpRequest) -> Result<(http::request::Parts, T), Response> {
     let (parts, body) = request.into_parts();
     if !same_origin(&parts.headers, &parts.uri) {
         return Err(refuse(StatusCode::FORBIDDEN, "cross_origin", "send this from mek's own pages"));
@@ -132,20 +139,41 @@ async fn form(request: HttpRequest) -> Result<(http::request::Parts, Option<Sent
     }
     let Ok(bytes) = axum::body::to_bytes(body, MAX_JSON).await else { return Err(too_large()) };
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok((parts, None));
+        return Ok((parts, T::default()));
     }
-    match serde_json::from_slice::<Sent>(&bytes) {
-        Ok(sent) => Ok((parts, Some(sent))),
-        Err(_) => Err(refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"email\": \"...\", \"password\": \"...\"}`")),
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(sent) => Ok((parts, sent)),
+        Err(_) => Err(refuse(StatusCode::BAD_REQUEST, "malformed", "the body isn't what this route takes (docs/accounts.md)")),
     }
 }
 
-#[derive(serde::Deserialize)]
+/// An address and a password.
+#[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Sent {
+struct Credentials {
     email: String,
     password: String,
 }
+
+/// A code, an app's or a recovery code.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Code {
+    code: String,
+}
+
+/// The proof sudo mode takes: a password, or a code.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+    password: Option<String>,
+    code: Option<String>,
+}
+
+/// Nothing.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
 
 fn network_of(api: &AccountsApi, parts: &http::request::Parts) -> String {
     client_ip(parts, api.behind_proxy).map_or_else(|| "unknown".to_owned(), network)
@@ -155,12 +183,22 @@ fn malformed() -> Response {
     refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"email\": \"...\", \"password\": \"...\"}`")
 }
 
+/// Credentials with both parts given.
+fn credentials(sent: Credentials) -> Option<Credentials> {
+    (!sent.email.is_empty() || !sent.password.is_empty()).then_some(sent)
+}
+
+/// The cookie that holds a sign-in waiting for its code: as the session's, for five minutes.
+pub const CHALLENGE: &str = "__Host-mek_challenge";
+
 /// `POST /api/account/signup`.
 pub(crate) async fn sign_up(State(s): State<AppState>, request: HttpRequest) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let (parts, sent) = match form(request).await {
-        Ok((parts, Some(sent))) => (parts, sent),
-        Ok(_) => return malformed(),
+    let (parts, sent) = match form::<Credentials>(request).await {
+        Ok((parts, sent)) => match credentials(sent) {
+            Some(sent) => (parts, sent),
+            None => return malformed(),
+        },
         Err(r) => return r,
     };
     match api.accounts.sign_up(&sent.email, &sent.password, &network_of(api, &parts)).await {
@@ -175,21 +213,117 @@ pub(crate) async fn sign_up(State(s): State<AppState>, request: HttpRequest) -> 
     }
 }
 
-/// `POST /api/account/signin`.
+/// `POST /api/account/signin`: a session, or with two-factor on 202 and a challenge cookie for
+/// `/api/account/signin/code`.
 pub(crate) async fn sign_in(State(s): State<AppState>, request: HttpRequest) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let (parts, sent) = match form(request).await {
-        Ok((parts, Some(sent))) => (parts, sent),
-        Ok(_) => return malformed(),
+    let (parts, sent) = match form::<Credentials>(request).await {
+        Ok((parts, sent)) => match credentials(sent) {
+            Some(sent) => (parts, sent),
+            None => return malformed(),
+        },
         Err(r) => return r,
     };
     match api.accounts.sign_in(&sent.email, &sent.password, &network_of(api, &parts)).await {
-        Ok(signed) => {
-            tracing::info!(account = %signed.account.id, "signed in");
-            let mut r = private(Json(shown(&signed.account)).into_response());
-            set_cookie(&mut r, signed.token.reveal(), api.accounts.policy().lifetime.as_secs());
+        Ok(SignIn::Done(signed)) => signed_in(api, &signed),
+        Ok(SignIn::Code { challenge }) => {
+            let mut r = private((StatusCode::ACCEPTED, Json(json!({ "next": "code" }))).into_response());
+            set_cookie(&mut r, CHALLENGE, challenge.reveal(), api.accounts.policy().challenge_life.as_secs());
             r
         }
+        Err(r) => refused(&r),
+    }
+}
+
+/// A new session: the account and its cookie. A challenge cookie goes.
+fn signed_in(api: &AccountsApi, signed: &SignedIn) -> Response {
+    tracing::info!(account = %signed.account.id, "signed in");
+    let mut r = private(Json(shown(&signed.account)).into_response());
+    set_cookie(&mut r, COOKIE, signed.token.reveal(), api.accounts.policy().lifetime.as_secs());
+    set_cookie(&mut r, CHALLENGE, "", 0);
+    r
+}
+
+/// `POST /api/account/signin/code` with `{"code": "..."}`: the second step, with the challenge cookie.
+pub(crate) async fn sign_in_code(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Code>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let challenge = presented(&parts.headers, CHALLENGE).unwrap_or_default();
+    match api.accounts.sign_in_code(&challenge, &sent.code).await {
+        Ok(signed) => signed_in(api, &signed),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/sudo` with `{"password": "..."}` or `{"code": "..."}`: sudo mode for this session.
+pub(crate) async fn sudo(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Proof>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.sudo(&token, sent.password.as_deref(), sent.code.as_deref()).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/2fa/totp`: a new secret for an authenticator app, in sudo mode.
+pub(crate) async fn totp_start(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.totp_start(&token).await {
+        Ok(setup) => private(Json(json!({ "secret": setup.secret, "uri": setup.uri })).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/2fa/totp/confirm` with `{"code": "..."}`: two-factor on, and the recovery codes.
+pub(crate) async fn totp_confirm(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Code>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.totp_confirm(&token, &sent.code).await {
+        Ok(codes) => private(Json(json!({ "recoveryCodes": codes })).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/2fa/off`: two-factor off, in sudo mode.
+pub(crate) async fn two_factor_off(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.two_factor_off(&token).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/2fa/recovery`: ten new recovery codes in place of the old, in sudo mode.
+pub(crate) async fn recovery_codes(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.new_recovery_codes(&token).await {
+        Ok(codes) => private(Json(json!({ "recoveryCodes": codes })).into_response()),
         Err(r) => refused(&r),
     }
 }
@@ -197,27 +331,37 @@ pub(crate) async fn sign_in(State(s): State<AppState>, request: HttpRequest) -> 
 /// `POST /api/account/signout`: ends the cookie's session, if it holds one, and clears the cookie.
 pub(crate) async fn sign_out(State(s): State<AppState>, request: HttpRequest) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let parts = match form(request).await {
-        Ok((parts, _)) => parts,
+    let parts = match form::<Empty>(request).await {
+        Ok((parts, Empty {})) => parts,
         Err(r) => return r,
     };
-    if let Some(token) = presented(&parts.headers)
+    if let Some(token) = presented(&parts.headers, COOKIE)
         && let Err(r) = api.accounts.sign_out(&token).await
     {
         return refused(&r);
     }
     let mut r = private(StatusCode::NO_CONTENT.into_response());
-    set_cookie(&mut r, "", 0);
+    set_cookie(&mut r, COOKIE, "", 0);
     r
 }
 
-/// `GET /api/account`.
+/// `GET /api/account`: the account, and its security as its person sees it.
 pub(crate) async fn current(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let Some(token) = presented(&headers) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first") };
-    match api.accounts.current(&token).await {
-        Ok(Some((account, _))) => private(Json(shown(&account)).into_response()),
-        Ok(None) => refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first"),
+    let Some(token) = presented(&headers, COOKIE) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first") };
+    let (account, session) = match api.accounts.current(&token).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first"),
+        Err(r) => return refused(&r),
+    };
+    match api.accounts.security(&account, &session).await {
+        Ok(sec) => {
+            let mut body = shown(&account);
+            body["twoFactor"] = sec.two_factor.into();
+            body["recoveryCodesLeft"] = sec.recovery_left.into();
+            body["sudo"] = sec.sudo.into();
+            private(Json(body).into_response())
+        }
         Err(r) => refused(&r),
     }
 }
@@ -236,8 +380,12 @@ mod tests {
     const ORIGIN: &str = "https://mek.example";
 
     fn app() -> axum::Router {
+        app_with(|a| a)
+    }
+
+    fn app_with(edit: impl FnOnce(Accounts) -> Accounts) -> axum::Router {
         let policy = Policy { cost: Cost { memory_kib: 64, passes: 1, lanes: 1 }, ..Policy::default() };
-        let accounts = Accounts::new(Arc::new(MemStore::new()), Arc::new(Fake::default()), policy).expect("accounts");
+        let accounts = edit(Accounts::new(Arc::new(MemStore::new()), Arc::new(Fake::default()), policy).expect("accounts"));
         let state = AppState::new(Config { accounts: Some(AccountsApi::new(Arc::new(accounts))), ..Config::default() });
         crate::router(state)
     }
@@ -364,6 +512,62 @@ mod tests {
         let last = last.expect("an answer");
         assert_eq!(last.status, StatusCode::TOO_MANY_REQUESTS);
         assert!(last.headers.get(header::RETRY_AFTER).is_some());
+    }
+
+    /// Two-factor through the routes: turned on with a code from the secret shown, then sign-in takes a
+    /// challenge cookie and a code; turning it off needs sudo mode.
+    #[tokio::test]
+    async fn two_factor_through_the_routes() {
+        use mek_accounts::seal::SealKey;
+        use mek_accounts::totp::{STEP, Totp};
+        let app = app_with(|a| a.with_seal(SealKey::from_base64(&SealKey::generate().expect("key")).expect("key")));
+        let now = mek_core::clock::Clock::unix(&Fake::default()).as_secs() / STEP;
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let with = |c: &str| {
+            let c = c.to_owned();
+            move |b: http::request::Builder| browser(b).header(header::COOKIE, c)
+        };
+        let setup = send(&app, "/api/account/2fa/totp", Some("{}"), with(&cookie)).await;
+        assert_eq!(setup.status, StatusCode::OK);
+        let totp = Totp::from_base32(setup.body["secret"].as_str().expect("secret")).expect("base32");
+        let confirm = format!(r#"{{"code": "{}"}}"#, totp.code(now));
+        let on = send(&app, "/api/account/2fa/totp/confirm", Some(&confirm), with(&cookie)).await;
+        assert_eq!(on.body["recoveryCodes"].as_array().map(Vec::len), Some(10), "{}", on.body);
+        let me = send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie.clone())).await;
+        assert_eq!((me.body["twoFactor"].as_bool(), me.body["recoveryCodesLeft"].as_u64()), (Some(true), Some(10)));
+
+        let first = send(&app, "/api/account/signin", Some(ADA), browser).await;
+        assert_eq!((first.status, first.body["next"].as_str()), (StatusCode::ACCEPTED, Some("code")));
+        let challenge = cookie_of(&first);
+        assert!(challenge.starts_with("__Host-mek_challenge="), "{challenge}");
+        let wrong = send(&app, "/api/account/signin/code", Some(r#"{"code": "not-a-code"}"#), with(&challenge)).await;
+        assert_eq!((wrong.status, wrong.body["error"]["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("wrong_code")));
+        let code = format!(r#"{{"code": "{}"}}"#, totp.code(now + 1));
+        let second = send(&app, "/api/account/signin/code", Some(&code), with(&challenge)).await;
+        assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+        assert!(cookie_of(&second).starts_with("__Host-mek_session="));
+        let none = send(&app, "/api/account/signin/code", Some(&code), browser).await;
+        assert_eq!(none.body["error"]["code"].as_str(), Some("expired"), "no challenge cookie");
+
+        let off = send(&app, "/api/account/2fa/off", Some("{}"), with(&cookie)).await;
+        assert_eq!(off.status, StatusCode::NO_CONTENT, "sudo from the sign-in a moment ago");
+        let off_again = send(&app, "/api/account/2fa/recovery", Some("{}"), with(&cookie)).await;
+        assert_eq!(off_again.status, StatusCode::CONFLICT);
+        let sudo = send(&app, "/api/account/sudo", Some(r#"{"password": "wrong horse battery"}"#), with(&cookie)).await;
+        assert_eq!(sudo.status, StatusCode::UNAUTHORIZED);
+        let sudo = send(&app, "/api/account/sudo", Some(r#"{"password": "correct horse battery"}"#), with(&cookie)).await;
+        assert_eq!(sudo.status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn without_a_key_two_factor_answers_501_and_signed_out_401() {
+        let app = app();
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let start = send(&app, "/api/account/2fa/totp", Some("{}"), |b| browser(b).header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(start.status, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(send(&app, "/api/account/2fa/totp", Some("{}"), browser).await.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

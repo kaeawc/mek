@@ -35,6 +35,29 @@ pub struct Session {
     pub created_ms: u64,
     /// When it was last used, to the minute (docs/accounts.md).
     pub seen_ms: u64,
+    /// When its person last proved it was them, by password or second factor: sudo mode.
+    pub sudo_ms: Option<u64>,
+}
+
+/// An account's authenticator app. Its secrets are sealed ([`crate::seal`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TotpState {
+    /// The secret codes are checked against. `None`: two-factor is off.
+    pub sealed: Option<Vec<u8>>,
+    /// A secret shown to the person and not yet confirmed with a code.
+    pub pending: Option<Vec<u8>>,
+    /// The step of the last code accepted; no code of it or before is accepted again.
+    pub last_step: Option<u64>,
+    pub enabled_ms: Option<u64>,
+}
+
+/// A sign-in that passed the password and waits for the second factor. Its token is a short-lived
+/// cookie; the store keeps the digest, and a challenge is taken once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Challenge {
+    pub digest: Digest,
+    pub account: String,
+    pub created_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +93,47 @@ pub trait Store: Send + Sync {
 
     /// Ends every session of an account but `keep`, as after a new password. Answers how many ended.
     fn end_all<'a>(&'a self, account: &'a str, keep: Option<&'a Digest>) -> BoxFut<'a, Result<u64, StoreError>>;
+
+    /// Notes that a session's person proved it was them at `at_ms`.
+    fn sudo<'a>(&'a self, digest: &'a Digest, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// The account's authenticator app; the default if it never had one.
+    fn totp<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<TotpState, StoreError>>;
+
+    /// Keeps a secret shown to the person, in place of any shown before. An active one stays.
+    fn set_pending_totp<'a>(&'a self, account: &'a str, sealed: &'a [u8]) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Turns two-factor on with `sealed`, the confirmed secret, whose code was of `step`, and replaces
+    /// the recovery codes with `recovery`, all at once. The pending secret goes.
+    fn enable_totp<'a>(
+        &'a self,
+        account: &'a str,
+        sealed: &'a [u8],
+        step: u64,
+        at_ms: u64,
+        recovery: &'a [Digest],
+    ) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Accepts a code's step if it is later than the last accepted, at once, so two sign-ins racing
+    /// with one code can't both pass. Answers whether it was accepted.
+    fn use_step<'a>(&'a self, account: &'a str, step: u64) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Turns two-factor off: the secrets and the recovery codes go.
+    fn disable_two_factor<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Replaces the recovery codes.
+    fn set_recovery<'a>(&'a self, account: &'a str, codes: &'a [Digest]) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Uses a recovery code: answers whether it was one, and it is gone either way.
+    fn use_recovery<'a>(&'a self, account: &'a str, code: &'a Digest) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Recovery codes not yet used.
+    fn recovery_left<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<u64, StoreError>>;
+
+    fn challenge<'a>(&'a self, challenge: &'a Challenge) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Takes a challenge: it is gone after this, whatever comes next.
+    fn take_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<Challenge>, StoreError>>;
 }
 
 /// Accounts in memory, for tests and a server without a database: lost on a restart.
@@ -82,6 +146,9 @@ pub struct MemStore {
 struct Mem {
     accounts: HashMap<String, Account>,
     sessions: HashMap<Digest, Session>,
+    totp: HashMap<String, TotpState>,
+    recovery: HashMap<String, Vec<Digest>>,
+    challenges: HashMap<Digest, Challenge>,
 }
 
 impl MemStore {
@@ -158,12 +225,104 @@ impl Store for MemStore {
             Ok(u64::try_from(before.saturating_sub(m.sessions.len())).unwrap_or(u64::MAX))
         })
     }
+
+    fn sudo<'a>(&'a self, digest: &'a Digest, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            if let Some(s) = lock(&self.inner).sessions.get_mut(digest) {
+                s.sudo_ms = Some(at_ms);
+            }
+            Ok(())
+        })
+    }
+
+    fn totp<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<TotpState, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).totp.get(account).cloned().unwrap_or_default()) })
+    }
+
+    fn set_pending_totp<'a>(&'a self, account: &'a str, sealed: &'a [u8]) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            lock(&self.inner).totp.entry(account.to_owned()).or_default().pending = Some(sealed.to_vec());
+            Ok(())
+        })
+    }
+
+    fn enable_totp<'a>(
+        &'a self,
+        account: &'a str,
+        sealed: &'a [u8],
+        step: u64,
+        at_ms: u64,
+        recovery: &'a [Digest],
+    ) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            m.totp.insert(
+                account.to_owned(),
+                TotpState { sealed: Some(sealed.to_vec()), pending: None, last_step: Some(step), enabled_ms: Some(at_ms) },
+            );
+            m.recovery.insert(account.to_owned(), recovery.to_vec());
+            Ok(())
+        })
+    }
+
+    fn use_step<'a>(&'a self, account: &'a str, step: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let Some(t) = m.totp.get_mut(account).filter(|t| t.sealed.is_some()) else { return Ok(false) };
+            if t.last_step.is_some_and(|last| last >= step) {
+                return Ok(false);
+            }
+            t.last_step = Some(step);
+            Ok(true)
+        })
+    }
+
+    fn disable_two_factor<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            m.totp.remove(account);
+            m.recovery.remove(account);
+            Ok(())
+        })
+    }
+
+    fn set_recovery<'a>(&'a self, account: &'a str, codes: &'a [Digest]) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            lock(&self.inner).recovery.insert(account.to_owned(), codes.to_vec());
+            Ok(())
+        })
+    }
+
+    fn use_recovery<'a>(&'a self, account: &'a str, code: &'a Digest) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let Some(codes) = m.recovery.get_mut(account) else { return Ok(false) };
+            let before = codes.len();
+            codes.retain(|c| c != code);
+            Ok(codes.len() < before)
+        })
+    }
+
+    fn recovery_left<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<u64, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).recovery.get(account).map_or(0, |c| u64::try_from(c.len()).unwrap_or(u64::MAX))) })
+    }
+
+    fn challenge<'a>(&'a self, challenge: &'a Challenge) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            lock(&self.inner).challenges.insert(challenge.digest.clone(), challenge.clone());
+            Ok(())
+        })
+    }
+
+    fn take_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<Challenge>, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).challenges.remove(digest)) })
+    }
 }
 
 /// The store's contract, for the memory store here and Postgres in the e2e tests.
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance {
-    use super::{Account, Session, Store, StoreError};
+    use super::{Account, Challenge, Session, Store, StoreError, TotpState};
     use crate::address::Email;
     use crate::password::Hash;
     use crate::token::Digest;
@@ -183,13 +342,64 @@ pub mod conformance {
 
     /// `digest` is one letter, made 64 long as a real one is.
     fn session(digest: &str, account: &str) -> Session {
-        Session { digest: Digest::stored(digest.repeat(64)), account: account.into(), created_ms: 2_000, seen_ms: 2_000 }
+        Session { digest: Digest::stored(digest.repeat(64)), account: account.into(), created_ms: 2_000, seen_ms: 2_000, sudo_ms: None }
     }
 
     pub async fn run(store: &dyn Store) {
         an_address_has_one_account(store).await;
         a_password_is_replaced(store).await;
         sessions_start_are_seen_and_end(store).await;
+        two_factor_turns_on_and_off(store).await;
+        a_code_is_accepted_once(store).await;
+        a_challenge_is_taken_once(store).await;
+    }
+
+    /// A pending secret, then the confirmed one with its recovery codes; off takes both.
+    pub async fn two_factor_turns_on_and_off(store: &dyn Store) {
+        store.create(&account("c4a1", "katherine@example.com")).await.expect("create");
+        assert_eq!(store.totp("c4a1").await.expect("totp"), TotpState::default());
+        store.set_pending_totp("c4a1", b"first").await.expect("pending");
+        store.set_pending_totp("c4a1", b"second").await.expect("pending");
+        let t = store.totp("c4a1").await.expect("totp");
+        assert_eq!((t.sealed, t.pending.as_deref()), (None, Some(&b"second"[..])));
+        let codes = [Digest::stored("1".repeat(64)), Digest::stored("2".repeat(64))];
+        store.enable_totp("c4a1", b"second", 7, 3_000, &codes).await.expect("enable");
+        let on = store.totp("c4a1").await.expect("totp");
+        assert_eq!(on, TotpState { sealed: Some(b"second".to_vec()), pending: None, last_step: Some(7), enabled_ms: Some(3_000) });
+        assert_eq!(store.recovery_left("c4a1").await.expect("left"), 2);
+        assert!(store.use_recovery("c4a1", &codes[0]).await.expect("use"));
+        assert!(!store.use_recovery("c4a1", &codes[0]).await.expect("use"), "once");
+        assert!(!store.use_recovery("c4a2", &codes[1]).await.expect("use"), "another account's");
+        assert_eq!(store.recovery_left("c4a1").await.expect("left"), 1);
+        store.set_recovery("c4a1", &[Digest::stored("3".repeat(64))]).await.expect("set");
+        assert!(!store.use_recovery("c4a1", &codes[1]).await.expect("use"), "replaced");
+        let mut s = session("e", "c4a1");
+        store.start(&s).await.expect("start");
+        store.sudo(&s.digest, 4_000).await.expect("sudo");
+        s.sudo_ms = Some(4_000);
+        assert_eq!(store.session(&s.digest).await.expect("session"), Some(s));
+        store.disable_two_factor("c4a1").await.expect("disable");
+        assert_eq!(store.totp("c4a1").await.expect("totp"), TotpState::default());
+        assert_eq!(store.recovery_left("c4a1").await.expect("left"), 0);
+    }
+
+    /// A step is accepted once, and none before the last; never without two-factor on.
+    pub async fn a_code_is_accepted_once(store: &dyn Store) {
+        store.create(&account("c5a1", "margaret@example.com")).await.expect("create");
+        assert!(!store.use_step("c5a1", 10).await.expect("step"), "off");
+        store.enable_totp("c5a1", b"s", 10, 1, &[]).await.expect("enable");
+        assert!(!store.use_step("c5a1", 10).await.expect("step"), "the confirming code's step");
+        assert!(store.use_step("c5a1", 11).await.expect("step"));
+        assert!(!store.use_step("c5a1", 11).await.expect("step"));
+        assert!(!store.use_step("c5a1", 9).await.expect("step"));
+    }
+
+    pub async fn a_challenge_is_taken_once(store: &dyn Store) {
+        store.create(&account("c6a1", "frances@example.com")).await.expect("create");
+        let c = Challenge { digest: Digest::stored("f".repeat(64)), account: "c6a1".into(), created_ms: 5 };
+        store.challenge(&c).await.expect("challenge");
+        assert_eq!(store.take_challenge(&c.digest).await.expect("take"), Some(c.clone()));
+        assert_eq!(store.take_challenge(&c.digest).await.expect("take"), None);
     }
 
     /// An account is found by its address and its id; a second one with the same address is refused.

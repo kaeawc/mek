@@ -1,10 +1,12 @@
 //! Postgres [`Store`], over `mek-db`'s pool (migration `000014_accounts`). The address's uniqueness is
 //! the table's: two sign-ups racing for one address make one account.
 
-use super::{Account, Session, Store, StoreError};
+use super::{Account, Challenge, Session, Store, StoreError, TotpState};
 use crate::address::Email;
 use crate::password::Hash;
 use crate::token::Digest;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use mek_core::cache::BoxFut;
 use mek_db::pg::Pool;
 use mek_db::pg::tokio_postgres::Row;
@@ -51,7 +53,12 @@ fn session(row: &Row) -> Result<Session, StoreError> {
         account: row.get("account"),
         created_ms: back(row.get("created_ms"))?,
         seen_ms: back(row.get("seen_ms"))?,
+        sudo_ms: row.get::<_, Option<i64>>("sudo_ms").map(back).transpose()?,
     })
+}
+
+fn sealed(text: Option<String>) -> Result<Option<Vec<u8>>, StoreError> {
+    text.map(|t| STANDARD.decode(t).map_err(|_| store("a sealed secret isn't base64"))).transpose()
 }
 
 impl Store for PgStore {
@@ -100,8 +107,8 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             client
                 .execute(
-                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms) VALUES ($1, $2, $3, $4)",
-                    &[&s.digest.as_str(), &s.account, &ms(s.created_ms)?, &ms(s.seen_ms)?],
+                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms, sudo_ms) VALUES ($1, $2, $3, $4, $5)",
+                    &[&s.digest.as_str(), &s.account, &ms(s.created_ms)?, &ms(s.seen_ms)?, &s.sudo_ms.map(ms).transpose()?],
                 )
                 .await
                 .map_err(store)?;
@@ -113,7 +120,10 @@ impl Store for PgStore {
         Box::pin(async move {
             let client = self.pool.get().await.map_err(store)?;
             let row = client
-                .query_opt("SELECT digest, account, created_ms, seen_ms FROM mek_account_session WHERE digest = $1", &[&digest.as_str()])
+                .query_opt(
+                    "SELECT digest, account, created_ms, seen_ms, sudo_ms FROM mek_account_session WHERE digest = $1",
+                    &[&digest.as_str()],
+                )
                 .await
                 .map_err(store)?;
             row.as_ref().map(session).transpose()
@@ -150,6 +160,164 @@ impl Store for PgStore {
                 .execute("DELETE FROM mek_account_session WHERE account = $1 AND ($2::text IS NULL OR digest <> $2)", &[&account, &keep])
                 .await
                 .map_err(store)
+        })
+    }
+
+    fn sudo<'a>(&'a self, digest: &'a Digest, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("UPDATE mek_account_session SET sudo_ms = $2 WHERE digest = $1", &[&digest.as_str(), &ms(at_ms)?])
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn totp<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<TotpState, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_opt("SELECT sealed, pending, last_step, enabled_ms FROM mek_account_totp WHERE account = $1", &[&account])
+                .await
+                .map_err(store)?;
+            let Some(row) = row else { return Ok(TotpState::default()) };
+            Ok(TotpState {
+                sealed: sealed(row.get("sealed"))?,
+                pending: sealed(row.get("pending"))?,
+                last_step: row.get::<_, Option<i64>>("last_step").map(back).transpose()?,
+                enabled_ms: row.get::<_, Option<i64>>("enabled_ms").map(back).transpose()?,
+            })
+        })
+    }
+
+    fn set_pending_totp<'a>(&'a self, account: &'a str, sealed: &'a [u8]) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_totp (account, pending) VALUES ($1, $2) ON CONFLICT (account) DO UPDATE SET pending = EXCLUDED.pending",
+                    &[&account, &STANDARD.encode(sealed)],
+                )
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn enable_totp<'a>(
+        &'a self,
+        account: &'a str,
+        sealed: &'a [u8],
+        step: u64,
+        at_ms: u64,
+        recovery: &'a [Digest],
+    ) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut client = self.pool.get().await.map_err(store)?;
+            let tx = client.transaction().await.map_err(store)?;
+            tx.execute(
+                "INSERT INTO mek_account_totp (account, sealed, pending, last_step, enabled_ms) VALUES ($1, $2, NULL, $3, $4) \
+                 ON CONFLICT (account) DO UPDATE SET sealed = EXCLUDED.sealed, pending = NULL, last_step = EXCLUDED.last_step, \
+                 enabled_ms = EXCLUDED.enabled_ms",
+                &[&account, &STANDARD.encode(sealed), &ms(step)?, &ms(at_ms)?],
+            )
+            .await
+            .map_err(store)?;
+            tx.execute("DELETE FROM mek_account_recovery WHERE account = $1", &[&account]).await.map_err(store)?;
+            for code in recovery {
+                tx.execute("INSERT INTO mek_account_recovery (account, digest) VALUES ($1, $2)", &[&account, &code.as_str()])
+                    .await
+                    .map_err(store)?;
+            }
+            tx.commit().await.map_err(store)
+        })
+    }
+
+    fn use_step<'a>(&'a self, account: &'a str, step: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let n = client
+                .execute(
+                    "UPDATE mek_account_totp SET last_step = $2 WHERE account = $1 AND sealed IS NOT NULL \
+                     AND (last_step IS NULL OR last_step < $2)",
+                    &[&account, &ms(step)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(n == 1)
+        })
+    }
+
+    fn disable_two_factor<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut client = self.pool.get().await.map_err(store)?;
+            let tx = client.transaction().await.map_err(store)?;
+            tx.execute("DELETE FROM mek_account_totp WHERE account = $1", &[&account]).await.map_err(store)?;
+            tx.execute("DELETE FROM mek_account_recovery WHERE account = $1", &[&account]).await.map_err(store)?;
+            tx.commit().await.map_err(store)
+        })
+    }
+
+    fn set_recovery<'a>(&'a self, account: &'a str, codes: &'a [Digest]) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut client = self.pool.get().await.map_err(store)?;
+            let tx = client.transaction().await.map_err(store)?;
+            tx.execute("DELETE FROM mek_account_recovery WHERE account = $1", &[&account]).await.map_err(store)?;
+            for code in codes {
+                tx.execute("INSERT INTO mek_account_recovery (account, digest) VALUES ($1, $2)", &[&account, &code.as_str()])
+                    .await
+                    .map_err(store)?;
+            }
+            tx.commit().await.map_err(store)
+        })
+    }
+
+    fn use_recovery<'a>(&'a self, account: &'a str, code: &'a Digest) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let n = client
+                .execute("DELETE FROM mek_account_recovery WHERE account = $1 AND digest = $2", &[&account, &code.as_str()])
+                .await
+                .map_err(store)?;
+            Ok(n == 1)
+        })
+    }
+
+    fn recovery_left<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row =
+                client.query_one("SELECT count(*) AS n FROM mek_account_recovery WHERE account = $1", &[&account]).await.map_err(store)?;
+            back(row.get("n"))
+        })
+    }
+
+    fn challenge<'a>(&'a self, c: &'a Challenge) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_challenge (digest, account, created_ms) VALUES ($1, $2, $3)",
+                    &[&c.digest.as_str(), &c.account, &ms(c.created_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn take_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<Challenge>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_opt("DELETE FROM mek_account_challenge WHERE digest = $1 RETURNING digest, account, created_ms", &[&digest.as_str()])
+                .await
+                .map_err(store)?;
+            row.map(|r| {
+                Ok(Challenge { digest: Digest::stored(r.get("digest")), account: r.get("account"), created_ms: back(r.get("created_ms"))? })
+            })
+            .transpose()
         })
     }
 }

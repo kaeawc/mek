@@ -1979,7 +1979,7 @@ async fn accounts_on_test_backend() {
             test_migrator(Some(db)).up_all().await.expect("migrations");
             let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
             let conn = pool.get().await.expect("conn");
-            conn.execute("TRUNCATE mek_account_session, mek_account", &[]).await.expect("truncate");
+            conn.execute("TRUNCATE mek_account CASCADE", &[]).await.expect("truncate");
             drop(conn);
             mek_accounts::store::conformance::run(&mek_accounts::store::PgStore::new(pool)).await;
         }
