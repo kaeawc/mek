@@ -3,7 +3,9 @@
 The app in [Rune](https://github.com/anomalyco/rune), for the web and the desktop. It is a Cargo
 workspace of its own, pinned to one Rune revision. Every surface of `mek_ux::SURFACES` is its own
 split chunk (`src/surfaces.rs`). Every button, key and palette row dispatches an action id of
-`mek_ux::ACTIONS`, except those that only arrange the window (opening the palette, the panes).
+`mek_ux::ACTIONS`, except those that only arrange the window (opening the palette, the panes) and
+those that go somewhere: a surface, a concept, or a thing found by name (`FINDS`), each naming the
+`mek` command that reads what it opens.
 Until the backend is served, an action only says which `mek` command would run.
 
 - `src/lib.rs`: the shell. Navigation follows four scopes (`mek_ux::TABS`): you, the

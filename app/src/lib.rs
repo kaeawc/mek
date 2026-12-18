@@ -1206,15 +1206,25 @@ pub enum PaletteRow {
 pub enum Opens {
     /// A change, in its repository.
     Change(&'static str, u32),
-    /// A repository's code.
+    /// A repository's code, where its symbols' references are.
     Code(&'static str),
     /// A repository's overview.
     Repo(&'static str),
-    /// A repository's issues.
-    Issues(&'static str),
 }
 
-/// A thing the palette finds by name, with the `mek` command that shows the same.
+impl Opens {
+    /// The surface it opens.
+    pub const fn chunk(self) -> &'static str {
+        match self {
+            Opens::Change(..) => "change",
+            Opens::Code(_) => "code",
+            Opens::Repo(_) => "repo",
+        }
+    }
+}
+
+/// A thing the palette finds by name, with the `mek` command that shows the same: the read of the
+/// surface it opens, or an action there.
 pub struct Find {
     pub kind: &'static str,
     pub text: &'static str,
@@ -1229,15 +1239,8 @@ pub const FINDS: &[Find] = &[
     Find { kind: "Change", text: "#418 Upgrade fastparse-x", cli: "mek pr view 418", opens: Opens::Change("ledger", 418) },
     Find { kind: "Change", text: "#77 Revert one hunk of #409", cli: "mek pr view 77", opens: Opens::Change("gateway", 77) },
     Find { kind: "Code", text: "fn charge_customer · ledger", cli: "mek code refs charge_customer", opens: Opens::Code("ledger") },
-    Find { kind: "Code", text: "fn prorate · ledger", cli: "mek code refs prorate", opens: Opens::Code("ledger") },
-    Find { kind: "Repository", text: "ledger", cli: "mek search repos ledger", opens: Opens::Repo("ledger") },
-    Find { kind: "Repository", text: "gateway", cli: "mek search repos gateway", opens: Opens::Repo("gateway") },
-    Find {
-        kind: "Issue",
-        text: "#77 Which docs version the fixed anchors target · site",
-        cli: "mek issue view 77",
-        opens: Opens::Issues("site"),
-    },
+    Find { kind: "Repository", text: "ledger", cli: "mek repo view ledger", opens: Opens::Repo("ledger") },
+    Find { kind: "Repository", text: "gateway", cli: "mek repo view gateway", opens: Opens::Repo("gateway") },
 ];
 
 /// An idea the app relies on: its name, the words someone might type, one line, and where it
@@ -1301,19 +1304,9 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
         }
         PaletteRow::TabsPlace => s.move_tabs(),
         PaletteRow::Find(i) => match FINDS[i].opens {
-            Opens::Change(repo, n) => {
-                s.repo = repo.into();
-                s.go_change(n, tx);
-            }
-            Opens::Code(repo) => {
-                s.repo = repo.into();
-                s.go_at(Scope::Repo, "code", tx);
-            }
+            Opens::Change(repo, n) => s.go_in(Some(repo), Some(n), "change", tx),
+            Opens::Code(repo) => s.go_in(Some(repo), None, "code", tx),
             Opens::Repo(repo) => s.go_repo(repo, tx),
-            Opens::Issues(repo) => {
-                s.repo = repo.into();
-                s.go_at(Scope::Repo, "issues", tx);
-            }
         },
         PaletteRow::Concept(i) => {
             let c = &CONCEPTS[i];

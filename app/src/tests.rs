@@ -2281,8 +2281,13 @@ fn search_answers_first_and_the_palette_finds_things() {
     for f in FINDS {
         let mut words = f.cli.split_whitespace().skip(1);
         let (g, v) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let known = ACTIONS.iter().any(|a| a.command == (g, v)) || SURFACES.iter().any(|s| s.reads == (g, v));
-        assert!(known, "{}: a command the app has", f.cli);
+        let chunk = f.opens.chunk();
+        let reads = SURFACES.iter().any(|s| s.chunk == chunk && s.reads == (g, v));
+        let acts = ACTIONS.iter().any(|a| a.surface() == chunk && a.command == (g, v));
+        assert!(reads || acts, "{}: the command of where it opens ({chunk})", f.cli);
+        if let Opens::Change(_, n) = f.opens {
+            assert!(f.text.starts_with(&format!("#{n} ")), "{}: its title is the change's", f.text);
+        }
     }
 }
 

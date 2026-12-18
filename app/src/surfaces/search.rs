@@ -1,6 +1,6 @@
 //! Search: every repository you can read, on main unless you ask for a ref. It answers first: where
-//! the symbol is defined, what it does, who changed it last and what tests run it; then where it is
-//! used, and the changes that touch it. tot decides when to widen to public code and runs a small
+//! the symbol is defined, what it does and what tests run it; then where it is used, and the open
+//! changes that touch it. tot decides when to widen to public code and runs a small
 //! public search alongside; public results stand apart, folded.
 
 use rune::{Cx, El, col, row};
@@ -84,7 +84,7 @@ fn preview(r: &(&str, &str, &str, &str), p: &Pal) -> El {
     ))
 }
 
-/// The answer: the definition, what it does, who changed it last, and the tests that run it.
+/// The answer: the definition, what it does, the tests that run it and the open change that calls it.
 fn answer(p: &Pal) -> El {
     let (repo, at, line, _) = YOURS[0];
     col()
@@ -99,7 +99,7 @@ fn answer(p: &Pal) -> El {
         .child(t(format!("Defined in {repo} · {at}"), ui::small(), p.muted))
         .child(ui::code(line.to_string(), p.ink))
         .child(ui::para(
-            "Charges a customer for an invoice and writes the entry to the ledger. Changed 2 h ago by waaagh-impl in #412, not merged yet; 3 tests run it.",
+            "Charges a customer for an invoice and writes the entry to the ledger. One test runs it (tests/e2e.rs:302); open change #412 calls it from src/api/invoices.rs.",
             p.ink,
         ))
 }
@@ -149,7 +149,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .child(t("main", ui::small(), p.faint));
     let mut yours = col().key("search-yours").w_full().gap(ui::sp::X1).child(answer(&p)).child(ui::section(
         "search-used",
-        &format!("Where it is · {}", YOURS.len()),
+        &format!("The definition and {} uses", YOURS.len() - 1),
         &p,
     ));
     let precise: Vec<_> = YOURS.iter().enumerate().filter(|(_, r)| !r.3.starts_with("text")).collect();

@@ -407,10 +407,9 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   reused") rather than a tap in. Where the open ones don't fit, each group past what waits on you
   shows one and folds the rest. `mek pr list` names the same group (`mek_ux::change::Waits`).
 - **Search answers first** (owner, 2026-12-18). A search for a symbol opens on where it is defined,
-  what it does, who changed it last and what tests run it; then where it is used, then the open
-  changes that touch it; public code stays folded. The command palette (Ctrl K) finds changes, code,
-  repositories and issues by name beside its commands, each row naming the `mek` command that shows
-  the same.
+  what it does and what tests run it; then where it is used, then the open changes that touch it;
+  public code stays folded. The command palette (Ctrl K) finds changes, code and repositories by name
+  beside its commands, each row naming the `mek` command that shows what it opens.
 - **Agents say what they are doing** (owner, 2026-12-18). The Agents list opens on the agents that
   wait on you, each saying what it is doing and on what it waits, then those waiting on someone or
   something else, then those at work with their change and last action; idle ones last. A grant reads
