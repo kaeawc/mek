@@ -272,7 +272,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 
 | Function | Does | With |
 | --- | --- | --- |
-| `plan(config)` | says which named checks the change needs, and why | ci-verdict, no machine |
+| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell) | ci-verdict and one-unit, no machine |
 | `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list) | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
@@ -311,7 +311,11 @@ a path with `..` and a target not in the list are refused.
 "The toolchain" is the one `rust-toolchain.toml` pins; every other tool is mek's. A machine runs mek's
 own image, so it has the same tools as the server. ci-setup gets the code, the toolchain and the cache
 ready.
-one-unit isn't a function: mek uses it after main goes red, to find the merge that broke a test.
+one-unit isn't a function of its own: `plan({ reach: true })` asks its library which crates a change reaches,
+from the workspace's `Cargo.toml` files and `Cargo.lock` with no checkout, and a path that `nothing` covers reaches
+none. It answers wider than a checkout would, never narrower: every edge of `Cargo.lock` counts, dev-dependencies
+too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. mek
+also uses one-unit after main goes red, to find the merge that broke a test.
 
 There is no function that runs the repository's own code besides its tests and `shellTest`'s scripts, which could download a tool:
 that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't

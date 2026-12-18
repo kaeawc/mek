@@ -1657,6 +1657,59 @@ mod tests {
         assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}", app.named());
     }
 
+    /// A workspace of four crates at the merge, `api` using `core` and `cli` using `api`, plus `desktop/`, a
+    /// workspace of its own whose crate shares a name with one here.
+    fn reach_app(pipeline: &str) -> App {
+        // As cargo writes it: one-unit reads `Cargo.lock` line by line.
+        let lock = "version = 4\n\n\
+                    [[package]]\nname = \"api\"\nversion = \"0.1.0\"\ndependencies = [\n \"core\",\n]\n\n\
+                    [[package]]\nname = \"cli\"\nversion = \"0.1.0\"\ndependencies = [\n \"api\",\n]\n\n\
+                    [[package]]\nname = \"core\"\nversion = \"0.1.0\"\n\n\
+                    [[package]]\nname = \"other\"\nversion = \"0.1.0\"\n";
+        let app = pipeline_app(pipeline, lock);
+        app.github.file_at(&sha(9), "Cargo.toml", "[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n");
+        for (dir, name) in
+            [("crates/api", "api"), ("apps/cli", "cli"), ("crates/core", "core"), ("crates/other", "other"), ("desktop", "core")]
+        {
+            app.github.file_at(&sha(9), &format!("{dir}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\n"));
+        }
+        app.github.file_at(&sha(9), "desktop/Cargo.lock", "version = 4\n");
+        app
+    }
+
+    #[tokio::test]
+    async fn plan_reach_names_the_changed_crates_and_their_dependents() {
+        let pipeline = "const p = await plan({nothing: ['docs/**'], check: {rust: {paths: ['crates/**']}}, reach: true}); \
+                        if (p.reach.everything || p.reach.crates.join() !== 'api,cli,core' \
+                            || p.reach.changed.join() !== 'core' || p.reach.dependents.join() !== 'api,cli') \
+                          throw new Error('reached wrong: ' + JSON.stringify(p.reach)); \
+                        await lockRules({when: false});";
+        let app = reach_app(pipeline);
+        app.github.changed(5, &[("crates/core/src/lib.rs", None), ("docs/guide.md", None)]);
+        app.deliver("opened");
+        app.work().await;
+        let (name, conclusion, summary) = app.started("mek / plan");
+        assert_eq!(conclusion, "success", "{name}");
+        assert!(summary.contains("reach: 3 crates (1 changed, 2 using them)"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}: {}", app.named(), app.summary("mek"));
+    }
+
+    #[tokio::test]
+    async fn plan_reach_is_every_crate_when_it_cant_tell() {
+        let pipeline = "const p = await plan({nothing: ['docs/**'], check: {rust: {paths: ['crates/**']}}, reach: true}); \
+                        if (!p.reach.everything || p.reach.crates.join() !== 'api,cli,core,other') \
+                          throw new Error('reached wrong: ' + JSON.stringify(p.reach)); \
+                        await lockRules({when: false});";
+        let app = reach_app(pipeline);
+        app.github.changed(5, &[("crates/core/src/lib.rs", None), ("scripts/build.sh", None)]);
+        app.deliver("opened");
+        app.work().await;
+        let (_, conclusion, summary) = app.started("mek / plan");
+        assert_eq!(conclusion, "success");
+        assert!(summary.contains("reach: every crate (scripts/build.sh is in no crate)"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}: {}", app.named(), app.summary("mek"));
+    }
+
     #[tokio::test]
     async fn a_plan_that_doesnt_parse_is_a_refused_call() {
         for (pipeline, why) in [
