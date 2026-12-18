@@ -25,7 +25,7 @@ fn values(s: &State, name: &str) -> Vec<f32> {
     match name {
         "Main's health" if live.health.len() >= 2 => live.health.clone(),
         "Cost" if live.spend.len() >= 2 => live.spend.clone(),
-        _ => ui::sample_trend(&format!("{}{name}", s.repo), 24),
+        _ => ui::sample_trend(&format!("{}{name}", s.repo()), 24),
     }
 }
 
@@ -54,7 +54,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .child(ui::kv("Now", format!("{} {unit}", ui::num(last)), &p))
         .child(ui::para(what, p.muted));
     let rows = ui::rows(s, "insight-list", "fold-insights", items, "Other trends.", &p);
-    let at = if s.level == Scope::Repo { s.repo.clone() } else { s.org.name.to_string() };
+    let at = if s.level() == Scope::Repo { s.repo().to_string() } else { s.org.name.to_string() };
     col().key("insights").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Insights", &at, "insights", &p)).child(ui::ask_q(
         s,
         "insights",

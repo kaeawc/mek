@@ -66,14 +66,14 @@ answer.
   its platform does natively (notifications, a menu bar, keyboard shortcuts), never a feature.
 - **Responsive from the start** (owner, 2026-12-17). The same web app lays itself out for a phone, a
   tablet and a small desktop window, so a phone browser works before any native mobile app. A phone
-  gets one column, a bottom bar and full-screen sheets, and the primary action within reach; a tablet
-  gets a navigation rail. Native mobile apps come last, for "waiting on me" and "main went red" first,
-  when the operator is away from a laptop.
+  gets one column, the tab list as one row at the top and full-screen sheets, and the primary action
+  within reach; a tablet gets the tab list as a sidebar. Native mobile apps come last, for "waiting
+  on me" and "main went red" first, when the operator is away from a laptop.
 
 ## How mek is laid out
 
 Four scopes, each a breadcrumb level with its own tabs and its own settings (owner, 2026-12-17,
-after GitHub's layout):
+after GitHub's layout; its tabs are in the one tab list below):
 
 - **You:** Inbox (home), Changes, Issues, Repositories (with saved views) and Agents, across every
   organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
@@ -84,8 +84,38 @@ after GitHub's layout):
   Issues, Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
 
 The breadcrumb is the switcher at every level. Settings are grouped the same way at every scope
-(General, Access, Policies, Limits, Integrations) and show which scope each value comes from. A tab
-shows a count only when it means something needs the person.
+(General, Access, Policies, Limits, Integrations), as sections of one page (on a phone, the first
+open and the rest a tap away), and show which scope
+each value comes from. A tab shows a count only when it means something needs the person.
+
+**One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
+on the left from a tablet up, or one row at the top on a phone, never both, and never a second row
+of tabs inside a surface. It lists the focused pane's scope's tabs, then yours, one highlighted.
+What a surface used to switch with tabs of its own is content: settings' groups are sections, and
+review's lens and your repositories' saved views are a choice that opens in place.
+
+Any view can be put beside any other at any time, to compare things or keep one in sight:
+
+- **Split right or down** from a pane's slim header, the command palette or a key. The new pane
+  starts as a copy of the view, its selection, lens and folds included, and has the focus; from
+  then on each pane keeps its own. Choosing a tab opens it in the focused pane.
+- **Panes form a tree of splits** at equal shares, separated by thin gutters that drag (or take the
+  arrow keys) to share the space differently, with the one corner radius. At most six panes.
+- **The header** names the pane's view. On the focused or pointed-at pane it shows split right,
+  split down, maximize (a toggle that shows the pane alone) and close; closing gives the space back
+  to the neighbor. The tab list, the breadcrumb, the address and the keys follow the focused pane;
+  a press in a pane or a key moves the focus. Moving the focus is no step for Back; opening
+  something in a pane is.
+- **Pane keys are one prefix, Cmd-\ (Ctrl-\ elsewhere), then a plain key**, so none is taken by a
+  browser or a desktop, and none is one modifier from an action that can't be taken back.
+- **Each pane lays out for its own width**: a narrow pane gets the phone's or the tablet's layout.
+  The screen keeps one filled button, the focused pane's, and at most one modal sheet: in a split,
+  a pane's detail opens inside the pane. Panes change in the next frame.
+- **A phone shows the focused pane alone**, and offers no split. Its tab row shows Search, the first
+  few tabs and "More". The panes live in the app, not on the server.
+- **Arranging panes is not a mek command.** It changes only what one window shows, so it is the
+  app's own action, in the palette and the keymap like opening the palette, and outside mek-ux's
+  actions, which are each a `mek` command and an MCP tool.
 
 ## Notifications
 

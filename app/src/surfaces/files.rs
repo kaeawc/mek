@@ -51,7 +51,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     let needs = FILES.iter().filter(|f| f.3).count();
     let line = format!("{needs} of {} files need you.", FILES.len());
     let rows = ui::rows_to(s, "file-list", "fold-files", items, "Files no rule asks you about.", Some(open), &p);
-    col().key("files").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Files", &format!("#{}", s.number), "files", &p)).child(
+    col().key("files").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Files", &format!("#{}", s.number()), "files", &p)).child(
         ui::ask_q(
             s,
             "files",

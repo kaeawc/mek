@@ -72,7 +72,7 @@ fn breadcrumb(s: &State, p: &Pal) -> El {
         if d > first || first > 0 {
             r = r.child(t("›", ui::body(), p.faint));
         }
-        let on = d == s.scope;
+        let on = d == s.scope();
         let mut item = row()
             .key(format!("scope-{d}"))
             .role("link")
@@ -112,29 +112,6 @@ fn breadcrumb(s: &State, p: &Pal) -> El {
             );
         }
         return col().w_full().child(r).child(menu);
-    }
-    r
-}
-
-fn lenses(s: &State, p: &Pal) -> El {
-    let mut r = row().key("lenses").role("tablist").gap(ui::sp::X1).center_y();
-    for (i, name) in LENSES.iter().enumerate() {
-        let on = i == s.lens;
-        r = r.child(
-            row()
-                .key(format!("lens-{i}"))
-                .role("tab")
-                .label(*name)
-                .a11y_selected(on)
-                .focusable(true)
-                .h(ui::hit(28.0))
-                .px(ui::sp::X2)
-                .center_y()
-                .radius(ui::RADIUS)
-                .fill(if on { p.sel } else { rune::Color::TRANSPARENT })
-                .on_press(move |s: &mut State| s.lens = i)
-                .child(t(*name, ui::label(), if on { p.ink } else { p.muted })),
-        );
     }
     r
 }
@@ -268,14 +245,15 @@ fn diff_line(i: usize, p: Pal) -> El {
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let dark = p.dark;
-    let (needs, covered) = AT_SCOPE[s.scope.min(AT_SCOPE.len() - 1)];
+    let scope = s.scope();
+    let (needs, covered) = AT_SCOPE[scope.min(AT_SCOPE.len() - 1)];
     let scope_bar = row()
         .key("scope-bar")
         .w_full()
         .h(2.0)
         .fill(p.line)
-        .child(el().h(2.0).fill(p.accent).grow((s.scope + 1) as f32))
-        .child(el().h(2.0).grow((SCOPES.len() - 1 - s.scope.min(SCOPES.len() - 1)) as f32));
+        .child(el().h(2.0).fill(p.accent).grow((scope + 1) as f32))
+        .child(el().h(2.0).grow((SCOPES.len() - 1 - scope.min(SCOPES.len() - 1)) as f32));
     let mechanical = ui::fold_line(
         "folded-mechanical",
         "Mechanical changes · 2".into(),
@@ -331,20 +309,15 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             },
             &p,
         ));
-    let lens_line = ui::more(
-        s,
-        "review-lens",
-        &format!("Lens: {}", LENSES[s.lens.min(LENSES.len() - 1)]),
-        || row().key("lenses-x").w_full().scroll_x().child(lenses(s, &p)),
-        &p,
-    );
+    // The lens is a choice in the content, not a second row of tabs.
+    let lens_line = ui::pick_one(s, "review-lens", "Lens", LENSES, s.lens().min(LENSES.len() - 1), |s, i| s.lens = i, &p);
     col()
         .key("review")
         .w_full()
         .h_full()
         .gap(ui::sp::X3)
         .child(
-            ui::head(s, "Review", &format!("#{}", s.number), "review", &p)
+            ui::head(s, "Review", &format!("#{}", s.number()), "review", &p)
                 .help(format!("Approve covers exactly the scope shown · {covered}")),
         )
         .child(ui::ask(

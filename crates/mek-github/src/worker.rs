@@ -205,6 +205,20 @@ impl<S: Sleeper> Worker<S> {
         Ok(true)
     }
 
+    /// The next step of the bisect of main's red run `run`, given the caller's progress: the group's base
+    /// and how the failed job went at each merge tested so far; a merge to test that isn't started yet is
+    /// started as `ci.yml` there (`bisect.rs`). Nothing calls it on its own yet: `ci.yml` has no inputs
+    /// to take, and the App may not write to Actions.
+    pub async fn bisect(
+        &self,
+        installation: u64,
+        repository: &crate::Repository,
+        run: u64,
+        progress: &crate::Progress,
+    ) -> Result<crate::Bisected, Error> {
+        crate::bisect::step(&self.github, &*self.main_runs, installation, repository, run, progress).await
+    }
+
     async fn attempts(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
         self.retry.run(|_| self.try_once(job, number), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
     }

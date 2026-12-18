@@ -189,6 +189,6 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .gap(ui::sp::X4)
-        .child(ui::head(s, "Checks", &format!("#{} · run 8815", s.number), "ci", &p))
+        .child(ui::head(s, "Checks", &format!("#{} · run 8815", s.number()), "ci", &p))
         .child(ui::ask(s, "ci", None, || ui::split(s, "ci-body", main.child(list).child(passed(s, &p)), side, 380.0, 480.0, false, &p), &p))
 }

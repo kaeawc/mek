@@ -45,7 +45,7 @@ fn detail(a: &Agent, p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let list: Vec<_> = AGENTS.iter().filter(|a| s.level != Scope::Repo || a.4.contains(&s.repo.as_str())).collect();
+    let list: Vec<_> = AGENTS.iter().filter(|a| s.level() != Scope::Repo || a.4.contains(&s.repo())).collect();
     let busy = list.iter().filter(|a| !a.5.is_empty()).count();
     let line = format!("{busy} of {} agents are working.", list.len());
     let items: Vec<El> = list

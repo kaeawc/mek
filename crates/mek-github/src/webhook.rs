@@ -83,12 +83,20 @@ struct WorkflowRunEvent {
 #[derive(Deserialize)]
 struct WorkflowRun {
     id: u64,
+    /// What started the run: only a `push` run is one of main's.
+    event: String,
+    /// The workflow's file: only [`CI_WORKFLOW`]'s runs are main's verdicts.
+    path: String,
     head_branch: String,
     head_sha: String,
     #[serde(default)]
     conclusion: Option<String>,
     run_attempt: i32,
 }
+
+/// The workflow whose runs on main are main's verdicts. Others (bazel.yml, deploy.yml) also run on a
+/// push to main; recorded, a green one would pass for the commit where CI failed.
+pub(crate) const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 
 #[derive(Deserialize)]
 struct EventRepository {
@@ -143,6 +151,12 @@ impl Receiver {
         let Ok(event) = serde_json::from_slice::<WorkflowRunEvent>(body) else { return Answer::Malformed };
         // The action is mek's status: `requested`, `in_progress` or `completed`. The others are ignored.
         let Some(status) = RunStatus::parse(&event.action) else { return Answer::Ignored };
+        // Only a run a push started covers main's merges. A run the bisect started (`workflow_dispatch`)
+        // is also on the default branch, at its newest commit, but tests an older merge: recorded, it
+        // would pass for main's newest commit, and its `requested` would replace a waiting push run.
+        if event.workflow_run.event != "push" || event.workflow_run.path != CI_WORKFLOW {
+            return Answer::Ignored;
+        }
         let conclusion = match event.workflow_run.conclusion.as_deref() {
             None => None,
             Some(text) => match RunConclusion::parse(text) {
@@ -294,7 +308,12 @@ mod tests {
             run_delivery("requested", 1, "trunk", "not a commit", None),
             run_delivery("completed", 1, "trunk", &sha(2), Some("green")),
             // `run_attempt` is missing.
-            json!({"action": "requested", "workflow_run": {"id": 1, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null},
+            json!({"action": "requested", "workflow_run": {"id": 1, "event": "push", "head_branch": "trunk", "head_sha": sha(2), "conclusion": null},
+                   "repository": {"full_name": REPOSITORY}, "installation": {"id": 1}})
+            .to_string()
+            .into_bytes(),
+            // `event` is missing.
+            json!({"action": "requested", "workflow_run": {"id": 1, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null, "run_attempt": 1},
                    "repository": {"full_name": REPOSITORY}, "installation": {"id": 1}})
             .to_string()
             .into_bytes(),
@@ -305,12 +324,43 @@ mod tests {
         assert_eq!(receiver.waiting(), 0);
     }
 
+    /// Regression (review of #40): a run the bisect started on the default branch was recorded as one of
+    /// main's, so its conclusion passed for main's newest commit and its `requested` replaced a waiting
+    /// push run.
+    #[test]
+    fn a_run_not_started_by_a_push_is_not_one_of_mains() {
+        let receiver = receiver();
+        for event in ["workflow_dispatch", "schedule", "pull_request"] {
+            for (action, conclusion) in [("requested", None), ("in_progress", None), ("completed", Some("success"))] {
+                let mut body: serde_json::Value =
+                    serde_json::from_slice(&run_delivery(action, 2, "trunk", &sha(3), conclusion)).expect("json");
+                body["workflow_run"]["event"] = json!(event);
+                assert_eq!(send(&receiver, "workflow_run", body.to_string().as_bytes()), Answer::Ignored, "{event} {action}");
+            }
+        }
+        assert_eq!(receiver.waiting(), 0);
+    }
+
+    /// Regression (review of #40): bazel.yml also runs on a push to main, and its green run would pass
+    /// for the commit where CI failed.
+    #[test]
+    fn a_run_of_another_workflow_is_not_one_of_mains() {
+        let receiver = receiver();
+        for path in [".github/workflows/bazel.yml", ".github/workflows/deploy.yml", ""] {
+            let mut body: serde_json::Value =
+                serde_json::from_slice(&run_delivery("completed", 2, "trunk", &sha(3), Some("success"))).expect("json");
+            body["workflow_run"]["path"] = json!(path);
+            assert_eq!(send(&receiver, "workflow_run", body.to_string().as_bytes()), Answer::Ignored, "{path}");
+        }
+        assert_eq!(receiver.waiting(), 0);
+    }
+
     #[test]
     fn a_workflow_run_for_another_repository_is_ignored() {
         let receiver = receiver();
         let body = json!({
             "action": "requested",
-            "workflow_run": {"id": 1, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null, "run_attempt": 1},
+            "workflow_run": {"id": 1, "event": "push", "path": CI_WORKFLOW, "head_branch": "trunk", "head_sha": sha(2), "conclusion": null, "run_attempt": 1},
             "repository": {"full_name": "octo/other"},
             "installation": {"id": 1},
         })
