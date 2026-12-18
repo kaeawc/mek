@@ -1,7 +1,9 @@
-//! Issues: work items with structured fields that people, the CLI and agents read alike. The
-//! default view is "ready": open, unblocked and unclaimed. Claims expire; outside reports arrive
-//! untrusted until a maintainer accepts them.
+//! Issues: work items with structured fields that people, the CLI and agents read alike. The one
+//! decision comes first (outside reports arrive untrusted until a maintainer accepts them), then
+//! what is ready: open, unblocked and unclaimed, each naming who could take it
+//! (`mek_ux::issue`). Claimed and blocked ones fold; claims expire.
 
+use mek_ux::issue::Stands;
 use rune::{Cx, El, col};
 
 use crate::activity::Status;
@@ -57,8 +59,24 @@ fn issue(i: usize) -> Issue {
     }
 }
 
+/// Who could take a ready issue in ledger: an agent whose grant lets it claim issues there.
+fn taker() -> Option<&'static str> {
+    let agents: Vec<(&'static str, &[&str], &[&str])> = crate::surfaces::agents::AGENTS.iter().map(|a| (a.name, a.may, a.repos)).collect();
+    mek_ux::issue::taker("ledger", &agents)
+}
+
+fn stands(it: &Issue) -> Stands {
+    match (it.claim, it.blocked) {
+        (Some(by), _) => Stands::Claimed(by),
+        (None, Some(on)) => Stands::Blocked(on),
+        _ => Stands::Ready,
+    }
+}
+
 fn row_view(i: usize, selected: bool, p: Pal) -> El {
     let it = issue(i);
+    let under =
+        if it.outside { "from an outside account · untrusted".to_string() } else { mek_ux::issue::line(it.area, stands(&it), taker()) };
     let st = match it.state {
         "ready" => Status::Idle,
         "blocked" => Status::Blocked,
@@ -67,6 +85,7 @@ fn row_view(i: usize, selected: bool, p: Pal) -> El {
     let inner = ui::cells(&[
         (24.0, ui::status(st, &p)),
         (0.0, t(format!("#{} {}", it.number, it.title), ui::body(), p.ink)),
+        (240.0, t(under, ui::small(), if it.outside { p.stranger } else { p.muted })),
         (
             24.0,
             if it.outside {
@@ -124,17 +143,15 @@ fn detail(s: &State, i: usize, p: &Pal) -> El {
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let sel = s.selected().min(COUNT - 1);
-    // Needs you: outside reports to accept or refuse, then claims that lapse today. Ready work
-    // is for agents to claim and claimed work is being done: both fold.
+    // Outside reports to accept or decline first, then what is ready to take. Claimed work is
+    // being done and blocked work waits: both fold.
     let f = fold::fold(COUNT, usize::MAX, |i| {
         let it = issue(i);
         if it.outside {
-            Class::Decide(1)
-        } else if it.claim.is_some() && i < 15 {
             Class::Decide(0)
         } else {
             match it.state {
-                "ready" => Class::Fold { group: "ready", why: "Waiting for an agent or a person to claim them." },
+                "ready" => Class::Decide(1),
                 "claimed" => Class::Fold { group: "claimed", why: "Someone is on each; a claim lapses without a push." },
                 _ => Class::Fold { group: "blocked", why: "Each waits on another issue." },
             }

@@ -2675,3 +2675,19 @@ fn a_repository_says_who_fixes_main_then_what_needs_you() {
     deeper(&mut rt);
     assert!(rt.find("repo-fixing").is_none(), "a green main has nobody to show");
 }
+
+/// Issues open on the decision (outside reports, untrusted), then what is ready, each naming who
+/// could take it; claimed and blocked ones fold.
+#[test]
+fn issues_show_the_reports_then_what_is_ready_and_who_could_take_it() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("issues")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    let first = texts.iter().position(|l| l == "from an outside account · untrusted").expect("an outside report shows");
+    let ready = texts.iter().position(|l| l.ends_with("waaagh-impl could take it")).expect("ready issues name who could take them");
+    assert!(first < ready, "the reports come before what is ready");
+    assert!(!texts.iter().any(|l| l.contains("claimed by")), "claimed issues fold");
+}

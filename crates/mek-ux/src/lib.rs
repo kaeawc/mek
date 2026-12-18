@@ -14,6 +14,7 @@ mod author;
 pub mod change;
 pub mod inbox;
 pub mod insight;
+pub mod issue;
 pub mod nav;
 pub mod repo;
 pub mod rules;

@@ -222,9 +222,9 @@ pub(super) const ISSUE_IMPORT: Operation = op(
 pub(super) const ISSUE_LIST: Operation = op(
     ("issue", "list"),
     Safety::ReadOnly,
-    "Issues. Default: ready ones, open, unblocked and unclaimed.",
+    "Issues. Default: ready ones, open, unblocked and unclaimed, each naming who could take it.",
     &[LIMIT, param("state", Kind::Text, Need::Never, "ready, open, closed or all. Default: ready.")],
-    &["blockedBy", "claimedBy", "id", "labels", "milestone", "state", "title"],
+    &["blockedBy", "claimedBy", "couldTake", "id", "labels", "milestone", "state", "title"],
 );
 pub(super) const ISSUE_VIEW: Operation = op(
     ("issue", "view"),
