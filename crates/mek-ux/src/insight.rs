@@ -22,8 +22,9 @@ impl Unit {
             Unit::Percent => format!("{}%", v.round() + 0.0),
             Unit::Dollars => format!("${v:.2}"),
             Unit::Seconds => {
-                let s = v.round().max(0.0) as u32;
-                if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{s}s") }
+                let s = v.round().max(0.0);
+                let m = (s / 60.0).floor();
+                if m >= 1.0 { format!("{m}m {:02}s", s - m * 60.0) } else { format!("{s}s") }
             }
         }
     }
@@ -105,6 +106,8 @@ mod tests {
         assert_eq!(pass(0.5, 0.6).moved(), Moved::Same, "written the same, it held");
         assert_eq!(Unit::Count.write(-0.4), "0");
         assert_eq!(Unit::Seconds.write(108.0), "1m 48s");
+        assert_eq!(Unit::Seconds.write(65.0), "1m 05s");
+        assert_eq!(Unit::Seconds.write(42.0), "42s");
     }
 
     #[test]
