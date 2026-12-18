@@ -172,13 +172,13 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         main = main.child(h);
     }
     let cost = || {
-        ui::facts(
+        ui::facts_el(
             "cost of this change",
-            &[
+            vec![
                 ("Total", "$0.221 machine time at cost × 1.3".into()),
                 ("Reuse saved", "$0.58 (5 jobs)".into()),
                 ("On GitHub's runners", "$1.12 for the same jobs".into()),
-                ("Measured", ui::AS_OF.into()),
+                ("Measured", ui::Fact::At(ui::SAMPLE_NOW, String::new())),
             ],
             &p,
         )

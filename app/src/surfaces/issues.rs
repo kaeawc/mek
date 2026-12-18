@@ -51,7 +51,7 @@ fn issue(i: usize) -> Issue {
         } else {
             "ready"
         },
-        claim: (i % 5 == 3).then_some("waaagh-impl (g-17) · lapses in 2h 40m without a push"),
+        claim: (i % 5 == 3).then_some("waaagh-impl (g-17)"),
         blocked: (i % 7 == 4).then_some("northwind/gateway#88"),
         outside: i == 6 || i == 17,
     }
@@ -98,6 +98,7 @@ fn detail(s: &State, i: usize, p: &Pal) -> El {
         c = c.child(ui::claim("Sam Rivera", "Refunds should round down per line so the customer is never paid a cent we didn't take.", p));
     }
     let (area, blocked, claim) = (it.area, it.blocked.unwrap_or("nothing"), it.claim.unwrap_or("unclaimed"));
+    let lapses = it.claim.is_some();
     c.child(ui::more(
         s,
         "issue-fields",
@@ -110,6 +111,7 @@ fn detail(s: &State, i: usize, p: &Pal) -> El {
                 .child(ui::kv("Closes", "when its acceptance checks pass on main", p))
                 .child(ui::kv("Blocked by", blocked, p))
                 .child(ui::kv("Claim", claim, p))
+                .child(if lapses { ui::kv_when("Lapses", ui::ago_min(-160), "without a push", p) } else { col() })
                 .child(ui::kv("Milestone", "M5 · machines", p))
                 .child(ui::code("test proration::refund_31_30 passes on main", p.ink))
                 .child(ui::code("test e2e::plan_change_mid_period passes on main", p.ink))

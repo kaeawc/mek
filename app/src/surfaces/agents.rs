@@ -5,7 +5,7 @@
 
 use mek_ux::Scope;
 use mek_ux::agent::{Now, grant_words};
-use rune::{Cx, El, col, row};
+use rune::{Color, Cx, El, col, row};
 
 use crate::State;
 use crate::activity::Status;
@@ -30,7 +30,8 @@ pub(crate) struct Agent {
     /// Whom or what it waits on, when it waits.
     pub(crate) waits: &'static str,
     pub(crate) change: &'static str,
-    pub(crate) last: &'static str,
+    /// What it did last, and how many minutes ago.
+    pub(crate) last: (&'static str, i64),
     /// Spent this month and the grant's limit a month, in cents (as Billing shows them).
     pub(crate) spend: (u32, u32),
 }
@@ -47,7 +48,7 @@ pub(crate) const AGENTS: &[Agent] = &[
         doing: "prorating invoices on plan change",
         waits: "your approval of 3 billing hunks",
         change: "ledger #412",
-        last: "pushed patchset 3, 10:36",
+        last: ("pushed patchset 3", 6),
         spend: (620, 1000),
     },
     Agent {
@@ -60,7 +61,7 @@ pub(crate) const AGENTS: &[Agent] = &[
         doing: "reverting one hunk of #409",
         waits: "checks: 4 of 9 running",
         change: "gateway #77",
-        last: "pushed the revert, 10:44",
+        last: ("pushed the revert", 2),
         spend: (205, 500),
     },
     Agent {
@@ -73,7 +74,7 @@ pub(crate) const AGENTS: &[Agent] = &[
         doing: "upgrading fastparse-x for the advisory",
         waits: "",
         change: "ledger #418",
-        last: "updating the lock file, 10:41",
+        last: ("updating the lock file", 1),
         spend: (94, 300),
     },
     Agent {
@@ -86,7 +87,7 @@ pub(crate) const AGENTS: &[Agent] = &[
         doing: "",
         waits: "",
         change: "",
-        last: "found the rounding in #412, 10:20",
+        last: ("found the rounding in #412", 22),
         spend: (0, 0),
     },
 ];
@@ -103,13 +104,14 @@ fn status(now: Now) -> Status {
     }
 }
 
-/// The row's second line: whom it waits on, or its change and last action.
-fn second(a: &Agent) -> String {
+/// The row's second line: whom it waits on, or its change and last action, with when.
+fn second(a: &Agent, tone: Color, p: &Pal) -> El {
+    let at = ui::ago_min(a.last.1);
     match a.now {
-        Now::WaitsOnYou => format!("waits on you: {}", a.waits),
-        Now::WaitsOnOther => format!("waits on {}", a.waits),
-        Now::Working => format!("{} · {}", a.change, a.last),
-        Now::Idle => format!("last {}", a.last),
+        Now::WaitsOnYou => t(format!("waits on you: {}", a.waits), ui::small(), tone),
+        Now::WaitsOnOther => t(format!("waits on {}", a.waits), ui::small(), tone),
+        Now::Working => ui::with_when(format!("{} · {}", a.change, a.last.0), at, ui::small(), tone, p),
+        Now::Idle => ui::with_when(format!("last {}", a.last.0), at, ui::small(), tone, p),
     }
 }
 
@@ -124,7 +126,7 @@ fn detail(s: &State, a: &Agent, p: &Pal) -> El {
     if !a.change.is_empty() {
         c = c.child(ui::kv("Change", a.change, p));
     }
-    c.child(ui::kv("Last", a.last, p))
+    c.child(ui::kv_when("Last", ui::ago_min(a.last.1), a.last.0, p))
         .child(ui::section("agent-grant", &format!("Grant {} for {}", a.grant, a.owner), p))
         .child(ui::para(grant_words(a.may, a.repos), p.ink))
         .child(ui::kv(
@@ -173,7 +175,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                                 .child(t(a.name, ui::body(), p.agent))
                                 .child(t(if a.doing.is_empty() { "idle" } else { a.doing }, ui::body(), p.muted).shrink()),
                         )
-                        .child(t(second(a), ui::small(), tone)),
+                        .child(second(a, tone, &p)),
                 )
                 .help(format!("grant {} for {}", a.grant, a.owner))
         })

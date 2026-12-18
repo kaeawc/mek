@@ -29,8 +29,8 @@ struct Decision {
     why: &'static str,
     /// What answering it unblocks: the inbox's order (`mek_ux::inbox`).
     unblocks: Unblocks,
-    /// How long it has waited on you.
-    waited: &'static str,
+    /// How long it has waited on you, in minutes.
+    waited: i64,
 }
 
 /// The blocked records routed to you, ranked by what each answer unblocks: agents, then merges,
@@ -52,7 +52,7 @@ fn decisions() -> Vec<Decision> {
             )),
             why: "you approve changes to billing/ (rule billing-paths)",
             unblocks: Unblocks::new(1, 2, 0),
-            waited: "12 min",
+            waited: 12,
         },
         Decision {
             short: "Disputed finding on #88",
@@ -67,7 +67,7 @@ fn decisions() -> Vec<Decision> {
             )),
             why: "a blocking finding is disputed and only you decide",
             unblocks: Unblocks::new(1, 1, 0),
-            waited: "40 min",
+            waited: 40,
         },
         Decision {
             short: "Raise the limit to $40",
@@ -82,7 +82,7 @@ fn decisions() -> Vec<Decision> {
             )),
             why: "only a billing admin raises a limit",
             unblocks: Unblocks::new(1, 0, 0),
-            waited: "1 h",
+            waited: 60,
         },
         Decision {
             short: "fastparse-x bump in #418",
@@ -97,7 +97,7 @@ fn decisions() -> Vec<Decision> {
             )),
             why: "rule deps-need-a-person",
             unblocks: Unblocks::new(0, 1, 0),
-            waited: "2 h",
+            waited: 120,
         },
         Decision {
             short: "Renew GitHub App access",
@@ -108,7 +108,7 @@ fn decisions() -> Vec<Decision> {
             agent: None,
             why: "only an owner can renew an installation",
             unblocks: Unblocks::new(0, 3, 0),
-            waited: "3 h",
+            waited: 180,
         },
         Decision {
             short: "Docs version for #77",
@@ -123,7 +123,7 @@ fn decisions() -> Vec<Decision> {
             )),
             why: "you filed #77",
             unblocks: Unblocks::new(1, 0, 1),
-            waited: "1 d",
+            waited: 1440,
         },
     ];
     v.sort_by(|a, b| a.unblocks.rank(&b.unblocks));
@@ -363,7 +363,7 @@ fn detail(s: &State, d: &Decision, p: &Pal) -> El {
         .child(row().child(ui::status_word(r.state, p)))
         .child(ui::para(r.title.clone().unwrap_or_default(), p.ink))
         .child(ui::kv("Answering it", d.unblocks.line(), p).key("inbox-unblocks"))
-        .child(ui::kv("Waiting on you", d.waited, p));
+        .child(ui::kv_when("Waiting on you", ui::ago_min(d.waited), "", p));
     if let Some((agent, grant, said)) = d.agent {
         c = c.child(ui::agent_text(agent, grant, said, p));
     }

@@ -2490,3 +2490,46 @@ fn billing_says_whether_the_month_fits_its_limit() {
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|l| l == &answer), "the sheet's title is the question");
 }
+
+/// A path, a sha or a file name on its own.
+/// The owner, 2026-12-18: paths, files, directories, commit messages and shas are always monospaced.
+#[test]
+fn every_path_and_sha_is_monospaced() {
+    let mut bad = std::collections::BTreeSet::new();
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            let Some(text) = e.text.as_deref() else { continue };
+            let mono = e.text_style.as_ref().and_then(|t| t.family.as_deref()).is_some_and(|f| f.to_lowercase().contains("mono"));
+            if text.trim() != "/" && mek_ux::text::is_code(text) && !mono {
+                bad.insert(format!("{chunk}: {text}"));
+            }
+        }
+    });
+    assert!(bad.is_empty(), "shown in the body font: {bad:#?}");
+}
+
+/// The owner, 2026-12-18: a time delta is a small chip; hover or focus shows the whole moment on
+/// the viewer's clock.
+#[test]
+fn every_moment_is_a_chip_with_the_whole_time() {
+    let mut seen = 0;
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            if e.test_id.as_deref() != Some(ui::WHEN_ID) {
+                continue;
+            }
+            seen += 1;
+            let help = e.help.as_deref().unwrap_or_default();
+            assert!(help.contains("2026") && help.contains(':'), "{chunk}: the whole moment on hover, not {help:?}");
+            let label = e.label.as_deref().unwrap_or_default();
+            assert!(label.contains(help), "{chunk}: a screen reader hears it too: {label:?}");
+        }
+    });
+    assert!(seen > 10, "moments show as chips across the app: {seen}");
+}
+
+#[test]
+fn a_moment_says_how_long_ago_in_words() {
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(12)), "12 min ago");
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(-160)), "in 2 h 40 min");
+}

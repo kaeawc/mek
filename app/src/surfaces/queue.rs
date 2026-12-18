@@ -124,13 +124,13 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         c
     };
     let cause = || {
-        ui::facts(
+        ui::facts_el(
             "which merge broke main",
-            &[
-                ("First red", "run 8813 at 10:02, covering #409 + #411".into()),
-                ("Bisected", "#409 alone fails ledger::sync::post_order; #411 passes".into()),
-                ("Issue", "#77, opened by mek at 10:05".into()),
-                ("Merging", "continues: the queue tests on main without #409's hunk".into()),
+            vec![
+                ("First red", ui::Fact::At(ui::ago_min(40), "run 8813, covering #409 + #411".into())),
+                ("Bisected", ui::Fact::Words("#409 alone fails ledger::sync::post_order; #411 passes".into())),
+                ("Issue", ui::Fact::At(ui::ago_min(37), "#77, opened by mek".into())),
+                ("Merging", ui::Fact::Words("continues: the queue tests on main without #409's hunk".into())),
             ],
             &p,
         )
