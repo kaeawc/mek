@@ -49,6 +49,9 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
   moves, GitHub stays primary for it and mek mirrors it (#51). Issues (GitHub's shape, synced both ways, with
   mek's own fields) and changes as stacked CRs, one per commit, stay as decided on 2026-12-13; the owner
   decides when mek becomes primary for those, asked again as features land.
+- Git data starts as bare repositories on a Fly volume, served by `git` itself (owner, 2026-12-18,
+  [#184](https://github.com/tinkworks/mek/issues/184)); packs move to object storage with refs in Postgres once
+  more than one machine serves git or the volume is the bottleneck. GitHub's mirror is the backup meanwhile.
 - The $25 covers CI and mek's server, not grotz (#58). Grotz has its own spending alert and sleeps when idle; mek
   reports the grotz time its own jobs caused (from grotz's history, by client) but does not enforce it. Hosting git
   data has a budget of its own, not set yet.
