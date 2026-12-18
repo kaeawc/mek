@@ -1136,7 +1136,7 @@ fn the_pipeline_graph_inspects_folds_and_zooms_in_place() {
     rt.update(|s, tx| s.go_at(Scope::Repo, "pipeline", tx));
     settle(&mut rt);
     let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
-    assert_eq!(answer, "#412: 2 red, 1 running, 3 reused.");
+    assert_eq!(answer, "#412: 2 red, 1 running, 5 reused.");
     let texts = |rt: &Runtime<State>, under: &str| {
         rt.elements().into_iter().filter(|e| e.path.contains(under)).filter_map(|e| e.text).collect::<Vec<_>>()
     };

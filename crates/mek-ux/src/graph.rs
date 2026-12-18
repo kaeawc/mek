@@ -39,6 +39,16 @@ impl Outcome {
     }
 }
 
+impl Job {
+    /// Machine seconds it took on this run: none when reused or skipped.
+    pub const fn spent(&self) -> u32 {
+        match self.outcome {
+            Outcome::Reused | Outcome::Skipped => 0,
+            _ => self.secs,
+        }
+    }
+}
+
 /// One job of the pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -93,8 +103,9 @@ pub fn stages(jobs: &[Job]) -> usize {
     jobs.iter().map(|j| j.stage + 1).max().unwrap_or(0)
 }
 
-/// The jobs on the slowest path through the graph, first to last: the chain of `after` whose
-/// seconds add up to the most. Ties go to the job listed first.
+/// The jobs on the slowest path of this run, first to last: the chain of `after` whose machine
+/// time adds up to the most. A reused or skipped job took none. Ties go to the job listed first;
+/// a job's `after` names jobs of earlier stages.
 pub fn slowest(jobs: &[Job]) -> Vec<usize> {
     let index = |name: &str| jobs.iter().position(|j| j.name == name);
     // Longest time to finish each job, through the job before it on that path.
@@ -104,7 +115,7 @@ pub fn slowest(jobs: &[Job]) -> Vec<usize> {
     for &i in &order {
         let before = jobs[i].after.iter().filter_map(|a| index(a)).max_by(|a, b| best[*a].0.cmp(&best[*b].0).then(b.cmp(a)));
         let start = before.map_or(0, |b| best[b].0);
-        best[i] = (start.saturating_add(u64::from(jobs[i].secs)), before);
+        best[i] = (start.saturating_add(u64::from(jobs[i].spent())), before);
     }
     let Some(mut at) = (0..jobs.len()).max_by(|a, b| best[*a].0.cmp(&best[*b].0).then(b.cmp(a))) else { return Vec::new() };
     let mut path = vec![at];
@@ -143,7 +154,8 @@ pub fn layout(jobs: &[Job], folded: &[usize], path: &[usize]) -> Layout {
             Node::Stage { stage, .. } => stage == jobs[i].stage,
         })
     };
-    let mut edges: Vec<([f32; 2], [f32; 2], bool)> = Vec::new();
+    // Edges by the nodes they join, so a folded stage is joined once.
+    let mut joins: Vec<(usize, usize, bool)> = Vec::new();
     for (i, job) in jobs.iter().enumerate() {
         for name in job.after {
             let Some(from) = jobs.iter().position(|j| j.name == *name) else { continue };
@@ -151,13 +163,21 @@ pub fn layout(jobs: &[Job], folded: &[usize], path: &[usize]) -> Layout {
             if a == b {
                 continue;
             }
-            let (ra, rb) = (nodes[a].rect, nodes[b].rect);
-            let edge = ([ra[0] + ra[2], ra[1] + ra[3] / 2.0], [rb[0], rb[1] + rb[3] / 2.0], path.contains(&from) && path.contains(&i));
-            if !edges.iter().any(|e| e.0 == edge.0 && e.1 == edge.1) {
-                edges.push(edge);
+            let on = path.contains(&from) && path.contains(&i);
+            match joins.iter_mut().find(|e| e.0 == a && e.1 == b) {
+                // It is on the path if any edge it stands for is.
+                Some(e) => e.2 |= on,
+                None => joins.push((a, b, on)),
             }
         }
     }
+    let edges = joins
+        .into_iter()
+        .map(|(a, b, on)| {
+            let (ra, rb) = (nodes[a].rect, nodes[b].rect);
+            ([ra[0] + ra[2], ra[1] + ra[3] / 2.0], [rb[0], rb[1] + rb[3] / 2.0], on)
+        })
+        .collect();
     let w = if n == 0 { 0.0 } else { (n - 1) as f32 * COL_W + NODE_W };
     let h = HEAD_H + rows.saturating_sub(1) as f32 * ROW_H + NODE_H;
     Layout { nodes, edges, size: [w, h] }
@@ -178,6 +198,7 @@ impl Default for Camera {
 
 impl Camera {
     /// Zooms by `factor` about `point` in the viewport, so what is under the pointer stays there.
+    #[must_use]
     pub fn zoom_at(self, factor: f32, point: [f32; 2]) -> Camera {
         let zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
         let k = zoom / self.zoom;
@@ -186,6 +207,7 @@ impl Camera {
     }
 
     /// Moves the graph by `d` points.
+    #[must_use]
     pub fn pan_by(self, d: [f32; 2]) -> Camera {
         Camera { pan: [self.pan[0] + d[0], self.pan[1] + d[1]], ..self }
     }
@@ -224,6 +246,7 @@ mod tests {
     #[test]
     fn the_slowest_path_adds_the_most_seconds() {
         assert_eq!(slowest(JOBS), [0, 1, 4]);
+        assert_eq!(JOBS[1].spent(), 0, "reused: no machine time");
         assert_eq!(slowest(&[]), Vec::<usize>::new());
     }
 
@@ -243,6 +266,8 @@ mod tests {
         assert_eq!(l.nodes.len(), 4);
         assert_eq!(l.nodes[3].node, Node::Stage { stage: 2, jobs: 2, worst: Outcome::Failed });
         assert_eq!(l.edges.len(), 3, "build joins the folded stage once");
+        let l = layout(JOBS, &[2], &slowest(JOBS));
+        assert_eq!(l.edges.iter().filter(|e| e.2).count(), 2, "the folded stage keeps the path through e2e");
     }
 
     #[test]

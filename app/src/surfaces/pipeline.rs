@@ -26,11 +26,12 @@ const JOBS: &[Job] = crate::choices::PIPELINE_JOBS;
 
 /// What the quick inspect says of each job: its inputs and one line on what happened.
 const ABOUT: &[(&str, &str, &str)] = &[
-    ("plan", "mek/pull-request.js", "Ran without a machine: named 10 jobs, skipped docs."),
+    ("plan", "mek/pull-request.js", "Ran without a machine: named 11 jobs."),
     ("lock-rules", "Cargo.lock, both versions", "Ran without a machine: no denied crate added."),
     ("repo-rules", "repo-rules.toml", "Ran without a machine: every rule holds."),
     ("build", "src/**, Cargo.lock, toolchain 1.100.1", "Reused from run 8790 at 7c1e9a4: the same inputs passed."),
-    ("docs", "docs/**", "Skipped: no file under docs/ changed."),
+    ("deny", "Cargo.lock, deny.toml", "Reused from run 8790 at 7c1e9a4."),
+    ("docs", "docs/**", "Reused from run 8781 at 2d4410b."),
     ("lint", "src/**, clippy.toml", "Fails as it does on main since #409: needless borrow at src/billing/period.rs:41."),
     ("test-unit", "src/**, tests/unit", "Reused from run 8790 at 7c1e9a4."),
     ("test-postgres", "src/sync/**, tests/sync, Postgres 17.2", "Flaky: passed and failed on the same inputs. Stays red."),
@@ -93,6 +94,11 @@ fn camera(s: &State) -> Camera {
     })
 }
 
+/// The middle of the graph's viewport, where the zoom buttons zoom about.
+fn centre(s: &State) -> [f32; 2] {
+    [s.pipe_view[0] / 2.0, s.pipe_view[1] / 2.0]
+}
+
 /// The job inspected: the one chosen, else the first red one.
 pub(crate) fn inspected(s: &State) -> usize {
     s.pipe_job.filter(|i| *i < JOBS.len()).or_else(|| JOBS.iter().position(|j| j.outcome.red())).unwrap_or(0)
@@ -108,9 +114,13 @@ fn node(s: &State, n: &graph::Placed, cam: Camera, on_path: bool, p: &Pal) -> El
             let j = &JOBS[i];
             (format!("node-{}", j.name), j.name.to_string(), j.outcome.word().to_string(), status(j.outcome), inspected(s) == i)
         }
-        Node::Stage { stage, jobs, worst } => {
-            (format!("node-stage-{stage}"), format!("{jobs} jobs"), format!("worst: {}", worst.word()), status(worst), false)
-        }
+        Node::Stage { stage, jobs, worst } => (
+            format!("node-stage-{stage}"),
+            format!("{jobs} jobs"),
+            format!("worst: {}", worst.word()),
+            status(worst),
+            JOBS[inspected(s)].stage == stage,
+        ),
     };
     let border = if sel {
         p.accent
@@ -121,7 +131,7 @@ fn node(s: &State, n: &graph::Placed, cam: Camera, on_path: bool, p: &Pal) -> El
     };
     let mut inner =
         row().gap(ui::sp::X2).center_y().child(ui::status(st, p)).child(col().shrink().min_w(0.0).child(ui::code(name.clone(), p.ink)));
-    if z >= 0.98 {
+    if z >= 0.9 {
         inner = inner.child(el().grow(1.0)).child(t(word.clone(), ui::meta(), p.muted));
     }
     let b = row()
@@ -162,7 +172,7 @@ fn stage_head(s: &State, stage: usize, cam: Camera, p: &Pal) -> El {
         .label(format!("{} · {count}", STAGES.get(stage).copied().unwrap_or("stage")))
         .help(if folded { "Show its jobs" } else { "Fold to one node" })
         .absolute(x, cam.pan[1])
-        .h(graph::HEAD_H * cam.zoom.max(0.8) - 4.0)
+        .h((graph::HEAD_H * cam.zoom - 4.0).max(12.0))
         .gap(ui::sp::X1)
         .center_y()
         .child(t(if folded { "▸" } else { "▾" }, ui::meta(), p.muted))
@@ -204,24 +214,31 @@ fn graph_view(s: &State, p: &Pal) -> El {
     let mut g = el()
         .key("pipeline-graph")
         .role("group")
-        .label("Pipeline graph: scroll to pan, Ctrl or ⌘ with the wheel to zoom, drag to move")
+        .label("Pipeline graph: drag or Shift with the wheel to pan, Ctrl or ⌘ with the wheel to zoom")
         .w_full()
         .h(graph_h())
         .radius(ui::RADIUS)
         .fill(p.raised)
         .clip_rounded(ui::RADIUS)
         .on_wheel(|s: &mut State, e: rune::WheelEvent, _tx: &mut Tx| {
+            // A plain scroll is the page's; with a modifier it is the graph's.
             let cam = camera(s);
-            s.pipe = Some(if e.mods.cmd || e.mods.ctrl {
-                cam.zoom_at((1.0 + e.dy * 0.01).clamp(0.5, 2.0), [e.x, e.y])
+            if e.mods.cmd || e.mods.ctrl {
+                s.pipe = Some(cam.zoom_at((1.0 + e.dy * 0.01).clamp(0.5, 2.0), [e.x, e.y]));
+            } else if e.mods.shift {
+                s.pipe = Some(cam.pan_by([e.dx, e.dy]));
             } else {
-                cam.pan_by([e.dx, e.dy])
-            });
+                return false;
+            }
             true
         })
         .on_drag(|s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
             rune::Phase::Down => s.pipe_grab = camera(s).pan,
-            _ => s.pipe = Some(Camera { pan: [s.pipe_grab[0] + d.dx, s.pipe_grab[1] + d.dy], ..camera(s) }),
+            // A press that doesn't move keeps the fitted view.
+            _ if d.dx.abs() + d.dy.abs() > 2.0 => {
+                s.pipe = Some(Camera { pan: [s.pipe_grab[0] + d.dx, s.pipe_grab[1] + d.dy], ..camera(s) })
+            }
+            _ => {}
         })
         .on_layout(|s: &mut State, r: [f32; 4]| s.pipe_view = [r[2], r[3]])
         .child(curves);
@@ -238,7 +255,7 @@ fn graph_view(s: &State, p: &Pal) -> El {
 /// The controls over the graph: zoom out and in, fit, and the slowest path.
 fn controls(s: &State, p: &Pal) -> El {
     let path = graph::slowest(JOBS);
-    let secs: u32 = path.iter().map(|i| JOBS[*i].secs).sum();
+    let secs: u32 = path.iter().map(|i| JOBS[*i].spent()).sum();
     row()
         .key("pipeline-controls")
         .w_full()
@@ -247,12 +264,12 @@ fn controls(s: &State, p: &Pal) -> El {
         .child(
             ui::btn("zoom-out".into(), "−", Btn::Secondary, p)
                 .label("Zoom out")
-                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(0.8, [0.0, 0.0]))),
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(0.8, centre(s)))),
         )
         .child(
             ui::btn("zoom-in".into(), "+", Btn::Secondary, p)
                 .label("Zoom in")
-                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(1.25, [0.0, 0.0]))),
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(1.25, centre(s)))),
         )
         .child(ui::btn("zoom-fit".into(), "Fit", Btn::Secondary, p).on_press(|s: &mut State| s.pipe = None))
         .child(el().grow(1.0))
@@ -277,7 +294,11 @@ fn inspect(s: &State, p: &Pal) -> El {
         .child(row().gap(ui::sp::X2).center_y().child(t(j.name, ui::mono(), p.ink)).child(ui::status_word(status(j.outcome), p)))
         .child(ui::para(line, p.ink))
         .child(ui::kv("Inputs", inputs, p))
-        .child(ui::kv("Time", format!("{}s", j.secs), p));
+        .child(ui::kv(
+            "Time",
+            if j.spent() == 0 { format!("none on this run; about {}s when it runs", j.secs) } else { format!("{}s", j.secs) },
+            p,
+        ));
     if j.name == "lint" {
         c = c.child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it on main in #417: 1 of 3 jobs done.", p));
     }
