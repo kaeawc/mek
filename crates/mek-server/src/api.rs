@@ -1,4 +1,5 @@
 use crate::bodies::Unread;
+use crate::checks;
 use crate::daemon;
 use crate::error::ApiError;
 use crate::provenance;
@@ -36,6 +37,8 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
 /// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
 ///   the settings stored for a tenant and a repository, only when `MEK_API_TOKENS` is set
+/// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
+///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
@@ -62,6 +65,11 @@ pub fn router(state: AppState) -> Router {
                 .route("/daemon/provenance/checkpoint", get(provenance::checkpoint))
                 .route("/daemon/provenance/receipts/{index}", get(provenance::receipt));
         }
+    }
+    if state.0.checks.is_some() {
+        app = app
+            .route("/repos/{owner}/{repo}/commits/{ref}/check-runs", get(checks::check_runs))
+            .route("/repos/{owner}/{repo}/commits/{ref}/status", get(checks::status));
     }
     if state.0.settings.is_some() {
         use settings::{owner_delete, owner_get, owner_list, owner_log, owner_put, repo_delete, repo_get, repo_list, repo_log, repo_put};

@@ -2,8 +2,8 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
-    Repository, Run, RunId, Scope, Seen, Store, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, NewRun,
+    Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -16,6 +16,17 @@ pub struct PgStore {
 
 const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary, r.timing";
 const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.taken_back_at IS NOT NULL AS taken_back";
+
+/// When a run or a job began and ended, as `started_ms` and `ended_ms`, for the table `t`.
+fn times_of(t: &str) -> String {
+    format!(
+        "floor(extract(epoch FROM {t}.created_at) * 1000)::bigint AS started_ms, floor(extract(epoch FROM {t}.ended_at) * 1000)::bigint AS ended_ms"
+    )
+}
+
+fn times(row: &Row) -> Times {
+    Times { started_ms: row.get("started_ms"), ended_ms: row.get("ended_ms") }
+}
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error::Store(e.to_string())
@@ -242,6 +253,30 @@ impl PgStore {
         Ok(runs.iter().map(|row| row.get(0)).collect())
     }
 
+    async fn runs_at_head(&self, name: &str, head: &Commit) -> Result<Vec<Listed>, Error> {
+        let mut c = self.client().await?;
+        // One moment for both tables, as `look`.
+        let tx = c.build_transaction().isolation_level(mek_db::pg::tokio_postgres::IsolationLevel::RepeatableRead);
+        let tx = tx.read_only(true).start().await.map_err(err)?;
+        let limit = i64::try_from(MAX_AT_HEAD).map_err(err)?;
+        let runs = format!(
+            "SELECT {RUN}, {} FROM mek_run r WHERE r.head = $1 AND lower(r.name) = lower($2) ORDER BY r.id DESC LIMIT $3",
+            times_of("r")
+        );
+        let runs = tx.query(&runs, &[&head.as_str(), &name, &limit]).await.map_err(err)?;
+        let jobs = format!("SELECT j.run_id, {JOB}, {} FROM mek_run_job j WHERE j.run_id = ANY($1) ORDER BY j.id", times_of("j"));
+        let ids: Vec<RunId> = runs.iter().map(|row| row.get("id")).collect();
+        let jobs = tx.query(&jobs, &[&ids]).await.map_err(err)?;
+        let mut listed = Vec::with_capacity(runs.len());
+        for row in &runs {
+            let id: RunId = row.get("id");
+            let of = jobs.iter().filter(|j| j.get::<_, RunId>("run_id") == id);
+            let jobs = of.map(|j| Ok((job(j)?, times(j)))).collect::<Result<_, Error>>()?;
+            listed.push(Listed { run: run(row)?, times: times(row), jobs });
+        }
+        Ok(listed)
+    }
+
     async fn record_timing_run(&self, run: RunId, timing: Timing) -> Result<bool, Error> {
         let c = self.client().await?;
         let value = serde_json::to_value(timing).map_err(err)?;
@@ -313,5 +348,9 @@ impl Store for PgStore {
 
     fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>> {
         Box::pin(self.record_timing_run(run, timing))
+    }
+
+    fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
+        Box::pin(self.runs_at_head(name, head))
     }
 }

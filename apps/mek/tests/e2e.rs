@@ -1596,6 +1596,144 @@ async fn settings_on_test_backend() {
     }
 }
 
+/// The action log's contract runs in memory always, and on Postgres when a test database is set: the
+/// same steps are refused on both, the waits measured on a fake clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_on_test_backend() {
+    use mek_settings::action::{MemStore, conformance};
+    let clock = mek_core::clock::Fake::default();
+    conformance::run(&MemStore::new(Arc::new(clock.clone())), &clock).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            let conn = pool.get().await.expect("conn");
+            conn.execute("TRUNCATE mek_action RESTART IDENTITY", &[]).await.expect("truncate");
+            drop(conn);
+            let clock = mek_core::clock::Fake::default();
+            conformance::run(&mek_settings::action::PgStore::new(pool, Arc::new(clock.clone())), &clock).await;
+        }
+    }
+}
+
+/// Two steps on one action at once on Postgres, made to overlap: a third connection holds the
+/// action's lock until both appends wait on it. Exactly one passes, two completes or a complete and a
+/// cancel, with the server's default isolation set to REPEATABLE READ, under which a plain row lock
+/// let both pass.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_action_steps_at_once_one_passes_on_test_backend() {
+    use mek_settings::action::{Action, AppendError, Exception, Name, PgStore, Principal, Refused, State, Store};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Some(db) = test_database().await else { return };
+    test_migrator(Some(&db)).up_all().await.expect("migrations");
+    {
+        let pool = mek_db::pg::pool(db.url(), 1).expect("pool");
+        let c = pool.get().await.expect("conn");
+        let name: String = c.query_one("SELECT current_database()", &[]).await.expect("name").get(0);
+        c.batch_execute(&format!("ALTER DATABASE \"{name}\" SET default_transaction_isolation = 'repeatable read'")).await.expect("alter");
+    }
+    let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+    let store = Arc::new(PgStore::new(pool.clone(), Arc::new(mek_core::clock::Fake::default())));
+    let person = |n: &str| Principal::person(Name::new(n).expect("name"));
+    let (alice, bob) = (person("alice"), person("bob"));
+    for (i, cancel) in [false, true].into_iter().enumerate() {
+        let ask = Action::request(alice.clone(), "acme/race", Exception::SecretPurge, 60_000).expect("ok");
+        let req = store.append(&ask).await.expect("request");
+        store.append(&Action::confirm(alice.clone(), &req)).await.expect("confirm");
+        store.append(&Action::override_wait(bob.clone(), &req)).await.expect("override");
+        // Hold the action's lock, the way an append takes it.
+        let mut holder = pool.get().await.expect("conn");
+        let tx = holder.transaction().await.expect("tx");
+        let key = i64::try_from(req.id).expect("id");
+        tx.execute("UPDATE mek_action SET followers = followers WHERE id = $1", &[&key]).await.expect("lock");
+        let second = if cancel { Action::cancel(bob.clone(), &req) } else { Action::complete(bob.clone(), &req) };
+        let spawn = |action: Action| {
+            let store = store.clone();
+            tokio::spawn(async move { store.append(&action).await })
+        };
+        let (a, b) = (spawn(Action::complete(alice.clone(), &req)), spawn(second));
+        // Both wait on the lock before it is let go.
+        let blocked = Arc::new(AtomicBool::new(false));
+        let poller = {
+            let (pool, blocked) = (pool.clone(), blocked.clone());
+            tokio::spawn(async move {
+                let c = pool.get().await.expect("conn");
+                loop {
+                    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+                    if c.query_one(sql, &[]).await.expect("activity").get::<_, i64>(0) >= 2 {
+                        blocked.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+        };
+        mek_core::wait::until(
+            &mek_core::clock::System,
+            &mek_client::TokioSleeper,
+            "both appends to wait on the action's lock",
+            mek_core::wait::Budget::TEST,
+            || blocked.load(Ordering::SeqCst).then_some(()),
+        )
+        .await
+        .expect("both appends waited");
+        poller.await.expect("poller");
+        tx.commit().await.expect("let go");
+        let (a, b) = (a.await.expect("join"), b.await.expect("join"));
+        let won = match (a, b) {
+            (Ok(e), Err(AppendError::Refused(Refused::Wrong { .. }))) | (Err(AppendError::Refused(Refused::Wrong { .. })), Ok(e)) => e,
+            other => panic!("race {i}: expected exactly one to pass: {other:?}"),
+        };
+        let state = store.state(req.id).await.expect("state");
+        assert!(state == Some(State::Completed { by: won.id }) || state == Some(State::Cancelled { by: won.id }), "{state:?}");
+    }
+}
+
+/// Rows a newer mek wrote, with a step or an exception this build doesn't know, are skipped by the
+/// log (`state` answers `Unknown` for an action that has one) instead of failing the whole target; an append that would follow one is not
+/// judged here, and fails as a store error.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_from_a_newer_mek_are_skipped_on_test_backend() {
+    use mek_settings::action::{Action, AppendError, Exception, Name, PgStore, Principal, State, Store};
+    let Some(db) = test_database().await else { return };
+    test_migrator(Some(&db)).up_all().await.expect("migrations");
+    let pool = mek_db::pg::pool(db.url(), 2).expect("pool");
+    let store = PgStore::new(pool.clone(), Arc::new(mek_core::clock::Fake::default()));
+    let alice = Principal::person(Name::new("alice").expect("name"));
+    let target = "acme/newer";
+    let req = store.append(&Action::request(alice.clone(), target, Exception::LegalTakedown, 10).expect("ok")).await.expect("request");
+    let other = store.append(&Action::request(alice.clone(), target, Exception::SecretPurge, 10).expect("ok")).await.expect("request");
+    let c = pool.get().await.expect("conn");
+    let key = i64::try_from(req.id).expect("id");
+    c.execute(
+        "INSERT INTO mek_action (at_ms, person, what, target, step, of_id) VALUES (0, 'alice', 'legal.takedown', $1, 'pause', $2)",
+        &[&target, &key],
+    )
+    .await
+    .expect("a newer step");
+    let row = c
+        .query_one(
+            "INSERT INTO mek_action (at_ms, person, what, target, step, exception, wait_ms) \
+             VALUES (0, 'alice', 'tax.audit', $1, 'request', 'tax-audit', 10) RETURNING id",
+            &[&target],
+        )
+        .await
+        .expect("a newer exception");
+    let newer = u64::try_from(row.get::<_, i64>(0)).expect("id");
+    let log = store.log(target, 100).await.expect("the log reads past rows it doesn't know");
+    assert_eq!(log.iter().map(|e| e.id).collect::<Vec<_>>(), vec![other.id, req.id]);
+    assert_eq!(store.get(newer).await.expect("get"), None);
+    assert_eq!(store.state(newer).await.expect("state"), None);
+    // Its real state is not known here, not the one the readable followers alone would give.
+    assert_eq!(store.state(req.id).await.expect("state"), Some(State::Unknown));
+    assert!(matches!(store.append(&Action::confirm(alice.clone(), &req)).await, Err(AppendError::Store(_))));
+    store.append(&Action::confirm(alice, &other)).await.expect("a thread without them is judged as before");
+}
+
 const SETTINGS_ADMIN: &str = "e2e-admin-token-aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SETTINGS_READER: &str = "e2e-reader-token-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -1669,4 +1807,174 @@ async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
         .expect("an answer");
     assert_eq!(r.status, 404);
     drop(child);
+}
+
+const CHECKS_AGENT: &str = "e2e-agent-token-cccccccccccccccccccccccccccc";
+const CHECKS_STRANGER: &str = "e2e-other-tenant-token-dddddddddddddddddddddd";
+
+/// The run store on the test database, or in memory on `clock`.
+#[cfg_attr(not(feature = "postgres"), expect(clippy::unused_async, reason = "the `postgres` build's migrates"))]
+async fn checks_store(db: Option<&TestDb>, clock: &Arc<mek_core::clock::Fake>) -> Arc<dyn mek_runs::Store> {
+    match db {
+        None => Arc::new(mek_runs::MemStore::with_clock(clock.clone())),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            test_migrator(Some(db)).up_all().await.expect("migrate");
+            Arc::new(mek_runs::PgStore::new(mek_db::pg::pool(db.url(), 2).expect("pool")))
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(db) => match *db {},
+    }
+}
+
+fn checks_commit(n: u8) -> mek_runs::Commit {
+    mek_runs::Commit::new(&format!("{n:02x}").repeat(20)).expect("a commit")
+}
+
+/// Two pushes of a pull request of `Acme/Widgets`: the first, on commit `a1`, passes `lint`; the second, on
+/// `a2`, reuses that answer, fails `test` a minute after it began, and passes `build`.
+async fn checks_runs(runs: &dyn mek_runs::Store, clock: &mek_core::clock::Fake) {
+    use mek_runs::{Answer, Call, Ending, Inputs, NewRun, Opened, Outcome, Repository, Scope};
+
+    let commit = checks_commit;
+    let repository = Repository { id: 42, name: "Acme/Widgets".to_owned() };
+    let open = async |files: u8, head: u8| {
+        let run =
+            NewRun { repository: repository.clone(), scope: Scope::Pull(5), files: commit(files), head: Some(commit(head)), round: 1 };
+        match runs.open(runs.boot().await.expect("boot"), &run).await.expect("open") {
+            Opened::New(held) => held,
+            known => panic!("{known:?}"),
+        }
+    };
+    let none = serde_json::json!([]);
+    let call = |function: &str, inputs: bool| {
+        let inputs = inputs.then(|| Inputs::new(function, &none, [("mek", "1")], []));
+        Call::new(function, none.clone(), false, inputs).expect("a call")
+    };
+    let answer = |outcome: Outcome, title: &str, summary: &str| {
+        Answer::new(outcome, serde_json::json!({ "title": title }), summary).expect("an answer")
+    };
+    // An earlier push passed `lint`; this one reuses its answer, fails `test` and passes `build`.
+    let earlier = open(1, 0xa1).await;
+    let lint = runs.call(earlier, &call("lint", true)).await.expect("call");
+    runs.finish(earlier, lint.id, 1, &answer(Outcome::Passed, "Clean", "No warnings.")).await.expect("finish");
+    runs.end(earlier, Ending::Done, "").await.expect("end");
+    let run = open(2, 0xa2).await;
+    assert!(runs.call(run, &call("lint", true)).await.expect("call").answer_from.is_some(), "reused");
+    clock.advance(Duration::from_secs(5));
+    let test = runs.call(run, &call("test", false)).await.expect("call");
+    clock.advance(Duration::from_secs(60));
+    runs.finish(run, test.id, 1, &answer(Outcome::Failed, "1 failed", "it_works failed.")).await.expect("finish");
+    let build = runs.call(run, &call("build", false)).await.expect("call");
+    runs.finish(run, build.id, 1, &answer(Outcome::Passed, "Built", "")).await.expect("finish");
+    runs.end(run, Ending::Done, "A job failed.").await.expect("end");
+}
+
+/// `gh api repos/{owner}/{repo}/commits/{sha}/check-runs` and `.../status` against mek: a run with a
+/// passed, a failed and a reused job answers in GitHub's shapes, with the names and verdicts mek posts on
+/// GitHub. A missing or wrong token is a 401, another tenant's a 404 as GitHub hides a repository, an
+/// agent's settings grant a 403, and a commit without a run a 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_check_runs_and_status_come_from_mek_runs_on_test_backend() {
+    let db = test_database().await;
+    let clock = Arc::new(mek_core::clock::Fake::at_unix(1_700_000_000));
+    let runs = checks_store(db.as_ref(), &clock).await;
+    checks_runs(&*runs, &clock).await;
+    let commit = checks_commit;
+
+    let tokens = mek_server::settings::ApiTokens::parse(&format!(
+        "user:bob acme read {SETTINGS_READER}\nagent:waaagh@bob acme settings:read {CHECKS_AGENT}\nuser:eve other admin {CHECKS_STRANGER}"
+    ))
+    .expect("tokens");
+    let state = AppState::new(Config { checks: Some(mek_server::checks::ChecksApi::new(tokens, runs)), ..Config::default() });
+    let srv = Server::start_app(mek_server::router(state.clone()), state, None).await;
+    let http = client(ClientOptions::default());
+    let get = async |path: &str, authorization: Option<String>| {
+        let headers: Vec<_> =
+            authorization.map(|a| (http::header::AUTHORIZATION, http::HeaderValue::from_str(&a).expect("a header"))).into_iter().collect();
+        let r = http.send(http::Method::GET, &srv.url("http", path), &headers, None).await.expect("an answer");
+        (r.status.as_u16(), r.json::<Value>().expect("json"))
+    };
+    let head = commit(0xa2);
+    let checks = format!("/repos/acme/widgets/commits/{}/check-runs", head.as_str());
+    // gh sends `token`, other clients `Bearer`.
+    let (code, body) = get(&checks, Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["total_count"], 4);
+    let runs = body["check_runs"].as_array().expect("check runs");
+    let seen: Vec<(&str, &str, &str, &str)> = runs
+        .iter()
+        .map(|c| {
+            let text = |key: &str| c[key].as_str().unwrap_or_default();
+            (text("name"), text("status"), text("conclusion"), c["output"]["title"].as_str().unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("mek", "completed", "failure", "Failed"),
+            ("mek / lint", "completed", "success", "Clean"),
+            ("mek / test", "completed", "failure", "1 failed"),
+            ("mek / build", "completed", "success", "Built"),
+        ]
+    );
+    assert_eq!(runs[0]["output"]["summary"], "A job failed.");
+    assert!(runs[1]["output"]["summary"].as_str().is_some_and(|s| s.contains("reused from an earlier run")), "{}", runs[1]);
+    assert!(runs[2]["output"]["summary"].as_str().is_some_and(|s| s.starts_with("it_works failed.")), "{}", runs[2]);
+    assert!(runs.iter().all(|c| c["head_sha"] == head.as_str() && c["details_url"].is_null() && c["id"].is_i64()));
+    let is_time = |v: &Value| v.as_str().is_some_and(|t| t.len() == 20 && t.ends_with('Z') && t.as_bytes()[10] == b'T');
+    assert!(runs.iter().all(|c| is_time(&c["started_at"]) && is_time(&c["completed_at"])), "{body}");
+    if db.is_none() {
+        // The fake clock: `test` was called 5 seconds in and answered a minute later.
+        assert_eq!(
+            (runs[2]["started_at"].as_str(), runs[2]["completed_at"].as_str()),
+            (Some("2023-11-14T22:13:25Z"), Some("2023-11-14T22:14:25Z"))
+        );
+    }
+
+    let (code, page) = get(&format!("{checks}?per_page=2&page=2"), Some(format!("Bearer {SETTINGS_READER}"))).await;
+    assert_eq!((code, page["total_count"].as_u64()), (200, Some(4)));
+    let names: Vec<&str> = page["check_runs"].as_array().expect("runs").iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(names, ["mek / test", "mek / build"]);
+    let (_, one) = get(&format!("{checks}?check_name=mek+%2F+test"), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!((one["total_count"].as_u64(), one["check_runs"][0]["name"].as_str()), (Some(1), Some("mek / test")));
+    assert_eq!(get(&format!("{checks}?filter=newest"), Some(format!("token {SETTINGS_READER}"))).await.0, 422);
+
+    let (code, status) =
+        get(&format!("/repos/acme/widgets/commits/{}/status", head.as_str()), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(
+        (status["state"].as_str(), status["sha"].as_str(), status["total_count"].as_u64()),
+        (Some("failure"), Some(head.as_str()), Some(4))
+    );
+    let contexts: Vec<(&str, &str)> = status["statuses"]
+        .as_array()
+        .expect("statuses")
+        .iter()
+        .map(|s| (s["context"].as_str().unwrap_or_default(), s["state"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(contexts, [("mek", "failure"), ("mek / lint", "success"), ("mek / test", "failure"), ("mek / build", "success")]);
+    let (code, passed) =
+        get(&format!("/repos/acme/widgets/commits/{}/status", commit(0xa1).as_str()), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!((code, passed["state"].as_str(), passed["total_count"].as_u64()), (200, Some("success"), Some(2)));
+
+    // Who may not, and what isn't there.
+    let refused = [
+        (checks.clone(), None, 401),
+        (checks.clone(), Some(format!("token {}", "x".repeat(44))), 401),
+        (checks.clone(), Some(format!("Basic {SETTINGS_READER}")), 401),
+        (checks.clone(), Some(format!("token {CHECKS_STRANGER}")), 404),
+        (checks.clone(), Some(format!("token {CHECKS_AGENT}")), 403),
+        (format!("/repos/acme/widgets/commits/{}/check-runs", commit(0xa3).as_str()), Some(format!("token {SETTINGS_READER}")), 404),
+        ("/repos/acme/widgets/commits/main/check-runs".to_owned(), Some(format!("token {SETTINGS_READER}")), 404),
+        (format!("/repos/acme/gadgets/commits/{}/status", head.as_str()), Some(format!("token {SETTINGS_READER}")), 404),
+        (format!("/repos/acme/widgets/commits/{}/status", head.as_str()), None, 401),
+    ];
+    for (path, authorization, want) in refused {
+        let (code, body) = get(&path, authorization.clone()).await;
+        assert_eq!(code, want, "{path} {authorization:?}: {body}");
+        assert!(body["message"].is_string() && body.get("check_runs").is_none() && body.get("statuses").is_none(), "{body}");
+        assert!(!body.to_string().contains("Failed"), "nothing of the run: {body}");
+    }
+    srv.shutdown().await;
 }

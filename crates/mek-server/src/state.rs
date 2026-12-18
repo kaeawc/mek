@@ -1,4 +1,5 @@
 use crate::bodies::Bodies;
+use crate::checks::ChecksApi;
 use crate::daemon::Daemon;
 use crate::health::{Probe, ProbeResult, run_all};
 use crate::provenance::Provenance;
@@ -30,6 +31,9 @@ pub struct Config {
     pub provenance: Option<Arc<Provenance>>,
     /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
     pub settings: Option<SettingsApi>,
+    /// GitHub's check-runs and status routes over mek's runs (`MEK_API_TOKENS` and a run store).
+    /// `None`: their paths answer 501, as every unserved GitHub API shape.
+    pub checks: Option<ChecksApi>,
     /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
     pub app: Option<std::path::PathBuf>,
 }
@@ -48,6 +52,7 @@ impl Default for Config {
             daemon: None,
             provenance: None,
             settings: None,
+            checks: None,
             app: None,
         }
     }
@@ -68,6 +73,7 @@ pub(crate) struct Inner {
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
     pub settings: Option<SettingsApi>,
+    pub checks: Option<ChecksApi>,
     pub app: Option<std::path::PathBuf>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
@@ -87,6 +93,7 @@ impl AppState {
             daemon: cfg.daemon,
             provenance: cfg.provenance,
             settings: cfg.settings,
+            checks: cfg.checks,
             app: cfg.app,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,

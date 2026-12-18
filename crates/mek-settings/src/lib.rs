@@ -9,11 +9,15 @@
 //! unknown, malformed or repeated is skipped with a warning too. A stored value is checked when it is
 //! written ([`store::Write`]); one this build doesn't know, left by another version of mek, is skipped
 //! with a warning when read. Input over a limit is refused ([`MAX_MESSAGE_BYTES`], [`MAX_TRAILERS`]).
+//!
+//! [`action`] is the action log every write goes in: who acted, for whom, and how to undo it, with the
+//! irreversible exceptions asked twice and a wait an admin can override.
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod action;
 pub mod store;
 
 /// What a trailer's name starts with.

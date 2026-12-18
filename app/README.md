@@ -3,14 +3,37 @@
 The app in [Rune](https://github.com/anomalyco/rune), for the web and the desktop. It is a Cargo
 workspace of its own, pinned to one Rune revision. Every surface of `mek_ux::SURFACES` is its own
 split chunk (`src/surfaces.rs`). Every button, key and palette row dispatches an action id of
-`mek_ux::ACTIONS`. Until the backend is served, an action only says which `mek` command would run.
+`mek_ux::ACTIONS`, except those that only arrange the window (opening the palette, the panes).
+Until the backend is served, an action only says which `mek` command would run.
 
-- `src/lib.rs`: the shell. Navigation follows four scopes (`mek_ux::TABS`): you (a rail that
-  widens on hover or when pinned; a phone's bottom bar of Inbox, Changes, Issues, Search and You),
-  the organization, a directory and a repository, plus a change. A breadcrumb ("northwind /
-  payments / ledger ▾") is the switcher, and each scope's tabs sit under it (on a phone, in a sheet:
-  three, then "More"). It also holds the command palette (Cmd-K or Ctrl-K), the keymap, routes
-  under `/app`, the toast and the sheets.
+- `src/lib.rs`: the shell. Navigation follows four scopes (`mek_ux::TABS`): you, the
+  organization, a directory and a repository, plus a change. There is one tab list (`tab_list`): a
+  sidebar from a tablet up, one row under the top bar on a phone, with the focused pane's scope's
+  tabs, then yours. A breadcrumb ("northwind / payments / ledger ▾") is the switcher. It also draws
+  the panes, and holds the command palette (Cmd-K or Ctrl-K), the keymap, routes under `/app`, the
+  toast and the sheets.
+- `src/panes.rs`: split panes, as a tree of splits. Split right or down, close (the sibling takes
+  the parent's place), maximize, move the focus, set a split's share. Each pane has its own view:
+  its route and its view state (`ViewState`: the rows selected, the lens, the overlays, the folds
+  open, the detail). The focused pane's lives in `State`'s fields, the others' in the layout, and
+  surfaces read them through `State::level`, `repo`, `selected`, `is_open`, `lens` and the like,
+  so each pane draws its own view at its own width (`ui::drawing_pane`), the rows of a long list
+  too (`ui::vlist`). A split copies the view; then the two diverge. Moving the focus replaces the
+  address; only opening something pushes one, so Back walks navigation. In a split, a tablet's
+  detail stays inside its pane: the window has at most one modal side sheet. A phone shows the
+  focused pane alone, and offers no split. Pane actions (`PANE_ACTIONS`) are the app's own, in
+  the palette and the keymap, never in `mek_ux::ACTIONS`. Their keys are one prefix, Cmd-\
+  (Ctrl-\ off macOS), then a plain key, so none is a browser's or a desktop's and none held with
+  Cmd closes or merges anything:
+
+  | Keys | Action |
+  | --- | --- |
+  | Cmd-\ then → | Split right |
+  | Cmd-\ then ↓ | Split down |
+  | Cmd-\ then F | Maximize or restore the pane |
+  | Cmd-\ then X | Close the pane |
+  | Cmd-\ then N | Next pane |
+  | Cmd-\ then P | Previous pane |
 - `src/org.rs`: organization > directory > repository. Directories are optional and nest; a
   value resolves org, then each directory, then the repository. Each person chooses whether to
   move between repositories by directory or by search alone.

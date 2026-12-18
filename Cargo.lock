@@ -1482,6 +1482,7 @@ dependencies = [
  "mek-github",
  "mek-jobs",
  "mek-provenance",
+ "mek-runs",
  "mek-settings",
  "mek-telemetry",
  "mek-testkit",
@@ -1489,6 +1490,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tear-pbt",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -1504,6 +1506,7 @@ version = "0.1.0"
 dependencies = [
  "mek-core",
  "mek-db",
+ "tear-pbt",
  "thiserror",
  "tokio",
 ]

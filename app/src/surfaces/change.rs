@@ -29,7 +29,7 @@ const HISTORY: &[(&str, &str, &str)] = &[
 fn stack(s: &State, p: &Pal) -> El {
     let mut c = col().key("change-stack-rows").w_full().gap(ui::sp::X1);
     for (n, title, state, st) in STACK {
-        let me = *n == s.number || (*n == 412 && !STACK.iter().any(|x| x.0 == s.number));
+        let me = *n == s.number() || (*n == 412 && !STACK.iter().any(|x| x.0 == s.number()));
         c = c.child(
             ui::cells(&[
                 (24.0, ui::status(*st, p)),
@@ -99,6 +99,6 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .gap(ui::sp::X4)
-        .child(ui::head(s, "Change", &format!("#{} Prorate invoices", s.number), "change", &p))
+        .child(ui::head(s, "Change", &format!("#{} Prorate invoices", s.number()), "change", &p))
         .child(ui::ask(s, "change", None, || ui::split(s, "change-body", main, side, 400.0, 520.0, false, &p), &p))
 }

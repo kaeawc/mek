@@ -610,6 +610,9 @@ mod tests {
         missing_asked: Mutex<Vec<Vec<String>>>,
         put_blobs: Mutex<Vec<(String, String, Vec<u8>)>>,
         changes: Mutex<Vec<Value>>,
+        /// With a clock: the fake time of each recorded change.
+        clock: Option<mek_core::clock::Fake>,
+        stamps: Mutex<Vec<std::time::Instant>>,
     }
 
     impl Fake {
@@ -645,6 +648,9 @@ mod tests {
 
         fn change<'a>(&'a self, _server: &'a str, manifest: &'a Value, _token: &'a str) -> BoxFut<'a, Result<(), Error>> {
             lock(&self.changes).push(manifest.clone());
+            if let Some(clock) = &self.clock {
+                lock(&self.stamps).push(mek_core::clock::Clock::now(clock));
+            }
             Box::pin(async move { Ok(()) })
         }
     }
@@ -977,5 +983,67 @@ mod tests {
         let mut last = None;
         assert!(refused.step(&mut last).await.is_err());
         assert_eq!(transport.calls(), 0);
+    }
+
+    /// The world the daemon sleeps in: a sleep edits the file once (at the start of the first poll
+    /// interval, the worst case for the wait that follows), then moves the fake clock by what was asked
+    /// and yields, so nothing here really waits.
+    struct World {
+        clock: mek_core::clock::Fake,
+        file: PathBuf,
+        edited_at: Mutex<Option<std::time::Instant>>,
+    }
+
+    impl mek_core::retry::Sleeper for World {
+        fn sleep(&self, d: Duration) -> impl std::future::Future<Output = ()> + Send {
+            let first = lock(&self.edited_at).is_none();
+            if first {
+                std::fs::write(&self.file, "a2").expect("edit a");
+                *lock(&self.edited_at) = Some(mek_core::clock::Clock::now(&self.clock));
+            }
+            self.clock.advance(d);
+            tokio::task::yield_now()
+        }
+    }
+
+    /// Lets the daemon's task run between the test's checks, without waiting.
+    struct Yield;
+
+    impl mek_core::retry::Sleeper for Yield {
+        fn sleep(&self, _: Duration) -> impl std::future::Future<Output = ()> + Send {
+            tokio::task::yield_now()
+        }
+    }
+
+    /// #44 done-when: an edit in a watched worktree reaches the server within a second. Time is the
+    /// fake clock's: the edit lands at the start of a poll interval, and the change is recorded no more
+    /// than one poll later (scan and send cost nothing on the fake). The real wall time is only the
+    /// generous cap on the wait for the event (docs/timing-tests.md).
+    #[tokio::test]
+    async fn an_edit_reaches_the_server_within_a_second_on_the_fake_clock() {
+        let s = repo("latency", &[("a", "a1")]);
+        let clock = mek_core::clock::Fake::default();
+        let transport = Arc::new(Fake { clock: Some(clock.clone()), ..Fake::default() });
+        let world = Arc::new(World { clock, file: s.join("a"), edited_at: Mutex::new(None) });
+        let mut d = daemon(&s, transport.clone());
+        d.sleeper = world.clone();
+        let poll = d.poll;
+        let seen = mek_core::wait::until(
+            &mek_core::clock::System,
+            &Yield,
+            "the edit's change reaching the server",
+            mek_core::wait::Budget::TEST,
+            || (lock(&transport.changes).len() >= 2).then_some(()),
+        );
+        tokio::select! {
+            r = d.run() => panic!("the daemon stopped: {r:?}"),
+            r = seen => r.expect("the change reached the server"),
+        }
+        let edited = lock(&world.edited_at).expect("the edit happened");
+        let sent = *lock(&transport.stamps).get(1).expect("a second change");
+        let latency = sent.saturating_duration_since(edited);
+        assert!(latency <= poll, "the change took {latency:?}, more than one poll ({poll:?})");
+        assert!(poll < Duration::from_secs(1), "a poll interval that long can't meet the one-second goal");
+        assert!(lock(&transport.put_blobs).iter().any(|(_, _, bytes)| bytes == b"a2"), "the edited file's blob was uploaded");
     }
 }

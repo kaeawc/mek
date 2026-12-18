@@ -362,6 +362,31 @@ To roll back, re-run the Deploy run of the last good commit: it deploys that com
 next merge to main deploys forward. Migrations are not rolled back, so a migration must leave the
 previous version working.
 
+## Push to verdict, in parts
+
+`mek_push_to_verdict_seconds` is the whole time, from the push (`pull_request.updated_at`) to the
+`mek` verdict's check being posted. `mek_push_to_verdict_part_seconds{part=...}` splits it, on
+mek's clock, one observation per verdict mek posted. Both are on port 9091 only, never on a public
+route. The labels are the four fixed names below, never a repository, a pull request or a commit.
+
+| `part` | From | To |
+| --- | --- | --- |
+| `queue` | the delivery accepted and queued | the worker takes the job up |
+| `plan` | the worker takes it up | the pull request and its merged files read, the run opened |
+| `jobs` | the pipeline's program starts | its jobs answered (reused or computed) |
+| `checks` | the jobs answered | each job's check and the `mek` verdict posted |
+
+The push to the delivery's receipt is `mek_webhook_delivery_seconds`. A retry after a failure counts
+in `plan`, `jobs` or `checks`, not `queue`: the clock for `queue` stops at the first take-up. A run
+that another mek already ended has no parts here.
+
+Per-repository numbers are not yet measured: the labels carry no repository, so a per-repository
+table needs another way to read them.
+
+| Repository | push to verdict | slowest part |
+| --- | --- | --- |
+| not yet measured | not yet measured | not yet measured |
+
 ## How often it asks the database
 
 Neon suspends a database that nobody queries, and bills the hours it is awake.

@@ -16,6 +16,7 @@ pub mod delight;
 pub mod fold;
 pub mod live;
 pub mod org;
+pub mod panes;
 pub mod surfaces;
 pub mod ui;
 
@@ -24,6 +25,7 @@ use rune::lazy::{LazyError, LazyState, LazyView};
 use rune::split::{SplitError, SplitSlot, slot};
 use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Keymap, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, row, text_input};
 
+use panes::{Dir, Node, PaneId};
 use surfaces::Surface;
 use ui::{Form, Pal, Tone, pal, t};
 
@@ -40,6 +42,51 @@ pub const RECENT: usize = 3;
 
 /// The palette's own action: open it. Not a mek operation, so not in `ACTIONS`.
 pub const PALETTE: &str = "app.palette";
+
+/// What arranges the panes. They change only what this window shows, so they are the app's own
+/// actions, like [`PALETTE`]: in the palette and the keymap, never in `ACTIONS`, which holds what
+/// is also a `mek` command and an MCP tool (mek-ux's parity rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneAction {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// In Rune's keymap syntax.
+    pub key: &'static str,
+}
+
+/// The pane keys: one prefix, Cmd-\ (Ctrl-\ off macOS), then a plain key. No browser or desktop
+/// takes the prefix (Cmd-Opt-arrows switch browser tabs, Ctrl-Alt-arrows Linux workspaces, F6 goes
+/// to the address bar, Cmd-Shift-\ is Safari's tab overview), and the second key held with Cmd
+/// by mistake does nothing that loses work: never W, never Enter (Cmd-Enter merges).
+pub const PANE_PREFIX: &str = "mod+backslash";
+
+pub const PANE_ACTIONS: &[PaneAction] = &[
+    PaneAction { id: "app.pane.split-right", label: "Split right", key: "mod+backslash right" },
+    PaneAction { id: "app.pane.split-down", label: "Split down", key: "mod+backslash down" },
+    PaneAction { id: "app.pane.maximize", label: "Maximize or restore the pane", key: "mod+backslash f" },
+    PaneAction { id: "app.pane.close", label: "Close the pane", key: "mod+backslash x" },
+    PaneAction { id: "app.pane.next", label: "Next pane", key: "mod+backslash n" },
+    PaneAction { id: "app.pane.previous", label: "Previous pane", key: "mod+backslash p" },
+];
+
+/// Runs pane action `id` on the focused pane.
+fn pane_action(s: &mut State, id: &str, tx: &mut Tx) -> bool {
+    match id {
+        "app.pane.split-right" => s.split(Dir::Right, tx),
+        "app.pane.split-down" => s.split(Dir::Down, tx),
+        "app.pane.maximize" => {
+            s.panes.toggle_max();
+        }
+        "app.pane.close" => {
+            let id = s.panes.focus();
+            s.close_pane(id, tx);
+        }
+        "app.pane.next" => s.cycle_pane(true, tx),
+        "app.pane.previous" => s.cycle_pane(false, tx),
+        _ => return false,
+    }
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -65,8 +112,6 @@ pub enum Sheet {
     Choices,
     /// The repository switcher: the org's directories as a tree, or a type-to-find field.
     Repos,
-    /// On a phone, this scope's tabs: three, then "More".
-    Tabs,
     /// What to create: an issue, a change, a repository.
     Create,
 }
@@ -90,8 +135,56 @@ pub struct Route {
     pub number: u32,
 }
 
+/// What a pane shows past its route: the rows selected, the lens, the folds open. Each pane
+/// has its own, so two panes compare; a split copies it, and the two diverge from there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewState {
+    pub sel: Vec<usize>,
+    pub scope: usize,
+    pub lens: usize,
+    pub overlays: [bool; 4],
+    pub detail_open: bool,
+    pub preview: Option<usize>,
+    pub repo_view: usize,
+    pub open: Vec<&'static str>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            sel: vec![0; SURFACES.len()],
+            scope: 3,
+            lens: 0,
+            overlays: [true; 4],
+            detail_open: false,
+            preview: None,
+            repo_view: 0,
+            open: Vec::new(),
+        }
+    }
+}
+
+/// A pane's view: where it is, and how it shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneView {
+    pub route: Route,
+    pub view: ViewState,
+}
+
 pub struct State {
-    /// Index into `SURFACES` of the surface on screen.
+    /// The panes and the view each shows. The focused pane's view is the fields below (`surface`
+    /// to `number`, and `sel` to `open`), which every handler reads and writes; the layout keeps
+    /// the others'. Views read them through `level`, `selected`, `is_open` and the like, which
+    /// answer for the pane being drawn.
+    pub panes: panes::Layout<PaneView>,
+    /// Whether the phone's tab row shows every tab, past its first few.
+    pub tabs_more: bool,
+    /// Every address set, and whether it was pushed (`true`) or replaced: what Back walks.
+    #[cfg(test)]
+    pub urls: Vec<(bool, String)>,
+    /// The pane under the pointer: its header shows its buttons, as the focused one's does.
+    pub pane_hover: Option<PaneId>,
+    /// Index into `SURFACES` of the focused pane's surface.
     pub surface: usize,
     /// The scope it is shown at: you, the org, a directory, a repository or a change.
     pub level: Scope,
@@ -164,13 +257,6 @@ pub struct State {
     pub repo_nav: RepoNav,
     /// Repositories at your scope: the saved view (yours, needs you, all).
     pub repo_view: usize,
-    /// The rail: pinned wide, and widened while pointed at.
-    pub rail_open: bool,
-    pub rail_hover: bool,
-    /// On a phone, whether the tabs sheet shows every tab.
-    pub tabs_all: bool,
-    /// Settings: the group open (General, Access, Policies, Limits, Integrations).
-    pub settings_group: usize,
     /// The switcher's type-to-find field.
     pub repo_query: TextEdit,
     /// Repositories visited, newest first: the top bar's tabs.
@@ -186,6 +272,21 @@ impl Default for State {
 impl State {
     pub fn new() -> Self {
         let mut s = Self {
+            panes: panes::Layout::new(PaneView {
+                route: Route {
+                    surface: 0,
+                    level: Scope::You,
+                    owner: TENANT.into(),
+                    dir: String::new(),
+                    repo: REPOS[0].into(),
+                    number: 412,
+                },
+                view: ViewState::default(),
+            }),
+            tabs_more: false,
+            #[cfg(test)]
+            urls: Vec::new(),
+            pane_hover: None,
             surface: 0,
             level: Scope::You,
             owner: TENANT.into(),
@@ -215,10 +316,6 @@ impl State {
             org: &org::NORTHWIND,
             repo_nav: RepoNav::ByDirectory,
             repo_view: 0,
-            settings_group: surfaces::SETTINGS_FIRST_GROUP,
-            rail_open: false,
-            rail_hover: false,
-            tabs_all: false,
             repo_query: TextEdit::new(""),
             recent: REPOS.iter().map(|r| r.to_string()).collect(),
             cleared: 0,
@@ -235,6 +332,7 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         if let Some(r) = rune::web::current_url().as_deref().and_then(parse_route) {
             s.apply(r);
+            s.store();
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = &mut s;
@@ -245,9 +343,174 @@ impl State {
         SURFACES[self.shown()].chunk
     }
 
-    /// The surface being drawn: the open one, or one whose text is being laid out ahead.
+    /// The surface being drawn: the focused pane's, another pane's while it draws, or one whose
+    /// text is being laid out ahead.
     pub fn shown(&self) -> usize {
-        AHEAD.get().unwrap_or(self.surface)
+        AHEAD.get().or_else(|| self.other().map(|v| v.route.surface)).unwrap_or(self.surface)
+    }
+
+    /// The view of the pane being drawn, when it is not the focused one.
+    fn other(&self) -> Option<&PaneView> {
+        let d = ui::drawing()?;
+        if d.id == self.panes.focus() { None } else { self.panes.view(d.id) }
+    }
+
+    /// The scope of the pane being drawn (the focused one's outside a view build). Surfaces read
+    /// these and the view state below, so each pane shows its own view; handlers write the fields.
+    pub fn level(&self) -> Scope {
+        self.other().map_or(self.level, |v| v.route.level)
+    }
+
+    pub fn repo(&self) -> &str {
+        self.other().map_or(self.repo.as_str(), |v| v.route.repo.as_str())
+    }
+
+    pub fn dir(&self) -> &str {
+        self.other().map_or(self.dir.as_str(), |v| v.route.dir.as_str())
+    }
+
+    pub fn number(&self) -> u32 {
+        self.other().map_or(self.number, |v| v.route.number)
+    }
+
+    /// Review: the scope shown, in the pane being drawn.
+    pub fn scope(&self) -> usize {
+        self.other().map_or(self.scope, |v| v.view.scope)
+    }
+
+    /// Review: the lens, in the pane being drawn.
+    pub fn lens(&self) -> usize {
+        self.other().map_or(self.lens, |v| v.view.lens)
+    }
+
+    /// Code: the overlays, in the pane being drawn.
+    pub fn overlays(&self) -> [bool; 4] {
+        self.other().map_or(self.overlays, |v| v.view.overlays)
+    }
+
+    /// Repositories: the saved view, in the pane being drawn.
+    pub fn repo_view(&self) -> usize {
+        self.other().map_or(self.repo_view, |v| v.view.repo_view)
+    }
+
+    /// Whether the pane being drawn has its detail open (a tablet's side sheet).
+    pub fn detail_open(&self) -> bool {
+        self.other().map_or(self.detail_open, |v| v.view.detail_open)
+    }
+
+    /// The card the pane being drawn previews.
+    pub fn preview(&self) -> Option<usize> {
+        self.other().map_or(self.preview, |v| v.view.preview)
+    }
+
+    /// The focused pane's view, as a route.
+    pub fn here(&self) -> Route {
+        Route {
+            surface: self.surface,
+            level: self.level,
+            owner: self.owner.clone(),
+            dir: self.dir.clone(),
+            repo: self.repo.clone(),
+            number: self.number,
+        }
+    }
+
+    /// The focused pane's view state.
+    pub fn view_state(&self) -> ViewState {
+        ViewState {
+            sel: self.sel.clone(),
+            scope: self.scope,
+            lens: self.lens,
+            overlays: self.overlays,
+            detail_open: self.detail_open,
+            preview: self.preview,
+            repo_view: self.repo_view,
+            open: self.open.clone(),
+        }
+    }
+
+    fn apply_view(&mut self, v: ViewState) {
+        self.sel = v.sel;
+        self.scope = v.scope;
+        self.lens = v.lens;
+        self.overlays = v.overlays;
+        self.detail_open = v.detail_open;
+        self.preview = v.preview;
+        self.repo_view = v.repo_view;
+        self.open = v.open;
+    }
+
+    /// Keeps the focused pane's view in the layout, before the focus moves or a pane splits.
+    pub fn store(&mut self) {
+        let here = PaneView { route: self.here(), view: self.view_state() };
+        let id = self.panes.focus();
+        if let Some(v) = self.panes.view_mut(id) {
+            *v = here;
+        }
+    }
+
+    /// Takes up the focused pane's view after the focus moved: its surface, how it shows it, and
+    /// its address, which replaces the one shown: a move of the focus is no step for Back.
+    fn load_focused(&mut self, tx: &mut Tx) {
+        let Some(v) = self.panes.view(self.panes.focus()).cloned() else { return };
+        let i = v.route.surface;
+        self.apply(v.route);
+        self.apply_view(v.view);
+        self.sheet = None;
+        self.evidence = None;
+        self.slots[i].load(tx);
+        self.set_url(self.path(i), false, tx);
+    }
+
+    /// Puts `url` in the address bar: pushed, a step Back returns from, or in place of the one
+    /// there.
+    fn set_url(&mut self, url: String, push: bool, tx: &mut Tx) {
+        let _ = if push { tx.push_url(&url) } else { tx.replace_url(&url) };
+        #[cfg(test)]
+        self.urls.push((push, url));
+    }
+
+    /// Focuses pane `id`: the tab list, the keys and the address follow it.
+    pub fn focus_pane(&mut self, id: PaneId, tx: &mut Tx) {
+        if id == self.panes.focus() {
+            return;
+        }
+        self.store();
+        if self.panes.set_focus(id) {
+            self.load_focused(tx);
+        }
+    }
+
+    /// Splits the focused pane: a copy of its view opens beside it or under it, focused, so the
+    /// next tab chosen opens there. A phone shows one pane, so the view offers no split there.
+    pub fn split(&mut self, dir: Dir, tx: &mut Tx) {
+        self.store();
+        if self.panes.split(dir).is_none() {
+            self.toast = Some(format!("At most {} panes", panes::MAX_PANES));
+            self.last = None;
+        }
+        tx.instant();
+    }
+
+    /// Closes pane `id`; its neighbor takes its space, and the focus if it had it.
+    pub fn close_pane(&mut self, id: PaneId, tx: &mut Tx) {
+        self.store();
+        let had = id == self.panes.focus();
+        if self.panes.close(id) && had {
+            self.load_focused(tx);
+        }
+        if self.pane_hover == Some(id) {
+            self.pane_hover = None;
+        }
+    }
+
+    /// Moves the focus to the next pane, or the previous one.
+    pub fn cycle_pane(&mut self, forward: bool, tx: &mut Tx) {
+        self.store();
+        let before = self.panes.focus();
+        if self.panes.move_focus(forward) != before {
+            self.load_focused(tx);
+        }
     }
 
     pub fn dark(&self, cx: &Cx<State>) -> bool {
@@ -268,7 +531,7 @@ impl State {
         self.repo_query = TextEdit::new("");
         if matches!(self.level, Scope::Repo | Scope::Change) {
             let i = self.surface;
-            let _ = tx.push_url(&self.path(i));
+            self.set_url(self.path(i), true, tx);
         } else {
             self.go_at(Scope::Repo, "repo", tx);
         }
@@ -279,17 +542,43 @@ impl State {
         self.sel[self.surface] = i;
     }
 
+    /// The view of pane `pane` when it is not the focused one, to write.
+    fn other_mut(&mut self, pane: Option<PaneId>) -> Option<&mut PaneView> {
+        let id = pane.filter(|id| *id != self.panes.focus())?;
+        self.panes.view_mut(id)
+    }
+
+    /// Previews row `i` of the surface in pane `pane` (the focused one for `None`): pointing at a
+    /// row in a pane without the focus previews it there, and changes no other pane.
+    pub fn peek_at(&mut self, pane: Option<PaneId>, i: usize) {
+        match self.other_mut(pane) {
+            Some(v) => v.view.sel[v.route.surface] = i,
+            None => self.sel[self.surface] = i,
+        }
+    }
+
+    /// Previews card `i` in pane `pane`'s right pane (the focused one for `None`).
+    pub fn preview_at(&mut self, pane: Option<PaneId>, i: usize) {
+        match self.other_mut(pane) {
+            Some(v) => v.view.preview = Some(i),
+            None => self.preview = Some(i),
+        }
+    }
+
     pub fn select(&mut self, i: usize) {
         self.sel[self.surface] = i;
         self.detail_open = true;
     }
 
+    /// The selected row of the surface being drawn, in its pane.
     pub fn selected(&self) -> usize {
-        self.sel[self.shown()]
+        let i = self.shown();
+        self.other().map_or(self.sel[i], |v| v.view.sel[i])
     }
 
+    /// Whether the fold `key` is open in the pane being drawn.
     pub fn is_open(&self, key: &str) -> bool {
-        self.open.contains(&key)
+        self.other().map_or(&self.open, |v| &v.view.open).contains(&key)
     }
 
     pub fn toggle_open(&mut self, key: &'static str) {
@@ -354,7 +643,7 @@ impl State {
         self.detail_open = false;
         self.preview = None;
         self.slots[i].load(tx);
-        let _ = tx.push_url(&self.path(i));
+        self.set_url(self.path(i), true, tx);
     }
 
     pub fn go_chunk(&mut self, chunk: &str, tx: &mut Tx) {
@@ -494,9 +783,13 @@ pub fn rune_keys(key: &str) -> String {
         .join(" ")
 }
 
-/// The keymap: every key of `ACTIONS`, each only on its own surface, and the palette's.
+/// The keymap: every key of `ACTIONS`, each only on its own surface; the palette's and the
+/// panes', everywhere.
 pub fn keymap() -> Keymap {
     let mut km = Keymap::new().bind("mod+k", PALETTE);
+    for a in PANE_ACTIONS {
+        km = km.bind(a.key, a.id);
+    }
     for a in ACTIONS {
         if let Some(k) = a.key {
             km = km.bind_when(&rune_keys(k), a.surface(), a.id);
@@ -695,6 +988,8 @@ pub(crate) fn choice_card(i: usize, c: &choices::Choice, primary: bool, p: &Pal)
     } else {
         ui::Btn::Secondary
     };
+    // Each pane's right pane previews its own cards: pointing at a card changes no other pane.
+    let pane = ui::drawing().map(|d| d.id);
     col()
         .key(format!("choice-{i}"))
         .role("group")
@@ -706,12 +1001,12 @@ pub(crate) fn choice_card(i: usize, c: &choices::Choice, primary: bool, p: &Pal)
         .border(1.0, p.line)
         .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
-                s.preview = Some(i);
+                s.preview_at(pane, i);
             }
         })
         .chain_on_focus_within_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
-                s.preview = Some(i);
+                s.preview_at(pane, i);
             }
         })
         .child(t(c.title, ui::strong(), p.ink))
@@ -768,13 +1063,23 @@ fn text_wrap(s: &str, c: rune::Color) -> El {
     rune::text(s.to_string()).font(ui::small()).color(c).wrap().w_full()
 }
 
-/// The palette's rows for a query: actions first, then the surfaces to go to.
+/// The palette's rows for a query, from a tablet up: actions first, then the surfaces to go to.
 pub fn palette_rows(query: &str) -> Vec<PaletteRow> {
+    palette_rows_at(query, false)
+}
+
+/// The palette's rows for a query; on a phone, which shows one pane, none that arranges panes.
+pub fn palette_rows_at(query: &str, phone: bool) -> Vec<PaletteRow> {
     let q = query.trim().to_lowercase();
     let hit = |hay: &str| q.is_empty() || q.split_whitespace().all(|w| hay.to_lowercase().contains(w));
     let mut rows: Vec<PaletteRow> =
         ACTIONS.iter().filter(|a| hit(&format!("{} {} {}", a.label, a.id, a.cli()))).map(|a| PaletteRow::Action(a.id)).collect();
     rows.extend(SURFACES.iter().enumerate().filter(|(_, s)| hit(&format!("go to {}", s.title))).map(|(i, _)| PaletteRow::Go(i)));
+    if !phone {
+        rows.extend(
+            PANE_ACTIONS.iter().enumerate().filter(|(_, a)| hit(&format!("pane {} {}", a.label, a.id))).map(|(i, _)| PaletteRow::Pane(i)),
+        );
+    }
     if !q.is_empty() {
         rows.extend(
             CONCEPTS
@@ -791,6 +1096,8 @@ pub fn palette_rows(query: &str) -> Vec<PaletteRow> {
 pub enum PaletteRow {
     Action(&'static str),
     Go(usize),
+    /// A pane action of [`PANE_ACTIONS`]: it arranges the window, and runs no `mek` command.
+    Pane(usize),
     /// An idea of the app, explained in a line; choosing it goes where it shows.
     Concept(usize),
 }
@@ -851,6 +1158,9 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
     s.palette = None;
     match r {
         PaletteRow::Go(i) => s.go(i, tx),
+        PaletteRow::Pane(i) => {
+            pane_action(s, PANE_ACTIONS[i].id, tx);
+        }
         PaletteRow::Concept(i) => {
             let c = &CONCEPTS[i];
             s.go_chunk(c.chunk, tx);
@@ -953,184 +1263,158 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// The address changed (back, forward, a link): the focused pane goes there.
 fn on_url(s: &mut State, url: &str, tx: &mut Tx) {
     if let Some(r) = parse_route(url) {
         let i = r.surface;
         s.apply(r);
+        s.store();
         s.slots[i].load(tx);
     }
 }
 
-/// The phone's bottom bar: your Inbox, Changes, Issues, Search, and You for the rest.
-pub const PHONE_NAV: &[&str] = &["inbox", "changes", "issues", "search"];
+/// The one tab list's groups (owner, 2026-12-17: one tab list, a left sidebar or a top row,
+/// never both and never a second one inside a surface): the focused pane's scope's tabs, then
+/// yours. At your scope the two are one group.
+pub fn tab_groups(level: Scope) -> Vec<(Scope, Vec<&'static mek_ux::Tab>)> {
+    let mut groups = Vec::new();
+    if level != Scope::You {
+        groups.push((level, mek_ux::tabs(level).collect()));
+    }
+    groups.push((Scope::You, mek_ux::tabs(Scope::You).collect()));
+    groups
+}
 
-/// Your scope's surfaces, in the rail: the drawer of everything that is yours.
-pub const YOU_NAV: &[&str] = &["inbox", "changes", "issues", "repos", "agents"];
-
-/// On a phone, a scope's tabs show this many before "More".
-pub const PHONE_TABS: usize = 3;
-
-/// A short name for the rail and the bottom bar.
-fn short(chunk: &str) -> &'static str {
-    match chunk {
-        "inbox" => "Inbox",
-        "changes" => "Changes",
-        "issues" => "Issues",
-        "repos" => "Repos",
-        "agents" => "Agents",
-        "search" => "Search",
-        _ => "",
+/// A group's heading in the sidebar: what the scope is.
+fn group_name(s: &State, level: Scope) -> String {
+    match level {
+        Scope::You => "Yours".into(),
+        Scope::Org => s.org.name.into(),
+        Scope::Dir => format!("{}/", s.dir),
+        Scope::Repo => s.repo.clone(),
+        Scope::Change => format!("{} #{}", s.repo, s.number),
     }
 }
 
-/// One way to a surface at your scope, in the rail or the bottom bar.
-fn nav_item(s: &State, chunk: &'static str, p: &Pal) -> El {
-    let on = s.chunk() == chunk && (s.level == Scope::You || chunk == "search");
-    let title = SURFACES.iter().find(|x| x.chunk == chunk).map_or("", |x| x.title);
-    let mut item = row()
-        .key(format!("nav-{chunk}"))
-        .role("link")
-        .label(title)
-        .focusable(true)
-        .radius(ui::RADIUS)
-        .fill(if on { p.sel } else { p.side })
-        .hover(p.ink.alpha(0.05))
-        .on_hover_change(move |_: &mut State, entered: bool, tx: &mut Tx| {
-            if entered {
-                rune::split::prefetch(chunk);
-            }
-            tx.live_only();
-        })
-        .on_press(move |s: &mut State, tx: &mut Tx| s.go_at(Scope::You, chunk, tx));
-    if on {
-        item = item.current(rune::Current::Page);
+/// The one tab list. On a tablet and a desktop, a sidebar on the left: the focused pane's
+/// scope, then yours, each under its name. On a phone, one row under the top bar that scrolls
+/// sideways, in the same order. Choosing a tab opens it in the focused pane.
+fn tab_list(s: &State, p: &Pal) -> El {
+    let phone = ui::window_form() == Form::Phone;
+    if phone {
+        return phone_tabs(s, p);
     }
-    item
-}
-
-/// The rail: your scope, narrow, with short names; on a desktop it widens while pointed at, or
-/// when pinned open, to full names and counts.
-fn rail(s: &State, p: &Pal) -> El {
-    let f = ui::form();
-    let wide = f != Form::Tablet && (s.rail_open || s.rail_hover);
-    let w = if wide { 196.0 } else { ui::nav_w(Form::Tablet) };
-    let mut list = col()
+    let mut list = col().w_full().gap(1.0).key("tabs").role("tablist").label("Tabs");
+    for (n, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("tabs-group-{n}"))
+                .w_full()
+                .h(28.0)
+                .px(ui::sp::X3)
+                .pt(if n > 0 { ui::sp::X2 } else { 0.0 })
+                .center_y()
+                .child(t(group_name(s, level), ui::meta(), p.muted)),
+        );
+        let own = level == s.level;
+        for tb in tabs {
+            list = list.child(tab_item(s, tb, own, p).w_full().h(32.0).px(ui::sp::X3));
+        }
+    }
+    col()
         .key("nav")
         .role("navigation")
-        .label("Yours")
-        .w(w)
+        .label("Tabs")
+        .w(ui::nav_w(ui::window_form()))
         .h_full()
         .py(ui::sp::X2)
         .px(ui::sp::X1)
-        .gap(1.0)
+        .gap(ui::sp::X1)
         .fill(p.side)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.line)
-        .scroll(ScrollSpec { stick_bottom: false });
-    if f != Form::Tablet {
-        list = list.on_hover_change(|s: &mut State, on: bool, _tx: &mut Tx| s.rail_hover = on);
-    }
-    list = list.child(
-        row()
-            .key("rail-toggle")
-            .role("button")
-            .label(if s.rail_open { "Narrow the menu" } else { "Widen the menu" })
-            .help(if s.rail_open { "Narrow the menu" } else { "Widen the menu" })
-            .focusable(true)
-            .w_full()
-            .h(ui::hit(32.0))
-            .px(ui::sp::X2)
-            .gap(ui::sp::X2)
-            .center_y()
-            .justify_center()
-            .radius(ui::RADIUS)
-            .hover(p.ink.alpha(0.05))
-            .on_press(|s: &mut State| s.rail_open = !s.rail_open)
-            .child(t("mek", TextStyle::new(14.0, 700.0), p.ink)),
-    );
-    for chunk in YOU_NAV {
-        let on = s.chunk() == *chunk && s.level == Scope::You;
-        let item = nav_item(s, chunk, p).w_full();
-        list = list.child(if wide {
-            let title = SURFACES.iter().find(|x| x.chunk == *chunk).map_or("", |x| x.title);
-            item.h(32.0)
-                .px(ui::sp::X3)
-                .gap(ui::sp::X2)
-                .center_y()
-                .child(t(title, if on { ui::strong() } else { ui::body() }, if on { p.ink } else { p.muted }).grow(1.0))
-                .child(badge_el(Scope::You, chunk, p))
-        } else {
-            item.h(44.0).justify_center().center_y().child(
-                col()
-                    .items_center()
-                    .gap(1.0)
-                    .child(t(short(chunk), TextStyle::new(11.0, if on { 600.0 } else { 400.0 }), if on { p.ink } else { p.muted }))
-                    .child(badge_el(Scope::You, chunk, p)),
-            )
-        });
-    }
-    list
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(row().key("wordmark").w_full().h(32.0).px(ui::sp::X3).center_y().child(t("mek", TextStyle::new(14.0, 700.0), p.ink)))
+        .child(list)
 }
 
-/// The phone's bottom bar: Inbox, Changes, Issues, Search, and You.
-fn bottom_nav(s: &State, p: &Pal) -> El {
-    let mut bar = row()
-        .key("nav")
-        .role("navigation")
-        .label("Yours")
-        .w_full()
-        .h(56.0)
-        .px(4.0)
-        .center_y()
-        .fill(p.side)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line);
-    for chunk in PHONE_NAV {
-        let on = s.chunk() == *chunk && (s.level == Scope::You || *chunk == "search");
-        bar = bar.child(
-            nav_item(s, chunk, p).grow(1.0).h(48.0).justify_center().center_y().child(
-                col()
-                    .items_center()
-                    .gap(1.0)
-                    .child(t(short(chunk), TextStyle::new(12.0, if on { 600.0 } else { 400.0 }), if on { p.ink } else { p.muted }))
-                    .child(badge_el(Scope::You, chunk, p)),
-            ),
+/// The phone's tab row: Search first, always a tap away, then the first few tabs (and the one
+/// open, wherever it is), then "More", which shows the rest in place (PRODUCT: one to three items
+/// before a fold).
+fn phone_tabs(s: &State, p: &Pal) -> El {
+    let search = s.chunk() == "search";
+    let mut list = row().gap(ui::sp::X1).center_y().key("tabs").role("tablist").label("Tabs").child(
+        row()
+            .key("nav-search")
+            .role("tab")
+            .label("Search")
+            .a11y_selected(search)
+            .focusable(true)
+            .h(ui::hit(32.0))
+            .px(ui::sp::X3)
+            .center_y()
+            .radius(ui::RADIUS)
+            .fill(if search { p.sel } else { rune::Color::TRANSPARENT })
+            .on_press(|s: &mut State, tx: &mut Tx| s.go_at(Scope::You, "search", tx))
+            .child(t("Search", if search { ui::strong() } else { ui::body() }, if search { p.ink } else { p.muted })),
+    );
+    let mut n = 0;
+    let mut hidden = 0;
+    for (g, (level, tabs)) in tab_groups(s.level).into_iter().enumerate() {
+        if g > 0 && s.tabs_more {
+            list = list.child(el().w(1.0).h(20.0).fill(p.line));
+        }
+        let own = level == s.level;
+        for tb in tabs {
+            let on = s.chunk() == tb.chunk && s.level == tb.scope;
+            n += 1;
+            if s.tabs_more || n <= fold::BUDGET || on {
+                list = list.child(tab_item(s, tb, own, p).h(ui::hit(32.0)).px(ui::sp::X3));
+            } else {
+                hidden += 1;
+            }
+        }
+    }
+    // "More" stays in reach at the row's end, outside what scrolls.
+    let mut more = None;
+    if hidden > 0 || s.tabs_more {
+        let text_ = if s.tabs_more { "Fewer".to_string() } else { format!("More · {hidden}") };
+        more = Some(
+            row()
+                .key("tabs-more")
+                .role("button")
+                .label(if s.tabs_more { "Fewer tabs" } else { "More tabs" })
+                .expanded(s.tabs_more)
+                .focusable(true)
+                .h(ui::hit(32.0))
+                .px(ui::sp::X3)
+                .center_y()
+                .radius(ui::RADIUS)
+                .on_press(|s: &mut State| s.tabs_more = !s.tabs_more)
+                .child(t(text_, ui::body(), p.muted)),
         );
     }
-    let elsewhere = !(PHONE_NAV.contains(&s.chunk()) && (s.level == Scope::You || s.chunk() == "search"));
-    bar.child(
-        row()
-            .key("nav-more")
-            .role("button")
-            .label("You: repositories, agents and settings")
-            .focusable(true)
-            .grow(1.0)
-            .h(48.0)
-            .radius(ui::RADIUS)
-            .justify_center()
-            .center_y()
-            .fill(if elsewhere { p.sel } else { p.side })
-            .on_press(|s: &mut State| s.sheet = Some(Sheet::More))
-            .child(t("You", TextStyle::new(12.0, if elsewhere { 600.0 } else { 400.0 }), if elsewhere { p.ink } else { p.muted })),
-    )
+    row()
+        .key("nav")
+        .role("navigation")
+        .label("Tabs")
+        .w_full()
+        .h(48.0)
+        .px(ui::sp::X2)
+        .center_y()
+        .gap(ui::sp::X1)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
+        .child(col().grow(1.0).shrink().min_w(0.0).scroll_x().child(list))
+        .children(more)
 }
 
-/// The current scope's tabs, as a row under the top bar (desktop and tablet; a tablet scrolls it
-/// sideways when it is too wide).
-fn scope_tabs(s: &State, p: &Pal) -> El {
-    let mut bar = row().key("tabs").role("tablist").label("Tabs").gap(ui::sp::X1).center_y();
-    for tb in mek_ux::tabs(s.level) {
-        bar = bar.child(tab_item(s, tb, p).h(ui::hit(32.0)).px(ui::sp::X3));
-    }
-    let wrap = row().key("tabs-row").w_full().h(44.0).px(ui::pad()).center_y().border_sides([0.0, 0.0, 1.0, 0.0], p.line);
-    if ui::form() == Form::Tablet { wrap.child(col().w_full().scroll_x().child(bar)) } else { wrap.child(bar) }
-}
-
-/// One tab: its title, and a count only where it means something needs you.
-fn tab_item(s: &State, tb: &'static mek_ux::Tab, p: &Pal) -> El {
+/// One tab: its title, and a count only where it means something needs you. `own`: a tab of
+/// the focused pane's scope (`tab-…`); else one of yours, below it (`nav-…`).
+fn tab_item(s: &State, tb: &'static mek_ux::Tab, own: bool, p: &Pal) -> El {
     let on = s.chunk() == tb.chunk && s.level == tb.scope;
     let chunk = tb.chunk;
     let level = tb.scope;
     let mut item = row()
-        .key(format!("tab-{chunk}"))
+        .key(if own { format!("tab-{chunk}") } else { format!("nav-{chunk}") })
         .role("tab")
         .label(tb.title)
         .a11y_selected(on)
@@ -1197,10 +1481,6 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
             return Some(sheet_frame(list, &title, p));
         }
         Sheet::More => {
-            for chunk in YOU_NAV.iter().filter(|c| !PHONE_NAV.contains(c)) {
-                let title = SURFACES.iter().find(|x| x.chunk == *chunk).map_or("", |x| x.title);
-                list = list.child(nav_item(s, chunk, p).w_full().h(48.0).px(12.0).center_y().child(t(title, ui::body(), p.ink).grow(1.0)));
-            }
             list = list.child(
                 row()
                     .key("you-org")
@@ -1218,20 +1498,6 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
             );
             list = list.child(theme_button(s, p).w_full().h(48.0));
             "You"
-        }
-        Sheet::Tabs => {
-            let all: Vec<_> = mek_ux::tabs(s.level).collect();
-            let shown = if s.tabs_all { all.len() } else { PHONE_TABS.min(all.len()) };
-            for tb in &all[..shown] {
-                list = list.child(tab_item(s, tb, p).w_full().h(48.0).px(12.0));
-            }
-            if shown < all.len() {
-                list = list.child(
-                    ui::fold_line("tabs-more", format!("{} more", all.len() - shown), "The rest of this scope's tabs.", false, p)
-                        .on_press(|s: &mut State| s.tabs_all = true),
-                );
-            }
-            "Tabs"
         }
         Sheet::Create => {
             for id in ["issues.create", "change.create", "repo.add"] {
@@ -1448,23 +1714,6 @@ fn top(s: &State, p: &Pal) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
         .child(breadcrumb(s, p));
-    if phone && s.level != Scope::You {
-        bar = bar.child(
-            row()
-                .key("scope-tabs")
-                .role("button")
-                .label("Tabs here")
-                .help("This scope's tabs")
-                .focusable(true)
-                .h(ui::hit(28.0))
-                .px(ui::sp::X2)
-                .center_y()
-                .radius(ui::RADIUS)
-                .border(1.0, p.line)
-                .on_press(|s: &mut State| s.sheet = Some(Sheet::Tabs))
-                .child(t(mek_ux::tabs(s.level).find(|tb| tb.chunk == s.chunk()).map_or("Tabs", |tb| tb.title), ui::small(), p.ink)),
-        );
-    }
     bar = bar.child(ui::spacer()).child(
         row()
             .key("open-palette")
@@ -1616,7 +1865,7 @@ fn toast(s: &State, p: &Pal) -> Option<El> {
 fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
     let pal_state = s.palette.as_ref()?;
     let phone = ui::phone();
-    let rows = palette_rows(&pal_state.query.text);
+    let rows = palette_rows_at(&pal_state.query.text, phone);
     let sel = pal_state.sel.min(rows.len().saturating_sub(1));
     let mut list = col().key("palette-rows").role("listbox").label("Commands").w_full().gap(0.0);
     for (n, r) in rows.iter().copied().enumerate() {
@@ -1635,6 +1884,11 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
                     let (g, v) = SURFACES[i].reads;
                     format!("mek {g} {v}")
                 })
+            }
+            PaletteRow::Pane(i) => {
+                let a = &PANE_ACTIONS[i];
+                let keys = cx.shortcut_label(a.id).unwrap_or_else(|| a.key.to_string());
+                (format!("palette-pane-{}", a.id.trim_start_matches("app.pane.")), a.label.to_string(), "Panes", keys, String::new())
             }
             PaletteRow::Concept(i) => {
                 let c = &CONCEPTS[i];
@@ -1683,15 +1937,15 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
         .border(if phone { 0.0 } else { 1.0 }, p.line)
         .radius(if phone { 0.0 } else { ui::RADIUS })
         .modal(true, |s: &mut State| s.palette = None)
-        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             let Some(pal) = s.palette.as_mut() else { return false };
-            let n = palette_rows(&pal.query.text).len();
+            let n = palette_rows_at(&pal.query.text, phone).len();
             match ev.key {
                 Key::Down => pal.sel = (pal.sel + 1).min(n.saturating_sub(1)),
                 Key::Up => pal.sel = pal.sel.saturating_sub(1),
                 Key::Escape => s.palette = None,
                 Key::Enter => {
-                    if let Some(r) = palette_rows(&pal.query.text).get(pal.sel.min(n.saturating_sub(1))).copied() {
+                    if let Some(r) = palette_rows_at(&pal.query.text, phone).get(pal.sel.min(n.saturating_sub(1))).copied() {
                         choose(s, r, tx);
                     }
                 }
@@ -1708,9 +1962,9 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
                 .placeholder("Type a command, an action id or `mek …`", p.faint)
                 .autofocus()
                 .on_edit(|s: &mut State| &mut s.palette.get_or_insert_with(|| Palette { query: TextEdit::new(""), sel: 0 }).query)
-                .on_input_selection(|s: &mut State, _tx: &mut Tx| {
+                .on_input_selection(move |s: &mut State, _tx: &mut Tx| {
                     if let Some(pal) = s.palette.as_mut() {
-                        pal.sel = pal.sel.min(palette_rows(&pal.query.text).len().saturating_sub(1));
+                        pal.sel = pal.sel.min(palette_rows_at(&pal.query.text, phone).len().saturating_sub(1));
                     }
                 }),
         )
@@ -1749,41 +2003,256 @@ fn ahead(s: &State, cx: &mut Cx<State>) -> El {
     el
 }
 
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = pal(s.dark(cx));
-    let i = s.shown();
-    let title = SURFACES[i].title;
-    let body = LazyView::new(&s.slots[i])
-        .region("surface", title)
-        .announce_failed(move |err| format!("{title} failed to load: {err}"))
-        .placeholder(|| placeholder(title, &p))
-        .failed(|err| failed(title, err, &p))
-        .ready(|m| (m.render)(s, cx))
-        .finish()
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0);
-    let f = ui::form();
-    let mut main = col().key("main").role("main").grow(1.0).shrink().min_w(0.0).h_full().child(top(s, &p));
-    if f != Form::Phone {
-        main = main.child(scope_tabs(s, &p));
+/// The height of a pane's header.
+pub const PANE_HEAD_H: f32 = 28.0;
+
+/// The space between panes, and around them when there are several.
+const GUTTER: f32 = ui::sp::X1;
+
+/// What a pane's header says: where its view is, and which tab.
+pub fn pane_title(r: &Route) -> String {
+    let tab =
+        TABS.iter().find(|t| t.chunk == SURFACES[r.surface].chunk && t.scope == r.level).map_or(SURFACES[r.surface].title, |t| t.title);
+    match r.level {
+        Scope::You => format!("Yours · {tab}"),
+        Scope::Org => format!("{} · {tab}", r.owner),
+        Scope::Dir => format!("{}/ · {tab}", r.dir),
+        Scope::Repo => format!("{} · {tab}", r.repo),
+        Scope::Change => format!("{} #{} · {tab}", r.repo, r.number),
     }
-    let main = main.child(
-        col()
+}
+
+/// A small icon drawn with boxes, so it needs no glyph: a frame, split by a line across or
+/// down, filled when on.
+fn pane_icon(split: Option<Dir>, filled: bool, p: &Pal) -> El {
+    let frame = el().w(14.0).h(12.0).border(1.25, p.muted).fill(if filled { p.muted.alpha(0.35) } else { rune::Color::TRANSPARENT });
+    match split {
+        Some(Dir::Right) => frame.child(el().absolute(6.25, 0.0).w(1.25).h(12.0).fill(p.muted)),
+        Some(Dir::Down) => frame.child(el().absolute(0.0, 5.25).w(14.0).h(1.25).fill(p.muted)),
+        None => frame,
+    }
+}
+
+/// One of a pane header's buttons: quiet, named, with its key in the help, as this platform
+/// writes it.
+fn pane_button(cx: &Cx<State>, key: &str, action: &'static str, icon: El, p: &Pal) -> El {
+    let a = PANE_ACTIONS.iter().find(|a| a.id == action).expect("a pane action");
+    let keys = cx.shortcut_label(a.id).unwrap_or_else(|| a.key.to_string());
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(a.label)
+        .help(format!("{}  ·  {keys}", a.label))
+        .focusable(true)
+        .w(24.0)
+        .h(24.0)
+        .center_y()
+        .justify_center()
+        .radius(ui::RADIUS)
+        .hover(p.ink.alpha(0.06))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            pane_action(s, action, tx);
+        })
+        .child(icon)
+}
+
+/// A pane's slim header: its title, and on the focused or pointed-at pane, split right, split
+/// down, maximize and close. One pane has nothing to maximize or close.
+fn pane_head(s: &State, cx: &Cx<State>, id: PaneId, title: String, p: &Pal) -> El {
+    let focused = id == s.panes.focus();
+    let many = s.panes.len() > 1;
+    let mut head = row()
+        .key("pane-head")
+        .w_full()
+        .h(PANE_HEAD_H)
+        .pl(ui::sp::X3)
+        .pr(ui::sp::X1)
+        .gap(2.0)
+        .center_y()
+        .child(t(title, ui::small(), if focused && many { p.ink } else { p.muted }).grow(1.0).shrink());
+    if focused || s.pane_hover == Some(id) {
+        head = head
+            .child(pane_button(cx, "pane-split-right", "app.pane.split-right", pane_icon(Some(Dir::Right), false, p), p))
+            .child(pane_button(cx, "pane-split-down", "app.pane.split-down", pane_icon(Some(Dir::Down), false, p), p));
+        if many {
+            let max = s.panes.maximized() == Some(id);
+            head = head
+                .child(pane_button(cx, "pane-maximize", "app.pane.maximize", pane_icon(None, max, p), p).a11y_selected(max))
+                .child(pane_button(cx, "pane-close", "app.pane.close", t("×", ui::body(), p.muted), p));
+        }
+    }
+    head
+}
+
+/// Pane `id`, drawn with its own view: its header (not on a phone), then its surface. `size`:
+/// its size in points when it shares the window, so the surface lays out for the pane.
+fn pane_el(s: &State, cx: &mut Cx<State>, id: PaneId, size: Option<(f32, f32)>, p: &Pal) -> El {
+    let focused = id == s.panes.focus();
+    let phone = ui::window_form() == Form::Phone;
+    let many = size.is_some();
+    ui::drawing_pane(ui::Drawing { id, focused, size }, || {
+        let i = s.shown();
+        let title = SURFACES[i].title;
+        let route = if focused { s.here() } else { s.panes.view(id).map_or_else(|| s.here(), |v| v.route.clone()) };
+        let body = LazyView::new(&s.slots[i])
+            .region("surface", title)
+            .announce_failed(move |err| format!("{title} failed to load: {err}"))
+            .placeholder(|| placeholder(title, p))
+            .failed(|err| failed(title, err, p))
+            .ready(|m| (m.render)(s, cx))
+            .finish()
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0);
+        let content = col()
             .key("content")
             .w_full()
             .grow(1.0)
             .shrink()
             .min_h(0.0)
             .px(ui::pad())
-            .py(if f == Form::Phone { ui::sp::X3 } else { ui::sp::X6 })
+            .pt(if phone || !many { ui::sp::X3 } else { ui::sp::X2 })
+            .pb(if phone { ui::sp::X3 } else { ui::sp::X6 })
             .gap(ui::sp::X4)
-            .child(body),
-    );
+            .child(body);
+        let mut pane = col().key(format!("pane-{id}")).role("region").label(pane_title(&route)).w_full().h_full().min_w(0.0).min_h(0.0);
+        if !phone {
+            pane = pane.child(pane_head(s, cx, id, pane_title(&route), p));
+        }
+        pane = pane.child(content);
+        if many {
+            pane = pane.radius(ui::RADIUS).border(1.0, if focused { p.accent.alpha(0.55) } else { p.line }).fill(p.bg);
+        }
+        pane.on_any_press(move |s: &mut State, _b: rune::PointerButton, e: rune::PointerEvent, tx: &mut Tx| {
+            if e.x >= 0.0 && e.y >= 0.0 && e.x <= e.w && e.y <= e.h {
+                s.focus_pane(id, tx);
+            }
+        })
+        .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
+            if on {
+                s.pane_hover = Some(id);
+            } else if s.pane_hover == Some(id) {
+                s.pane_hover = None;
+            }
+        })
+        .chain_on_focus_within_change(move |s: &mut State, on: bool, tx: &mut Tx| {
+            if on {
+                s.focus_pane(id, tx);
+            }
+        })
+    })
+}
+
+/// The gutter between a split's two sides: drag it, or focus it and press the arrows, to share
+/// the space differently. `span`: the split's size along its axis, in points.
+fn gutter(path: Vec<bool>, dir: Dir, ratio: f32, span: f32, p: &Pal) -> El {
+    let key = format!("gutter-{}", path.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+    let g = el()
+        .key(key)
+        .role("separator")
+        .label("Resize the panes")
+        .help("Drag to resize")
+        .focusable(true)
+        .radius(ui::RADIUS)
+        .hover(p.accent.alpha(0.3));
+    let g = match dir {
+        Dir::Right => g.w(GUTTER).h_full().cursor(rune::Cursor::ResizeColumn),
+        Dir::Down => g.h(GUTTER).w_full().cursor(rune::Cursor::ResizeRow),
+    };
+    let step_path = path.clone();
+    g.on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+        rune::Phase::Down => d.data = ratio,
+        _ if d.cancelled() => {
+            s.panes.set_ratio(&path, d.data);
+        }
+        _ => {
+            let moved = if dir == Dir::Right { d.dx } else { d.dy };
+            s.panes.set_ratio(&path, d.data + moved / span.max(1.0));
+        }
+    })
+    .on_step(move |s: &mut State, delta: i32, _tx: &mut Tx| {
+        s.panes.set_ratio(&step_path, ratio + delta as f32 * 0.05);
+    })
+    .role("separator")
+}
+
+/// The split tree, drawn: each split a row or a column of its two sides and a gutter, each
+/// leaf a pane. `r`: this node's share of the panes' area; `area`: that area in points.
+fn tree_el(s: &State, cx: &mut Cx<State>, node: &Node, path: &mut Vec<bool>, r: [f32; 4], area: (f32, f32), p: &Pal) -> El {
+    match node {
+        Node::Leaf(id) => {
+            let size = ((area.0 * r[2] - GUTTER).max(0.0), (area.1 * r[3] - GUTTER - PANE_HEAD_H).max(0.0));
+            pane_el(s, cx, *id, Some(size), p)
+        }
+        Node::Split { dir, ratio, a, b } => {
+            let (ra, rb) = match dir {
+                Dir::Right => ([r[0], r[1], r[2] * ratio, r[3]], [r[0] + r[2] * ratio, r[1], r[2] * (1.0 - ratio), r[3]]),
+                Dir::Down => ([r[0], r[1], r[2], r[3] * ratio], [r[0], r[1] + r[3] * ratio, r[2], r[3] * (1.0 - ratio)]),
+            };
+            path.push(false);
+            let ea = tree_el(s, cx, a, path, ra, area, p);
+            path.pop();
+            path.push(true);
+            let eb = tree_el(s, cx, b, path, rb, area, p);
+            path.pop();
+            let span = match dir {
+                Dir::Right => area.0 * r[2],
+                Dir::Down => area.1 * r[3],
+            };
+            let side = |e: El, share: f32| match dir {
+                Dir::Right => e.grow(share).h_full().min_w(0.0),
+                Dir::Down => e.grow(share).w_full().min_h(0.0),
+            };
+            let key = format!("split-{}", path.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+            match dir {
+                Dir::Right => row(),
+                Dir::Down => col(),
+            }
+            .key(key)
+            .w_full()
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(side(ea, *ratio))
+            .child(gutter(path.clone(), *dir, *ratio, span, p))
+            .child(side(eb, 1.0 - ratio))
+        }
+    }
+}
+
+/// The panes: the focused one alone on a phone, while laying out ahead, or when it is the only
+/// one or maximized; otherwise the split tree, each pane sized for what it has.
+fn panes_view(s: &State, cx: &mut Cx<State>, p: &Pal) -> El {
+    let wf = ui::window_form();
+    let alone = wf == Form::Phone || AHEAD.get().is_some() || s.panes.visible().len() == 1;
+    if alone {
+        let id = s.panes.maximized().unwrap_or(s.panes.focus());
+        let framed = s.panes.maximized().is_some() && wf != Form::Phone;
+        let pane = if framed {
+            let size = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - 48.0 - 2.0 * GUTTER - PANE_HEAD_H);
+            pane_el(s, cx, id, Some(size), p)
+        } else {
+            pane_el(s, cx, id, None, p)
+        };
+        return col().key("panes").w_full().grow(1.0).shrink().min_h(0.0).padding(if framed { GUTTER } else { 0.0 }).child(pane);
+    }
+    let area = (ui::window_width() - ui::nav_w(wf) - 2.0 * GUTTER, ui::height() - 48.0 - 2.0 * GUTTER);
+    let tree = tree_el(s, cx, s.panes.root(), &mut Vec::new(), [0.0, 0.0, 1.0, 1.0], area, p);
+    col().key("panes").w_full().grow(1.0).shrink().min_h(0.0).padding(GUTTER).child(tree)
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let p = pal(s.dark(cx));
+    let f = ui::form();
+    let mut main = col().key("main").role("main").grow(1.0).shrink().min_w(0.0).h_full().child(top(s, &p));
+    if f == Form::Phone {
+        main = main.child(tab_list(s, &p));
+    }
+    let main = main.child(panes_view(s, cx, &p));
     let shell = match f {
-        Form::Phone => col().w_full().grow(1.0).shrink().min_h(0.0).child(main).child(bottom_nav(s, &p)),
-        _ => row().w_full().grow(1.0).shrink().min_h(0.0).child(rail(s, &p)).child(main),
+        Form::Phone => col().w_full().grow(1.0).shrink().min_h(0.0).child(main),
+        _ => row().w_full().grow(1.0).shrink().min_h(0.0).child(tab_list(s, &p)).child(main),
     };
     let [sa_top, sa_right, sa_bottom, sa_left] = cx.safe_area();
     let mut root = col()
@@ -1804,16 +2273,33 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key_context(s.chunk())
         .on_action_id(PALETTE, |s: &mut State, tx: &mut Tx| open_palette(s, tx))
         .child(shell);
-    for a in ACTIONS.iter().filter(|a| a.surface() == s.chunk()) {
+    // A phone shows one pane: nothing there splits, so neither the keys nor the palette offer it.
+    if f != Form::Phone {
+        for a in PANE_ACTIONS {
+            let id = a.id;
+            root = root.on_action_id(id, move |s: &mut State, tx: &mut Tx| pane_action(s, id, tx));
+        }
+    }
+    // The actions of every surface on screen: a press in a pane focuses it first, then its
+    // button dispatches; keys stay with the focused pane's surface (`key_context`).
+    let mut on_screen: Vec<&'static str> = vec![s.chunk()];
+    for id in s.panes.visible().into_iter().filter(|id| *id != s.panes.focus()) {
+        if let Some(v) = s.panes.view(id) {
+            let c = SURFACES[v.route.surface].chunk;
+            if !on_screen.contains(&c) {
+                on_screen.push(c);
+            }
+        }
+    }
+    for a in ACTIONS.iter().filter(|a| on_screen.contains(&a.surface())) {
         let id = a.id;
         root = root.on_action_id(id, move |s: &mut State, tx: &mut Tx| perform(s, id, tx));
     }
     if let Some(toast) = toast(s, &p) {
         root = root.child(toast);
     }
-    if (f == Form::Phone || matches!(s.sheet, Some(Sheet::Choices | Sheet::Repos | Sheet::Create | Sheet::More)))
-        && let Some(sheet) = sheet_view(s, &p)
-    {
+    // A pane narrower than a tablet lays out as a phone does, so its sheets show at any width.
+    if let Some(sheet) = sheet_view(s, &p) {
         root = root.child(sheet);
     }
     if let Some(palette) = palette_view(s, cx, &p) {
@@ -1870,7 +2356,7 @@ pub fn app() -> App<State> {
         let url = url.to_string();
         handle.update(move |s, tx| {
             on_url(s, &url, tx);
-            let _ = tx.push_url(&url);
+            s.set_url(url, true, tx);
         });
         true
     })
