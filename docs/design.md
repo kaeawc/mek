@@ -273,7 +273,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | Function | Does | With |
 | --- | --- | --- |
 | `plan(config)` | says which named checks the change needs, and why | ci-verdict, no machine |
-| `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock` | lock-rules, no machine |
+| `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list) | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
 | `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
