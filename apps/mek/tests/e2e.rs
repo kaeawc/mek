@@ -1878,6 +1878,8 @@ const SESSION_AGENT: &str = "e2e-session-agent-token-333333333333333333333";
 /// none of it, an agent's token is refused, and text that isn't a session is refused before anything is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mek_session_resumes_a_persons_window() {
+    // A home with no `gh` sign-in in it, so the test shows sessions need none.
+    let scratch = mek_testkit::Scratch::new("e2e-session-home");
     let tokens = mek_server::settings::ApiTokens::parse(&format!(
         "user:alice acme read {SESSION_ALICE}\nuser:bob acme read {SESSION_BOB}\nagent:bot@alice acme settings:read {SESSION_AGENT}"
     ))
@@ -1923,6 +1925,10 @@ async fn mek_session_resumes_a_persons_window() {
             .env("MEK_TOKEN", token)
             .env("MEK_URL", &server)
             .env_remove("DATABASE_URL")
+            // Sessions are on mek's own server: no GitHub sign-in is needed.
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("HOME", scratch.path())
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run mek session")
