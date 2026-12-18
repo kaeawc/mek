@@ -34,7 +34,7 @@ def crate_files():
         visibility = ["//visibility:public"],
     )
 
-def mek_library(name, deps = [], dev_deps = [], compile_data = [], data = [], crate_features = [], rustc_env = {}):
+def mek_library(name, deps = [], dev_deps = [], compile_data = [], data = [], crate_features = [], rustc_env = {}, test_env = {}):
     """A library crate. `deps` and `dev_deps` are the workspace's own crates; the rest is in Cargo.toml."""
     crate_files()
     rust_library(
@@ -56,7 +56,7 @@ def mek_library(name, deps = [], dev_deps = [], compile_data = [], data = [], cr
         aliases = aliases(normal_dev = True, proc_macro_dev = True),
         crate = ":" + name,
         data = [":repo_files", "//:Cargo.toml"] + data,
-        env = {"CARGO_MANIFEST_DIR": native.package_name()},
+        env = {"CARGO_MANIFEST_DIR": native.package_name()} | test_env,
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
         deps = all_crate_deps(normal_dev = True) + dev_deps,
