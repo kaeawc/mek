@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_part_is_labelled_by_its_name() {
+    fn a_part_is_labeled_by_its_name() {
         let m = Metrics::new("mek", "1.2.3");
         m.observe_part(Part::Plan, 300);
         let text = m.render();
