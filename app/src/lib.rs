@@ -210,6 +210,8 @@ pub struct State {
     pub panes: panes::Layout<PaneView>,
     /// Whether the phone's tab row shows every tab, past its first few.
     pub tabs_more: bool,
+    /// Whether a tablet's or small desktop's tab row on top shows your tabs, past its scope's.
+    pub yours_open: bool,
     /// Every address set, and whether it was pushed (`true`) or replaced: what Back walks.
     #[cfg(test)]
     pub urls: Vec<(bool, String)>,
@@ -317,6 +319,7 @@ impl State {
                 view: ViewState::default(),
             }),
             tabs_more: false,
+            yours_open: false,
             #[cfg(test)]
             urls: Vec::new(),
             pane_hover: None,
@@ -553,6 +556,12 @@ impl State {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
         }
+    }
+
+    /// Moves the tab list to its other place, with your tabs folded again.
+    pub fn move_tabs(&mut self) {
+        self.tab_place = self.tab_place.other();
+        self.yours_open = false;
     }
 
     /// Makes `repo` the current repository; it leads the recent tabs.
@@ -1217,7 +1226,7 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
         PaletteRow::Pane(i) => {
             pane_action(s, PANE_ACTIONS[i].id, tx);
         }
-        PaletteRow::TabsPlace => s.tab_place = s.tab_place.other(),
+        PaletteRow::TabsPlace => s.move_tabs(),
         PaletteRow::Concept(i) => {
             let c = &CONCEPTS[i];
             s.go_chunk(c.chunk, tx);
@@ -1425,7 +1434,8 @@ fn tab_row(s: &State, phone: bool, p: &Pal) -> El {
     let all = !phone || s.tabs_more;
     let groups = tab_groups(s.level);
     // From a tablet to a small desktop, a second group (yours) waits behind "Yours".
-    let fold_yours = !phone && groups.len() > 1 && ui::window_form() != Form::Wide && !s.tabs_more;
+    let foldable = !phone && groups.len() > 1 && ui::window_form() != Form::Wide;
+    let fold_yours = foldable && !s.yours_open;
     let mut n = 0;
     let mut hidden = 0;
     for (g, (level, tabs)) in groups.into_iter().enumerate() {
@@ -1452,24 +1462,32 @@ fn tab_row(s: &State, phone: bool, p: &Pal) -> El {
     }
     // "More" stays in reach at the row's end, outside what scrolls.
     let mut more = None;
-    if hidden > 0 || (s.tabs_more && (phone || ui::window_form() != Form::Wide)) {
-        let text_ = match (s.tabs_more, phone) {
-            (true, _) => "Fewer".to_string(),
-            (false, true) => format!("More · {hidden}"),
-            (false, false) => format!("Yours · {hidden}"),
+    if (phone && (hidden > 0 || s.tabs_more)) || foldable {
+        let open = if phone { s.tabs_more } else { s.yours_open };
+        let (text_, label) = match (open, phone) {
+            (true, true) => ("Fewer".to_string(), "Fewer tabs".to_string()),
+            (false, true) => (format!("More · {hidden}"), "More tabs".to_string()),
+            (true, false) => ("Fewer".to_string(), "Fewer tabs".to_string()),
+            (false, false) => (format!("Yours · {hidden}"), format!("Yours · {hidden} tabs")),
         };
         more = Some(
             row()
                 .key("tabs-more")
                 .role("button")
-                .label(if s.tabs_more { "Fewer tabs" } else { "More tabs" })
-                .expanded(s.tabs_more)
+                .label(label)
+                .expanded(open)
                 .focusable(true)
                 .h(ui::hit(32.0))
                 .px(ui::sp::X3)
                 .center_y()
                 .radius(ui::RADIUS)
-                .on_press(|s: &mut State| s.tabs_more = !s.tabs_more)
+                .on_press(move |s: &mut State| {
+                    if phone {
+                        s.tabs_more = !s.tabs_more;
+                    } else {
+                        s.yours_open = !s.yours_open;
+                    }
+                })
                 .child(t(text_, ui::body(), p.muted)),
         );
     }
@@ -1879,11 +1897,11 @@ fn tabs_place_button(s: &State, p: &Pal) -> El {
         .help(label)
         .focusable(true)
         .h(ui::hit(32.0))
-        .px(12.0)
+        .px(ui::sp::X3)
         .center_y()
         .radius(ui::RADIUS)
         .hover(p.ink.alpha(0.05))
-        .on_press(|s: &mut State| s.tab_place = s.tab_place.other())
+        .on_press(|s: &mut State| s.move_tabs())
         .child(t(label, ui::body(), p.ink))
 }
 

@@ -1452,10 +1452,13 @@ fn the_tab_list_sits_where_the_person_chose() {
                     assert!(rt.find("tabs-more").is_none());
                 } else {
                     assert_eq!(tabs, groups[0].1.len(), "{chunk} at {size:?}: the scope's tabs, yours folded");
+                    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tabs-more")).expect("Yours");
+                    assert!(more.label.as_deref().is_some_and(|l| l.starts_with("Yours")), "its name is what it shows: {:?}", more.label);
                     rt.click("tabs-more");
                     settle(&mut rt);
                     let open = rt.elements().iter().filter(|e| !e.exiting && e.role == "tab").count();
                     assert_eq!(open, all, "{chunk} at {size:?}: Yours shows them in place");
+                    assert!(!rt.state.tabs_more, "a phone's More is its own");
                     rt.click("tabs-more");
                     settle(&mut rt);
                 }
@@ -1472,6 +1475,16 @@ fn the_tab_list_sits_where_the_person_chose() {
                 let r = pane_rect(&rt, id);
                 assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "pane {id} at {size:?} under the row: {r:?}");
             }
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
+            settle(&mut rt);
+            let id = rt.state.panes.focus();
+            let r = pane_rect(&rt, id);
+            assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "maximized at {size:?} under the row: {r:?}");
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
             rt.update(|s, tx| {
                 let id = s.panes.focus();
                 s.close_pane(id, tx);
@@ -1505,9 +1518,11 @@ fn the_tabs_move_from_the_menu_and_the_palette() {
     });
     settle(&mut rt);
     assert!(rt.find("palette-tabs-place").is_some());
+    rt.update(|s, _| s.yours_open = true);
     rt.update(|s, tx| choose(s, PaletteRow::TabsPlace, tx));
     settle(&mut rt);
     assert_eq!(rt.state.tab_place, TabPlace::Side, "the palette moves them back");
+    assert!(!rt.state.yours_open, "moving folds your tabs again");
     let mut phone = runtime_at((390.0, 844.0));
     phone.click("avatar");
     settle(&mut phone);
