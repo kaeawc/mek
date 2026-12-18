@@ -12,5 +12,6 @@ mek_library(
         "//crates/mek-core",
         "//crates/mek-provenance",
         "//crates/mek-tls",
+        "//crates/mek-ux",
     ],
 )
