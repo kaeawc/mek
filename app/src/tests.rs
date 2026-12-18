@@ -2379,3 +2379,34 @@ fn the_org_overview_ranks_needs_and_shows_the_tree() {
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
 }
+
+/// A directory says what it sets, against what the org asks for, and what it inherits; each rule
+/// opens the settings where it is set.
+#[test]
+fn a_directory_says_what_it_sets_and_inherits() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_dir("payments", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "ledger's main is red; here 2 people review.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "What payments/ sets"));
+    assert!(texts.iter().any(|l| l == "northwind asks for 1 person"), "a rule set here says what it replaces");
+    assert!(texts.iter().any(|l| l == "What it inherits from northwind"));
+    assert!(texts.iter().any(|l| l == "$25.00 a month"), "inherited rules read as words");
+    assert!(!texts.iter().any(|l| l == "1 person reviews"), "a rule set here is not listed as inherited");
+    assert!(!texts.iter().any(|l| l.contains("review.required")), "no setting names");
+    rt.click("dir-inherits-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "an inherited rule opens where it is set");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("dir-sets-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Dir), "a rule set here opens this directory's settings");
+}

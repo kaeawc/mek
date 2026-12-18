@@ -1,7 +1,10 @@
 //! What a level of the org sets, in words a person reads rather than keys they set: "2 people
 //! review", "lint, test-e2e must pass". The org's Overview tags each level of its tree with these,
 //! so the hierarchy (org > directory > repository) shows what flows down (PRODUCT.md, "The org
-//! shows what each level sets"). `mek repo org` gives the same words in its `sets` field.
+//! shows what each level sets"). `mek repo org` gives the same words in its `sets` field. A
+//! directory's Overview splits them into what it sets itself and what it inherits (PRODUCT.md, "A
+//! directory says what it sets and what it inherits"); `mek repo dir` gives both, as `sets` and
+//! `inherits`.
 
 /// One setting and its value, in words: ("review.required", "2 people") is "2 people review".
 /// An unknown key reads as "key: value", so nothing set is ever hidden.
@@ -31,6 +34,50 @@ pub fn sets(rules: &[(&str, &str)], most: usize) -> String {
     parts.join(" · ")
 }
 
+/// A rule as a level shows it: the words, and where it stands against the level above.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub key: String,
+    pub words: String,
+    pub note: String,
+}
+
+/// What a level sets itself, then what it inherits. `own` is its rules; `above` is what applies
+/// just above it, each with where that was set ("northwind", "payments/"). A rule set here says
+/// what it replaces; a rule set only above says where it comes from.
+pub fn here_and_above(own: &[(&str, &str)], above: &[(&str, &str, &str)]) -> (Vec<Line>, Vec<Line>) {
+    let set = own
+        .iter()
+        .map(|(k, v)| {
+            let note = match above.iter().find(|(ak, _, _)| ak == k) {
+                Some((_, av, from)) if av == v => format!("{from} sets the same"),
+                Some((_, av, from)) => format!("{from} asks for {av}"),
+                None => "set only here".to_string(),
+            };
+            Line { key: (*k).to_string(), words: phrase(k, v), note }
+        })
+        .collect();
+    let inherited = above
+        .iter()
+        .filter(|(k, _, _)| !own.iter().any(|(ok, _)| ok == k))
+        .map(|(k, v, from)| Line { key: (*k).to_string(), words: phrase(k, v), note: format!("from {from}") })
+        .collect();
+    (set, inherited)
+}
+
+/// A directory's question: main's health, then the first rule it sets, in one sentence.
+/// "ledger's main is red; here 2 people review."
+pub fn dir_line(dir: &str, red: Option<&str>, own: &[(&str, &str)]) -> String {
+    let health = match red {
+        Some(r) => format!("{r}'s main is red"),
+        None => format!("{dir}/ is green"),
+    };
+    match own.first() {
+        Some((k, v)) => format!("{health}; here {}.", phrase(k, v)),
+        None => format!("{health}; it sets nothing of its own."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,5 +101,21 @@ mod tests {
         assert_eq!(sets(&rules, 2), "1 person reviews · lint must pass · +1 more");
         assert_eq!(sets(&rules, 3), "1 person reviews · lint must pass · $25.00 a month");
         assert_eq!(sets(&[], 3), "");
+    }
+
+    #[test]
+    fn a_directory_says_what_it_sets_and_inherits() {
+        let own = [("review.required", "2 people"), ("ci.required_checks", "lint, test-e2e")];
+        let above = [("review.required", "1 person", "northwind"), ("billing.limit", "$25.00", "northwind")];
+        let (set, inherited) = here_and_above(&own, &above);
+        assert_eq!(set[0].words, "2 people review");
+        assert_eq!(set[0].note, "northwind asks for 1 person");
+        assert_eq!(set[1].note, "set only here");
+        assert_eq!(inherited.len(), 1, "a rule set here is not inherited too");
+        assert_eq!((inherited[0].words.as_str(), inherited[0].note.as_str()), ("$25.00 a month", "from northwind"));
+        let (same, _) = here_and_above(&[("billing.limit", "$25.00")], &above);
+        assert_eq!(same[0].note, "northwind sets the same");
+        assert_eq!(dir_line("payments", Some("ledger"), &own), "ledger's main is red; here 2 people review.");
+        assert_eq!(dir_line("web", None, &[]), "web/ is green; it sets nothing of its own.");
     }
 }
