@@ -64,6 +64,18 @@ pub fn here_and_above(own: &[(&str, &str)], above: &[(&str, &str, &str)]) -> (Ve
     (set, inherited)
 }
 
+/// A repository's Settings question: how many settings differ from the org's defaults, and how
+/// many of those it sets itself. "3 settings differ from northwind; 1 is set on ledger."
+pub fn differ_line(org: &str, repo: &str, differ: usize, here: usize) -> String {
+    let settings = if differ == 1 { "1 setting differs".to_string() } else { format!("{differ} settings differ") };
+    match (differ, here) {
+        (0, _) => format!("{repo} uses {org}'s defaults."),
+        (_, 0) => format!("{settings} from {org}, all set above {repo}."),
+        (_, 1) => format!("{settings} from {org}; 1 is set on {repo}."),
+        (_, h) => format!("{settings} from {org}; {h} are set on {repo}."),
+    }
+}
+
 /// A directory's question: main's health, then the first rule it sets, in one sentence.
 /// "ledger's main is red; here 2 people review."
 pub fn dir_line(dir: &str, red: Option<&str>, own: &[(&str, &str)]) -> String {
@@ -122,5 +134,13 @@ mod tests {
         assert_eq!(set, Vec::new());
         assert_eq!(inherited.iter().map(|l| l.note.as_str()).collect::<Vec<_>>(), ["from a/", "from northwind"]);
         assert_eq!(here_and_above(&[], &[]), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_repository_says_how_many_settings_differ_and_how_many_it_sets() {
+        assert_eq!(differ_line("northwind", "ledger", 3, 1), "3 settings differ from northwind; 1 is set on ledger.");
+        assert_eq!(differ_line("northwind", "site", 1, 0), "1 setting differs from northwind, all set above site.");
+        assert_eq!(differ_line("northwind", "x", 0, 0), "x uses northwind's defaults.");
+        assert_eq!(differ_line("northwind", "y", 2, 2), "2 settings differ from northwind; 2 are set on y.");
     }
 }

@@ -47,6 +47,79 @@ fn setting(s: &State, key: &'static str, p: &Pal) -> El {
     .help(format!("{}{by}", if here { "Set at this scope" } else { "Inherited" }))
 }
 
+/// A setting this repository gets otherwise than the org's default: the key, its value here,
+/// where that is set, and the value it replaces one level up. Set on the repository first.
+fn differs(s: &State) -> Vec<(&'static str, &'static str, crate::org::From, &'static str)> {
+    use crate::org::From;
+    let mut out: Vec<_> = crate::org::KEYS
+        .iter()
+        .filter_map(|k| {
+            let layers = s.org.layers(s.repo(), k);
+            let (value, from) = layers.last().cloned()?;
+            if from == From::Org {
+                return None;
+            }
+            let was = layers.len().checked_sub(2).and_then(|i| layers.get(i)).map_or("unset", |l| l.0);
+            Some((*k, value, from, was))
+        })
+        .collect();
+    out.sort_by_key(|d| d.2 != From::Repo);
+    out
+}
+
+/// Where a differing value is set, in the words of its row: "set on ledger", "from payments/".
+fn set_on(s: &State, from: &crate::org::From) -> String {
+    match from {
+        crate::org::From::Repo => format!("set on {}", s.repo()),
+        other => format!("from {}", other.label()),
+    }
+}
+
+/// What differs here: each setting in words, where it is set, and what it replaces.
+fn differ_rows(s: &State, list: &[(&'static str, &'static str, crate::org::From, &'static str)], p: &Pal) -> El {
+    let mut c = col().key("settings-differ").w_full().gap(ui::sp::X1).child(ui::section("settings-differ-head", "What differs here", p));
+    for (i, (key, value, from, was)) in list.iter().enumerate() {
+        let words = mek_ux::rules::phrase(key, value);
+        let on = set_on(s, from);
+        let here = *from == crate::org::From::Repo;
+        c = c.child(
+            ui::select_row(
+                format!("differ-{key}"),
+                i,
+                s.selected() == i,
+                p,
+                ui::cells(&[
+                    (0.0, t(words.clone(), ui::body(), p.ink)),
+                    (120.0, t(on.clone(), ui::small(), if here { p.accent } else { p.muted })),
+                ]),
+            )
+            .label(format!("{words}, {on}, replaces {was}")),
+        );
+    }
+    c
+}
+
+/// The selected differing setting, exactly: its key, value, where it is set, what it replaces
+/// and who set it.
+fn differ_detail(s: &State, list: &[(&'static str, &'static str, crate::org::From, &'static str)], p: &Pal) -> Option<El> {
+    let (key, value, from, was) = list.get(s.selected()).or(list.first())?;
+    let by = SET_BY.iter().find(|(k, _)| k == key).map_or("before the audit log".to_string(), |(_, b)| (*b).to_string());
+    Some(
+        ui::facts(
+            "this setting",
+            &[
+                ("Setting", (*key).to_string()),
+                ("Value", (*value).to_string()),
+                ("Set", set_on(s, from)),
+                ("Replaces", (*was).to_string()),
+                ("Set by", by),
+            ],
+            p,
+        )
+        .key("settings-differ-detail"),
+    )
+}
+
 /// The settings' groups, the same at every scope; each names the keys it holds.
 pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ("General", &[]),
@@ -104,7 +177,9 @@ fn access(p: &Pal) -> El {
 
 /// One group's values; `fold` keys its "N more" line, one per group.
 fn values(s: &State, keys: &[&'static str], fold: &'static str, p: &Pal) -> El {
-    let mut keys: Vec<&'static str> = keys.to_vec();
+    // A repository's differences lead the page on their own; its groups hold the rest.
+    let differ: Vec<&str> = if s.level() == Scope::Repo { differs(s).iter().map(|d| d.0).collect() } else { Vec::new() };
+    let mut keys: Vec<&'static str> = keys.iter().copied().filter(|k| !differ.contains(k)).collect();
     // Values set closest lead; inherited ones follow.
     keys.sort_by_key(|k| match s.org.resolve(s.repo(), k).map(|x| x.1) {
         Some(crate::org::From::Repo) => 0,
@@ -172,7 +247,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     // The first is open; the others fold to their name where the window is short of room
     // (`ui::more`), so a phone shows one group before a fold.
     let order = std::iter::once(FIRST_GROUP).chain((0..GROUPS.len()).filter(|g| *g != FIRST_GROUP));
+    let differ = if s.level() == Scope::Repo { differs(s) } else { Vec::new() };
     let mut main = col().key("settings-groups").w_full().gap(ui::sp::X4);
+    if !differ.is_empty() {
+        main = main.child(differ_rows(s, &differ, &p));
+    }
     for (n, g) in order.enumerate() {
         let (name, keys) = GROUPS[g];
         let content = || match name {
@@ -189,7 +268,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             group.child(ui::more(s, GROUP_FOLDS[g], name, content, &p))
         });
     }
-    let mut audit = col().key("audit").w_full().gap(ui::sp::X1).child(ui::section("audit-head", "Recent changes", &p));
+    let mut audit = col().key("audit").w_full().gap(ui::sp::X1);
+    if let Some(d) = differ_detail(s, &differ, &p) {
+        audit = audit.child(d);
+    }
+    audit = audit.child(ui::section("audit-head", "Recent changes", &p));
     let open = s.is_open("fold-audit");
     for (n, (when, who, what)) in AUDIT.iter().enumerate() {
         if n == ui::budget(AUDIT.len()) {
@@ -219,6 +302,10 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         GROUPS[FIRST_GROUP].1.iter().filter(|k| !matches!(s.org.resolve(s.repo(), k).map(|x| x.1), Some(crate::org::From::Repo))).count();
     let line = match s.level() {
         Scope::Org => format!("{} sets {} defaults.", s.org.name, s.org.rules.len()),
+        Scope::Repo => {
+            let here = differ.iter().filter(|d| d.2 == crate::org::From::Repo).count();
+            mek_ux::rules::differ_line(s.org.name, s.repo(), differ.len(), here)
+        }
         _ => format!("{inherited} policies are inherited here."),
     };
     col().key("settings").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Settings", &at, "settings", &p)).child(ui::ask_q(
