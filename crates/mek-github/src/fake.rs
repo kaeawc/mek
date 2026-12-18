@@ -85,6 +85,23 @@ pub fn run_delivery(action: &str, run: u64, head_branch: &str, head_sha: &str, c
     .into_bytes()
 }
 
+/// The body of a `merge_group` event.
+pub fn group_delivery(action: &str, head_sha: &str, base_sha: &str, base_ref: &str) -> Vec<u8> {
+    json!({
+        "action": action,
+        "merge_group": {
+            "head_sha": head_sha,
+            "head_ref": format!("refs/heads/gh-readonly-queue/{DEFAULT_BRANCH}/pr-1-{base_sha}"),
+            "base_sha": base_sha,
+            "base_ref": base_ref,
+        },
+        "repository": {"full_name": REPOSITORY},
+        "installation": {"id": INSTALLATION},
+    })
+    .to_string()
+    .into_bytes()
+}
+
 /// The `X-Hub-Signature-256` header GitHub sends with `body`.
 pub fn sign(body: &[u8]) -> String {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, SECRET.as_bytes()), body);
@@ -165,6 +182,8 @@ struct State {
     issues: Vec<Issue>,
     /// The repository's labels.
     labels: Vec<String>,
+    /// The files a compare of two commits on a line lists, by `base...head`: a merge group's change.
+    compared: BTreeMap<String, Vec<String>>,
 }
 
 /// Who wrote an issue or a comment.
@@ -390,6 +409,11 @@ impl FakeGithub {
         if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
             pull.changed = files.iter().map(|(name, previous)| ((*name).to_owned(), previous.map(str::to_owned))).collect();
         }
+    }
+
+    /// What a compare of `base...head`, two commits on one line, lists as changed: for a merge group.
+    pub fn changed_between(&self, base: &str, head: &str, files: &[&str]) {
+        lock(&self.state).compared.insert(format!("{base}...{head}"), files.iter().map(|f| (*f).to_owned()).collect());
     }
 
     /// Main's line of commits, oldest first: each is the first parent of the one after it.
@@ -832,7 +856,16 @@ impl State {
         commits.reverse();
         let total = commits.len();
         let commits: Vec<Value> = commits.into_iter().skip(page.saturating_sub(1).saturating_mul(100)).take(100).collect();
-        Some(json!({"total_commits": total, "commits": commits}))
+        let files: Vec<Value> = self
+            .compared
+            .get(range)
+            .into_iter()
+            .flatten()
+            .skip(page.saturating_sub(1).saturating_mul(100))
+            .take(100)
+            .map(|name| json!({"filename": name, "status": "modified"}))
+            .collect();
+        Some(json!({"total_commits": total, "commits": commits, "files": files}))
     }
 }
 

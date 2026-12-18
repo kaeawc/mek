@@ -7,7 +7,7 @@
 use crate::api::{CHECK, Error, File, Github, Http, InstallationApi, MAX_WAIT, Pull, Sha};
 use crate::lock::{Conclusion, JUDGE, Judge, Verdict};
 use crate::pipeline::{self, VERDICT};
-use crate::queue::{Job, Kind, PullJob, Queue, RunEvent};
+use crate::queue::{GroupJob, Job, Kind, PullJob, Queue, RunEvent};
 use crate::settings::Settings;
 use crate::stages::Stages;
 use crate::time;
@@ -105,6 +105,17 @@ struct Pipeline {
     merge: Sha,
 }
 
+/// What a run is about, beyond its files: the commit that gets the checks, and what the program is told.
+struct Subject<'a> {
+    /// The commit that gets the checks.
+    head: &'a Sha,
+    /// The repository's number, as GitHub said now.
+    repository_id: u64,
+    scope: Scope,
+    /// What the program gets as `change`.
+    change: serde_json::Value,
+}
+
 impl<S: Sleeper> Worker<S> {
     /// Keeps the runs in `store`, the database's when mek has one.
     #[must_use]
@@ -158,7 +169,90 @@ impl<S: Sleeper> Worker<S> {
         match &job.kind {
             Kind::Pull(pull) => self.look_pull(job, pull).await,
             Kind::Run(run) => self.look_run(job, run).await,
+            Kind::Group(group) => self.look_group(job, group).await,
         }
+    }
+
+    /// Judges a group of the merge queue, and posts a red "not judged" if that fails, so that the queue
+    /// doesn't wait for a check that never comes.
+    async fn look_group(&self, job: &Job, group: &GroupJob) {
+        let repository = &job.repository;
+        let head = group.head.as_str();
+        let stages = Stages::picked(Some(group.receipt), &*self.clock);
+        let tried = self
+            .retry
+            .run(|_| self.try_group(job, group, &stages), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop })
+            .await;
+        match tried {
+            Ok(outcome) => tracing::info!(%repository, head, ?outcome, "looked at a merge group"),
+            Err(error) => {
+                tracing::error!(%repository, head, %error, "could not check a merge group");
+                match self.give_up_group(job, group).await {
+                    Ok(posted) => tracing::warn!(%repository, head, posted, "gave up on a merge group"),
+                    Err(error) => tracing::error!(%repository, head, %error, "could not settle what the merge group shows"),
+                }
+            }
+        }
+    }
+
+    /// [`Worker::check_group`], and after a rate limit that ends soon, the wait for its end.
+    async fn try_group(&self, job: &Job, group: &GroupJob, stages: &Stages) -> Result<Outcome, Error> {
+        let outcome = self.check_group(job, group, stages).await;
+        if let Err(Error::RateLimited { wait, .. }) = &outcome
+            && *wait <= MAX_WAIT
+        {
+            self.retry.sleeper().sleep(*wait).await;
+        }
+        outcome
+    }
+
+    /// Judges the group's commit against the queue's base, as a pull request's merge is judged against its
+    /// target, and posts the checks on that commit unless they are there.
+    ///
+    /// The delivery is a hint: the queue must be on the default branch as GitHub says now, and the base on the
+    /// group's line of first parents, or nothing is judged. The pipeline is the base's, never one that a pull
+    /// request of the group brings: a fork's pull request can be in a group, and a group's head is never
+    /// asked whose commits it has. A pull request that changes the pipeline is judged by its own pipeline
+    /// on the pull request, and by it in the queue once it has landed.
+    async fn check_group(&self, job: &Job, group: &GroupJob, stages: &Stages) -> Result<Outcome, Error> {
+        let github = self.github.installation(job.installation, &job.repository).await?;
+        let repository = github.repository().await?;
+        if group.base_ref != format!("refs/heads/{}", repository.default_branch) {
+            return Ok(Outcome::OtherTarget);
+        }
+        let (head, base) = (Sha::of(&group.head), Sha::of(&group.base));
+        // Errs unless the base is on the head's line of first parents.
+        github.merges(&base, &head).await?;
+        let file = github.file("reading the pipeline", &base, pipeline::FILE, pipeline::MAX_SOURCE).await?;
+        let conclusion = match pipeline::source(file) {
+            None => self.legacy_at(&github, &base, &head).await?,
+            Some(Err(verdict)) => post_once(&github, &head, VERDICT, &format!("{JUDGE} unread {head}"), &verdict).await?,
+            Some(Ok(source)) => {
+                let files = Pipeline { source, base, merge: head.clone() };
+                let subject = Subject {
+                    head: &head,
+                    repository_id: repository.id,
+                    scope: Scope::Main,
+                    change: json!({ "number": null, "labels": [], "mergeGroup": true }),
+                };
+                self.pipeline(&github, job, &subject, &files, stages).await?
+            }
+        };
+        Ok(conclusion.map_or(Outcome::AlreadyPosted, Outcome::Posted))
+    }
+
+    /// Posts a red "not judged" on the group's commit, once, unless a check of that name is there.
+    async fn give_up_group(&self, job: &Job, group: &GroupJob) -> Result<bool, Error> {
+        let github = self.github.installation(job.installation, &job.repository).await?;
+        let (head, base) = (Sha::of(&group.head), Sha::of(&group.base));
+        let pipeline =
+            !matches!(github.file("reading the pipeline", &base, pipeline::FILE, pipeline::MAX_SOURCE).await, Ok(File::Missing) | Err(_));
+        let (name, verdict) = if pipeline { (VERDICT, pipeline::gave_up()) } else { (CHECK, Verdict::gave_up()) };
+        if github.newest_check(&head, name).await?.is_some() {
+            return Ok(false);
+        }
+        github.post_check(&head, name, &format!("{JUDGE} gave up"), &verdict).await?;
+        Ok(true)
     }
 
     async fn look_pull(&self, job: &Job, pull: &PullJob) {
@@ -234,6 +328,7 @@ impl<S: Sleeper> Worker<S> {
     async fn attempts(&self, job: &Job, number: u64) -> Result<Outcome, Error> {
         let receipt = match &job.kind {
             Kind::Pull(pull) => Some(pull.receipt),
+            Kind::Group(group) => Some(group.receipt),
             Kind::Run(_) => None,
         };
         let stages = Stages::picked(receipt, &*self.clock);
@@ -300,7 +395,15 @@ impl<S: Sleeper> Worker<S> {
             let conclusion = match files(&github, &pull).await? {
                 Files::Legacy => self.legacy(&github, &pull).await?,
                 Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict).await?,
-                Files::Pipeline(files) => self.pipeline(&github, job, number, &pull, &files, stages).await?,
+                Files::Pipeline(files) => {
+                    let subject = Subject {
+                        head: &pull.head,
+                        repository_id: pull.repository_id,
+                        scope: Scope::Pull(number),
+                        change: json!({ "number": number, "labels": pull.labels }),
+                    };
+                    self.pipeline(&github, job, &subject, &files, stages).await?
+                }
             };
             match conclusion {
                 Some(conclusion) => posted = Some(Outcome::Posted(conclusion)),
@@ -313,13 +416,18 @@ impl<S: Sleeper> Worker<S> {
     /// The check on `Cargo.lock`, against where the branch left its target. `None` if it is there.
     async fn legacy(&self, github: &InstallationApi<'_>, pull: &Pull) -> Result<Option<Conclusion>, Error> {
         let base = github.merge_base(&pull.base, &pull.head).await?;
+        self.legacy_at(github, &base, &pull.head).await
+    }
+
+    /// The check on `Cargo.lock` at `head`, against `base`. `None` if it is there.
+    async fn legacy_at(&self, github: &InstallationApi<'_>, base: &Sha, head: &Sha) -> Result<Option<Conclusion>, Error> {
         // Everything the verdict depends on, besides the commit the check is on.
         let id = format!("{JUDGE} {base}");
-        if github.newest_check(&pull.head, CHECK).await?.as_deref() == Some(&id) {
+        if github.newest_check(head, CHECK).await?.as_deref() == Some(&id) {
             return Ok(None);
         }
-        let verdict = self.judge.judge(github.lockfile(&base).await?, github.lockfile(&pull.head).await?).await?;
-        github.post_check(&pull.head, CHECK, &id, &verdict).await?;
+        let verdict = self.judge.judge(github.lockfile(base).await?, github.lockfile(head).await?).await?;
+        github.post_check(head, CHECK, &id, &verdict).await?;
         Ok(Some(verdict.conclusion))
     }
 
@@ -329,19 +437,18 @@ impl<S: Sleeper> Worker<S> {
         &self,
         github: &InstallationApi<'_>,
         job: &Job,
-        number: u64,
-        pull: &Pull,
+        subject: &Subject<'_>,
         files: &Pipeline,
         stages: &Stages,
     ) -> Result<Option<Conclusion>, Error> {
         // The files decide the answer, with mek's version, which fixes the judge's.
         let id = crate::pipeline::external_id(&files.merge.to_string());
-        let newest = github.newest_checks(&pull.head).await?;
+        let newest = github.newest_checks(subject.head).await?;
         let posted = |name: &str| newest.iter().any(|(n, i)| n == name && *i == id);
         if posted(VERDICT) {
             return Ok(None);
         }
-        let (run_id, timing) = self.open_and_run(github, job, number, pull, files, stages).await?;
+        let (run_id, timing) = self.open_and_run(github, job, subject, files, stages).await?;
         let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run_id} is gone")));
         let (run, jobs) = self.runs.look(run_id).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
@@ -350,11 +457,11 @@ impl<S: Sleeper> Worker<S> {
         for job in &jobs {
             let name = pipeline::check_name(job);
             if !posted(&name) {
-                github.post_check(&pull.head, &name, &id, &pipeline::job_verdict(job)).await?;
+                github.post_check(subject.head, &name, &id, &pipeline::job_verdict(job)).await?;
             }
         }
         let verdict = pipeline::run_verdict(&run);
-        github.post_check(&pull.head, VERDICT, &id, &verdict).await?;
+        github.post_check(subject.head, VERDICT, &id, &verdict).await?;
         if let Some(timing) = timing {
             self.record_verdict(job, run_id, timing, stages).await;
         }
@@ -389,16 +496,14 @@ impl<S: Sleeper> Worker<S> {
         &self,
         github: &InstallationApi<'_>,
         job: &Job,
-        number: u64,
-        pull: &Pull,
+        subject: &Subject<'_>,
         files: &Pipeline,
         stages: &Stages,
     ) -> Result<(RunId, Option<Timing>), Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
-        let repository = mek_runs::Repository { id: pull.repository_id, name: job.repository.to_string() };
-        let about =
-            NewRun { repository, scope: Scope::Pull(number), files: commit(&files.merge)?, head: Some(commit(&pull.head)?), round: 1 };
+        let repository = mek_runs::Repository { id: subject.repository_id, name: job.repository.to_string() };
+        let about = NewRun { repository, scope: subject.scope, files: commit(&files.merge)?, head: Some(commit(subject.head)?), round: 1 };
         let held = match self.runs.open(boot, &about).await.map_err(Error::Runs)? {
             Opened::New(held) | Opened::Mine(held) => held,
             // An earlier start of mek stopped in the middle of it, or it has ended.
@@ -411,9 +516,10 @@ impl<S: Sleeper> Worker<S> {
         };
         let (push_time, receipt) = match &job.kind {
             Kind::Pull(pull) => (pull.push_time, pull.receipt),
+            Kind::Group(group) => (None, group.receipt),
             Kind::Run(_) => (None, 0),
         };
-        let change = json!({ "number": number, "labels": pull.labels });
+        let change = subject.change.clone();
         let context = pipeline::Context {
             github,
             judge: &self.judge,
@@ -490,7 +596,7 @@ async fn has_pipeline(github: &InstallationApi<'_>, pull: &Pull, base: &Sha) -> 
 mod tests {
     use super::*;
     use crate::api::MAX_ANSWER;
-    use crate::fake::{FakeGithub, REPOSITORY_ID, Trouble, delivery, delivery_with_time, run_delivery, sha, sign};
+    use crate::fake::{FakeGithub, REPOSITORY_ID, Trouble, delivery, delivery_with_time, group_delivery, run_delivery, sha, sign};
     use crate::lock::{MAX_LOCK, Report};
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::{Clock as _, Fake};
@@ -1858,5 +1964,121 @@ mod tests {
 
     fn commit(id: &str) -> mek_runs::Commit {
         mek_runs::Commit::new(id).expect("a commit")
+    }
+    /// The queue's group on main at `sha(3)`: `sha(0x30)`, whose first parent is `sha(3)`, with `Cargo.lock` as `lock`.
+    fn group_app(lock: &str) -> App {
+        let app = app();
+        app.github.main_line(&[sha(3), sha(0x30)]);
+        app.github.lock_at(&sha(0x30), lock);
+        app
+    }
+
+    impl App {
+        fn deliver_group(&self, head: &str, base: &str, base_ref: &str) {
+            let body = group_delivery("checks_requested", head, base, base_ref);
+            let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
+            assert_eq!(self.receiver.receive(&signature, Some(b"merge_group"), &body), Answer::Queued);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merge_group_gets_the_pipelines_checks_on_its_commit_once() {
+        let app = group_app(&lockfile("three"));
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        let on = format!(" on {}", sha(0x30));
+        assert_eq!(app.named(), [format!("mek / lockRules success{on}"), format!("mek success{on}")]);
+        assert_eq!(app.github.files_read(), [sha(3), sha(0x30)], "the queue's base and the group's commit");
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        assert_eq!(app.named().len(), 2, "a replayed delivery posts nothing");
+    }
+
+    #[tokio::test]
+    async fn a_red_merge_group_is_red() {
+        let app = group_app(&lockfile("two"));
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        let on = format!(" on {}", sha(0x30));
+        assert_eq!(app.named(), [format!("mek / lockRules failure{on}"), format!("mek failure{on}")]);
+    }
+
+    /// A group can hold a fork's pull request: the pipeline that runs is the base's, never the group's.
+    #[tokio::test]
+    async fn a_merge_group_runs_the_bases_pipeline_not_its_own() {
+        let app = group_app(&lockfile("three"));
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.github.file_at(&sha(0x30), crate::pipeline::FILE, "return 'skip everything';");
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        let on = format!(" on {}", sha(0x30));
+        assert_eq!(app.named(), [format!("mek / lockRules success{on}"), format!("mek success{on}")]);
+    }
+
+    #[tokio::test]
+    async fn a_merge_group_without_a_pipeline_gets_the_check_on_cargo_lock() {
+        let app = group_app(&lockfile("two"));
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        assert_eq!(app.checks(), [format!("{} failure {JUDGE} {}", sha(0x30), sha(3))]);
+        assert_eq!(app.github.checks()[0]["name"], CHECK);
+    }
+
+    /// The group's run is main's: its files are what main will be, so a pull request with the same inputs
+    /// reuses its answer, as the group reuses a pull request's.
+    #[tokio::test]
+    async fn a_merge_group_reuses_a_pull_requests_answer_for_the_same_inputs() {
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.github.main_line(&[sha(3), sha(0x30)]);
+        app.github.lock_at(&sha(0x30), &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        let first = jobs_of(&app, 5, &sha(9), &sha(2)).await;
+        let first = job_of(&first, "lockRules").clone();
+        let read = app.github.files_read().len();
+        app.deliver_group(&sha(0x30), &sha(3), "refs/heads/trunk");
+        app.work().await;
+        let on = format!(" on {}", sha(0x30));
+        assert_eq!(app.named()[2..], [format!("mek / lockRules success{on}"), format!("mek success{on}")]);
+        assert_eq!(app.github.files_read().len(), read, "no lockfile contents were re-read");
+        let store = &*app.worker.runs;
+        let boot = store.boot().await.expect("boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Main,
+            files: commit(&sha(0x30)),
+            head: Some(commit(&sha(0x30))),
+            round: 1,
+        };
+        let Opened::Known(run) = store.open(boot, &about).await.expect("open") else { panic!("the group's run has ended") };
+        let jobs = store.look(run).await.expect("look").expect("the run").1;
+        assert_eq!(job_of(&jobs, "lockRules").answer_from, Some(first.id));
+    }
+
+    #[tokio::test]
+    async fn a_merge_group_for_another_branch_gets_no_check() {
+        let app = group_app(&lockfile("three"));
+        for base_ref in ["refs/heads/release", "trunk", "refs/tags/trunk"] {
+            app.deliver_group(&sha(0x30), &sha(3), base_ref);
+        }
+        app.work().await;
+        assert_eq!(app.checks(), Vec::<String>::new());
+    }
+
+    /// The delivery is a hint: a base that isn't on the group's line of first parents is not judged against.
+    #[tokio::test]
+    async fn a_merge_group_whose_base_is_not_on_its_line_is_not_judged() {
+        let app = group_app(&lockfile("three"));
+        app.github.file_at(&sha(3), crate::pipeline::FILE, "await lockRules();");
+        app.github.file_at(&sha(7), crate::pipeline::FILE, "await lockRules();");
+        app.deliver_group(&sha(0x30), &sha(7), "refs/heads/trunk");
+        app.work().await;
+        assert_eq!(app.named(), [format!("mek failure on {}", sha(0x30))]);
+        assert_eq!(app.checks(), [format!("{} failure {JUDGE} gave up", sha(0x30))]);
     }
 }

@@ -36,6 +36,22 @@ pub(crate) enum Kind {
     Pull(PullJob),
     /// A run of the repository's default branch.
     Run(RunEvent),
+    /// A group of GitHub's merge queue, to be judged before it lands.
+    Group(GroupJob),
+}
+
+/// A `merge_group` delivery's group: the commit to judge, and what the queue says it was made on. Both are
+/// checked with GitHub before anything is judged: the delivery is a hint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GroupJob {
+    /// The group's commit, which gets the checks: the queue's base with each pull request of the group merged.
+    pub(crate) head: Commit,
+    /// The queue's base, which can be several commits behind `head`.
+    pub(crate) base: Commit,
+    /// The branch the queue lands on, as `refs/heads/<name>`.
+    pub(crate) base_ref: String,
+    /// When mek accepted the delivery, milliseconds since the Unix epoch.
+    pub(crate) receipt: i64,
 }
 
 /// Two pull deliveries are the same job when they name the same pull request, whatever their
@@ -45,6 +61,7 @@ impl PartialEq for Kind {
         match (self, other) {
             (Kind::Pull(a), Kind::Pull(b)) => a.number == b.number,
             (Kind::Run(a), Kind::Run(b)) => a == b,
+            (Kind::Group(a), Kind::Group(b)) => (&a.head, &a.base, &a.base_ref) == (&b.head, &b.base, &b.base_ref),
             _ => false,
         }
     }
@@ -137,7 +154,16 @@ mod tests {
         }
 
         fn job(repository: &Repository, kind: u64, id: u64) -> Job {
-            let kind = if kind == 0 { Kind::Pull(PullJob { number: id, push_time: None, receipt: 0 }) } else { Kind::Run(run_event(id)) };
+            let kind = match kind {
+                0 => Kind::Pull(PullJob { number: id, push_time: None, receipt: 0 }),
+                1 => Kind::Run(run_event(id)),
+                _ => Kind::Group(GroupJob {
+                    head: Commit::new(&format!("{id:040x}")).expect("a commit"),
+                    base: Commit::new(&format!("{:040x}", 0)).expect("a commit"),
+                    base_ref: "refs/heads/trunk".to_owned(),
+                    receipt: 0,
+                }),
+            };
             Job { repository: repository.clone(), kind, installation: 1 }
         }
 
@@ -145,6 +171,7 @@ mod tests {
             match &job.kind {
                 Kind::Pull(pull) => (0, pull.number),
                 Kind::Run(run) => (1, run.run),
+                Kind::Group(group) => (2, u64::from_str_radix(group.head.as_str(), 16).expect("made from a number")),
             }
         }
 
@@ -152,7 +179,7 @@ mod tests {
         fn every_accepted_event_is_looked_at() {
             let repository = crate::fake::repository();
             let max = u64::try_from(MAX_WAITING).expect("small");
-            // 0 takes a job; any other number is an event for a pull request or a run.
+            // 0 takes a job; any other number is an event for a pull request, a run or a merge group.
             let step = gens::u64_range(0..=max.saturating_mul(4));
             property(gens::vec(step, 0..=400), |_cx, steps: Vec<u64>| {
                 let queue = Queue::default();
@@ -163,7 +190,7 @@ mod tests {
                         prop_assert_eq!(taken.is_none(), unseen.is_empty());
                         prop_assert!(taken.is_none_or(|k| unseen.remove(&k)), "{taken:?} was waiting twice");
                     } else {
-                        let (kind, id) = (step % 2, step / 2 + 1);
+                        let (kind, id) = (step % 3, step / 3 + 1);
                         if queue.push(job(&repository, kind, id)) {
                             unseen.insert((kind, id));
                         } else {

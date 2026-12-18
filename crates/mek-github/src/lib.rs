@@ -3,7 +3,7 @@
 //! 2). A repository without a pipeline gets one check, about its `Cargo.lock`.
 //!
 //! - [`Receiver`] takes a delivery. It checks the signature before it parses anything, ignores all but
-//!   pull requests of the allowed repositories, and queues the rest.
+//!   pull requests, main's runs and merge-queue groups of the allowed repositories, and queues the rest.
 //! - [`Worker`] takes them from the queue, one at a time.
 //! - `pipeline.rs` runs a pipeline: each call of a function is a job in `mek_runs`.
 //! - `lock.rs` decides, with lock-rules, within limits of size and time, on what Cargo could have written.
