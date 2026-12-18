@@ -51,8 +51,9 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
 /// - `GET /admin/` says which admin is signed in, only when Cloudflare Access is configured
+/// - `GET /runs/` lists mek's newest runs with their jobs and times, only with Access and a run store
 ///
-/// With Cloudflare Access configured (`MEK_ACCESS_*`), `/`, `/app/` and `/admin/` answer only a request
+/// With Cloudflare Access configured (`MEK_ACCESS_*`), `/`, `/app/`, `/admin/` and `/runs/` answer only a request
 /// carrying an admin's valid Access token, and 403 any other, the Fly address included (`access`).
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
@@ -68,6 +69,9 @@ pub fn router(state: AppState) -> Router {
     }
     if state.0.access.is_some() {
         pages = pages.route("/admin/", get(admin));
+        if state.0.runs.is_some() {
+            pages = pages.route("/runs/", get(crate::runs::page));
+        }
     }
     let pages = pages.route_layer(middleware::from_fn_with_state(state.clone(), crate::access::gate));
     let mut app = Router::new().merge(pages).route("/healthz", get(healthz)).fallback(fallback);
@@ -455,6 +459,38 @@ mod tests {
         assert!(page.contains("Signed in as owner@example.com"), "{page}");
         assert_eq!(send(app.clone(), "/healthz", None).await.0, StatusCode::OK, "Fly's health check needs no sign-in");
         assert_eq!(send(app, "/nowhere", None).await.0, StatusCode::NOT_FOUND, "an unknown path is still a 404, not a 403");
+    }
+
+    /// `/runs/` is there only with Access and a run store, and only for an admin.
+    #[tokio::test]
+    async fn the_runs_are_listed_only_for_an_admin() {
+        use crate::access::tests::{access, token};
+        let send = |app: Router, path: &'static str, token: Option<String>| async move {
+            let mut req = Request::builder().uri(path);
+            if let Some(token) = token {
+                req = req.header(crate::access::HEADER, token);
+            }
+            let resp = app.oneshot(req.body(Body::empty()).expect("request")).await.expect("response");
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let store = || -> Option<Arc<dyn mek_runs::Store>> { Some(Arc::new(mek_runs::MemStore::default())) };
+        let without_access = router(AppState::new(Config { runs: store(), ..Config::default() }));
+        assert_eq!(send(without_access, "/runs/", None).await.0, StatusCode::NOT_FOUND, "never without Access");
+        let clock = mek_core::clock::Fake::at_unix(crate::access::tests::NOW);
+        let (gate, _) = access(clock.clone());
+        let without_store = router(AppState::new(Config { access: Some(Arc::new(gate)), ..Config::default() }));
+        let admin = Some(token("owner@example.com"));
+        assert_eq!(send(without_store, "/runs/", admin.clone()).await.0, StatusCode::NOT_FOUND, "nothing to list");
+
+        let (gate, _) = access(clock);
+        let app = router(AppState::new(Config { access: Some(Arc::new(gate)), runs: store(), ..Config::default() }));
+        assert_eq!(send(app.clone(), "/runs/", None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(app.clone(), "/runs/", Some(token("stranger@example.com"))).await.0, StatusCode::FORBIDDEN);
+        let (code, page) = send(app, "/runs/?repo=tinkworks%2Fmek", admin).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert!(page.contains("No runs yet.") && page.contains("tinkworks/mek"), "{page}");
     }
 
     #[test]
