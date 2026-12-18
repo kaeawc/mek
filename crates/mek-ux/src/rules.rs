@@ -119,7 +119,7 @@ mod tests {
         // From several levels above: each says where from, in the order given.
         let mixed = [("review.required", "2 people", "a/"), ("billing.limit", "$25.00", "northwind")];
         let (set, inherited) = here_and_above(&[], &mixed);
-        assert!(set.is_empty());
+        assert_eq!(set, Vec::new());
         assert_eq!(inherited.iter().map(|l| l.note.as_str()).collect::<Vec<_>>(), ["from a/", "from northwind"]);
         assert_eq!(here_and_above(&[], &[]), (Vec::new(), Vec::new()));
     }
