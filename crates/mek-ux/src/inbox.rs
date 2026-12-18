@@ -1,6 +1,7 @@
 //! How the inbox ranks what waits on you: by what your answer unblocks. Agents waiting come first,
 //! since an agent stops until you answer; then the merges it holds; then the people waiting on it
-//! (PRODUCT.md, "the inbox"). The app sorts its rows by this, and `mek inbox list` does the same.
+//! (PRODUCT.md, "What unblocks most comes first"). The app sorts its decisions by this; `mek inbox
+//! list` names the field, and sorts by it once served.
 
 use std::cmp::Ordering;
 

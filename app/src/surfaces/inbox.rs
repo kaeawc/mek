@@ -34,7 +34,9 @@ struct Decision {
 }
 
 /// The blocked records routed to you, ranked by what each answer unblocks: agents, then merges,
-/// then people (`mek_ux::inbox`). tot will rank within a tie, once it is wired.
+/// then people (`mek_ux::inbox`). How long one has waited doesn't rank it yet; tot will rank
+/// within a tie, once it is wired. Live decisions show above these, newest first, until the
+/// server's records say what they unblock.
 fn decisions() -> Vec<Decision> {
     let mut v = vec![
         Decision {
@@ -307,8 +309,15 @@ fn decision_row(n: usize, d: &Decision, on: bool, _first: bool, p: &Pal) -> El {
         .gap(ui::sp::X3)
         .center_y()
         .child(ui::status(r.state, p))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(d.short, ui::strong(), p.ink)).child(t(d.repo, ui::small(), p.muted)))
-        .child(t(d.unblocks.line(), ui::small(), if d.unblocks.agents > 0 { p.agent } else { p.muted }));
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(t(d.short, ui::strong(), p.ink))
+                .child(t(format!("{} · {}", d.repo, d.unblocks.line()), ui::small(), p.muted).key(format!("decision-{n}-unblocks"))),
+        )
+        .child(t(ui::action(d.action).label, ui::small(), p.muted));
     let to = ui::action(d.action).surface();
     ui::link_row(format!("decision-{n}"), n, on, p, line)
         .label(d.short)
@@ -521,7 +530,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     let under = (total > 0).then(|| {
         let first = ds.first().map(|&(_, d)| d.unblocks.line()).unwrap_or_default();
         let n = if total == 1 { "1 waits on you".to_string() } else { format!("{total} wait on you") };
-        let why = if live.is_empty() && s.cleared == 0 && !first.is_empty() { format!(" · this one {first}") } else { String::new() };
+        let why = if live.is_empty() && s.cleared == 0 && ds.first().is_some_and(|&(_, d)| d.unblocks != Unblocks::default()) {
+            format!(" · this one {first}")
+        } else {
+            String::new()
+        };
         t(format!("{n}{why}"), ui::small(), p.muted).key("inbox-count")
     });
     col().key("inbox").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Inbox", "", "inbox", &p)).child(ui::ask_q(
