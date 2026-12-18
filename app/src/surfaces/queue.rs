@@ -1,8 +1,10 @@
-//! Main and queue: is main green, and if not which merge broke it and who is on it. Then running
-//! and waiting jobs, machines against the plan's limit, this month's spend, main's runs and the
-//! flaky tests with their owners.
+//! Main and queue: is main green, and if not which merge broke it, what fails and who is on it,
+//! asked first (`mek_ux::queue`). Then the queue in landing order, each saying why it is where it
+//! is; machines against the plan's limit; main's runs; flaky tests fold with their owners.
 
 use rune::{Cx, El, col, row};
+
+use mek_ux::queue::{Broken, Entry};
 
 use crate::State;
 use crate::activity::Status;
@@ -16,11 +18,16 @@ pub(crate) fn module() -> Surface {
 
 const RUNS: usize = 240;
 
-const QUEUE: &[(&str, &str, &str, &str)] = &[
-    ("running", "batch #416 + #418 on main", "test-e2e, test-postgres", "1m 04s"),
-    ("running", "#412 patchset 3", "lint, test-e2e", "0m 21s"),
-    ("waiting", "#415 (stacked on #412)", "waits for #412 to land", "—"),
+/// The queue in landing order.
+const QUEUE: &[Entry] = &[
+    Entry { what: "#417 Fix needless borrow", running: true, why: "lands first: it fixes main" },
+    Entry { what: "#412 Prorate invoices on plan change", running: true, why: "waits on review" },
+    Entry { what: "batch #416 + #418", running: false, why: "waits on #417" },
+    Entry { what: "#415 stacked on #412", running: false, why: "waits for #412 to land" },
 ];
+
+/// Why ledger's main is red, and who is fixing it.
+const BROKEN: Broken = Broken { by: 409, check: "lint", fix: Some(("waaagh-ops", 417)) };
 
 const FLAKY: &[(&str, &str, &str)] = &[
     ("ledger::sync::retries_backoff", "Ana Lima", "2 fails / 9 runs on the same inputs"),
@@ -109,20 +116,31 @@ fn side(s: &State, p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let queue = || {
-        let mut c = col().w_full().gap(ui::sp::X1);
-        for (i, (state, what, jobs, time)) in QUEUE.iter().enumerate() {
-            c = c.child(
-                ui::cells(&[
-                    (24.0, ui::status(if *state == "running" { Status::Working } else { Status::Idle }, &p)),
-                    (0.0, t(*what, ui::body(), p.ink)),
-                ])
-                .help(format!("{jobs} · {time}"))
-                .key(format!("queued-{i}")),
-            );
+    let mut queue = col().key("queue-order").w_full().gap(ui::sp::X1).child(ui::section("queue-head", "The queue, in landing order", &p));
+    let open = s.is_open("fold-queue");
+    for (i, e) in QUEUE.iter().enumerate() {
+        if i == ui::budget(QUEUE.len()) {
+            queue = queue.child(ui::fold_line("fold-queue", crate::fold::more_line(QUEUE.len() - i), "Later in the queue.", open, &p));
+            if !open {
+                break;
+            }
         }
-        c
-    };
+        queue = queue.child(
+            ui::cells(&[
+                (24.0, ui::status(if e.running { Status::Working } else { Status::Idle }, &p)),
+                (0.0, t(e.what, ui::body(), p.ink)),
+                (200.0, t(e.why, ui::small(), p.muted)),
+            ])
+            .key(format!("queued-{i}")),
+        );
+    }
+    let machines = col()
+        .key("queue-machines")
+        .w_full()
+        .gap(ui::sp::X2)
+        .child(ui::section("machines-head", "Machines", &p))
+        .child(ui::meter("machines-busy", 0.75, p.accent, &p))
+        .child(t("3 of 4 busy · reuse answered 71% of jobs this week", ui::small(), p.muted));
     let cause = || {
         ui::facts_el(
             "which merge broke main",
@@ -139,8 +157,12 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .key("main-red")
         .w_full()
         .gap(ui::sp::X2)
-        .child(ui::agent_text("waaagh-fix", "g-21", "On #77: reverting one hunk of #409.", &p))
-        .child(ui::more(s, "queue-cause", "Which merge broke it", cause, &p));
+        .child(ui::kv_when("Broke it", ui::ago_min(11), "#409 Round refunds merged", &p))
+        .child(ui::kv("Failing", "lint: needless borrow, src/billing/period.rs:41", &p))
+        .child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it in #417: 1 of 3 jobs done.", &p))
+        .child(ui::more(s, "queue-cause", "How mek found the merge", cause, &p));
+    let main_red = crate::surfaces::repos::health(s.repo()).red;
+    let line = mek_ux::queue::question(main_red.then_some(BROKEN), QUEUE);
     let f = fold::fold(RUNS, usize::MAX, |i| {
         if red(i) {
             Class::Decide(i as u32)
@@ -150,21 +172,22 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     })
     .fit(ui::rows_here());
     let runs = ui::folded_list(s, "main-runs", &f, 32.0, run_row, &p);
-    col().key("queue").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Main and queue", s.repo(), "queue", &p)).child(ui::ask(
+    col().key("queue").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Main and queue", s.repo(), "queue", &p)).child(ui::ask_q(
         s,
         "queue",
+        Some(crate::choices::statement(&line, main_red)),
         Some(ui::sparkline(live_or(&s.feed.series.health, HEALTH), p.ok).help("main health")),
         || {
             ui::split(
                 s,
                 "queue-body",
-                col().w_full().gap(ui::sp::X4).child(red_main).child(runs).child(ui::more(
-                    s,
-                    "queue-now",
-                    "Running and waiting · 3",
-                    queue,
-                    &p,
-                )),
+                {
+                    let mut c = col().w_full().gap(ui::sp::X4);
+                    if main_red {
+                        c = c.child(red_main);
+                    }
+                    c.child(queue).child(machines).child(ui::more(s, "queue-runs", "main's runs", move || runs, &p))
+                },
                 side(s, &p),
                 340.0,
                 520.0,

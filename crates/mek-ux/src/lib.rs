@@ -16,6 +16,7 @@ pub mod inbox;
 pub mod insight;
 pub mod issue;
 pub mod nav;
+pub mod queue;
 pub mod repo;
 pub mod rules;
 pub mod session;

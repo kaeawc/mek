@@ -289,9 +289,9 @@ pub(super) const PR_VIEW: Operation = op(
 pub(super) const QUEUE_LIST: Operation = op(
     ("queue", "list"),
     Safety::ReadOnly,
-    "Whether main is green, which merge broke it, then running and waiting jobs, machines against the limit, and spend.",
+    "Whether main is green, which merge broke it and who is fixing it, then the queue in landing order with why, machines against the limit, and spend.",
     &[],
-    &["jobs", "machines", "main", "spend"],
+    &["jobs", "machines", "main", "queue", "spend"],
 );
 pub(super) const QUEUE_TRENDS: Operation = op(
     ("queue", "trends"),
