@@ -95,7 +95,7 @@ fn camera(s: &State) -> Camera {
 }
 
 /// The middle of the graph's viewport, where the zoom buttons zoom about.
-fn centre(s: &State) -> [f32; 2] {
+fn center(s: &State) -> [f32; 2] {
     [s.pipe_view[0] / 2.0, s.pipe_view[1] / 2.0]
 }
 
@@ -264,12 +264,12 @@ fn controls(s: &State, p: &Pal) -> El {
         .child(
             ui::btn("zoom-out".into(), "−", Btn::Secondary, p)
                 .label("Zoom out")
-                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(0.8, centre(s)))),
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(0.8, center(s)))),
         )
         .child(
             ui::btn("zoom-in".into(), "+", Btn::Secondary, p)
                 .label("Zoom in")
-                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(1.25, centre(s)))),
+                .on_press(|s: &mut State| s.pipe = Some(camera(s).zoom_at(1.25, center(s)))),
         )
         .child(ui::btn("zoom-fit".into(), "Fit", Btn::Secondary, p).on_press(|s: &mut State| s.pipe = None))
         .child(el().grow(1.0))
