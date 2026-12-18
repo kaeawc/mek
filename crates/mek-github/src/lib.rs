@@ -25,6 +25,7 @@ mod pipeline;
 mod provenance;
 mod queue;
 mod settings;
+mod stages;
 mod time;
 mod webhook;
 mod worker;

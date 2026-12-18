@@ -30,6 +30,35 @@ pub struct RouteLabels {
     pub route: String,
 }
 
+/// A part of push-to-verdict. A closed set: these are the only label values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Delivery accepted and queued → the worker takes the job up.
+    Queue,
+    /// Taken up → the pull request and its files read and the run opened.
+    Plan,
+    /// The pipeline's program running → its jobs answered.
+    Jobs,
+    /// Jobs answered → the checks and the `mek` verdict posted.
+    Checks,
+}
+
+impl Part {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Part::Queue => "queue",
+            Part::Plan => "plan",
+            Part::Jobs => "jobs",
+            Part::Checks => "checks",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct PartLabels {
+    pub part: String,
+}
+
 fn latency_histogram() -> Histogram {
     // 0.25 ms … ~8 s.
     Histogram::new(exponential_buckets(0.000_25, 2.0, 16))
@@ -55,6 +84,7 @@ pub struct Metrics {
     pub webhook_delivery: Histogram,
     pub run: Histogram,
     pub job_compute: Histogram,
+    pub verdict_part: Family<PartLabels, Histogram>,
 }
 
 impl Metrics {
@@ -79,6 +109,13 @@ impl Metrics {
         root.register("run_seconds", "Run: receipt to the run's end", run.clone());
         root.register("job_compute_seconds", "Time computing jobs in a run", job_compute.clone());
 
+        let verdict_part = Family::<PartLabels, Histogram>::new_with_constructor(verdict_histogram as fn() -> Histogram);
+        root.register(
+            "push_to_verdict_part_seconds",
+            "A part of push to verdict, by part: queue, plan, jobs, checks",
+            verdict_part.clone(),
+        );
+
         Metrics {
             registry: Mutex::new(root),
             http_requests,
@@ -88,6 +125,7 @@ impl Metrics {
             webhook_delivery,
             run,
             job_compute,
+            verdict_part,
         }
     }
 
@@ -109,6 +147,11 @@ impl Metrics {
         }
         self.run.observe(seconds(run_ms));
         self.job_compute.observe(seconds(computed_ms));
+    }
+
+    /// Records one part of a push-to-verdict time.
+    pub fn observe_part(&self, part: Part, millis: i64) {
+        self.verdict_part.get_or_create(&PartLabels { part: part.as_str().to_owned() }).observe(seconds(millis));
     }
 
     /// Registers extra application metrics.
@@ -154,6 +197,15 @@ mod tests {
         assert!(text.contains("mek_webhook_delivery_seconds_count 1"), "{text}");
         assert!(text.contains("mek_run_seconds_count 1"), "{text}");
         assert!(text.contains("mek_job_compute_seconds_count 1"), "{text}");
+    }
+
+    #[test]
+    fn a_part_is_labelled_by_its_name() {
+        let m = Metrics::new("mek", "1.2.3");
+        m.observe_part(Part::Plan, 300);
+        let text = m.render();
+        assert!(text.contains(r#"mek_push_to_verdict_part_seconds_count{part="plan"} 1"#), "{text}");
+        assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="0.5",part="plan"} 1"#), "{text}");
     }
 
     #[test]
