@@ -64,6 +64,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
         a_run_has_a_limit_of_jobs(&*s),
         work_that_begins_again_has_new_inputs(&*s),
         timing_round_trips(&*s),
+        the_runs_at_a_commit_are_listed(&*s),
         a_job_knows_where_its_answer_came_from(&*s),
         no_copy_escapes_a_take_back(&s),
     );
@@ -465,6 +466,56 @@ pub async fn timing_round_trips(s: &dyn Store) {
     assert_eq!(s.record_timing(held.run(), Timing::default()).await, Ok(false), "a later write loses");
     assert_eq!(s.record_timing(RunId::MAX, timing.clone()).await, Ok(false), "no run, no timing");
     assert_eq!(seen(s, held.run()).await.0.timing, Some(timing), "the first timing stays");
+}
+
+/// The runs whose checks go on a commit: of the repository by its name in any case, newest first, each
+/// with its jobs in the order of their calls; when the store keeps time, a job that has ended has both
+/// times and one that hasn't has only its start.
+pub async fn the_runs_at_a_commit_are_listed(s: &dyn Store) {
+    let head = commit(0xab);
+    let at = |name: &str, files: u8| NewRun { head: Some(head.clone()), ..about(name, Scope::Pull(7), files) };
+    let older = opened(s, &at("conformance/At-Head", 1)).await;
+    let job = s.call(older, &call("test", false, None)).await.expect("call");
+    s.finish(older, job.id, 1, &answer(Outcome::Failed)).await.expect("finish");
+    s.end(older, Ending::Done, "").await.expect("end");
+    let newer = opened(s, &at("conformance/At-Head", 2)).await;
+    let passed = s.call(newer, &call("lint", false, None)).await.expect("call");
+    s.finish(newer, passed.id, 1, &answer(Outcome::Passed)).await.expect("finish");
+    let open = s.call(newer, &call("test", false, None)).await.expect("call");
+    // Another repository, and another commit of this one.
+    s.end(opened(s, &at("conformance/at-head2", 3)).await, Ending::Done, "").await.expect("end");
+    let elsewhere = NewRun { head: Some(commit(0xac)), ..at("conformance/At-Head", 4) };
+    s.end(opened(s, &elsewhere).await, Ending::Done, "").await.expect("end");
+
+    let listed = s.at_head("CONFORMANCE/at-head", &head).await.expect("at head");
+    let ids: Vec<RunId> = listed.iter().map(|l| l.run.id).collect();
+    assert_eq!(ids, [newer.run(), older.run()], "newest first, this repository and commit only");
+    let jobs: Vec<JobId> = listed[0].jobs.iter().map(|(j, _)| j.id).collect();
+    assert_eq!(jobs, [passed.id, open.id]);
+    assert_eq!(listed[1].jobs[0].0.answer, Some(answer(Outcome::Failed)));
+    assert_eq!((listed[0].run.outcome, listed[1].run.outcome), (None, Some(Outcome::Failed)));
+    let keeps_time = listed[0].times.started_ms.is_some();
+    let (_, ended) = listed[0].jobs[0];
+    let (_, running) = listed[0].jobs[1];
+    assert_eq!((ended.started_ms.is_some(), ended.ended_ms.is_some()), (keeps_time, keeps_time));
+    assert_eq!((running.started_ms.is_some(), running.ended_ms), (keeps_time, None));
+    assert_eq!((listed[0].times.ended_ms, listed[1].times.ended_ms.is_some()), (None, keeps_time));
+    assert!(ended.ended_ms >= ended.started_ms, "{ended:?}");
+    assert_eq!(s.at_head("conformance/at-head", &commit(0xad)).await, Ok(vec![]), "a commit without runs");
+    s.end(newer, Ending::Done, "").await.expect("end");
+
+    // At most MAX_AT_HEAD, the newest.
+    let many: Vec<NewRun> = (0..=crate::MAX_AT_HEAD).map(|n| at("conformance/at-head-many", u8::try_from(n).expect("small"))).collect();
+    let mut opened_ids = Vec::new();
+    for run in &many {
+        let held = opened(s, run).await;
+        s.end(held, Ending::Cancelled, "").await.expect("end");
+        opened_ids.push(held.run());
+    }
+    let listed = s.at_head("conformance/at-head-many", &head).await.expect("at head");
+    opened_ids.reverse();
+    opened_ids.truncate(crate::MAX_AT_HEAD);
+    assert_eq!(listed.iter().map(|l| l.run.id).collect::<Vec<_>>(), opened_ids);
 }
 
 pub async fn many_at_once_agree(s: &Arc<dyn Store>) {
@@ -896,6 +947,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn mem_store_meets_the_contract() {
         run_all(Arc::new(MemStore::default())).await;
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::at_unix(1_700_000_000));
+        run_all(Arc::new(MemStore::with_clock(clock))).await;
     }
 
     mod model {

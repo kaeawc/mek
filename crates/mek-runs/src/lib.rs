@@ -495,6 +495,26 @@ pub struct Run {
 /// A run and its jobs.
 pub type Seen = (Run, Vec<Job>);
 
+/// The most runs [`Store::at_head`] returns.
+pub const MAX_AT_HEAD: usize = 20;
+
+/// When a run or a job began and ended, in milliseconds since the Unix epoch. `None` when it hasn't
+/// ended, and both when the store keeps no time (a [`MemStore`] without a clock).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+}
+
+/// A run whose checks go on a commit, with its jobs in the order of their calls, and when each began
+/// and ended: what GitHub's API shows of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub run: Run,
+    pub times: Times,
+    pub jobs: Vec<(Job, Times)>,
+}
+
 /// Where runs and jobs are. Each method happens whole or not at all. When a reply was lost, the same call again
 /// changes nothing more and gives the same answer.
 pub trait Store: Send + Sync {
@@ -543,6 +563,12 @@ pub trait Store: Send + Sync {
     /// (a delivery that came twice, or another mek posting an ended run) never overwrites it.
     /// `Ok(true)` when it stored `timing`, `Ok(false)` when the run already had one.
     fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>>;
+
+    /// The runs whose checks go on `head`, of the repository that was named `name` (`owner/name`, in
+    /// any case) when they were opened: newest first, at most [`MAX_AT_HEAD`]. GitHub's API names a
+    /// repository, not its number; a commit is in one repository's history, so a name given to
+    /// another repository later doesn't mix their runs.
+    fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>>;
 }
 
 fn no_such_job(job: JobId) -> Error {
