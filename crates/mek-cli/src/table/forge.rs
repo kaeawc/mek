@@ -323,9 +323,9 @@ pub(super) const REPO_RESTORE: Operation =
 pub(super) const REPO_VIEW: Operation = op(
     ("repo", "view"),
     Safety::ReadOnly,
-    "A repository: main's health and what needs you there, then its files and README.",
+    "A repository: main's health and who is fixing it, what needs you there, then its files and README.",
     &[],
-    &["files", "main", "needsYou", "readme"],
+    &["files", "main", "needsYou", "onIt", "readme"],
 );
 pub(super) const REVIEW_APPROVE: Operation = op(
     ("review", "approve"),
