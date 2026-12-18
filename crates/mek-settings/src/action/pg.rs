@@ -1,4 +1,4 @@
-//! Postgres [`Store`], over `mek-db`'s pool (migration `000010_actions`). An append that follows an
+//! Postgres [`Store`], over `mek-db`'s pool (migration `000011_actions`). An append that follows an
 //! action runs in a READ COMMITTED transaction, set here, not taken from the server's default. It
 //! first updates the action's row (its `followers` counter): that is the lock, and it holds under any
 //! isolation level, because a second update of the same row waits for the first transaction and then
