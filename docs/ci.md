@@ -24,6 +24,14 @@ test reads a file whose change would skip that test. Main runs everything, and t
 twelve seeds instead of one, which takes about 12 seconds more (`MEK_TEST_LONG`). Pushes to main coalesce: while a run goes, the newest
 push waits and replaces an older waiting one.
 
+The `*_on_test_backend` tests run three ways: on the in-memory fakes without feature `postgres`; with
+it (`cargo t`, and the `rust` job's `Tests` step), on an embedded [pgmem](https://github.com/tinkworks/pgmem)
+server, so the Postgres stores' SQL runs without Docker; and on a real server when
+`MEK_TEST_DATABASE_URL` is set; where a fake exists it runs always, and the database as well.
+pgmem is a model, not Postgres: its `pg_stat_activity` lists only the asking session, with no wait
+event (tinkworks/pgmem#328), so `two_action_steps_at_once_one_passes_on_test_backend`, which waits
+until both appends show as waiting on a lock, skips there and runs on Postgres 17 only.
+
 ## What was cut
 
 The template runs these; mek doesn't. The right column is how to do it by hand.

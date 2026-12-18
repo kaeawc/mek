@@ -369,10 +369,11 @@ async fn migrate_fake_runs_without_a_database() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Data layer. Tests named `*_on_test_backend` run on the in-memory fakes by default and, when
-// `MEK_TEST_DATABASE_URL` is set (feature `postgres`), on a throwaway database of their own
-// (`mek_db::testdb`); CI's `rust` job runs them on Postgres 17. A test
-// that passes on the fake but fails on Postgres is a bug in the test, the code or the fake.
+// Data layer. Tests named `*_on_test_backend` run on the in-memory fakes without feature
+// `postgres`; with it, on an embedded pgmem server when `MEK_TEST_DATABASE_URL` is unset, and on a
+// throwaway database of their own (`mek_db::testdb`) when it is set; CI's `rust` job runs them on
+// Postgres 17. A test that passes on the fake or pgmem but fails on Postgres is a bug in the test,
+// the code or the fake. A check pgmem can't pass skips there only, citing its pgmem issue.
 // The remaining Postgres/Valkey tests skip unless their `MEK_TEST_*` variable is set.
 // ---------------------------------------------------------------------------------------------
 
@@ -385,16 +386,52 @@ fn test_env(var: &str) -> Option<String> {
     v
 }
 
+/// A database of one test's own: an embedded pgmem server, or a throwaway database on the server
+/// `MEK_TEST_DATABASE_URL` points at. Dropping it stops the server or drops the database.
 #[cfg(feature = "postgres")]
-type TestDb = mek_db::testdb::TestDatabase;
+struct TestDb {
+    url: String,
+    backend: TestDbBackend,
+}
+
+#[cfg(feature = "postgres")]
+enum TestDbBackend {
+    Pgmem { _server: pgmem::Server },
+    External { _database: mek_db::testdb::TestDatabase },
+}
+
+#[cfg(feature = "postgres")]
+impl TestDb {
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// True on pgmem, after saying which check is skipped there: pgmem's `pg_stat_activity` lists only
+    /// the asking session, with no wait event (tinkworks/pgmem#328), so a check that watches
+    /// sessions wait on a lock is real Postgres's alone.
+    fn skips_wait_observation(&self, check: &str) -> bool {
+        let pgmem = matches!(self.backend, TestDbBackend::Pgmem { .. });
+        if pgmem {
+            eprintln!("skipping on pgmem ({check}): its pg_stat_activity shows no waiting sessions (tinkworks/pgmem#328)");
+        }
+        pgmem
+    }
+}
+
 #[cfg(not(feature = "postgres"))]
 type TestDb = std::convert::Infallible;
 
-/// A fresh database when `MEK_TEST_DATABASE_URL` is set, else `None` (use the fakes).
+/// A fresh database: a throwaway database on the server `MEK_TEST_DATABASE_URL` points at, else an
+/// embedded pgmem server.
 #[cfg(feature = "postgres")]
 async fn test_database() -> Option<TestDb> {
-    let base = mek_db::testdb::url_from_env()?;
-    Some(TestDb::create(&base).await.expect("create test database"))
+    if let Some(base) = mek_db::testdb::url_from_env() {
+        let database = mek_db::testdb::TestDatabase::create(&base).await.expect("create test database");
+        let url = database.url().to_owned();
+        return Some(TestDb { url, backend: TestDbBackend::External { _database: database } });
+    }
+    let server = pgmem::Server::start().expect("start pgmem");
+    Some(TestDb { url: server.dsn(), backend: TestDbBackend::Pgmem { _server: server } })
 }
 
 #[cfg(not(feature = "postgres"))]
@@ -419,13 +456,19 @@ fn test_migrator(db: Option<&TestDb>) -> Box<dyn mek_db::migrate::Migrator> {
 /// Migrations up → down → up, from an empty database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migrations_round_trip_on_test_backend() {
+    migrations_round_trip(None).await;
+    if let Some(db) = test_database().await {
+        migrations_round_trip(Some(&db)).await;
+    }
+}
+
+async fn migrations_round_trip(db: Option<&TestDb>) {
     use mek_db::migrate::MIGRATIONS;
 
-    let db = test_database().await;
-    let m = test_migrator(db.as_ref());
+    let m = test_migrator(db);
     // Only a real database has tables to look at; the fake tracks versions alone.
     #[cfg(feature = "postgres")]
-    let pool = db.as_ref().map(|db| mek_db::pg::pool(db.url(), 1).expect("pool"));
+    let pool = db.map(|db| mek_db::pg::pool(db.url(), 1).expect("pool"));
     let job_table = async |expected: bool| {
         #[cfg(feature = "postgres")]
         if let Some(pool) = &pool {
@@ -542,10 +585,7 @@ async fn postgres_job_store_meets_the_store_contract() {
         }
     }
 
-    let Some(db) = test_database().await else {
-        eprintln!("skipping: {} is not set (MemStore runs the same suite in mek-jobs)", mek_db::testdb::ENV);
-        return;
-    };
+    let db = test_database().await.expect("pgmem or a MEK_TEST_DATABASE_URL database");
     let url = db.url().to_string();
     let pool = mek_db::pg::pool(&url, 16).expect("pool");
     mek_db::pg::PgMigrator::new(pool.clone()).up_all().await.expect("migrate");
@@ -589,10 +629,16 @@ async fn postgres_job_store_meets_the_store_contract() {
 /// Runs and their jobs: the store contract, then meks that crash, restart and overlap (`mek_runs::conformance`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runs_survive_crashes_on_test_backend() {
+    runs_survive_crashes(None).await;
+    if let Some(db) = test_database().await {
+        runs_survive_crashes(Some(&db)).await;
+    }
+}
+
+async fn runs_survive_crashes(db: Option<&TestDb>) {
     use mek_runs::conformance::{replay, run_all, steps};
 
-    let db = test_database().await;
-    let store: Arc<dyn mek_runs::Store> = match &db {
+    let store: Arc<dyn mek_runs::Store> = match db {
         None => Arc::new(mek_runs::MemStore::default()),
         #[cfg(feature = "postgres")]
         Some(db) => {
@@ -616,10 +662,16 @@ async fn runs_survive_crashes_on_test_backend() {
 /// `PgMainRuns`, which is what the worker writes on a `workflow_run` delivery.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn main_runs_on_test_backend() {
+    main_runs(None).await;
+    if let Some(db) = test_database().await {
+        main_runs(Some(&db)).await;
+    }
+}
+
+async fn main_runs(db: Option<&TestDb>) {
     use mek_runs::main_runs::conformance::run_all;
 
-    let db = test_database().await;
-    let store: Arc<dyn mek_runs::MainRuns> = match &db {
+    let store: Arc<dyn mek_runs::MainRuns> = match db {
         None => Arc::new(mek_runs::MemMainRuns::default()),
         #[cfg(feature = "postgres")]
         Some(db) => {
@@ -633,7 +685,7 @@ async fn main_runs_on_test_backend() {
 
     // The recorded columns round-trip on the real server: a completed run keeps its status and conclusion.
     #[cfg(feature = "postgres")]
-    if let Some(db) = &db {
+    if let Some(db) = db {
         let pool = mek_db::pg::pool(db.url(), 1).expect("pool");
         let c = pool.get().await.expect("conn");
         let row = c.query_one("SELECT status, conclusion FROM mek_main_run WHERE run = 7", &[]).await.expect("the run");
@@ -1628,6 +1680,9 @@ async fn two_action_steps_at_once_one_passes_on_test_backend() {
     use mek_settings::action::{Action, AppendError, Exception, Name, PgStore, Principal, Refused, State, Store};
     use std::sync::atomic::{AtomicBool, Ordering};
     let Some(db) = test_database().await else { return };
+    if db.skips_wait_observation("two appends waiting on one action's lock") {
+        return;
+    }
     test_migrator(Some(&db)).up_all().await.expect("migrations");
     {
         let pool = mek_db::pg::pool(db.url(), 1).expect("pool");
@@ -1876,9 +1931,15 @@ async fn checks_runs(runs: &dyn mek_runs::Store, clock: &mek_core::clock::Fake) 
 /// agent's settings grant a 403, and a commit without a run a 404.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn github_check_runs_and_status_come_from_mek_runs_on_test_backend() {
-    let db = test_database().await;
+    check_runs_and_status(None).await;
+    if let Some(db) = test_database().await {
+        check_runs_and_status(Some(&db)).await;
+    }
+}
+
+async fn check_runs_and_status(db: Option<&TestDb>) {
     let clock = Arc::new(mek_core::clock::Fake::at_unix(1_700_000_000));
-    let runs = checks_store(db.as_ref(), &clock).await;
+    let runs = checks_store(db, &clock).await;
     checks_runs(&*runs, &clock).await;
     let commit = checks_commit;
 

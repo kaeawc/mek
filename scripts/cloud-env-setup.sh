@@ -158,7 +158,7 @@ warm() {
   # What an agent runs first: `cargo c` (check) and `cargo t` (nextest), both on the dev profile.
   cargo fetch --locked &&
     cargo check --workspace --all-targets --locked &&
-    cargo nextest run --workspace --locked --no-run
+    cargo nextest run --workspace --locked --features mek/postgres --no-run
 }
 
 echo "== system packages"; system_packages || warn "system packages"

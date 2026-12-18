@@ -74,7 +74,7 @@ jobs:
         run: scripts/ci/ci-setup.sh recover -- cargo doc --locked --workspace --no-deps --all-features --profile ci
         env:
           RUSTDOCFLAGS: -D warnings
-      # On the in-memory fakes. Property tests use a fixed seed, so a result is reproducible.
+      # The fakes, and the data layer on an embedded pgmem server (feature `postgres`). Property tests use a fixed seed, so a result is reproducible.
       # leak-check.sh fails a run that leaves a test directory or process behind.
       - name: Tests
         if: steps.plan.outputs.rust == 'true'

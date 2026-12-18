@@ -109,7 +109,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "..."}}`.
 
 ```bash
 cargo c        # alias: check --all-targets: no codegen, no link
-cargo t        # alias: nextest run
+cargo t        # alias: nextest run --features mek/postgres (the data layer on pgmem)
 cargo lint     # alias: clippy --all-targets -D warnings
 make tools     # CI's tools as prebuilt binaries
 scripts/prepush.sh  # before pushing: CI's commands for what you changed, fastest first
