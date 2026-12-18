@@ -43,7 +43,7 @@ pub use log::FirstError;
 pub use model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
 pub use table::{Context, Kind, Limits, Need, OPERATIONS, Operation, Param, Safety};
 pub use text::Text;
-pub use token::Token;
+pub use token::{MekToken, Token};
 pub use wait::Sleep;
 
 use clap::{Arg, ArgAction, ArgMatches};
@@ -172,14 +172,15 @@ pub fn connect(
 ) -> Result<Context, Error> {
     let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
     let target = Target::choose(asked, around)?;
+    let mek = Arc::new(Mek::of(around));
     let backend: Arc<dyn Backend> = match target.host.kind {
-        host::Kind::Mek => Arc::new(Mek),
+        host::Kind::Mek => mek.clone(),
         _ => Arc::new(
             GitHub::new(&target.host, Token::find(&target.host, around)?, trust(around)?, clock.clone())?.counted_in(budget.clone()),
         ),
     };
     let sleeper = Arc::new(mek_client::TokioSleeper);
-    Ok(Context { backend, repo: target.repo, clock, sleeper, limits, progress: Arc::new(progress), writes: None, budget })
+    Ok(Context { backend, mek, repo: target.repo, clock, sleeper, limits, progress: Arc::new(progress), writes: None, budget })
 }
 
 /// The public certificate authorities, and those in the file `SSL_CERT_FILE` names: an Enterprise Server

@@ -2,8 +2,13 @@ use super::*;
 use mek_cli::{OPERATIONS, Operation};
 use std::collections::BTreeSet;
 
-/// The app's surfaces, as `app/` loads them: one `#[rune::split]` loader each.
-const APP_SURFACES: &str = include_str!("../../../app/src/surfaces.rs");
+/// The app's surfaces, as `app/` loads them: one `#[rune::split]` loader each. Read at run time, not
+/// with `include_str!`: Bazel gives a test the file as data, and a compile-time path out of the crate
+/// isn't an input of its clippy action (docs/development.md, "Baked paths").
+fn app_surfaces() -> String {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    std::fs::read_to_string(std::path::Path::new(&dir).join("../../app/src/surfaces.rs")).expect("app/src/surfaces.rs")
+}
 
 fn operation(command: (&str, &str)) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|o| o.command == command)
@@ -34,7 +39,8 @@ fn every_command_is_in_the_app() {
 /// Each surface is a chunk of its own from the start, so the first page loads only what it shows.
 #[test]
 fn every_surface_is_a_split_chunk() {
-    let split: Vec<&str> = APP_SURFACES.split("#[rune::split(\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let surfaces = app_surfaces();
+    let split: Vec<&str> = surfaces.split("#[rune::split(\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
     let mut chunks: Vec<&str> = SURFACES.iter().map(|s| s.chunk).collect();
     let mut found = split.clone();
     chunks.sort_unstable();

@@ -3,7 +3,7 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Repository, Run,
-    RunId, Scope, Seen, Store, Timing,
+    RunId, Scope, Seen, Source, Store, Timing,
 };
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
@@ -64,6 +64,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
         a_run_has_a_limit_of_jobs(&*s),
         work_that_begins_again_has_new_inputs(&*s),
         timing_round_trips(&*s),
+        a_job_knows_where_its_answer_came_from(&*s),
         no_copy_escapes_a_take_back(&s),
     );
     // These take runs over, which takes those of any other check too.
@@ -350,6 +351,20 @@ pub async fn answers_go_to_whom_they_may(s: &dyn Store) {
         for held in [source, user] {
             s.end(held, Ending::Cancelled, "").await.expect("end");
         }
+    }
+}
+
+pub async fn a_job_knows_where_its_answer_came_from(s: &dyn Store) {
+    let test = call("test", false, Some("source"));
+    let (first, second) =
+        (opened(s, &about("conformance/source", Scope::Main, 90)).await, opened(s, &about("conformance/source", Scope::Main, 91)).await);
+    let made = s.call(first, &test).await.expect("call");
+    assert_eq!(made.source(), Source::Mek);
+    s.finish(first, made.id, 1, &answer(Outcome::Passed)).await.expect("finish");
+    let copy = s.call(second, &test).await.expect("call");
+    assert_eq!((copy.source(), copy.answer_from), (Source::Reused, Some(made.id)));
+    for held in [first, second] {
+        s.end(held, Ending::Cancelled, "").await.expect("end");
     }
 }
 

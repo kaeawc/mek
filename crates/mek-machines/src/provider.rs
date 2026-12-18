@@ -1,0 +1,87 @@
+//! What a machine provider does for mek: start a machine for a job, stop it, and say what state it
+//! is in and what it has cost. Fly Machines is the first; another provider implements these three.
+
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+use crate::money::{Cents, Size};
+
+/// A job that needs a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    /// The job's id in mek-runs.
+    pub id: String,
+    /// The machine it needs.
+    pub size: Size,
+    /// The longest it may run: mek's program on the machine ends it then, and the booking is the
+    /// size's price for this long.
+    pub time_limit: Duration,
+}
+
+/// The provider's id for a machine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MachineId(pub String);
+
+impl fmt::Display for MachineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a machine is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Asked for, not running yet.
+    Starting,
+    /// Running the job.
+    Running,
+    /// Asked to stop, not stopped yet: it may still cost. Stopping is asynchronous on Fly.
+    Stopping,
+    /// Stopped: it costs nothing more.
+    Stopped,
+}
+
+/// A machine's state and what it has cost so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// Where it is in its life.
+    pub state: State,
+    /// What it has cost so far; final once it is [`State::Stopped`].
+    pub cost: Cents,
+}
+
+/// A call to the provider failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    /// The provider has no machine with this id.
+    #[error("no machine {0}")]
+    Unknown(MachineId),
+    /// The provider refused the call, and it changed nothing: for [`Provider::start`], no machine
+    /// was made. The text says why, with nothing secret in it.
+    #[error("the provider refused: {0}")]
+    Refused(String),
+    /// The call may or may not have taken effect: the provider couldn't be reached, timed out or
+    /// answered unclearly. For [`Provider::start`], a machine may be running with no id known to
+    /// mek. The text says why, with nothing secret in it.
+    #[error("the provider failed: {0}")]
+    Failed(String),
+    /// The machine was asked to stop and is not stopped yet; ask again later.
+    #[error("machine {0} is still stopping")]
+    NotStopped(MachineId),
+}
+
+/// A provider of machines.
+pub trait Provider: Send + Sync {
+    /// Starts a machine for `job`, labeled with the job's id so a sweep can find it.
+    /// [`ProviderError::Refused`] means no machine was made; [`ProviderError::Failed`], that one
+    /// may have been.
+    fn start(&self, job: &Job) -> impl Future<Output = Result<MachineId, ProviderError>> + Send;
+
+    /// Asks machine `id` to stop; asking one that is stopped already succeeds. The machine may still
+    /// be [`State::Stopping`] when this returns.
+    fn stop(&self, id: &MachineId) -> impl Future<Output = Result<(), ProviderError>> + Send;
+
+    /// Machine `id`'s state and what it has cost so far.
+    fn status(&self, id: &MachineId) -> impl Future<Output = Result<Status, ProviderError>> + Send;
+}

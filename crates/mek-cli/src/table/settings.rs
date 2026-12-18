@@ -1,8 +1,8 @@
 //! `mek settings`: the settings mek's server stores for a tenant or a repository, and who changed them
 //! (docs/settings.md). Shaped like `gh config` and `gh variable`: `list`, `get`, `set`, `delete` and
 //! `log`, for a repository (`-R OWNER/NAME`) or a tenant (`--owner OWNER`). They ask mek's own server,
-//! never GitHub: `--server`, else `MEK_URL`, else <https://mek.fly.dev>. The token is `MEK_TOKEN`, never
-//! an argument.
+//! never GitHub: `--server`, else `MEK_URL`, else <https://mek.fly.dev> ([`Context::mek`]). The token is
+//! `MEK_TOKEN`, never an argument, and never a GitHub token.
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::{Context, Kind, Need, Operation, Param, Params, Safety};
@@ -16,7 +16,6 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 const HOST: &str = "mek";
-const DEFAULT_SERVER: &str = "https://mek.fly.dev";
 
 const KEY: Param = Param { name: "key", kind: Kind::Text, need: Need::Always, help: "The setting, such as `trust`." };
 const VALUE: Param = Param { name: "value", kind: Kind::Text, need: Need::Always, help: "Its value, one of its choices." };
@@ -164,14 +163,24 @@ fn tenant(owner: &str) -> Result<String, Error> {
     Ok(format!("/api/owners/{owner}/settings"))
 }
 
+/// mek's server: `given`, else the context's. `MEK_TOKEN` goes there, so an agent may name no other: a
+/// text it read could otherwise send the token anywhere. A person at a terminal may.
+fn server(ctx: &Context, given: Option<String>) -> Result<String, Error> {
+    let Some(given) = given else { return Ok(ctx.mek.server()?.to_owned()) };
+    let given = crate::host::mek_url(&given, "--server")?;
+    if ctx.writes.is_some() {
+        let usual = crate::host::endpoint(ctx.mek.server()?);
+        if usual.is_none() || crate::host::endpoint(&given) != usual {
+            return Err(Error::Usage("--server: an agent asks only the server MEK_URL names, since MEK_TOKEN goes there".into()));
+        }
+    }
+    Ok(given)
+}
+
 async fn ask(ctx: &Context, p: &Params, method: Method, rest: String, body: Option<String>, shape: Shape) -> Result<Answer, Error> {
     let path = format!("{}{rest}", base(ctx, p)?);
-    let given = p.text(SERVER.name).or_else(|| std::env::var("MEK_URL").ok().filter(|v| !v.trim().is_empty()));
-    let server = crate::daemon::server_url(given.as_deref().unwrap_or(DEFAULT_SERVER))?;
-    let token = std::env::var("MEK_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).ok_or_else(|| Error::SignIn {
-        host: HOST.into(),
-        hint: "set MEK_TOKEN to your mek API token; it is never taken from the command line".into(),
-    })?;
+    let server = server(ctx, p.text(SERVER.name))?;
+    let token = &ctx.mek.token()?.0;
     let mut auth = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| Error::Usage("MEK_TOKEN isn't a header value".into()))?;
     auth.set_sensitive(true);
     let mut headers: Vec<(HeaderName, HeaderValue)> = vec![(AUTHORIZATION, auth)];
