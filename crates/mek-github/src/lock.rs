@@ -68,7 +68,7 @@ impl Verdict {
 
 /// Names what [`compare`] knows. It is part of each check's identity: when it changes, an open pull
 /// request gets a new check at its next event instead of keeping the old judge's.
-pub(crate) const JUDGE: &str = "lock-rules-0.5 and git 3";
+pub(crate) const JUDGE: &str = "lock-rules-0.5.1 and git 3";
 
 /// What [`compare`] found, as lines for people. Each can start with a package's name, which the pull
 /// request's author chose.
