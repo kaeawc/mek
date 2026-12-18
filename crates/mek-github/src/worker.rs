@@ -47,8 +47,19 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         clock,
         metrics: None,
         provenance: None,
+        mirror: None,
     };
     (receiver, worker)
+}
+
+/// Where git reads a repository, from the API's address: `api.github.com` is `github.com`, and a GitHub
+/// Enterprise Server's `https://host/api/v3` is `https://host`.
+fn git_host(api: &str) -> String {
+    let api = api.trim_end_matches('/');
+    if let Some(rest) = api.strip_prefix("https://api.") {
+        return format!("https://{rest}");
+    }
+    api.strip_suffix("/api/v3").unwrap_or(api).to_owned()
 }
 
 /// How often one look compares again because the pull request moved meanwhile.
@@ -76,6 +87,8 @@ pub struct Worker<S> {
     metrics: Option<Arc<Metrics>>,
     /// The provenance log a pipeline's `provenance()` reads, when mek keeps one.
     provenance: Option<Arc<dyn crate::provenance::ProvenanceLog>>,
+    /// The git mirrors a push brings up to date, when mek keeps them (#51).
+    mirror: Option<Arc<mek_git::Store>>,
 }
 
 /// What a look at a pull request came to.
@@ -145,6 +158,13 @@ impl<S: Sleeper> Worker<S> {
         self
     }
 
+    /// Brings a repository's mirror in `store` up to date on each push (#51).
+    #[must_use]
+    pub fn with_mirror(mut self, store: mek_git::Store) -> Self {
+        self.mirror = Some(Arc::new(store));
+        self
+    }
+
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
@@ -170,6 +190,7 @@ impl<S: Sleeper> Worker<S> {
             Kind::Pull(pull) => self.look_pull(job, pull).await,
             Kind::Run(run) => self.look_run(job, run).await,
             Kind::Group(group) => self.look_group(job, group).await,
+            Kind::Mirror => self.look_mirror(job).await,
         }
     }
 
@@ -280,6 +301,51 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
+    /// Fetches the repository into its mirror, when mek keeps mirrors, and logs how long each step took.
+    async fn look_mirror(&self, job: &Job) {
+        let Some(store) = self.mirror.clone() else { return };
+        let Some(name) = mek_git::Name::parse(&job.repository.to_string()) else {
+            tracing::error!(repository = %job.repository, "not a name the mirror takes");
+            return;
+        };
+        let started = self.clock.now();
+        let result = self
+            .retry
+            .run(|_| self.mirror_once(job, &store, &name), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop })
+            .await;
+        let total_ms = self.clock.now().saturating_duration_since(started).as_millis();
+        match result {
+            Ok((token_ms, fetched)) => tracing::info!(
+                repository = %job.repository,
+                created = fetched.created,
+                refs = fetched.after.len(),
+                total_ms,
+                token_ms,
+                init_ms = fetched.init.as_millis(),
+                fetch_ms = fetched.fetch.as_millis(),
+                refs_ms = fetched.refs.as_millis(),
+                "mirrored"
+            ),
+            Err(error) => tracing::error!(repository = %job.repository, total_ms, %error, "could not mirror"),
+        }
+    }
+
+    /// One try: a token for the repository, then the fetch off the async runtime. Also how long the
+    /// token took, so the fetch's whole time is accounted for.
+    async fn mirror_once(&self, job: &Job, store: &Arc<mek_git::Store>, name: &mek_git::Name) -> Result<(u128, mek_git::Fetched), Error> {
+        let asked = self.clock.now();
+        let github = self.github.installation(job.installation, &job.repository).await?;
+        let token = github.git_token();
+        let token_ms = self.clock.now().saturating_duration_since(asked).as_millis();
+        let remote = format!("{}/{}.git", git_host(&self.github.api), job.repository);
+        let (store, name, clock) = (store.clone(), name.clone(), self.clock.clone());
+        let fetched = tokio::task::spawn_blocking(move || store.fetch(&*clock, &name, &remote, Some(&token)))
+            .await
+            .map_err(|_| Error::Answer { what: "the mirror's fetch ended without an answer" })?
+            .map_err(Error::Mirror)?;
+        Ok((token_ms, fetched))
+    }
+
     /// Asks GitHub which branch is the repository's default, and records the run only when its
     /// `head_branch` is that branch: the event's word is never believed.
     async fn record_run(&self, job: &Job, run: &RunEvent) -> Result<bool, Error> {
@@ -329,7 +395,7 @@ impl<S: Sleeper> Worker<S> {
         let receipt = match &job.kind {
             Kind::Pull(pull) => Some(pull.receipt),
             Kind::Group(group) => Some(group.receipt),
-            Kind::Run(_) => None,
+            Kind::Run(_) | Kind::Mirror => None,
         };
         let stages = Stages::picked(receipt, &*self.clock);
         self.retry.run(|_| self.try_once(job, number, &stages), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
@@ -517,7 +583,7 @@ impl<S: Sleeper> Worker<S> {
         let (push_time, receipt) = match &job.kind {
             Kind::Pull(pull) => (pull.push_time, pull.receipt),
             Kind::Group(group) => (None, group.receipt),
-            Kind::Run(_) => (None, 0),
+            Kind::Run(_) | Kind::Mirror => (None, 0),
         };
         let change = subject.change.clone();
         let context = pipeline::Context {
@@ -601,6 +667,14 @@ mod tests {
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::{Clock as _, Fake};
     use mek_core::retry::Instant;
+
+    #[test]
+    fn git_reads_from_the_host_the_api_belongs_to() {
+        assert_eq!(git_host("https://api.github.com"), "https://github.com");
+        assert_eq!(git_host("https://api.github.com/"), "https://github.com");
+        assert_eq!(git_host("https://ghe.example.com/api/v3"), "https://ghe.example.com");
+        assert_eq!(git_host("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
+    }
 
     struct App {
         github: Arc<FakeGithub>,

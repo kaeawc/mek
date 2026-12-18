@@ -38,6 +38,9 @@ pub(crate) enum Kind {
     Run(RunEvent),
     /// A group of GitHub's merge queue, to be judged before it lands.
     Group(GroupJob),
+    /// Something was pushed: bring the repository's git mirror up to date (#51). One waiting is enough,
+    /// since the fetch takes every ref as it is then.
+    Mirror,
 }
 
 /// A `merge_group` delivery's group: the commit to judge, and what the queue says it was made on. Both are
@@ -62,6 +65,7 @@ impl PartialEq for Kind {
             (Kind::Pull(a), Kind::Pull(b)) => a.number == b.number,
             (Kind::Run(a), Kind::Run(b)) => a == b,
             (Kind::Group(a), Kind::Group(b)) => (&a.head, &a.base, &a.base_ref) == (&b.head, &b.base, &b.base_ref),
+            (Kind::Mirror, Kind::Mirror) => true,
             _ => false,
         }
     }
@@ -172,6 +176,7 @@ mod tests {
                 Kind::Pull(pull) => (0, pull.number),
                 Kind::Run(run) => (1, run.run),
                 Kind::Group(group) => (2, u64::from_str_radix(group.head.as_str(), 16).expect("made from a number")),
+                Kind::Mirror => (3, 0),
             }
         }
 

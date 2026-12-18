@@ -6,7 +6,8 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | --- | --- |
 | App | Fly app `mek`, <https://mek.fly.dev>, one `shared-cpu-1x` machine with 1 GB in `iad`, always running ([fly.toml](../fly.toml)) |
 | Image | [ci/Dockerfile](../ci/Dockerfile) with the `postgres` feature, built on Fly's builder |
-| Database | Neon Postgres in AWS us-east-1, next to `iad`. Nothing is stored on Fly: no volume, no Fly Postgres |
+| Database | Neon Postgres in AWS us-east-1, next to `iad`. No Fly Postgres |
+| Git mirrors | one 10 GB Fly volume `mek_git` at `/data`, bare repositories under `MEK_GIT_DIR` ([below](#git-mirrors)) |
 | Health | Fly asks `/healthz` every 15 s. It answers without asking the database |
 | Deploys | [deploy.yml](../.github/workflows/deploy.yml), after CI passes on a push to main |
 
@@ -362,6 +363,25 @@ share its rate limit.
   earlier checkpoint (docs/verification/provenance.md, "Who witnesses").
 - **The key.** Rotating `MEK_PROVENANCE_KEY` starts checkpoints under a new key; receipts signed with
   the old one still verify with the old public key, which `GET /daemon/provenance/checkpoint` showed.
+
+## Git mirrors
+
+mek keeps a bare copy of each repository of `MEK_GITHUB_REPOSITORIES` under `MEK_GIT_DIR` (`/data/git`),
+fetched on every `push` delivery with the App's installation token (#51; epic #183). The owner chose
+bare repositories on a Fly volume, served by `git` itself, and 10 GB as the smallest useful size
+(2026-12-18, #184). So the image is Debian slim with `git`, not distroless, and its entrypoint
+([ci/entrypoint.sh](../ci/entrypoint.sh)) gives the volume to user 65532 before it runs `mek serve` as that user.
+
+- **The volume.** `fly.toml`'s `[mounts]` asks for `mek_git`, 10 GB, at `/data`; `fly deploy` creates it
+  in the machine's region the first time. If a deploy says the machine has no volume, create it once by
+  hand: `fly volumes create mek_git --size 10 --region iad --app mek`. GitHub has every ref too, so a lost
+  volume is fetched again on the next push.
+- **The App.** It must be subscribed to `push` events (`EVENTS` in `crates/mek-github`); its
+  `contents: read` permission is all a fetch needs.
+- **Where the time goes.** Each fetch logs `mirrored` with `token_ms` (asking GitHub for the token),
+  `init_ms`, `fetch_ms` and `refs_ms` (mek-git's steps) and `total_ms`, so no part of it is unaccounted.
+- **Later.** Packs in object storage, probably Cloudflare's, for cheap storage with backups and fast
+  reads anywhere (the owner, 2026-12-18); refs in Postgres.
 
 ## Deploys
 
