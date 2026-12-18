@@ -250,6 +250,59 @@ mod tests {
         assert!(mine.iter().any(|e| matches!(e.kind, EventKind::InboxItem { kind: InboxKind::NeedsYou(_), .. })));
     }
 
+    /// An item that says main needs you names the red repository and the merge that turned it red
+    /// itself, so a reader links it to that main without the ground truth.
+    #[test]
+    fn an_approve_names_the_change_its_review_was_asked_on() {
+        let s = sim(Config::profile(Profile::Solo).seed(3));
+        let mut asked = BTreeMap::new();
+        let mut seen = 0;
+        let mut shared: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for e in s.take(300_000) {
+            match e.kind {
+                EventKind::ReviewRequested { change, .. } => {
+                    asked.insert(e.truth.cause, change);
+                    let changes = shared.entry(e.truth.cause).or_default();
+                    if !changes.contains(&change) {
+                        changes.push(change);
+                    }
+                }
+                EventKind::InboxItem { kind: InboxKind::NeedsYou(Decision::Approve), subject, .. } => {
+                    // The last review asked on the cause is the one this item is for.
+                    let change = asked[&e.truth.cause];
+                    assert_eq!(subject.change, Some(change), "{e:?}");
+                    assert!(subject.repo.is_some(), "{e:?}");
+                    seen += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen > 0, "reviews are asked");
+        assert!(shared.values().any(|c| c.len() > 1), "stacked changes share a cause");
+    }
+
+    #[test]
+    fn a_main_red_item_shows_its_repository_and_merge() {
+        let s = sim(Config::profile(Profile::Solo).seed(3));
+        let mut reds = BTreeMap::new();
+        let mut seen = 0;
+        for e in s.take(20_000) {
+            match e.kind {
+                EventKind::MainRed { repo, by_change, .. } => {
+                    reds.insert(e.truth.cause, (repo, by_change));
+                }
+                EventKind::InboxItem { kind: InboxKind::NeedsYou(Decision::MainRed), subject, .. } => {
+                    let (repo, change) = reds[&e.truth.cause];
+                    assert_eq!((subject.repo, subject.change), (Some(repo), Some(change)), "{e:?}");
+                    assert!(e.status().title.contains(&format!("in r{} #{}", repo.n, change.0)), "{}", e.status().title);
+                    seen += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen > 0, "main turns red and needs its owner");
+    }
+
     /// Volume: a million events from a large mixed universe, with live state that stays bounded.
     #[test]
     fn a_million_events_stream_in_bounded_memory() {

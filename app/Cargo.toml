@@ -19,6 +19,8 @@ name = "mek-app"
 path = "src/main.rs"
 
 [dependencies]
+# The digital twin of the forge: the live feed's source until the server pushes its records.
+mek-fake = { path = "../crates/mek-fake" }
 mek-ux = { path = "../crates/mek-ux" }
 
 # One URL and one rev for every Rune dependency (crates/rune/README.md, "Depending on Rune").

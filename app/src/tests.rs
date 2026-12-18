@@ -839,6 +839,98 @@ fn the_feed_flows_into_the_surfaces() {
     assert!(rt.find(&format!("decision-live-{id}")).is_some(), "a new decision shows in place");
 }
 
+/// Coming back on a phone to mek-fake's seeded twin: the red main that waits on you is a decision
+/// whose one detail is its first error; three decisions show and the rest fold into one line.
+#[test]
+fn the_twin_red_main_shows_its_first_error_and_the_rest_fold() {
+    let mut rt = runtime_at((360.0, 740.0));
+    let rs = live::Source::pull(&mut twin::Twin::new(twin::SEED), 0.0);
+    rt.update(move |s, _| {
+        s.feed.apply_all(rs);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let main = rt.state.feed.decisions().into_iter().find(|r| r.id.ends_with("/main")).cloned().expect("a red main waits on you");
+    let first = main.msg.clone().expect("with its first error");
+    let key = format!("decision-live-detail-{}", main.id);
+    let detail =
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect("the red main is one of the first three");
+    assert!(on_screen(&detail));
+    assert_eq!(detail.text.as_deref(), Some(first.as_str()), "its one detail is the first error");
+    let shown = rt
+        .elements()
+        .into_iter()
+        .filter(|e| on_screen(e) && e.key.as_deref().is_some_and(|k| k.starts_with("decision-") && !k.starts_with("decision-live-detail-")))
+        .count();
+    assert_eq!(shown, 3, "a phone shows three decisions");
+    assert!(rt.find("fold-over").is_some(), "the rest fold into one line");
+    rt.click(&format!("decision-live-{}", main.id));
+    settle(&mut rt);
+    let repo = main.id.strip_suffix("/main").expect("a main's path");
+    assert!(!REPOS.contains(&repo), "the twin's repository, not the mock's: {repo}");
+    assert_eq!(rt.state.chunk(), "queue", "a red main opens on its repository's checks");
+    assert_eq!(rt.state.repo, repo);
+    assert_eq!(rt.state.urls.last(), Some(&(true, format!("{BASE}/{TENANT}/{repo}/checks"))), "the route carries the repository");
+}
+
+/// Where a live decision opens: its own repository, and its change when it has one.
+#[test]
+fn a_live_decision_opens_in_its_own_repository() {
+    use surfaces::inbox::live_opens;
+    assert_eq!(live_opens("quill/main"), (Some("quill".into()), None, "queue"));
+    assert_eq!(live_opens("quill/cr/17"), (Some("quill".into()), Some(17), "review"));
+    assert_eq!(live_opens("site/500/review"), (Some("site".into()), Some(500), "review"));
+    assert_eq!(live_opens("agents/a1/s2"), (None, None, "agents"));
+    assert_eq!(live_opens("billing/tenant"), (None, None, "billing"));
+    assert_eq!(live_opens("billing/main"), (Some("billing".into()), None, "queue"), "a repository named like a surface");
+    assert_eq!(live_opens("request/9"), (None, None, "review"));
+}
+
+/// main's moment follows main: on the twin, the app's main is red exactly while one of the
+/// twin's mains is, and when the last red main turns green the main-green moment plays.
+#[test]
+fn the_twins_main_turning_green_plays_main_green() {
+    let mut rt = runtime();
+    rt.update(|s, _| s.awaiting_first_green = false);
+    let mut played = false;
+    // Every 30 seconds for six hours on screen: seed 3's mains are first all green after four and
+    // a half.
+    for n in 0..=720 {
+        let n = n * 30;
+        rt.update(move |s, _| {
+            s.pull(f64::from(n));
+        });
+        let was_red = rt.state.main_red;
+        rt.frame(DT);
+        let any_red = rt.state.feed.records.iter().any(|r| r.id.ends_with("/main") && r.state != activity::Status::Done);
+        if rt.state.feed.series.health.is_empty() {
+            continue;
+        }
+        assert_eq!(rt.state.main_red, any_red, "at {n} s");
+        if was_red && !any_red {
+            assert!(matches!(rt.state.delight, Some((delight::Moment::MainGreen, _))), "at {n} s: {:?}", rt.state.delight);
+            played = true;
+            break;
+        }
+    }
+    assert!(played, "the twin's mains all turn green within six hours on screen");
+}
+
+/// No main heard of, no first green: a first batch of change records leaves the moment waiting.
+#[test]
+fn a_first_batch_without_a_main_record_plays_no_first_green() {
+    let mut rt = runtime();
+    rt.update(|s, _| {
+        s.awaiting_first_green = true;
+        s.main_red = true;
+        s.delight = None;
+        s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1")]);
+    });
+    rt.frame(DT);
+    assert!(rt.state.delight.is_none(), "{:?}", rt.state.delight);
+    assert!(rt.state.awaiting_first_green && rt.state.main_red);
+}
+
 /// The filled button opens two to four cards; a card's evidence highlights what it cites and
 /// goes back; choosing runs its action and says "Done" with Undo.
 #[test]
@@ -1170,7 +1262,6 @@ fn delight_is_brief_and_respects_reduced_motion() {
 /// A live update to one row rebuilds that row only.
 #[test]
 fn a_live_update_rebuilds_only_its_row() {
-    use std::sync::atomic::Ordering;
     let mut rt = runtime_at((1440.0, 2000.0));
     let recs: Vec<activity::Record> = (0..3)
         .map(|i| activity::Record::blocked(&format!("ledger/{i}/review"), "mek", activity::Kind::Question).title(&format!("Decide {i}")))
@@ -1181,12 +1272,12 @@ fn a_live_update_rebuilds_only_its_row() {
     settle(&mut rt);
     deeper(&mut rt);
     settle(&mut rt);
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| {
         s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1, again")]);
     });
     rt.frame(DT);
-    let built = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before;
+    let built = surfaces::inbox::live_builds() - before;
     assert_eq!(built, 1, "one record changed, one row rebuilt");
 }
 
@@ -1690,7 +1781,6 @@ fn a_phone_shows_one_pane_and_folds_its_tabs() {
 /// an idle build rebuilds none (review finding 7).
 #[test]
 fn two_inbox_panes_keep_their_own_live_rows() {
-    use std::sync::atomic::Ordering;
     let mut rt = runtime_at((1440.0, 2000.0));
     let recs: Vec<activity::Record> = (0..3)
         .map(|i| activity::Record::blocked(&format!("ledger/{i}/review"), "mek", activity::Kind::Question).title(&format!("Decide {i}")))
@@ -1705,16 +1795,16 @@ fn two_inbox_panes_keep_their_own_live_rows() {
         let key = surfaces::inbox::live_memo_id(Some(id), "ledger/1/review");
         assert_eq!(in_pane(&rt, id, &key).len(), 1, "pane {id} shows the live row");
     }
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| s.toast = Some("idle".into()));
     rt.frame(DT);
-    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 0, "nothing changed, nothing rebuilt");
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    assert_eq!(surfaces::inbox::live_builds() - before, 0, "nothing changed, nothing rebuilt");
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| {
         s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1, again")]);
     });
     rt.frame(DT);
-    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 2, "one record changed: its row, once per pane");
+    assert_eq!(surfaces::inbox::live_builds() - before, 2, "one record changed: its row, once per pane");
 }
 
 /// Model test of the shell's panes: random splits, closes, focus moves (by press, key and an
