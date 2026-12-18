@@ -82,11 +82,12 @@ const ACCESS: &[(&str, &str, &str, &str)] = &[
     ("review-bot", "grant g-22 for Sam Rivera", "comment, findings", "grant g-22: review.comment"),
 ];
 
-const AUDIT: &[(&str, &str, &str)] = &[
-    ("10:24", "Ana Lima", "claimed billing/ in #412"),
-    ("2026-12-02", "Sam Rivera", "changes.stale_after 7 days → 5 days"),
-    ("2026-12-02", "Sam Rivera", "review.partial_approval counts toward the whole → lands the part"),
-    ("2026-11-28", "Ana Lima", "billing.limit $15.00 → $25.00"),
+/// The audit log: when (minutes before now), who, what.
+const AUDIT: &[(i64, &str, &str)] = &[
+    (18, "Ana Lima", "claimed billing/ in #412"),
+    (21_522, "Sam Rivera", "changes.stale_after 7 days → 5 days"),
+    (21_522, "Sam Rivera", "review.partial_approval counts toward the whole → lands the part"),
+    (27_282, "Ana Lima", "billing.limit $15.00 → $25.00"),
 ];
 
 fn access(p: &Pal) -> El {
@@ -203,7 +204,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                 break;
             }
         }
-        audit = audit.child(ui::cells(&[(0.0, t(*what, ui::body(), p.ink)), (90.0, t(*who, ui::small(), p.muted))]).help(when.to_string()));
+        audit = audit.child(ui::cells(&[
+            (0.0, t(*what, ui::body(), p.ink)),
+            (90.0, t(*who, ui::small(), p.muted)),
+            (80.0, ui::when(ui::ago_min(*when), &p)),
+        ]));
     }
     let at = match s.level() {
         Scope::Org => s.org.name.to_string(),

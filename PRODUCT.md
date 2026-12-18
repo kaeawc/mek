@@ -210,6 +210,10 @@ actionable, so no surface shows raw activity by default. mek folds activity into
   next frame, with no transition. Animation is kept for a few moments of happiness (a change
   landed, main green again, the inbox at zero, a raise approved), is brief, never blocks input, and
   is off with reduced motion.
+- **Code reads as code, times as chips** (owner, 2026-12-18). Paths, files, directories, commit
+  messages and shas are always set in the monospaced font, inside a sentence too. How long ago
+  something happened is a small chip ("12 min ago"); hovering or focusing it shows the whole
+  moment, to the second, on the viewer's clock and with its offset from UTC.
 - **Self-explanatory by discovery.** Concepts explain themselves through use, not copy: a fold opens
   in place to show what it folded; an icon or mark says what it means on hover, long-press or focus;
   an action shows its consequence before it acts; an empty state is one line and a next step; a
