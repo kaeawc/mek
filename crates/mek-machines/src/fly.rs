@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::money::{Cents, Size};
-use crate::provider::{Job, MachineId, Provider, ProviderError, State, Status};
+use crate::provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
 
 /// Fly's Machines API.
 pub const API: &str = "https://api.machines.dev";
@@ -216,6 +216,22 @@ impl<H: Http> Provider for FlyProvider<H> {
         let now = u64::try_from(self.clock.unix().as_millis()).unwrap_or(u64::MAX);
         let size = m.size().ok_or_else(|| ProviderError::Failed(format!("machine {id} is of a size mek has no price for")))?;
         Ok(Status { state, cost: m.cost(size, state, now) })
+    }
+}
+
+impl<H: Http> List for FlyProvider<H> {
+    /// One list call: the app's machines that aren't destroyed, each with its `mek_job` if it has one.
+    async fn list(&self) -> Result<Vec<Listed>, ProviderError> {
+        let a = self.call(Method::GET, "", None).await?;
+        if a.status != 200 {
+            return Err(ProviderError::Failed(format!("listing machines answered {}", a.status)));
+        }
+        let list: Vec<Machine> = parse(&a.body)?;
+        let listed = list.into_iter().map(|m| {
+            let job = m.metadata(JOB_KEY).map(str::to_owned);
+            Listed { state: m.state(), job, id: MachineId(m.id) }
+        });
+        Ok(listed.collect())
     }
 }
 
@@ -492,6 +508,22 @@ mod tests {
         assert_eq!(ready(p.machines_for("run1-linux")), Ok(vec![MachineId("148e21ea7e5089".to_owned())]));
         let url = &lock(&fly.sent)[0].1;
         assert_eq!(url, "https://api.machines.dev/v1/apps/simee-runners/machines?include_deleted=true&metadata.mek_job=run1-linux");
+    }
+
+    #[test]
+    fn a_listing_names_each_machines_job_and_leaves_others_without_one() {
+        let (fly, _, p) = provider();
+        let other = json!({ "id": "e2865013", "state": "started", "config": { "metadata": { "fly_process_group": "app" } } });
+        fly.answer(200, json!([machine("started", json!([])), other]));
+        let listed = ready(p.list()).expect("list");
+        assert_eq!(
+            listed,
+            vec![
+                Listed { id: MachineId("148e21ea7e5089".to_owned()), job: Some("run1-linux".to_owned()), state: State::Running },
+                Listed { id: MachineId("e2865013".to_owned()), job: None, state: State::Running },
+            ]
+        );
+        assert_eq!(lock(&fly.sent)[0].1, "https://api.machines.dev/v1/apps/simee-runners/machines");
     }
 
     #[test]

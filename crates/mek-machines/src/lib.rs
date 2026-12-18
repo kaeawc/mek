@@ -10,6 +10,8 @@
 //! - [`decide()`]: a fork never gets a machine; when the booking would pass the limit, the
 //!   repository's `ci.yml` runs on GitHub's runners instead; otherwise a machine.
 //! - [`Machines`]: the three together, for one job.
+//! - [`sweep()`]: stops each machine mek started that no open intention owns, and never one it
+//!   didn't start.
 //!
 //! What a month can bill past the limit: a machine that ran over its booking, a machine carried
 //! into the month for more than the limit leaves, and what is not booked at all, the disks of
@@ -22,10 +24,12 @@ pub mod fly;
 pub mod ledger;
 pub mod money;
 pub mod provider;
+pub mod sweep;
 
 pub use decide::{Decision, Machines, Origin, Placement, Started, Unplaced, decide};
 pub use fake::FakeProvider;
 pub use fly::{FlyProvider, Template};
 pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
 pub use money::{Cents, Month, Size};
-pub use provider::{Job, MachineId, Provider, ProviderError, State, Status};
+pub use provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
+pub use sweep::{SweepError, Swept, sweep};
