@@ -89,7 +89,8 @@ pub enum HashError {
 }
 
 impl Hash {
-    /// Reads a stored hash, strictly: only what [`hash`] writes, within [`MAX_COST`].
+    /// Reads a stored hash, strictly: only what [`hash`] writes, at a cost of at most 256 MiB, 16 passes
+    /// and 8 lanes.
     pub fn parse(text: &str) -> Result<Hash, HashError> {
         Parsed::read(text)?;
         Ok(Hash(text.to_owned()))
@@ -275,7 +276,7 @@ mod tests {
     #[test]
     fn same_compares_every_byte() {
         assert!(same(b"abc", b"abc"));
-        assert!(!same(b"abc", b"abd"));
+        assert!(!same(b"abc", b"abx"));
         assert!(!same(b"abc", b"ab"));
     }
 }

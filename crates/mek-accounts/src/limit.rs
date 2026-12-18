@@ -1,5 +1,5 @@
 //! Token buckets per key: a network, an email address. In memory, per process, bounded: past
-//! [`Limits::max_keys`] the buckets that have refilled go first, then the least recently used, so many
+//! the number of keys it was made for, the buckets that have refilled go first, then the least recently used, so many
 //! keys cost memory only up to the bound and never lock anyone out.
 //!
 //! A refused try is never counted against the key, so a person who waits gets in, and an attacker who
