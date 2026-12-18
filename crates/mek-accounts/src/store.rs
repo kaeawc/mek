@@ -60,6 +60,33 @@ pub struct Challenge {
     pub created_ms: u64,
 }
 
+/// What a link mailed to a person does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// Shows the address receives mail.
+    Verify,
+    /// Sets a new password.
+    Reset,
+}
+
+impl Purpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Verify => "verify",
+            Purpose::Reset => "reset",
+        }
+    }
+}
+
+/// A link mailed to a person: the store keeps its token's digest, and a link is taken once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailToken {
+    pub digest: Digest,
+    pub account: String,
+    pub purpose: Purpose,
+    pub created_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
     /// Another account has the address.
@@ -134,6 +161,17 @@ pub trait Store: Send + Sync {
 
     /// Takes a challenge: it is gone after this, whatever comes next.
     fn take_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<Challenge>, StoreError>>;
+
+    /// Notes that the account's address was shown to receive mail at `at_ms`; a later time changes nothing.
+    fn set_verified<'a>(&'a self, id: &'a str, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>>;
+
+    fn mail_token<'a>(&'a self, token: &'a MailToken) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Takes a mailed link's token of `purpose`: it is gone after this. One of another purpose stays.
+    fn take_mail_token<'a>(&'a self, digest: &'a Digest, purpose: Purpose) -> BoxFut<'a, Result<Option<MailToken>, StoreError>>;
+
+    /// Drops every link of `purpose` mailed for an account, as once one of them was used.
+    fn drop_mail_tokens<'a>(&'a self, account: &'a str, purpose: Purpose) -> BoxFut<'a, Result<(), StoreError>>;
 }
 
 /// Accounts in memory, for tests and a server without a database: lost on a restart.
@@ -149,6 +187,7 @@ struct Mem {
     totp: HashMap<String, TotpState>,
     recovery: HashMap<String, Vec<Digest>>,
     challenges: HashMap<Digest, Challenge>,
+    mail_tokens: HashMap<Digest, MailToken>,
 }
 
 impl MemStore {
@@ -317,12 +356,46 @@ impl Store for MemStore {
     fn take_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<Challenge>, StoreError>> {
         Box::pin(async move { Ok(lock(&self.inner).challenges.remove(digest)) })
     }
+
+    fn set_verified<'a>(&'a self, id: &'a str, at_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            if let Some(a) = lock(&self.inner).accounts.get_mut(id) {
+                a.verified_ms = Some(a.verified_ms.map_or(at_ms, |was| was.min(at_ms)));
+            }
+            Ok(())
+        })
+    }
+
+    fn mail_token<'a>(&'a self, token: &'a MailToken) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if !m.accounts.contains_key(&token.account) {
+                return Err(StoreError::Store(format!("no account {}", token.account)));
+            }
+            m.mail_tokens.insert(token.digest.clone(), token.clone());
+            Ok(())
+        })
+    }
+
+    fn take_mail_token<'a>(&'a self, digest: &'a Digest, purpose: Purpose) -> BoxFut<'a, Result<Option<MailToken>, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if m.mail_tokens.get(digest).is_some_and(|t| t.purpose == purpose) { Ok(m.mail_tokens.remove(digest)) } else { Ok(None) }
+        })
+    }
+
+    fn drop_mail_tokens<'a>(&'a self, account: &'a str, purpose: Purpose) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            lock(&self.inner).mail_tokens.retain(|_, t| t.account != account || t.purpose != purpose);
+            Ok(())
+        })
+    }
 }
 
 /// The store's contract, for the memory store here and Postgres in the e2e tests.
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance {
-    use super::{Account, Challenge, Session, Store, StoreError, TotpState};
+    use super::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError, TotpState};
     use crate::address::Email;
     use crate::password::Hash;
     use crate::token::Digest;
@@ -352,6 +425,42 @@ pub mod conformance {
         two_factor_turns_on_and_off(store).await;
         a_code_is_accepted_once(store).await;
         a_challenge_is_taken_once(store).await;
+        a_mailed_link_is_taken_once_for_its_purpose(store).await;
+        an_address_is_verified_once(store).await;
+    }
+
+    /// A link is taken once and only for what it was sent for; dropping an account's links of one
+    /// purpose leaves the other's.
+    pub async fn a_mailed_link_is_taken_once_for_its_purpose(store: &dyn Store) {
+        store.create(&account("m1a1", "mary@example.com")).await.expect("create");
+        let link =
+            |d: &str, purpose| MailToken { digest: Digest::stored(d.repeat(64)), account: "m1a1".into(), purpose, created_ms: 5_000 };
+        store.mail_token(&link("a", Purpose::Verify)).await.expect("keep");
+        store.mail_token(&link("b", Purpose::Reset)).await.expect("keep");
+        store.mail_token(&link("c", Purpose::Reset)).await.expect("keep");
+        assert_eq!(
+            store.take_mail_token(&link("a", Purpose::Verify).digest, Purpose::Reset).await.expect("take"),
+            None,
+            "not a reset link"
+        );
+        assert_eq!(
+            store.take_mail_token(&link("a", Purpose::Verify).digest, Purpose::Verify).await.expect("take"),
+            Some(link("a", Purpose::Verify))
+        );
+        assert_eq!(store.take_mail_token(&link("a", Purpose::Verify).digest, Purpose::Verify).await.expect("take"), None, "taken once");
+        store.mail_token(&link("d", Purpose::Verify)).await.expect("keep");
+        store.drop_mail_tokens("m1a1", Purpose::Reset).await.expect("drop");
+        assert_eq!(store.take_mail_token(&link("b", Purpose::Reset).digest, Purpose::Reset).await.expect("take"), None, "dropped");
+        assert_eq!(store.take_mail_token(&link("c", Purpose::Reset).digest, Purpose::Reset).await.expect("take"), None, "dropped");
+        assert!(store.take_mail_token(&link("d", Purpose::Verify).digest, Purpose::Verify).await.expect("take").is_some(), "kept");
+    }
+
+    /// The first verification is the one kept.
+    pub async fn an_address_is_verified_once(store: &dyn Store) {
+        store.create(&account("v1a1", "vera@example.com")).await.expect("create");
+        store.set_verified("v1a1", 7_000).await.expect("verify");
+        store.set_verified("v1a1", 9_000).await.expect("verify again");
+        assert_eq!(store.by_id("v1a1").await.expect("read").expect("there").verified_ms, Some(7_000));
     }
 
     /// A pending secret, then the confirmed one with its recovery codes; off takes both.

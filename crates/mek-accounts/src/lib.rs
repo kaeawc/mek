@@ -7,12 +7,16 @@
 //! - [`limit`]: token buckets per key (a network, an address), bounded in memory.
 //! - [`store`]: where accounts and sessions are kept: in memory, or Postgres (feature `postgres`).
 //! - [`service`]: sign-up, sign-in, the signed-in account and sign-out, over a store and a clock.
+//! - [`two_factor`]: an authenticator app, recovery codes and sudo mode.
+//! - [`mail`] and [`links`]: the letters mek mails, and the links in them that verify an address and
+//!   reset a password.
 //!
-//! Nothing here sends mail yet: an account starts unverified, and `mek serve` serves these only with
-//! `MEK_ACCOUNTS=on` until verification by email exists (docs/accounts.md, step 2).
+//! `mek serve` serves these only with `MEK_ACCOUNTS=on` (docs/accounts.md).
 
 pub mod address;
 pub mod limit;
+pub mod links;
+pub mod mail;
 pub mod password;
 pub mod recovery;
 pub mod seal;
@@ -23,6 +27,7 @@ pub mod totp;
 pub mod two_factor;
 
 pub use address::Email;
+pub use mail::{Mail, Mailer, Outbox};
 pub use service::{Accounts, Policy, Refused, SignIn, SignedIn};
 pub use store::{Account, MemStore, Session, Store, StoreError};
 pub use token::Token;

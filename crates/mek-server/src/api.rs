@@ -45,8 +45,9 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `GET /api/sessions`, `GET` and `PUT /api/sessions/{id}`: the app's sessions of the person holding
 ///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
 /// - `POST /api/account/signup`, `/signin`, `/signin/code`, `/signout` and `/sudo`, the two-factor
-///   routes under `/api/account/2fa/`, and `GET /api/account`: people's accounts and their session
-///   cookie, only with `MEK_ACCOUNTS=on` (`accounts`)
+///   routes under `/api/account/2fa/`, the mailed links' `/verify`, `/verify/resend`, `/reset/start`
+///   and `/reset`, and `GET /api/account`: people's accounts and their session cookie, only with
+///   `MEK_ACCOUNTS=on` (`accounts`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
@@ -114,11 +115,15 @@ pub fn router(state: AppState) -> Router {
             .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
             .route("/api/account/2fa/totp", post(accounts::totp_start))
             .route("/api/account/2fa/totp/confirm", post(accounts::totp_confirm))
+            .route("/api/account/reset", post(accounts::reset))
+            .route("/api/account/reset/start", post(accounts::reset_start))
             .route("/api/account/signin", post(accounts::sign_in))
             .route("/api/account/signin/code", post(accounts::sign_in_code))
             .route("/api/account/signout", post(accounts::sign_out))
             .route("/api/account/signup", post(accounts::sign_up))
-            .route("/api/account/sudo", post(accounts::sudo));
+            .route("/api/account/sudo", post(accounts::sudo))
+            .route("/api/account/verify", post(accounts::verify))
+            .route("/api/account/verify/resend", post(accounts::verify_resend));
     }
     app.layer(
         ServiceBuilder::new()

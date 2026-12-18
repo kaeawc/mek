@@ -281,8 +281,8 @@ fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
     }
 }
 
-/// People's accounts, with `MEK_ACCOUNTS=on`. Off by default until mek sends the verification email
-/// (docs/accounts.md): any other value leaves them off and says so.
+/// People's accounts, with `MEK_ACCOUNTS=on`; off by default (docs/accounts.md): any other value leaves
+/// them off and says so.
 fn accounts(
     db: &crate::backend::DbArgs,
     clock: &mek_core::clock::SharedClock,
@@ -309,10 +309,48 @@ fn accounts(
             Err(error) => tracing::error!(%error, "MEK_ACCOUNTS_KEY doesn't read: two-factor is off"),
         },
     }
+    accounts = with_mail(accounts);
     tracing::info!("sign-up and sign-in on /api/account*, with MEK_ACCOUNTS=on");
     let api = mek_server::accounts::AccountsApi::new(Arc::new(accounts));
     // Fly's proxy names the client in `X-Forwarded-For`, as for strangers' requests.
     Ok(Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api }))
+}
+
+/// Mail to people through Cloudflare Email, with `MEK_MAIL_ACCOUNT_ID`, `MEK_MAIL_TOKEN` and
+/// `MEK_MAIL_FROM`, and links to `MEK_PUBLIC_URL` (on Fly, `https://<app>.fly.dev` without it). Without
+/// them no mail is sent: no address can be verified and no password reset, and the log says which is
+/// missing.
+fn with_mail(accounts: mek_accounts::Accounts) -> mek_accounts::Accounts {
+    let settings = match mek_server::mail::Settings::from_env(|name| std::env::var(name).ok()) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            tracing::warn!("MEK_MAIL_ACCOUNT_ID, MEK_MAIL_TOKEN and MEK_MAIL_FROM are not set: mek mails no one");
+            return accounts;
+        }
+        Err(name) => {
+            tracing::error!("{name} is missing or doesn't read: mek mails no one");
+            return accounts;
+        }
+    };
+    let public = std::env::var("MEK_PUBLIC_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_owned())
+        .filter(|v| v.starts_with("https://"))
+        .or_else(|| std::env::var("FLY_APP_NAME").ok().map(|app| format!("https://{}.fly.dev", app.trim())));
+    let Some(public) = public else {
+        tracing::error!("MEK_PUBLIC_URL is not an https:// address: mek mails no one, since its links would lead nowhere");
+        return accounts;
+    };
+    match mek_server::mail::Cloudflare::new(&settings) {
+        Ok(cloudflare) => {
+            tracing::info!(links = %public, "mail to people through Cloudflare Email");
+            accounts.with_mail(Arc::new(cloudflare), &public)
+        }
+        Err(error) => {
+            tracing::error!(%error, "Cloudflare Email's client: mek mails no one");
+            accounts
+        }
+    }
 }
 
 fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::provenance::Provenance>> {

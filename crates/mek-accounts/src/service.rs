@@ -13,9 +13,10 @@
 
 use crate::address::Email;
 use crate::limit::{Limits, Rate};
+use crate::mail::{Letters, Mail, Mailer};
 use crate::password::{self, Cost, Hash, PARAMS, Weak};
 use crate::seal::SealKey;
-use crate::store::{Account, Challenge, Session, Store, StoreError};
+use crate::store::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError};
 use crate::token::{self, Token};
 use mek_core::clock::SharedClock;
 use std::sync::Arc;
@@ -41,6 +42,15 @@ pub struct Policy {
     pub challenge_life: Duration,
     /// How long sudo mode lasts after the person proves it is them.
     pub sudo_for: Duration,
+    /// How long a link that verifies an address works.
+    pub verify_life: Duration,
+    /// How long a link that resets a password works.
+    pub reset_life: Duration,
+    /// Mail mek sends an address on request (a link, or the notice of a second sign-up), so no one
+    /// floods a stranger's mailbox through mek.
+    pub mail_per_address: Rate,
+    /// Password resets asked from one network.
+    pub reset_per_network: Rate,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -60,6 +70,10 @@ impl Default for Policy {
             code_per_account: Rate { burst: 5, every: Duration::from_mins(1) },
             challenge_life: Duration::from_mins(5),
             sudo_for: Duration::from_hours(2),
+            verify_life: DAY,
+            reset_life: Duration::from_hours(1),
+            mail_per_address: Rate { burst: 3, every: Duration::from_mins(20) },
+            reset_per_network: Rate { burst: 5, every: Duration::from_mins(10) },
         }
     }
 }
@@ -89,6 +103,9 @@ pub enum Refused {
     Sudo,
     #[error("two-factor is off")]
     NotOn,
+    /// A mailed link that isn't one, was used, or is too old.
+    #[error("the link is wrong, used or too old: ask for a new one")]
+    Link,
     /// The server has no `MEK_ACCOUNTS_KEY`, so it can't keep an authenticator app's secret.
     #[error("two-factor isn't available on this server")]
     NoKey,
@@ -147,6 +164,28 @@ pub struct Accounts {
     sign_up_network: Limits,
     pub(crate) codes: Limits,
     pub(crate) seal: Option<SealKey>,
+    pub(crate) post: Option<Post>,
+    pub(crate) mails: Limits,
+    pub(crate) reset_network: Limits,
+}
+
+/// What sends the letters, in the background.
+#[derive(Clone)]
+pub(crate) struct Post {
+    pub(crate) mailer: Arc<dyn Mailer>,
+    pub(crate) letters: Letters,
+}
+
+impl Post {
+    /// Sends a mail without waiting for it; a failure is logged, without the mail.
+    pub(crate) fn send(&self, mail: Mail) {
+        let sending = self.mailer.send(mail);
+        tokio::spawn(async move {
+            if let Err(error) = sending.await {
+                tracing::warn!(%error, "a mail to a person wasn't sent");
+            }
+        });
+    }
 }
 
 impl Accounts {
@@ -159,7 +198,10 @@ impl Accounts {
             sign_in_address: limits(policy.sign_in_per_address),
             sign_up_network: limits(policy.sign_up_per_network),
             codes: limits(policy.code_per_account),
+            mails: limits(policy.mail_per_address),
+            reset_network: limits(policy.reset_per_network),
             seal: None,
+            post: None,
             hashing: Semaphore::new(policy.hashing_at_once.max(1)),
             store,
             clock,
@@ -173,6 +215,20 @@ impl Accounts {
     pub fn with_seal(mut self, key: SealKey) -> Self {
         self.seal = Some(key);
         self
+    }
+
+    /// With what sends mail, and mek's address for the links in it (`https://mek.example`).
+    #[must_use]
+    pub fn with_mail(mut self, mailer: Arc<dyn Mailer>, base: &str) -> Self {
+        self.post = Some(Post { mailer, letters: Letters::new(base) });
+        self
+    }
+
+    /// Sends the letter `write` makes, if mek sends mail.
+    pub(crate) fn notify(&self, write: impl FnOnce(&Letters) -> Mail) {
+        if let Some(post) = &self.post {
+            post.send(write(&post.letters));
+        }
     }
 
     pub fn policy(&self) -> &Policy {
@@ -192,8 +248,8 @@ impl Accounts {
         tokio::task::spawn_blocking(work).await.map_err(|e| Refused::Failed(e.to_string()))
     }
 
-    /// Makes an account, unverified. If the address has one, answers the same and changes nothing: the
-    /// owner of the address hears of it by email once mek sends mail (docs/accounts.md, step 2).
+    /// Makes an account, unverified, and mails the link that verifies it. If the address has one, answers
+    /// the same and changes nothing, and its owner hears of it by mail.
     pub async fn sign_up(&self, email: &str, password: &str, network: &str) -> Result<(), Refused> {
         self.sign_up_network.take(network).map_err(Refused::Slow)?;
         let checked =
@@ -215,10 +271,27 @@ impl Accounts {
             created_ms: self.now_ms(),
             verified_ms: None,
         };
+        // Both answers mail the address once, under the same limit, so neither says which it was.
+        let mail = self.mails.take(account.email.as_str()).is_ok();
         match self.store.create(&account).await {
+            Ok(()) if mail => self.mail_verify(&account).await,
+            Err(StoreError::Taken) if mail => {
+                self.notify(|l| l.sign_up_again(&account.email));
+                Ok(())
+            }
             Ok(()) | Err(StoreError::Taken) => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Mails a new link that verifies the account's address.
+    pub(crate) async fn mail_verify(&self, account: &Account) -> Result<(), Refused> {
+        let Some(post) = &self.post else { return Ok(()) };
+        let link = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
+        let kept = MailToken { digest: link.digest(), account: account.id.clone(), purpose: Purpose::Verify, created_ms: self.now_ms() };
+        self.store.mail_token(&kept).await?;
+        post.send(post.letters.verify(&account.email, link.reveal(), self.policy.verify_life.as_secs() / 3600));
+        Ok(())
     }
 
     /// Checks an address and a password, and starts a session, or with two-factor on a challenge for
