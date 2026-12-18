@@ -1423,6 +1423,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-git"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "mek-core",
+ "mek-testkit",
+ "thiserror",
+]
+
+[[package]]
 name = "mek-github"
 version = "0.1.0"
 dependencies = [
