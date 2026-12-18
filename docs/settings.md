@@ -104,7 +104,8 @@ The values resolve without a CR: what a CR's trailers would change is the CR's o
 
 `mek settings`, shaped like `gh config` and `gh variable`. `-R OWNER/NAME` names a repository,
 `--owner OWNER` a tenant; one of them is required. The token is `MEK_TOKEN`, never an argument; the
-server is `--server` or `MEK_URL`. `--json` prints the server's answer.
+server is `--server` or `MEK_URL`; an agent, or a caller with no terminal, may only name `MEK_URL`'s
+server with `--server`, so `MEK_TOKEN` goes nowhere else. `--json` prints the server's answer.
 
 ```
 mek settings list -R tinkworks/mek

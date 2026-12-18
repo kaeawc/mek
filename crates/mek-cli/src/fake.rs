@@ -351,6 +351,7 @@ pub(crate) mod script {
         let repo = Repository::parse("o/r");
         let ctx = Context {
             backend: Arc::new(script),
+            mek: Arc::new(crate::backend::Mek::at("http://127.0.0.1:9", None)),
             repo,
             clock: Arc::new(clock),
             sleeper,

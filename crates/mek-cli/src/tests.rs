@@ -85,3 +85,62 @@ fn only_a_person_at_a_terminal_has_no_limit() {
         }
     }
 }
+
+/// What two servers on this machine were sent as `authorization`: an Enterprise Server's and mek's.
+fn sent(server: &crate::fake::FakeServer) -> Vec<Option<String>> {
+    server.requests().iter().map(|r| r.header("authorization").map(str::to_owned)).collect()
+}
+
+/// Each host gets its own token and no other, whichever way it was named; without one, no request at all.
+#[tokio::test]
+async fn each_host_gets_its_own_token_and_no_other() {
+    use crate::fake::{FakeServer, Reply};
+    let github = FakeServer::start(|_, _| Reply::status(404)).await;
+    let mek = FakeServer::start(|_, _| Reply::json(&serde_json::json!({"key": "trust", "value": "remote", "source": "server"}))).await;
+    let mek_url = format!("http://{}", mek.address);
+    let tokens = Around::default()
+        .var("GH_HOST", &github.address)
+        .var("GH_ENTERPRISE_TOKEN", "server-secret")
+        .var("GH_TOKEN", "dotcom-secret")
+        .var("MEK_URL", &mek_url)
+        .var("MEK_TOKEN", "mek-secret")
+        .gh(&mek.address, "stored-secret");
+    let asked = |host: Option<&str>| Asked { host: host.map(str::to_owned), repo: Some("o/r".to_owned()) };
+    let open = |host: Option<&str>, around: &Around| connect(&asked(host), around, Limits::TERMINAL, None, |_| ());
+    let get = OPERATIONS.iter().find(|o| o.command == ("settings", "get")).expect("settings get");
+    let key = || serde_json::json!({"key": "trust"}).as_object().cloned().expect("an object");
+    let repo = Repository::parse("o/r").expect("a repository");
+
+    // GH_HOST names the Enterprise Server: GitHub's questions go there, settings to mek, from one context.
+    let ctx = open(None, &tokens).expect("a context");
+    assert_eq!(ctx.backend.host(), github.address);
+    ctx.backend.run(&repo, 1).await.expect_err("the fake has no run");
+    assert_eq!(get.call(&ctx, key()).await.expect("an answer").text(0), "remote\n");
+    // GH_HOST naming mek's server with an Enterprise token set: which it is, is not guessed.
+    let both = open(None, &tokens.clone().var("GH_HOST", &mek.address)).err().expect("MEK_URL and the Enterprise token's server");
+    assert!(both.to_string().starts_with("MEK_URL and GH_HOST name the same server"), "{both}");
+    // Without one, GH_HOST naming mek's server makes it mek: gh's token stays home.
+    let mut no_enterprise = Around::default().var("GH_TOKEN", "dotcom-secret").var("MEK_URL", &mek_url).var("MEK_TOKEN", "mek-secret");
+    no_enterprise = no_enterprise.gh(&mek.address, "stored-secret").var("GH_HOST", &mek.address);
+    let ctx = open(None, &no_enterprise).expect("a context");
+    assert_eq!(ctx.backend.host(), "mek");
+    get.call(&ctx, key()).await.expect("an answer");
+    ctx.backend.run(&repo, 1).await.expect_err("mek answers no runs yet");
+
+    let github_got = sent(&github);
+    assert!(!github_got.is_empty() && github_got.iter().all(|a| a.as_deref() == Some("Bearer server-secret")), "{github_got:?}");
+    assert_eq!(sent(&mek), [Some("Bearer mek-secret".to_owned()), Some("Bearer mek-secret".to_owned())]);
+
+    // Without tokens: GitHub isn't asked, mek's server isn't asked, and each says which token is missing.
+    let bare = Around::default().var("GH_HOST", &github.address).var("MEK_URL", &mek_url);
+    assert_eq!(open(None, &bare).err().expect("no GitHub token").exit(), 4);
+    let ctx = open(Some("mek"), &bare).expect("mek needs no token to start");
+    let missing = get.call(&ctx, key()).await.expect_err("no MEK_TOKEN");
+    assert_eq!((missing.exit(), missing.to_string().contains("MEK_TOKEN")), (4, true), "{missing}");
+    assert_eq!((sent(&github).len(), sent(&mek).len()), (github_got.len(), 2), "nothing more was sent");
+
+    // A MEK_URL of GitHub's is refused before anything is sent: mek's token never goes to GitHub.
+    let ctx = open(Some("mek"), &tokens.clone().var("MEK_URL", "https://api.github.com")).expect("a context");
+    let refused = get.call(&ctx, key()).await.expect_err("GitHub's");
+    assert!(refused.to_string().contains("mek's token never goes to GitHub"), "{refused}");
+}

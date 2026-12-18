@@ -1,5 +1,8 @@
 //! Which server and repository a question is about: the flags, else the environment, else the git
 //! remote. Never a guess: a repository that is on another server than the one chosen is an error.
+//!
+//! A host is GitHub's (github.com, `SUBDOMAIN.ghe.com`, an Enterprise Server) or mek's own server: the
+//! word `mek`, or the host of `MEK_URL` (else of <https://mek.fly.dev>), however it was named.
 
 use crate::error::Error;
 use std::fmt;
@@ -77,6 +80,61 @@ pub(crate) enum Kind {
     Enterprise,
 }
 
+/// mek's own server when `MEK_URL` names none.
+pub(crate) const MEK_DEFAULT: &str = "https://mek.fly.dev";
+
+/// mek's server: `MEK_URL`, else [`MEK_DEFAULT`], without a final slash.
+pub(crate) fn mek_server(around: &dyn Surroundings) -> Result<String, Error> {
+    let url = match around.var("MEK_URL") {
+        Some(url) => mek_url(&url, "MEK_URL")?,
+        None => MEK_DEFAULT.to_owned(),
+    };
+    conflict(&url, around)?;
+    Ok(url)
+}
+
+/// A URL of mek's server, from `source`. `MEK_TOKEN` goes there, so it is never one of GitHub's. What
+/// can't be read as a host is refused too.
+pub(crate) fn mek_url(url: &str, source: &str) -> Result<String, Error> {
+    let not_mek = || Error::Usage(format!("{source} isn't mek's server: write https://HOST, or http:// for one on this machine"));
+    let url = crate::daemon::server_url(url).map_err(|_| not_mek())?;
+    let (host, _) = endpoint(&url).ok_or_else(not_mek)?;
+    let github = ["github.com", "ghe.com"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
+    if github {
+        return Err(Error::Usage(format!("{source} is GitHub's, not mek's server: mek's token never goes to GitHub")));
+    }
+    Ok(url)
+}
+
+/// Where a URL goes: its host, lowercase and without a final dot, and its port, the scheme's if none is
+/// written. `https://Mek.example.:443/x` and `https://mek.example` are the same server.
+pub(crate) fn endpoint(url: &str) -> Option<(String, u16)> {
+    let uri: http::Uri = url.parse().ok()?;
+    let default = match uri.scheme_str()? {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    let host = uri.host()?.to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    (!host.is_empty()).then(|| (host.to_owned(), uri.port_u16().unwrap_or(default)))
+}
+
+/// mek's server `url` that is also the Enterprise Server whose token is set: which one it is isn't
+/// mek's to guess, since either guess sends one of the tokens to the other's server.
+fn conflict(url: &str, around: &dyn Surroundings) -> Result<(), Error> {
+    let Some(token) = crate::token::VARIABLES[2..].iter().find(|name| around.var(name).is_some()) else { return Ok(()) };
+    let Some(named) = around.var("GH_HOST").and_then(|name| Host::parse(&name)).filter(|host| host.kind == Kind::Enterprise) else {
+        return Ok(());
+    };
+    if endpoint(&named.api()).is_some_and(|server| Some(server) == endpoint(url)) {
+        return Err(Error::Usage(format!(
+            "MEK_URL and GH_HOST name the same server, {named}, and {token} is set for it: unset one, since mek's token and GitHub's never go to the same server"
+        )));
+    }
+    Ok(())
+}
+
 /// A server to ask, by the name people use for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Host {
@@ -85,6 +143,18 @@ pub struct Host {
 }
 
 impl Host {
+    /// mek's own server.
+    pub(crate) fn mek() -> Host {
+        Host { name: "mek".to_owned(), kind: Kind::Mek }
+    }
+
+    /// The same host, as mek's own if it is where `MEK_URL` points ([`endpoint`]): whoever names it, its
+    /// token is `MEK_TOKEN` and never GitHub's.
+    fn known(self, mek: Option<&(String, u16)>) -> Host {
+        let at_mek = mek.is_some_and(|mek| endpoint(&self.api()).as_ref() == Some(mek));
+        if self.kind == Kind::Enterprise && at_mek { Host::mek() } else { self }
+    }
+
     /// Reads `mek`, `github.com`, `acme.ghe.com` or an Enterprise Server's `host[:port]`.
     pub fn parse(text: &str) -> Option<Host> {
         let name = text.to_ascii_lowercase();
@@ -164,11 +234,22 @@ pub struct Target {
 
 impl Target {
     pub fn choose(asked: &Asked, around: &dyn Surroundings) -> Result<Target, Error> {
+        // A malformed MEK_URL is an error only where mek's server is asked; here it matches no host.
+        let mek = around.var("MEK_URL").map_or_else(|| Ok(MEK_DEFAULT.to_owned()), |url| mek_url(&url, "MEK_URL")).ok();
+        if let Some(url) = &mek {
+            conflict(url, around)?;
+        }
+        let mek = mek.as_deref().and_then(endpoint);
+        let mek = mek.as_ref();
         let host_in = |source: &str, text: String| {
-            Host::parse(&text).ok_or_else(|| Error::Usage(format!("{source} isn't a host name, such as github.com or github.example.com")))
+            Host::parse(&text)
+                .map(|host| host.known(mek))
+                .ok_or_else(|| Error::Usage(format!("{source} isn't a host name, such as github.com, github.example.com or mek")))
         };
         let repo_in = |source: &str, text: &str| {
-            specified(text).ok_or_else(|| Error::Usage(format!("{source} isn't a repository: write OWNER/NAME or HOST/OWNER/NAME")))
+            specified(text)
+                .map(|(host, repo)| (host.map(|host| host.known(mek)), repo))
+                .ok_or_else(|| Error::Usage(format!("{source} isn't a repository: write OWNER/NAME or HOST/OWNER/NAME")))
         };
         let spec = match (&asked.repo, around.var("GH_REPO")) {
             (Some(text), _) => Some(repo_in("--repo", text)?),
@@ -183,6 +264,7 @@ impl Target {
             (None, None, None) => None,
         };
         let remote = if named.is_some() && spec_repo.is_some() { None } else { remote(&around.remotes()) };
+        let remote = remote.map(|(host, repo)| (host.known(mek), repo));
         let host = named.or_else(|| Some(remote.as_ref()?.0.clone())).unwrap_or(Host { name: "github.com".into(), kind: Kind::GitHub });
         // mek's repositories are GitHub's: there the repository may be on any host.
         let here = |on: &Host| *on == host || host.kind == Kind::Mek;
@@ -350,6 +432,120 @@ mod tests {
         assert_eq!(clash, "the repository is on github.com, but the host asked for is git.example.com");
         assert_eq!(choose(Some("mek"), None, &checkout), Ok(found("mek", "o/r")), "mek's repositories are GitHub's");
         assert_eq!(choose(Some("mek"), Some("github.com/a/b"), &checkout), Ok(found("mek", "a/b")));
+    }
+
+    /// Each shape of input, with the flag before the environment and that before the remote, for a host of
+    /// GitHub's and for mek's.
+    #[test]
+    fn every_shape_names_a_host_in_the_same_order() {
+        let remote = Around::default().remote("origin", "https://github.com/o/r");
+        let env = remote.clone().var("GH_HOST", "mek");
+        // HOST/OWNER/NAME
+        assert_eq!(choose(None, Some("mek/a/b"), &remote), Ok(found("mek", "a/b")));
+        assert_eq!(choose(None, Some("github.com/a/b"), &env), Ok(found("github.com", "a/b")), "the flag's host, not GH_HOST");
+        // OWNER/NAME with --host, else GH_HOST, else the remote's host
+        assert_eq!(choose(Some("github.com"), Some("a/b"), &env), Ok(found("github.com", "a/b")));
+        assert_eq!(choose(None, Some("a/b"), &env), Ok(found("mek", "a/b")));
+        assert_eq!(choose(None, Some("a/b"), &remote), Ok(found("github.com", "a/b")));
+        // Nothing named: the remote, on the host named if there is one
+        assert_eq!(choose(None, None, &env), Ok(found("mek", "o/r")));
+        assert_eq!(choose(Some("github.com"), None, &env), Ok(found("github.com", "o/r")));
+        assert_eq!(choose(None, None, &remote), Ok(found("github.com", "o/r")));
+        // GH_REPO is a repository in the environment: after --repo, before the remote
+        let repo_env = remote.var("GH_REPO", "mek/e/r");
+        assert_eq!(choose(None, None, &repo_env), Ok(found("mek", "e/r")));
+        assert_eq!(choose(None, Some("a/b"), &repo_env), Ok(found("github.com", "a/b")));
+    }
+
+    /// mek's server is mek's however it is named, so it gets `MEK_TOKEN` and never a GitHub token.
+    #[test]
+    fn mek_s_server_is_mek_by_any_name() {
+        let local = Around::default().var("MEK_URL", "http://127.0.0.1:4000/");
+        assert_eq!(choose(Some("127.0.0.1:4000"), Some("o/r"), &local), Ok(found("mek", "o/r")));
+        assert_eq!(choose(None, Some("127.0.0.1:4000/o/r"), &local), Ok(found("mek", "o/r")));
+        assert_eq!(choose(None, Some("o/r"), &local.clone().var("GH_HOST", "127.0.0.1:4000")), Ok(found("mek", "o/r")));
+        assert_eq!(choose(None, None, &local.clone().remote("origin", "http://127.0.0.1:4000/o/r.git")), Ok(found("mek", "o/r")));
+        assert_eq!(choose(Some("127.0.0.1:4001"), None, &local), Ok(("127.0.0.1:4001".into(), None)), "another port: not mek");
+        // Without MEK_URL, mek's own.
+        assert_eq!(choose(None, Some("MEK.fly.dev/o/r"), &Around::default()), Ok(found("mek", "o/r")));
+        assert_eq!(choose(Some("mek.fly.dev"), None, &local), Ok(("mek.fly.dev".into(), None)), "MEK_URL moved it");
+        // A malformed MEK_URL names no host, and asking GitHub doesn't fail on it.
+        let broken = Around::default().var("MEK_URL", "mek.example").remote("origin", "https://github.com/o/r");
+        assert_eq!(choose(None, None, &broken), Ok(found("github.com", "o/r")));
+        assert!(mek_server(&broken).expect_err("no scheme").to_string().starts_with("MEK_URL isn't mek's server"));
+    }
+
+    #[test]
+    fn mek_s_server_is_never_one_of_github_s() {
+        for url in ["https://github.com", "https://api.github.com/", "https://api.acme.ghe.com", "https://x@github.com"] {
+            let error = mek_url(url, "MEK_URL").expect_err(url).to_string();
+            assert_eq!(error, "MEK_URL is GitHub's, not mek's server: mek's token never goes to GitHub", "{url}");
+        }
+        for url in ["http://mek.example", "mek.example", "ftp://mek.example", ""] {
+            assert!(mek_url(url, "--server").expect_err(url).to_string().starts_with("--server isn't mek's server"), "{url}");
+        }
+        assert_eq!(mek_url("https://mek.example/", "MEK_URL").ok(), Some("https://mek.example".to_owned()));
+        assert_eq!(mek_url("http://localhost:8080", "MEK_URL").ok(), Some("http://localhost:8080".to_owned()));
+        assert_eq!(mek_server(&Around::default()).ok(), Some(MEK_DEFAULT.to_owned()));
+    }
+
+    /// Review of #102, finding 1: hosts of GitHub's that `Host::parse` can't read were taken for mek's.
+    #[test]
+    fn mek_token_never_goes_to_a_github_host_that_parse_cannot_read() {
+        for url in [
+            "https://uploads.github.com",
+            "https://gist.github.com/x",
+            "https://api.github.com.",
+            "https://API.GitHub.COM:443",
+            "https://github.com.:8443",
+            "https://x.SUB.ghe.com",
+            "https://api.x.acme.ghe.com",
+            "https://ghe.com",
+        ] {
+            for source in ["MEK_URL", "--server"] {
+                let error = mek_url(url, source).expect_err(url).to_string();
+                assert_eq!(error, format!("{source} is GitHub's, not mek's server: mek's token never goes to GitHub"), "{url}");
+            }
+        }
+        assert!(mek_url("https://", "MEK_URL").is_err(), "no host: refused");
+        for url in ["https://notgithub.com", "https://github.community.example", "http://[::1]:4000"] {
+            assert!(mek_url(url, "MEK_URL").is_ok(), "{url}");
+        }
+    }
+
+    /// Review of #102, finding 2: a default port or a final dot made mek's server another host, and gave it
+    /// GitHub's Enterprise token.
+    #[test]
+    fn mek_s_server_is_mek_with_a_default_port_or_a_final_dot() {
+        for url in ["https://mek.example:443", "https://MEK.example./", "https://mek.example.:443/x"] {
+            let around = Around::default().var("MEK_URL", url).var("GH_HOST", "mek.example");
+            assert_eq!(choose(None, Some("o/r"), &around), Ok(found("mek", "o/r")), "{url}");
+            assert_eq!(choose(Some("mek.example:443"), Some("o/r"), &around), Ok(found("mek", "o/r")), "{url}");
+        }
+        let local = Around::default().var("MEK_URL", "http://localhost:80");
+        assert_eq!(choose(Some("localhost"), Some("o/r"), &local), Ok(found("mek", "o/r")));
+        let https = Around::default().var("MEK_URL", "https://mek.example:80");
+        assert_eq!(choose(Some("mek.example"), None, &https), Ok(("mek.example".into(), None)), "another port: not mek");
+    }
+
+    /// Review of #102, finding 3: `MEK_URL` on the Enterprise Server whose token is set is refused, not guessed.
+    #[test]
+    fn mek_url_on_the_enterprise_server_with_its_token_is_refused() {
+        for token in ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
+            let around = Around::default().var("MEK_URL", "https://ghe.corp:443").var("GH_HOST", "GHE.corp").var(token, "t");
+            let error = format!(
+                "MEK_URL and GH_HOST name the same server, ghe.corp, and {token} is set for it: unset one, since mek's token and \
+                 GitHub's never go to the same server"
+            );
+            assert_eq!(choose(None, Some("o/r"), &around), Err(error.clone()));
+            assert_eq!(choose(Some("mek"), Some("o/r"), &around), Err(error.clone()), "settings ask mek");
+            assert_eq!(mek_server(&around).map_err(|e| e.to_string()), Err(error));
+        }
+        // Without the token, or with GH_HOST elsewhere, mek's server is mek.
+        let around = Around::default().var("MEK_URL", "https://ghe.corp").var("GH_HOST", "ghe.corp");
+        assert_eq!(choose(None, Some("o/r"), &around), Ok(found("mek", "o/r")));
+        let elsewhere = around.var("GH_HOST", "git.corp").var("GH_ENTERPRISE_TOKEN", "t");
+        assert_eq!(choose(None, Some("o/r"), &elsewhere), Ok(found("git.corp", "o/r")));
     }
 
     #[test]

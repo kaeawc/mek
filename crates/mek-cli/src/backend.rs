@@ -1,9 +1,10 @@
 //! What every server mek can ask has to answer.
 
 use crate::error::Error;
-use crate::host::Repository;
+use crate::host::{Repository, Surroundings, mek_server};
 use crate::model::{Checks, Filter, Job, Quota, Run, Runs};
 use crate::text::Text;
+use crate::token::MekToken;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -66,9 +67,42 @@ fn unsupported<'a, T: Send + 'a>(host: &str, why: &'static str, operation: &'sta
     Box::pin(std::future::ready(Err(error)))
 }
 
-/// mek itself. Nothing yet: docs/cli.md names the endpoints it needs.
-#[derive(Clone, Copy, Debug)]
-pub struct Mek;
+/// mek's own server: where it is and its token, `MEK_TOKEN`, which goes there and nowhere else. It
+/// answers no question about runs yet (docs/cli.md names the endpoints it needs); what is mek's alone,
+/// such as `mek settings`, asks it whatever host the repository is on.
+#[derive(Clone, Debug)]
+pub struct Mek {
+    /// The URL, or why `MEK_URL` names none, said when it is asked.
+    server: Result<String, String>,
+    token: Option<MekToken>,
+}
+
+impl Mek {
+    /// The server `MEK_URL` names, else mek's, with `MEK_TOKEN` if it is set. Neither is checked until
+    /// the server is asked, so a question for GitHub doesn't fail on them.
+    pub fn of(around: &dyn Surroundings) -> Mek {
+        Mek { server: mek_server(around).map_err(|e| e.to_string()), token: MekToken::find(around) }
+    }
+
+    /// A server at `server`, a URL without a final slash, with `token`.
+    #[cfg(test)]
+    pub(crate) fn at(server: &str, token: Option<&str>) -> Mek {
+        Mek { server: Ok(server.to_owned()), token: token.map(|t| MekToken(t.to_owned())) }
+    }
+
+    /// Its URL, without a final slash.
+    pub(crate) fn server(&self) -> Result<&str, Error> {
+        self.server.as_deref().map_err(|why| Error::Usage(why.clone()))
+    }
+
+    /// Its token, or what to do without one.
+    pub(crate) fn token(&self) -> Result<&MekToken, Error> {
+        self.token.as_ref().ok_or_else(|| Error::SignIn {
+            host: "mek".into(),
+            hint: "set MEK_TOKEN to your mek API token; it is never taken from the command line".into(),
+        })
+    }
+}
 
 impl Backend for Mek {
     fn host(&self) -> &'static str {

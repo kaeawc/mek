@@ -1,5 +1,7 @@
 //! The token of one host: from the environment, else from `gh`. mek has no flag for one and stores
-//! none. [`Token`] is made for a host and only `github.rs` can read it.
+//! none. [`Token`] is made for a host of GitHub's and only `github.rs` can read it; [`MekToken`] is
+//! `MEK_TOKEN`, for mek's own server only. Neither type is ever the other, so neither token reaches the
+//! other's host.
 
 use crate::error::Error;
 use crate::host::{Host, Kind, Surroundings};
@@ -17,6 +19,23 @@ impl fmt::Debug for Token {
     }
 }
 
+/// mek's token, `MEK_TOKEN`. Like [`Token`], it has no `Display`, and its `Debug` doesn't show it.
+#[derive(Clone)]
+pub struct MekToken(pub(crate) String);
+
+impl fmt::Debug for MekToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MekToken(..)")
+    }
+}
+
+impl MekToken {
+    /// `MEK_TOKEN`, if it is set. Never a GitHub variable, and never `gh`'s.
+    pub(crate) fn find(around: &dyn Surroundings) -> Option<MekToken> {
+        around.var("MEK_TOKEN").map(MekToken)
+    }
+}
+
 impl Token {
     /// The token for `host`.
     ///
@@ -30,7 +49,10 @@ impl Token {
             Kind::GitHub => (&VARIABLES[..2], named.as_ref().is_none_or(|n| n.kind != Kind::Residency)),
             Kind::Residency => (&VARIABLES[..2], named.as_ref() == Some(host)),
             Kind::Enterprise => (&VARIABLES[2..], named.as_ref() == Some(host)),
-            Kind::Mek => return Err(Error::SignIn { host: host.to_string(), hint: "mek has no sign-in for programs yet".into() }),
+            Kind::Mek => {
+                let hint = "mek's server takes MEK_TOKEN, never a GitHub token".into();
+                return Err(Error::SignIn { host: host.to_string(), hint });
+            }
         };
         let set = names.iter().find_map(|name| Some((*name, around.var(name)?)));
         let found = match &set {

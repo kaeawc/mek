@@ -433,6 +433,8 @@ impl Limits {
 #[derive(Clone)]
 pub struct Context {
     pub backend: Arc<dyn Backend>,
+    /// mek's own server, for what only mek has. Its token never goes to `backend` unless that is mek.
+    pub mek: Arc<crate::backend::Mek>,
     pub repo: Option<Repository>,
     pub clock: SharedClock,
     pub sleeper: Arc<dyn Sleep>,
