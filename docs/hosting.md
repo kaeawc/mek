@@ -19,6 +19,7 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
 | `https://mek.fly.dev/daemon/*` | takes a local `mek daemon`'s blobs and change manifests; a 404 before `MEK_DAEMON_TOKEN` is set | whoever has the daemon token. Others get a 401 |
 | `https://mek.fly.dev/api/owners/*`, `/api/repos/*` | the settings stored for a tenant or a repository, and their audit log ([settings.md](settings.md)); a 404 before `MEK_API_TOKENS` is set | whoever has a token for that tenant; changing needs `maintain`, `admin` or an agent's `settings:write`. Others get a 401 or a 403 |
+| `https://mek.fly.dev/api/repos/*/requests` | `POST` keeps a stranger's request to a repository of a tenant `MEK_API_TOKENS` names, rate-limited and capped ([requests.md](requests.md)); `GET` lists them | `POST`: anyone, and it answers only `received`. `GET`: a person with `maintain` or `admin`; an agent's token gets a 403 |
 | port 9091: `/metrics`, `/readyz` | request counts and latency, push-to-verdict timing; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
 | port 9091: `POST /jobs/ping` | adds a `ping` job, deduped per message per minute; only with `MEK_JOBS` | the same |
 

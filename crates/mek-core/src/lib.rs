@@ -15,6 +15,7 @@ pub mod random;
 pub mod ratelimit;
 pub mod retry;
 pub mod stats;
+pub mod text;
 pub mod wait;
 
 #[cfg(test)]

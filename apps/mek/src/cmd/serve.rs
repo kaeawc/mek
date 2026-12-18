@@ -85,6 +85,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
         None => None,
     };
+    let requests = match &tokens {
+        Some(tokens) => {
+            tracing::info!("strangers' requests on /api/repos/*/requests, for the tenants MEK_API_TOKENS names");
+            Some(mek_server::requests::RequestsApi::new(tokens.clone(), crate::backend::requests_store(&a.db)?, clock.clone()))
+        }
+        None => None,
+    };
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -107,6 +114,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         daemon,
         provenance,
         settings,
+        requests,
         checks,
         app: a.app_dir.clone(),
         ..Default::default()

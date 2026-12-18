@@ -63,6 +63,9 @@ pub enum Action {
     WriteSettings,
     /// Read a repository's runs as GitHub's checks and statuses (docs/github-api.md).
     ReadChecks,
+    /// Read the requests strangers sent a repository (docs/requests.md). A person only: no agent's grant
+    /// names it, ever.
+    ReadRequests,
 }
 
 /// Who holds a token.
@@ -92,9 +95,11 @@ pub fn allows(tenant: &Scope, grant: Grant, action: Action, scope: &Scope) -> bo
         return false;
     }
     match (grant, action) {
-        (Grant::Role(role), Action::WriteSettings) => role >= Role::Maintain,
-        // A person with any role reads the checks; no agent's grant names them yet.
-        (Grant::ReadSettings, Action::WriteSettings) | (Grant::ReadSettings | Grant::WriteSettings, Action::ReadChecks) => false,
+        (Grant::Role(role), Action::WriteSettings | Action::ReadRequests) => role >= Role::Maintain,
+        // A person with any role reads the checks; no agent's grant names them yet. Strangers' requests
+        // never reach an agent, so no agent's grant reads them (docs/platform.md).
+        (Grant::ReadSettings, Action::WriteSettings)
+        | (Grant::ReadSettings | Grant::WriteSettings, Action::ReadChecks | Action::ReadRequests) => false,
         (_, Action::ReadSettings) | (Grant::WriteSettings, Action::WriteSettings) | (Grant::Role(_), Action::ReadChecks) => true,
     }
 }
@@ -209,6 +214,16 @@ impl ApiTokens {
     /// The tenant and grant of the token `presented`, if it is one.
     pub(crate) fn grant(&self, presented: &[u8]) -> Option<(&Scope, Grant)> {
         self.find(presented).map(|token| (&token.tenant, token.grant))
+    }
+
+    /// Who holds the token `presented`, its tenant and grant, if it is one.
+    pub(crate) fn holder(&self, presented: &[u8]) -> Option<(&Principal, &Scope, Grant)> {
+        self.find(presented).map(|token| (&token.principal, &token.tenant, token.grant))
+    }
+
+    /// Whether some token names `tenant`: a tenant mek serves.
+    pub(crate) fn serves(&self, tenant: &Scope) -> bool {
+        self.0.iter().any(|token| token.tenant == *tenant)
     }
 }
 
@@ -672,5 +687,23 @@ mod tests {
         }
         let other = Scope::repository("other", "widgets").expect("ok");
         assert!(!allows(&acme, Grant::Role(Role::Admin), Action::ReadChecks, &other));
+    }
+
+    /// Strangers' requests: a person with `maintain` or `admin`, in their own tenant; never an agent's
+    /// grant, whatever it names. A new grant has to be placed here, or this doesn't compile.
+    #[test]
+    fn no_agent_grant_reads_strangers_requests() {
+        let acme = Scope::tenant("acme").expect("ok");
+        let widgets = Scope::repository("acme", "widgets").expect("ok");
+        let roles = [Role::Read, Role::Triage, Role::Write, Role::Maintain, Role::Admin].map(Grant::Role);
+        for grant in roles.into_iter().chain([Grant::ReadSettings, Grant::WriteSettings]) {
+            let person = match grant {
+                Grant::Role(role) => role >= Role::Maintain,
+                Grant::ReadSettings | Grant::WriteSettings => false,
+            };
+            assert_eq!(allows(&acme, grant, Action::ReadRequests, &widgets), person, "{grant:?}");
+        }
+        let other = Scope::repository("other", "widgets").expect("ok");
+        assert!(!allows(&acme, Grant::Role(Role::Admin), Action::ReadRequests, &other));
     }
 }
