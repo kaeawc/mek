@@ -55,7 +55,9 @@ def mek_library(name, deps = [], dev_deps = [], compile_data = [], crate_feature
         size = "small",
         aliases = aliases(normal_dev = True, proc_macro_dev = True),
         crate = ":" + name,
-        data = [":repo_files", "//:Cargo.toml"],
+        # The test compiles the crate's sources again, so it needs what they read too.
+        compile_data = compile_data,
+        data =[":repo_files", "//:Cargo.toml"],
         env = {"CARGO_MANIFEST_DIR": native.package_name()},
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
