@@ -19,7 +19,7 @@ pub(crate) fn module() -> Surface {
 }
 
 /// A leaked secret interrupts, whatever else waits (security.rs): it leads, above the ranked list.
-const INTERRUPT: (&str, &str) = ("Rotate the leaked cloud key", "ledger");
+pub(crate) const INTERRUPT: (&str, &str) = ("Rotate the leaked cloud key", "ledger");
 
 /// The inbox's decisions in the org, in the inbox's order (`mek_ux::inbox`).
 fn needs(s: &State) -> Vec<inbox::Need> {
