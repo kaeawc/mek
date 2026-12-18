@@ -1,7 +1,8 @@
 //! Machines for the jobs that need one (docs/design.md, "The $25 limit").
 //!
 //! - [`Provider`]: start a machine for a job, stop it, report its state and what it cost. Fly is
-//!   the first; another provider implements the same three calls. [`FakeProvider`] is for tests.
+//!   the first; another provider implements the same three calls. [`FlyProvider`] is Fly's, one
+//!   request per call; [`FakeProvider`] is for tests.
 //! - [`Ledger`]: the month's spending in integer cents, with mek's own server booked from the
 //!   month's start. A machine's most possible cost is booked before it starts, and the booking
 //!   becomes what it did cost when it is gone; one running when the month turns is booked in the
@@ -17,12 +18,14 @@
 
 pub mod decide;
 pub mod fake;
+pub mod fly;
 pub mod ledger;
 pub mod money;
 pub mod provider;
 
 pub use decide::{Decision, Machines, Origin, Placement, Started, Unplaced, decide};
 pub use fake::FakeProvider;
+pub use fly::{FlyProvider, Template};
 pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
 pub use money::{Cents, Month, Size};
 pub use provider::{Job, MachineId, Provider, ProviderError, State, Status};

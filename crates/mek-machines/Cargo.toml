@@ -14,7 +14,12 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+bytes.workspace = true
+http.workspace = true
+mek-client.workspace = true
 mek-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
