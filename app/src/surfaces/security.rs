@@ -79,7 +79,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         ui::cells(&[
             (24.0, ui::status(if f.reachable() { Status::Blocked } else { Status::Idle }, &p)),
             (0.0, t(f.what, ui::body(), p.ink)),
-            (240.0, t(f.line(), ui::small(), if f.reachable() { p.bad } else { p.muted })),
+            (290.0, t(f.line(), ui::small(), if f.reachable() { p.bad } else { p.muted })),
             (70.0, if f.severity == "high" { ui::pill(f.severity, p.bad) } else { t(f.severity, ui::small(), p.faint) }),
         ])
         .key(format!("fix-{i}"))
