@@ -12,6 +12,7 @@ pub mod access;
 pub mod agent;
 mod author;
 pub mod change;
+pub mod code;
 pub mod inbox;
 pub mod insight;
 pub mod nav;
