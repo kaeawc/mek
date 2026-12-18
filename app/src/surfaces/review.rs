@@ -2,7 +2,7 @@
 //! file; lenses regroup the same content. Findings look like what they are and name their
 //! sources; mechanical changes fold to one verified line; each changed line shows its tests.
 
-use rune::{Cx, El, Tx, col, el, memo, row};
+use rune::{Color, Cx, El, Tx, col, el, memo, row};
 
 use crate::State;
 use crate::surfaces::Surface;
@@ -217,11 +217,13 @@ fn diff_line(i: usize, p: Pal) -> El {
     let (sign, src) = DIFF[i % DIFF.len()];
     let block = i / DIFF.len();
     let uncovered = sign == '+' && (i % DIFF.len() == 8 || i % DIFF.len() == 9) && block == 0;
-    let (mark, mc, help) = match sign {
-        '+' if uncovered => ("○", p.bad, "uncovered: no test ran this line"),
-        '+' if i % 5 == 2 => ("◆", p.ok, "covered, mutants killed: proration::rounds_down, proration::refund_31_30 (passed)"),
-        '+' => ("●", p.ok, "covered: proration::whole_period (passed)"),
-        _ => (" ", p.faint, ""),
+    // The same two marks as a change's files: who wrote the line, and whether a test ran it.
+    let (who, who_help) = if sign == '+' { (p.agent, "waaagh-impl wrote this line, under grant g-17") } else { (Color::TRANSPARENT, "") };
+    let (tested, help) = match sign {
+        '+' if uncovered => (p.bad, "no test ran this line"),
+        '+' if i % 5 == 2 => (p.fact, "a test ran it, and mutants were killed: proration::rounds_down, proration::refund_31_30 (passed)"),
+        '+' => (p.fact, "a test ran it: proration::whole_period (passed)"),
+        _ => (Color::TRANSPARENT, ""),
     };
     let (fill, sc) = match sign {
         '+' => (p.ok.alpha(0.08), p.ok),
@@ -235,8 +237,9 @@ fn diff_line(i: usize, p: Pal) -> El {
         .gap(8.0)
         .center_y()
         .fill(fill)
-        .child(t(mark, ui::mono(), mc).w(14.0).help(help))
         .child(t(format!("{:>4}", 1 + i), ui::mono(), p.faint).w(40.0))
+        .child(ui::gutter_mark(who, who_help))
+        .child(ui::gutter_mark(tested, help))
         .child(t(sign.to_string(), ui::mono(), sc).w(10.0))
         .child(t(src, ui::mono(), p.ink).grow(1.0))
 }

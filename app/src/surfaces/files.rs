@@ -186,11 +186,6 @@ fn file_row(i: usize, f: &File, selected: bool, p: &Pal) -> El {
         .child(cols.grow(1.0).shrink())
 }
 
-/// A thin mark beside a line: who wrote it, or whether a test ran it.
-fn bar(c: Color, help: &'static str) -> El {
-    row().w(12.0).h(20.0).justify_center().center_y().help(help).child(row().w(3.0).h(16.0).radius(1.5).fill(c))
-}
-
 fn diff(i: usize, f: &File, p: &Pal) -> El {
     let mut c = col().key(format!("file-{i}-diff")).w_full().py(sp::X1).radius(ui::RADIUS).fill(p.raised).border(1.0, p.line);
     for (n, (num, sign, src, who, tested)) in f.lines.iter().enumerate() {
@@ -214,8 +209,8 @@ fn diff(i: usize, f: &File, p: &Pal) -> El {
                 .center_y()
                 .fill(fill)
                 .child(t(format!("{num:>4}"), ui::mono(), p.faint).w(40.0))
-                .child(bar(wc, wh))
-                .child(bar(tc, th))
+                .child(ui::gutter_mark(wc, wh))
+                .child(ui::gutter_mark(tc, th))
                 .child(t(sign.to_string(), ui::mono(), sc).w(14.0))
                 .child(t(*src, ui::mono(), p.ink).grow(1.0)),
         );
