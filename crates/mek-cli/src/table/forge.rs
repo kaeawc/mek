@@ -305,7 +305,7 @@ pub(super) const REPO_ARCHIVE: Operation = op(
 pub(super) const REPO_DIR: Operation = op(
     ("repo", "dir"),
     Safety::ReadOnly,
-    "A directory: main's health in each repository, what it sets itself (and what that replaces), and what it inherits, in words.",
+    "A directory: its repositories and main's health in each, its own rules as set (`rules`) and in words: what it sets, what it inherits.",
     &[ID],
     &["health", "inherits", "name", "repos", "rules", "sets"],
 );

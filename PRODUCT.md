@@ -429,7 +429,7 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **A directory says what it sets and what it inherits** (owner, 2026-12-18, from the organization
   pages canvas). A directory's Overview asks one thing: main's health and the first rule it sets
   ("ledger's main is red; here 2 people review."). Then its repositories with main's health, what
-  it sets itself with what that replaces ("northwind asks for 1 person"), and what it inherits from
+  it sets itself with what that replaces ("northwind: 1 person reviews"), and what it inherits from
   above with where it comes from. Each rule opens the settings where it is set (`mek_ux::rules`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can

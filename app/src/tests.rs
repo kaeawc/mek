@@ -2396,7 +2396,7 @@ fn a_directory_says_what_it_sets_and_inherits() {
     deeper(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|l| l == "What payments/ sets"));
-    assert!(texts.iter().any(|l| l == "northwind asks for 1 person"), "a rule set here says what it replaces");
+    assert!(texts.iter().any(|l| l == "northwind: 1 person reviews"), "a rule set here says what it replaces");
     assert!(texts.iter().any(|l| l == "What it inherits from northwind"));
     assert!(texts.iter().any(|l| l == "$25.00 a month"), "inherited rules read as words");
     assert!(!texts.iter().any(|l| l == "1 person reviews"), "a rule set here is not listed as inherited");
@@ -2409,4 +2409,8 @@ fn a_directory_says_what_it_sets_and_inherits() {
     rt.click("dir-sets-0");
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Dir), "a rule set here opens this directory's settings");
+    assert_eq!(rt.state.dir(), "payments");
+    let label =
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("setting-review.required")).and_then(|e| e.label).unwrap_or_default();
+    assert!(label.contains("2 people"), "the settings show the same value: {label}");
 }

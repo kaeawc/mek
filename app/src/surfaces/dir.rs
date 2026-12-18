@@ -19,28 +19,30 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "dir", render }
 }
 
-/// What applies just above directory `name`: each setting's value and where it was set ("northwind",
-/// "payments/"), from the org down to its parent directory.
-fn above(o: &'static Org, name: &str) -> Vec<(&'static str, &'static str, String)> {
-    let chain = o.repos().into_iter().find(|(ds, _)| ds.iter().any(|d| d.name == name)).map(|(ds, _)| ds).unwrap_or_default();
-    let parent = chain.iter().take_while(|d| d.name != name).last().map(|d| d.name);
+/// What applies just above directory `name`, setting by setting: its value, where it was set as a
+/// person reads it ("northwind", "payments/"), and as data. From the org down to its parent.
+fn above(o: &'static Org, name: &str) -> Vec<(&'static str, &'static str, String, From)> {
+    let chain = o.chain(name);
+    let parent = chain.len().checked_sub(2).and_then(|i| chain.get(i)).map(|d| d.name);
     KEYS.iter()
         .filter_map(|k| {
             let got = match parent {
                 Some(p) => o.resolve_dir(p, k),
                 None => o.rules.iter().find(|(rk, _)| rk == k).map(|(_, v)| (*v, From::Org)),
             };
-            got.map(|(v, from)| (*k, v, if from == From::Org { o.name.to_string() } else { from.label() }))
+            got.map(|(v, from)| (*k, v, if from == From::Org { o.name.to_string() } else { from.label() }, from))
         })
         .collect()
 }
 
-/// The two lists: what this directory sets, then what it inherits.
-fn lines(s: &State) -> (Vec<Line>, Vec<Line>) {
+/// What this directory sets, what it inherits, and where each inherited rule was set.
+fn lines(s: &State) -> (Vec<Line>, Vec<Line>, Vec<From>) {
     let own = s.org.dir(s.dir()).map_or(&[][..], |d| d.rules);
     let up = above(s.org, s.dir());
-    let up: Vec<(&str, &str, &str)> = up.iter().map(|(k, v, f)| (*k, *v, f.as_str())).collect();
-    rules::here_and_above(own, &up)
+    let froms = up.iter().filter(|(k, ..)| !own.iter().any(|(ok, _)| ok == k)).map(|(.., f)| f.clone()).collect();
+    let up: Vec<(&str, &str, &str)> = up.iter().map(|(k, v, f, _)| (*k, *v, f.as_str())).collect();
+    let (set, inherited) = rules::here_and_above(own, &up);
+    (set, inherited, froms)
 }
 
 /// Opens repository `i` of this directory on its overview.
@@ -55,16 +57,16 @@ fn open_set(s: &mut State, _: usize, tx: &mut Tx) {
     s.go_at(Scope::Dir, "settings", tx);
 }
 
-/// An inherited rule opens the settings where it is set: the parent directory's, or the org's.
+/// An inherited rule opens the settings where it is set: the directory's, or the org's.
 fn open_inherited(s: &mut State, i: usize, tx: &mut Tx) {
-    let (_, inherited) = lines(s);
-    let Some(l) = inherited.get(i) else { return };
-    let from = l.note.trim_start_matches("from ").trim_end_matches('/').to_string();
-    if s.org.dir(&from).is_some() {
-        s.dir = from;
-        s.go_at(Scope::Dir, "settings", tx);
-    } else {
-        s.go_at(Scope::Org, "settings", tx);
+    let (_, _, froms) = lines(s);
+    match froms.get(i) {
+        Some(From::Dir(path)) => {
+            s.dir = path.rsplit('/').next().unwrap_or(path).to_string();
+            s.go_at(Scope::Dir, "settings", tx);
+        }
+        Some(_) => s.go_at(Scope::Org, "settings", tx),
+        None => {}
     }
 }
 
@@ -99,35 +101,61 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             row().w_full().gap(ui::sp::X3).center_y().child(ui::status(main_of(r), &p)).child(words)
         })
         .collect();
-    let (set, inherited) = lines(s);
-    let from = inherited.first().map_or_else(|| s.org.name.to_string(), |l| l.note.trim_start_matches("from ").to_string());
-    let mut main = col()
-        .w_full()
-        .gap(ui::sp::X4)
-        .child(ui::section("dir-repos-head", "Repositories", &p))
-        .child(ui::rows_to(s, "dir-repos", "fold-dir-repos", items, "Green repositories.", Some(open), &p))
-        .child(ui::section("dir-sets-head", &format!("What {dir}/ sets"), &p));
+    let (set, inherited, _) = lines(s);
+    // Where the inherited rules come from: one source by name, several as "above".
+    let mut sources: Vec<&str> = Vec::new();
+    for l in &inherited {
+        let f = l.note.trim_start_matches("from ");
+        if !sources.contains(&f) {
+            sources.push(f);
+        }
+    }
+    let from = match sources.as_slice() {
+        [] => s.org.name.to_string(),
+        [one] => (*one).to_string(),
+        _ => "above".to_string(),
+    };
+    let mut main = col().w_full().gap(ui::sp::X4).child(ui::section("dir-repos-head", "Repositories", &p));
+    main = if repos.is_empty() {
+        main.child(t("No repositories yet.", ui::small(), p.muted))
+    } else {
+        main.child(ui::rows_to(s, "dir-repos", "fold-dir-repos", items, "Green repositories.", Some(open), &p))
+    };
+    main = main.child(ui::section("dir-sets-head", &format!("What {dir}/ sets"), &p));
     main = if set.is_empty() {
-        main.child(t(format!("Nothing: {from}'s rules apply."), ui::small(), p.muted))
+        main.child(t("Nothing: the rules above apply.", ui::small(), p.muted))
     } else {
         main.child(ui::rows_to(s, "dir-sets", "fold-dir-sets", rule_rows(&set, &p), "More it sets.", Some(open_set), &p))
     };
-    main = main.child(ui::section("dir-inherits-head", &format!("What it inherits from {from}"), &p)).child(ui::rows_to(
-        s,
-        "dir-inherits",
-        "fold-dir-inherits",
-        rule_rows(&inherited, &p),
-        "More inherited rules.",
-        Some(open_inherited),
-        &p,
-    ));
+    main = main.child(ui::section("dir-inherits-head", &format!("What it inherits from {from}"), &p));
+    main = if inherited.is_empty() {
+        main.child(t("Nothing: it sets every rule itself.", ui::small(), p.muted))
+    } else {
+        main.child(ui::rows_to(
+            s,
+            "dir-inherits",
+            "fold-dir-inherits",
+            rule_rows(&inherited, &p),
+            "More inherited rules.",
+            Some(open_inherited),
+            &p,
+        ))
+    };
     let agents: Vec<&str> = AGENTS.iter().filter(|a| a.repos.iter().any(|r| repos.contains(r))).map(|a| a.name).collect();
     let side = ui::facts(
         "who works here",
         &[
-            ("Repositories", repos.join(", ")),
             ("Agents", if agents.is_empty() { "none".to_string() } else { agents.join(", ") }),
-            ("Main", red.map_or_else(|| "green in all".to_string(), |r| format!("red in {r}"))),
+            (
+                "Main",
+                red.map_or_else(
+                    || "green in all".to_string(),
+                    |r| match health(r).on_it {
+                        Some(who) => format!("red in {r}; {who} is on it"),
+                        None => format!("red in {r}; nobody is on it"),
+                    },
+                ),
+            ),
         ],
         &p,
     );

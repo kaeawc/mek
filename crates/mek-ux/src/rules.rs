@@ -37,7 +37,6 @@ pub fn sets(rules: &[(&str, &str)], most: usize) -> String {
 /// A rule as a level shows it: the words, and where it stands against the level above.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
-    pub key: String,
     pub words: String,
     pub note: String,
 }
@@ -51,16 +50,16 @@ pub fn here_and_above(own: &[(&str, &str)], above: &[(&str, &str, &str)]) -> (Ve
         .map(|(k, v)| {
             let note = match above.iter().find(|(ak, _, _)| ak == k) {
                 Some((_, av, from)) if av == v => format!("{from} sets the same"),
-                Some((_, av, from)) => format!("{from} asks for {av}"),
+                Some((_, av, from)) => format!("{from}: {}", phrase(k, av)),
                 None => "set only here".to_string(),
             };
-            Line { key: (*k).to_string(), words: phrase(k, v), note }
+            Line { words: phrase(k, v), note }
         })
         .collect();
     let inherited = above
         .iter()
         .filter(|(k, _, _)| !own.iter().any(|(ok, _)| ok == k))
-        .map(|(k, v, from)| Line { key: (*k).to_string(), words: phrase(k, v), note: format!("from {from}") })
+        .map(|(k, v, from)| Line { words: phrase(k, v), note: format!("from {from}") })
         .collect();
     (set, inherited)
 }
@@ -109,7 +108,7 @@ mod tests {
         let above = [("review.required", "1 person", "northwind"), ("billing.limit", "$25.00", "northwind")];
         let (set, inherited) = here_and_above(&own, &above);
         assert_eq!(set[0].words, "2 people review");
-        assert_eq!(set[0].note, "northwind asks for 1 person");
+        assert_eq!(set[0].note, "northwind: 1 person reviews");
         assert_eq!(set[1].note, "set only here");
         assert_eq!(inherited.len(), 1, "a rule set here is not inherited too");
         assert_eq!((inherited[0].words.as_str(), inherited[0].note.as_str()), ("$25.00 a month", "from northwind"));
@@ -117,5 +116,11 @@ mod tests {
         assert_eq!(same[0].note, "northwind sets the same");
         assert_eq!(dir_line("payments", Some("ledger"), &own), "ledger's main is red; here 2 people review.");
         assert_eq!(dir_line("web", None, &[]), "web/ is green; it sets nothing of its own.");
+        // From several levels above: each says where from, in the order given.
+        let mixed = [("review.required", "2 people", "a/"), ("billing.limit", "$25.00", "northwind")];
+        let (set, inherited) = here_and_above(&[], &mixed);
+        assert!(set.is_empty());
+        assert_eq!(inherited.iter().map(|l| l.note.as_str()).collect::<Vec<_>>(), ["from a/", "from northwind"]);
+        assert_eq!(here_and_above(&[], &[]), (Vec::new(), Vec::new()));
     }
 }
