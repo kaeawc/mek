@@ -161,12 +161,12 @@ pub(super) const CODE_REFS: Operation = op(
 pub(super) const CODE_VIEW: Operation = op(
     ("code", "view"),
     Safety::ReadOnly,
-    "A file, with coverage, provenance blame, owners, matching policy rules and open changes.",
+    "A file or folder, with the one thing worth knowing about it, coverage, provenance blame, owners, matching policy rules and open changes.",
     &[
-        param("path", Kind::Text, Need::Always, "The file's path."),
+        param("path", Kind::Text, Need::Always, "The file's or folder's path."),
         param("ref", Kind::Text, Need::Never, "A branch or commit. Default: main."),
     ],
-    &["blame", "changes", "content", "coverage", "owners", "path", "policy"],
+    &["blame", "changes", "content", "coverage", "owners", "path", "policy", "summary"],
 );
 pub(super) const FLAKY_LIST: Operation = op(
     ("flaky", "list"),

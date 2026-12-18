@@ -2646,6 +2646,27 @@ fn a_moment_says_how_long_ago_in_words() {
     assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(-160)), "in 2 h 40 min");
 }
 
+/// Code opens on the tree with marks, asking about the folder first; opening a file asks about it
+/// and shows it (owner, 2026-12-18: browsing files works).
+#[test]
+fn code_finds_in_the_tree_then_reads_the_file() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "code", tx));
+    settle(&mut rt);
+    let answer = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(answer(&rt), "src/billing/ has 2 open changes; period.rs fails lint on main.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "64% · fails lint on main"), "each file carries its mark");
+    rt.click("code-tree-2");
+    settle(&mut rt);
+    assert_eq!(answer(&rt), "period.rs is 64% covered; line 41 changed in #409, which broke lint.");
+    let path = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("code-path")).and_then(|e| e.text).unwrap_or_default();
+    assert_eq!(path, "src/billing/period.rs", "the opened file shows");
+}
+
 /// A repository's overview asks about main and who is on it, shows the fixer's finding, then what
 /// needs you there: a leaked secret first, then by what each unblocks; each opens where it is decided.
 #[test]
