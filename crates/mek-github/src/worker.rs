@@ -1016,6 +1016,20 @@ mod tests {
         assert!(app.summary("mek").starts_with("Passed: "), "{}", app.summary("mek"));
     }
 
+    /// A repository whose tree lists longer than any other answer mek reads (auto-mobile-oss/simee's is 4.3 MB) is
+    /// still judged: only the tree may be that long.
+    #[tokio::test]
+    async fn a_tree_longer_than_other_answers_is_read() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        let dir = "d".repeat(100);
+        for i in 0..20_000 {
+            app.github.file_at(&sha(9), &format!("{dir}/{i}.rs"), "");
+        }
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+    }
+
     /// The program ends well, but mek's verdict is about the jobs.
     #[tokio::test]
     async fn a_red_job_makes_mek_red() {
