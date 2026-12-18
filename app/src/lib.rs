@@ -950,6 +950,7 @@ fn repos_view(s: &State, p: &Pal) -> El {
             .child(t(name, ui::body(), p.ink))
     };
     let field = text_input(&s.repo_query, ui::body())
+        .color(p.ink)
         .key("repo-find")
         .w_full()
         .h(ui::hit(36.0))
@@ -2169,6 +2170,7 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
         })
         .child(
             text_input(&pal_state.query, ui::body())
+                .color(p.ink)
                 .key("palette-input")
                 .w_full()
                 .h(if phone { 52.0 } else { 36.0 })
