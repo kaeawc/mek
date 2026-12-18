@@ -1670,3 +1670,173 @@ async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
     assert_eq!(r.status, 404);
     drop(child);
 }
+
+const CHECKS_AGENT: &str = "e2e-agent-token-cccccccccccccccccccccccccccc";
+const CHECKS_STRANGER: &str = "e2e-other-tenant-token-dddddddddddddddddddddd";
+
+/// The run store on the test database, or in memory on `clock`.
+#[cfg_attr(not(feature = "postgres"), expect(clippy::unused_async, reason = "the `postgres` build's migrates"))]
+async fn checks_store(db: Option<&TestDb>, clock: &Arc<mek_core::clock::Fake>) -> Arc<dyn mek_runs::Store> {
+    match db {
+        None => Arc::new(mek_runs::MemStore::with_clock(clock.clone())),
+        #[cfg(feature = "postgres")]
+        Some(db) => {
+            test_migrator(Some(db)).up_all().await.expect("migrate");
+            Arc::new(mek_runs::PgStore::new(mek_db::pg::pool(db.url(), 2).expect("pool")))
+        }
+        #[cfg(not(feature = "postgres"))]
+        Some(db) => match *db {},
+    }
+}
+
+fn checks_commit(n: u8) -> mek_runs::Commit {
+    mek_runs::Commit::new(&format!("{n:02x}").repeat(20)).expect("a commit")
+}
+
+/// Two pushes of a pull request of `Acme/Widgets`: the first, on commit `a1`, passes `lint`; the second, on
+/// `a2`, reuses that answer, fails `test` a minute after it began, and passes `build`.
+async fn checks_runs(runs: &dyn mek_runs::Store, clock: &mek_core::clock::Fake) {
+    use mek_runs::{Answer, Call, Ending, Inputs, NewRun, Opened, Outcome, Repository, Scope};
+
+    let commit = checks_commit;
+    let repository = Repository { id: 42, name: "Acme/Widgets".to_owned() };
+    let open = async |files: u8, head: u8| {
+        let run =
+            NewRun { repository: repository.clone(), scope: Scope::Pull(5), files: commit(files), head: Some(commit(head)), round: 1 };
+        match runs.open(runs.boot().await.expect("boot"), &run).await.expect("open") {
+            Opened::New(held) => held,
+            known => panic!("{known:?}"),
+        }
+    };
+    let none = serde_json::json!([]);
+    let call = |function: &str, inputs: bool| {
+        let inputs = inputs.then(|| Inputs::new(function, &none, [("mek", "1")], []));
+        Call::new(function, none.clone(), false, inputs).expect("a call")
+    };
+    let answer = |outcome: Outcome, title: &str, summary: &str| {
+        Answer::new(outcome, serde_json::json!({ "title": title }), summary).expect("an answer")
+    };
+    // An earlier push passed `lint`; this one reuses its answer, fails `test` and passes `build`.
+    let earlier = open(1, 0xa1).await;
+    let lint = runs.call(earlier, &call("lint", true)).await.expect("call");
+    runs.finish(earlier, lint.id, 1, &answer(Outcome::Passed, "Clean", "No warnings.")).await.expect("finish");
+    runs.end(earlier, Ending::Done, "").await.expect("end");
+    let run = open(2, 0xa2).await;
+    assert!(runs.call(run, &call("lint", true)).await.expect("call").answer_from.is_some(), "reused");
+    clock.advance(Duration::from_secs(5));
+    let test = runs.call(run, &call("test", false)).await.expect("call");
+    clock.advance(Duration::from_secs(60));
+    runs.finish(run, test.id, 1, &answer(Outcome::Failed, "1 failed", "it_works failed.")).await.expect("finish");
+    let build = runs.call(run, &call("build", false)).await.expect("call");
+    runs.finish(run, build.id, 1, &answer(Outcome::Passed, "Built", "")).await.expect("finish");
+    runs.end(run, Ending::Done, "A job failed.").await.expect("end");
+}
+
+/// `gh api repos/{owner}/{repo}/commits/{sha}/check-runs` and `.../status` against mek: a run with a
+/// passed, a failed and a reused job answers in GitHub's shapes, with the names and verdicts mek posts on
+/// GitHub. A missing or wrong token is a 401, another tenant's a 404 as GitHub hides a repository, an
+/// agent's settings grant a 403, and a commit without a run a 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_check_runs_and_status_come_from_mek_runs_on_test_backend() {
+    let db = test_database().await;
+    let clock = Arc::new(mek_core::clock::Fake::at_unix(1_700_000_000));
+    let runs = checks_store(db.as_ref(), &clock).await;
+    checks_runs(&*runs, &clock).await;
+    let commit = checks_commit;
+
+    let tokens = mek_server::settings::ApiTokens::parse(&format!(
+        "user:bob acme read {SETTINGS_READER}\nagent:waaagh@bob acme settings:read {CHECKS_AGENT}\nuser:eve other admin {CHECKS_STRANGER}"
+    ))
+    .expect("tokens");
+    let state = AppState::new(Config { checks: Some(mek_server::checks::ChecksApi::new(tokens, runs)), ..Config::default() });
+    let srv = Server::start_app(mek_server::router(state.clone()), state, None).await;
+    let http = client(ClientOptions::default());
+    let get = async |path: &str, authorization: Option<String>| {
+        let headers: Vec<_> =
+            authorization.map(|a| (http::header::AUTHORIZATION, http::HeaderValue::from_str(&a).expect("a header"))).into_iter().collect();
+        let r = http.send(http::Method::GET, &srv.url("http", path), &headers, None).await.expect("an answer");
+        (r.status.as_u16(), r.json::<Value>().expect("json"))
+    };
+    let head = commit(0xa2);
+    let checks = format!("/repos/acme/widgets/commits/{}/check-runs", head.as_str());
+    // gh sends `token`, other clients `Bearer`.
+    let (code, body) = get(&checks, Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["total_count"], 4);
+    let runs = body["check_runs"].as_array().expect("check runs");
+    let seen: Vec<(&str, &str, &str, &str)> = runs
+        .iter()
+        .map(|c| {
+            let text = |key: &str| c[key].as_str().unwrap_or_default();
+            (text("name"), text("status"), text("conclusion"), c["output"]["title"].as_str().unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("mek", "completed", "failure", "Failed"),
+            ("mek / lint", "completed", "success", "Clean"),
+            ("mek / test", "completed", "failure", "1 failed"),
+            ("mek / build", "completed", "success", "Built"),
+        ]
+    );
+    assert_eq!(runs[0]["output"]["summary"], "A job failed.");
+    assert!(runs[1]["output"]["summary"].as_str().is_some_and(|s| s.contains("reused from an earlier run")), "{}", runs[1]);
+    assert!(runs[2]["output"]["summary"].as_str().is_some_and(|s| s.starts_with("it_works failed.")), "{}", runs[2]);
+    assert!(runs.iter().all(|c| c["head_sha"] == head.as_str() && c["details_url"].is_null() && c["id"].is_i64()));
+    let is_time = |v: &Value| v.as_str().is_some_and(|t| t.len() == 20 && t.ends_with('Z') && t.as_bytes()[10] == b'T');
+    assert!(runs.iter().all(|c| is_time(&c["started_at"]) && is_time(&c["completed_at"])), "{body}");
+    if db.is_none() {
+        // The fake clock: `test` was called 5 seconds in and answered a minute later.
+        assert_eq!(
+            (runs[2]["started_at"].as_str(), runs[2]["completed_at"].as_str()),
+            (Some("2023-11-14T22:13:25Z"), Some("2023-11-14T22:14:25Z"))
+        );
+    }
+
+    let (code, page) = get(&format!("{checks}?per_page=2&page=2"), Some(format!("Bearer {SETTINGS_READER}"))).await;
+    assert_eq!((code, page["total_count"].as_u64()), (200, Some(4)));
+    let names: Vec<&str> = page["check_runs"].as_array().expect("runs").iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(names, ["mek / test", "mek / build"]);
+    let (_, one) = get(&format!("{checks}?check_name=mek+%2F+test"), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!((one["total_count"].as_u64(), one["check_runs"][0]["name"].as_str()), (Some(1), Some("mek / test")));
+    assert_eq!(get(&format!("{checks}?filter=newest"), Some(format!("token {SETTINGS_READER}"))).await.0, 422);
+
+    let (code, status) =
+        get(&format!("/repos/acme/widgets/commits/{}/status", head.as_str()), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!(code, 200, "{status}");
+    assert_eq!(
+        (status["state"].as_str(), status["sha"].as_str(), status["total_count"].as_u64()),
+        (Some("failure"), Some(head.as_str()), Some(4))
+    );
+    let contexts: Vec<(&str, &str)> = status["statuses"]
+        .as_array()
+        .expect("statuses")
+        .iter()
+        .map(|s| (s["context"].as_str().unwrap_or_default(), s["state"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(contexts, [("mek", "failure"), ("mek / lint", "success"), ("mek / test", "failure"), ("mek / build", "success")]);
+    let (code, passed) =
+        get(&format!("/repos/acme/widgets/commits/{}/status", commit(0xa1).as_str()), Some(format!("token {SETTINGS_READER}"))).await;
+    assert_eq!((code, passed["state"].as_str(), passed["total_count"].as_u64()), (200, Some("success"), Some(2)));
+
+    // Who may not, and what isn't there.
+    let refused = [
+        (checks.clone(), None, 401),
+        (checks.clone(), Some(format!("token {}", "x".repeat(44))), 401),
+        (checks.clone(), Some(format!("Basic {SETTINGS_READER}")), 401),
+        (checks.clone(), Some(format!("token {CHECKS_STRANGER}")), 404),
+        (checks.clone(), Some(format!("token {CHECKS_AGENT}")), 403),
+        (format!("/repos/acme/widgets/commits/{}/check-runs", commit(0xa3).as_str()), Some(format!("token {SETTINGS_READER}")), 404),
+        ("/repos/acme/widgets/commits/main/check-runs".to_owned(), Some(format!("token {SETTINGS_READER}")), 404),
+        (format!("/repos/acme/gadgets/commits/{}/status", head.as_str()), Some(format!("token {SETTINGS_READER}")), 404),
+        (format!("/repos/acme/widgets/commits/{}/status", head.as_str()), None, 401),
+    ];
+    for (path, authorization, want) in refused {
+        let (code, body) = get(&path, authorization.clone()).await;
+        assert_eq!(code, want, "{path} {authorization:?}: {body}");
+        assert!(body["message"].is_string() && body.get("check_runs").is_none() && body.get("statuses").is_none(), "{body}");
+        assert!(!body.to_string().contains("Failed"), "nothing of the run: {body}");
+    }
+    srv.shutdown().await;
+}

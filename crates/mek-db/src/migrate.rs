@@ -38,6 +38,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(7, "quarantine", "000007_quarantine"),
     migration!(8, "provenance", "000008_provenance"),
     migration!(9, "settings", "000009_settings"),
+    migration!(10, "run_head", "000010_run_head"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

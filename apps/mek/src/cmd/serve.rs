@@ -53,11 +53,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::info!(?applied, "migrations applied");
     }
     let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
+    // One store for the worker that writes the runs and the routes that read them.
+    let runs = crate::backend::run_store(&a.db)?;
     let (github, github_worker) = match github {
         Some(settings) => {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
-            let (receiver, worker) = github_worker(settings, &a.db, &clock, metrics.clone())?;
+            let (receiver, worker) = github_worker(settings, &a.db, runs.clone(), &clock, metrics.clone())?;
             (Some(receiver), Some(worker))
         }
         None => (None, None),
@@ -78,7 +80,22 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::info!("MEK_DAEMON_TOKEN is not set: the daemon routes are off, and answer 404");
         None
     };
-    let settings = settings_api(&a.db)?;
+    let tokens = api_tokens();
+    let settings = match &tokens {
+        Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
+        None => None,
+    };
+    let checks = match (&tokens, runs) {
+        (Some(tokens), Some(runs)) => {
+            tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
+            Some(mek_server::checks::ChecksApi::new(tokens.clone(), runs))
+        }
+        (Some(_), None) => {
+            tracing::info!("no run store without DATABASE_URL: the check-runs and status routes answer 501");
+            None
+        }
+        (None, _) => None,
+    };
     let state = mek_server::AppState::new(mek_server::Config {
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
@@ -90,6 +107,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         daemon,
         provenance,
         settings,
+        checks,
         app: a.app_dir.clone(),
         ..Default::default()
     });
@@ -167,12 +185,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
 fn github_worker(
     settings: mek_github::Settings,
     db: &DbArgs,
+    runs: Option<Arc<dyn mek_runs::Store>>,
     clock: &mek_core::clock::SharedClock,
     metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>,
 ) -> anyhow::Result<(mek_github::Receiver, mek_github::Worker<mek_client::TokioSleeper>)> {
     let http = Arc::new(mek_github::http_client()?);
     let (receiver, mut worker) = mek_github::start(settings, http, clock.clone(), mek_client::TokioSleeper);
-    if let Some(runs) = crate::backend::run_store(db)? {
+    if let Some(runs) = runs {
         worker = worker.with_runs(runs);
     }
     if let Some(main_runs) = crate::backend::main_run_store(db)? {
@@ -211,21 +230,22 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `mek hook keygen` writes it). Without it, or with a malformed one, the routes are off and the log
 /// says which variable. `MEK_PROVENANCE_NOTARIES` (comma-separated hex public keys) names the notaries
 /// whose proofs count; none by default, so nothing is proven (docs/verification/provenance.md).
-/// The settings API, when `MEK_API_TOKENS` is set and reads. A malformed one leaves it off and says why,
-/// by the entry's place, never its text: a wrong secret costs the routes, not the server.
-fn settings_api(db: &DbArgs) -> anyhow::Result<Option<mek_server::settings::SettingsApi>> {
+/// `MEK_API_TOKENS`, for the settings routes and GitHub's check routes, when it is set and reads. A
+/// malformed one leaves them off and says why, by the entry's place, never its text: a wrong secret
+/// costs the routes, not the server.
+fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
     let Some(text) = std::env::var("MEK_API_TOKENS").ok().filter(|v| !v.trim().is_empty()) else {
         tracing::info!("MEK_API_TOKENS is not set: the settings routes are off, and answer 404");
-        return Ok(None);
+        return None;
     };
     match mek_server::settings::ApiTokens::parse(&text) {
         Ok(tokens) => {
             tracing::info!("settings API on /api/owners/* and /api/repos/*, authorized by MEK_API_TOKENS");
-            Ok(Some(mek_server::settings::SettingsApi::new(tokens, crate::backend::settings_store(db)?)))
+            Some(Arc::new(tokens))
         }
         Err(error) => {
-            tracing::error!(%error, "the settings routes are off, and answer 404, until this is corrected");
-            Ok(None)
+            tracing::error!(%error, "the settings and check routes are off, and answer 404 and 501, until this is corrected");
+            None
         }
     }
 }

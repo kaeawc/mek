@@ -36,7 +36,7 @@ pub enum Conclusion {
 }
 
 impl Conclusion {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Conclusion::Success => "success",
             Conclusion::Neutral => "neutral",
@@ -47,10 +47,10 @@ impl Conclusion {
 
 /// What the check says. The title never has a word from the pull request in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Verdict {
-    pub(crate) conclusion: Conclusion,
-    pub(crate) title: String,
-    pub(crate) summary: String,
+pub struct Verdict {
+    pub conclusion: Conclusion,
+    pub title: String,
+    pub summary: String,
 }
 
 impl Verdict {

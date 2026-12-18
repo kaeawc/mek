@@ -36,6 +36,7 @@ mek-db = { workspace = true, optional = true }
 mek-github.workspace = true
 mek-jobs.workspace = true
 mek-provenance.workspace = true
+mek-runs.workspace = true
 mek-settings.workspace = true
 mek-telemetry.workspace = true
 mek-tls.workspace = true
@@ -52,6 +53,7 @@ tracing.workspace = true
 [dev-dependencies]
 mek-github = { workspace = true, features = ["fake"] }
 mek-testkit.workspace = true
+tear-pbt.workspace = true
 # `tokio::time::pause`: a job added through the route runs within a second of an idle hour.
 tokio = { workspace = true, features = ["test-util"] }
 # Keeps a test's log lines to assert on them (the owner alert).

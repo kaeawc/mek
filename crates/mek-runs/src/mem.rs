@@ -1,17 +1,31 @@
 //! In-memory [`Store`], for tests: the same rules as Postgres, and nothing left after a restart.
 
 use crate::{
-    Answer, Boot, Call, Ending, Error, Found, Held, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Run, RunId, Scope, Seen,
-    Store, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened,
+    Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
-use mek_core::clock::lock;
+use mek_core::clock::{SharedClock, lock};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct MemStore {
     inner: Mutex<Inner>,
+    /// Gives runs and jobs their [`Times`]; without one they have none.
+    clock: Option<SharedClock>,
+}
+
+impl MemStore {
+    /// A store that keeps when runs and jobs began and ended, by `clock`.
+    pub fn with_clock(clock: SharedClock) -> MemStore {
+        MemStore { inner: Mutex::default(), clock: Some(clock) }
+    }
+
+    /// Now, in milliseconds since the Unix epoch, if the store keeps time.
+    fn now(&self) -> Option<i64> {
+        self.clock.as_ref().map(|clock| i64::try_from(clock.unix().as_millis()).unwrap_or(i64::MAX))
+    }
 }
 
 #[derive(Default)]
@@ -23,6 +37,7 @@ struct Inner {
 
 struct Row {
     run: Run,
+    times: Times,
     epoch: i32,
     /// In the order of the calls.
     jobs: Vec<Entry>,
@@ -33,6 +48,16 @@ struct Entry {
     /// The start of mek that last called for it.
     called: i32,
     job: Job,
+    times: Times,
+}
+
+impl Entry {
+    /// Marks the job ended at `now` the first time it has an answer.
+    fn answered(&mut self, now: Option<i64>) {
+        if self.job.answer.is_some() && self.times.ended_ms.is_none() {
+            self.times.ended_ms = now;
+        }
+    }
 }
 
 impl Inner {
@@ -54,7 +79,7 @@ impl Inner {
         .max_by_key(|(id, _)| *id)
     }
 
-    fn open(&mut self, boot: Boot, run: &NewRun) -> Opened {
+    fn open(&mut self, boot: Boot, run: &NewRun, now: Option<i64>) -> Opened {
         let same = |row: &&Row| {
             let about = &row.run.about;
             (about.repository.id, about.scope, &about.files, about.round) == (run.repository.id, run.scope, &run.files, run.round)
@@ -65,12 +90,13 @@ impl Inner {
             return if mine { Opened::Mine(held) } else { Opened::Known(held.run) };
         }
         let id = self.runs.last_key_value().map_or(1, |(id, _)| id + 1);
-        let row = Row { run: Run { id, about: run.clone(), outcome: None, summary: None, timing: None }, epoch: boot.0, jobs: Vec::new() };
+        let run = Run { id, about: run.clone(), outcome: None, summary: None, timing: None };
+        let row = Row { run, times: Times { started_ms: now, ended_ms: None }, epoch: boot.0, jobs: Vec::new() };
         self.runs.insert(id, row);
         Opened::New(Held { run: id, epoch: boot.0 })
     }
 
-    fn call(&mut self, held: Held, call: &Call) -> Result<Job, Error> {
+    fn call(&mut self, held: Held, call: &Call, now: Option<i64>) -> Result<Job, Error> {
         let row = self.held(held)?;
         if row.jobs.iter().filter(|e| e.called == held.epoch && e.key != call.key).count() >= MAX_JOBS {
             return Err(Error::TooManyJobs);
@@ -99,18 +125,21 @@ impl Inner {
                 answer_from: None,
                 taken_back: false,
             };
-            row.jobs.push(Entry { key: call.key, called: held.epoch, job });
+            row.jobs.push(Entry { key: call.key, called: held.epoch, job, times: Times { started_ms: now, ended_ms: None } });
         }
-        let job = &mut row.jobs[n].job;
+        let entry = &mut row.jobs[n];
+        let job = &mut entry.job;
         (job.machine, job.inputs, job.answer, job.answer_from) = (call.machine, call.inputs, answer, answer_from);
-        let job = job.clone();
+        entry.answered(now);
+        let job = entry.job.clone();
         self.jobs = self.jobs.max(job.id);
         Ok(job)
     }
 
-    fn finish(&mut self, held: Held, job: JobId, attempt: i16, answer: &Answer) -> Result<Job, Error> {
+    fn finish(&mut self, held: Held, job: JobId, attempt: i16, answer: &Answer, now: Option<i64>) -> Result<Job, Error> {
         let row = self.held(held)?;
-        let job = row.jobs.iter_mut().map(|e| &mut e.job).find(|j| j.id == job).ok_or_else(|| no_such_job(job))?;
+        let entry = row.jobs.iter_mut().find(|e| e.job.id == job).ok_or_else(|| no_such_job(job))?;
+        let job = &mut entry.job;
         if job.answer.is_none() && job.attempt == attempt {
             if answer.outcome == Outcome::NoAnswer && attempt < MAX_ATTEMPTS {
                 job.attempt += 1;
@@ -118,18 +147,21 @@ impl Inner {
                 job.answer = Some(answer.clone());
             }
         }
-        Ok(job.clone())
+        entry.answered(now);
+        Ok(entry.job.clone())
     }
 
-    fn end(&mut self, held: Held, ending: Ending, summary: &str) -> Result<Run, Error> {
+    fn end(&mut self, held: Held, ending: Ending, summary: &str, now: Option<i64>) -> Result<Run, Error> {
         match self.held(held) {
             Ok(row) => {
                 let called = row.jobs.iter().filter(|e| e.called == held.epoch);
                 let jobs: Vec<_> = called.map(|e| (e.job.answer.as_ref().map(|a| a.outcome), e.job.taken_back)).collect();
                 for entry in &mut row.jobs {
                     entry.job.answer.get_or_insert_with(Answer::cancelled);
+                    entry.answered(now);
                 }
                 (row.run.outcome, row.run.summary) = (Some(verdict(ending, &jobs)), Some(shown(summary)));
+                row.times.ended_ms = now;
                 Ok(row.run.clone())
             }
             Err(Error::Ended) => Ok(self.runs[&held.run].run.clone()),
@@ -162,6 +194,16 @@ impl Inner {
         Found { runs: open.map(take).collect(), unknown: Vec::new() }
     }
 
+    fn at_head(&self, name: &str, head: &Commit) -> Vec<Listed> {
+        let here = |row: &&Row| row.run.about.head.as_ref() == Some(head) && row.run.about.repository.name.eq_ignore_ascii_case(name);
+        let listed = |row: &Row| Listed {
+            run: row.run.clone(),
+            times: row.times,
+            jobs: row.jobs.iter().map(|e| (e.job.clone(), e.times)).collect(),
+        };
+        self.runs.values().rev().filter(here).take(MAX_AT_HEAD).map(listed).collect()
+    }
+
     fn record_timing(&mut self, run: RunId, timing: Timing) -> bool {
         let Some(row) = self.runs.get_mut(&run) else { return false };
         if row.run.timing.is_some() {
@@ -184,7 +226,7 @@ impl Store for MemStore {
     }
 
     fn open<'a>(&'a self, boot: Boot, run: &'a NewRun) -> BoxFut<'a, Result<Opened, Error>> {
-        ready(run.check().map(|()| lock(&self.inner).open(boot, run)))
+        ready(run.check().map(|()| lock(&self.inner).open(boot, run, self.now())))
     }
 
     fn take_over(&self, boot: Boot) -> BoxFut<'_, Result<Found, Error>> {
@@ -192,15 +234,15 @@ impl Store for MemStore {
     }
 
     fn call<'a>(&'a self, held: Held, call: &'a Call) -> BoxFut<'a, Result<Job, Error>> {
-        ready(lock(&self.inner).call(held, call))
+        ready(lock(&self.inner).call(held, call, self.now()))
     }
 
     fn finish<'a>(&'a self, held: Held, job: JobId, attempt: i16, answer: &'a Answer) -> BoxFut<'a, Result<Job, Error>> {
-        ready(lock(&self.inner).finish(held, job, attempt, answer))
+        ready(lock(&self.inner).finish(held, job, attempt, answer, self.now()))
     }
 
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
-        ready(lock(&self.inner).end(held, ending, summary))
+        ready(lock(&self.inner).end(held, ending, summary, self.now()))
     }
 
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {
@@ -214,5 +256,9 @@ impl Store for MemStore {
 
     fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>> {
         ready(Ok(lock(&self.inner).record_timing(run, timing)))
+    }
+
+    fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
+        ready(Ok(lock(&self.inner).at_head(name, head)))
     }
 }

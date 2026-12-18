@@ -303,7 +303,7 @@ impl<S: Sleeper> Worker<S> {
         files: &Pipeline,
     ) -> Result<Option<Conclusion>, Error> {
         // The files decide the answer, with mek's version, which fixes the judge's.
-        let id = format!("{JUDGE} pipeline {}", files.merge);
+        let id = crate::pipeline::external_id(&files.merge.to_string());
         let newest = github.newest_checks(&pull.head).await?;
         let posted = |name: &str| newest.iter().any(|(n, i)| n == name && *i == id);
         if posted(VERDICT) {
