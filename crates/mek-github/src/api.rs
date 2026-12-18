@@ -78,6 +78,9 @@ pub enum Error {
     NotMerged,
     #[error("runs: {0}")]
     Runs(mek_runs::Error),
+    /// The mirror's git failed, or couldn't run.
+    #[error("mirror: {0}")]
+    Mirror(mek_git::Error),
 }
 
 impl Error {
@@ -89,6 +92,8 @@ impl Error {
             Error::RateLimited { wait, .. } => *wait <= MAX_WAIT,
             Error::Busy | Error::NotMerged => true,
             Error::Runs(error) => matches!(error, mek_runs::Error::Store(_)),
+            // A fetch that failed is most often the network; the others won't change by waiting.
+            Error::Mirror(error) => matches!(error, mek_git::Error::Git { .. }),
             Error::Answer { .. } | Error::Key => false,
         }
     }
@@ -318,6 +323,11 @@ pub(crate) struct InstallationApi<'a> {
 }
 
 impl InstallationApi<'_> {
+    /// The installation token, for git: it reads the repository with [`PERMISSIONS`]' `contents: read`.
+    pub(crate) fn git_token(&self) -> mek_git::Token {
+        mek_git::Token::new(self.token.0.clone())
+    }
+
     async fn get<T: DeserializeOwned>(&self, what: &'static str, path: &str) -> Result<T, Error> {
         let path = format!("/repos/{}{path}", self.repository);
         read(what, &self.github.call(what, Method::GET, &path, &self.token, false, None).await?)

@@ -52,4 +52,4 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 /// The events the App subscribes to.
-pub const EVENTS: &[&str] = &["pull_request"];
+pub const EVENTS: &[&str] = &["pull_request", "push"];

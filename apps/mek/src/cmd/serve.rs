@@ -220,6 +220,11 @@ fn github_worker(
         worker = worker.with_main_runs(main_runs);
     }
     worker = worker.with_metrics(metrics);
+    // The git mirrors (#51): on a Fly volume in production (fly.toml), off without the variable.
+    if let Some(dir) = std::env::var_os("MEK_GIT_DIR").filter(|dir| !dir.is_empty()) {
+        tracing::info!(dir = %std::path::Path::new(&dir).display(), "git mirrors: fetched on each push");
+        worker = worker.with_mirror(mek_git::Store::new(dir.into()));
+    }
     Ok((receiver, worker))
 }
 
