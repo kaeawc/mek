@@ -240,6 +240,15 @@ impl AlertKind {
     }
 }
 
+/// What an inbox item is about, as the item shows it: its repository, and the change when it is
+/// one's (for a red main, the merge that turned it red). mek's server sends this with the item, so
+/// a reader links an item to its subject without the ground truth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Subject {
+    pub repo: Option<RepoId>,
+    pub change: Option<ChangeId>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum InboxKind {
     NeedsYou(Decision),
@@ -566,6 +575,7 @@ pub enum EventKind {
         item: InboxId,
         person: PersonId,
         kind: InboxKind,
+        subject: Subject,
         notify: bool,
     },
     BurstStarted {

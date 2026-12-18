@@ -211,25 +211,59 @@ pub(crate) fn live_memo_id(shared: Option<u32>, id: &str) -> String {
     }
 }
 
-/// How many live rows were built: a test-build count, for the test that one update rebuilds one row.
 #[cfg(test)]
-pub(crate) static LIVE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static LIVE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many live rows this thread built: a test-build count, for the test that one update rebuilds
+/// one row. Per thread, so tests that draw live rows at the same time don't count each other's.
+#[cfg(test)]
+pub(crate) fn live_builds() -> usize {
+    LIVE_BUILDS.with(std::cell::Cell::get)
+}
 
 fn build_live_row(j: usize, r: &Record, _first: bool, p: &Pal) -> El {
     #[cfg(test)]
-    LIVE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    LIVE_BUILDS.with(|n| n.set(n.get() + 1));
     let title = r.title.clone().unwrap_or_default();
-    let repo = r.id.split('/').next().unwrap_or("").to_string();
-    let line = row()
-        .w_full()
-        .min_h(ui::hit(44.0))
-        .py(ui::sp::X1)
-        .gap(ui::sp::X3)
-        .center_y()
-        .child(ui::status(r.state, p))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(title, ui::strong(), p.ink)).child(t(repo, ui::small(), p.muted)));
+    let line = row().w_full().min_h(ui::hit(44.0)).py(ui::sp::X1).gap(ui::sp::X3).center_y().child(ui::status(r.state, p)).child(
+        col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .child(t(title, ui::strong(), p.ink))
+            .child(t(live_detail(r), ui::small(), p.muted).key(format!("decision-live-detail-{}", r.id))),
+    );
+    let (repo, number, to) = live_opens(&r.id);
     ui::link_row(format!("decision-live-{}", r.id), LIVE + j, false, p, line)
-        .on_press(|s: &mut State, tx: &mut Tx| s.go_chunk("review", tx))
+        .help(format!("Opens {}", where_word(to)))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.go_in(repo.as_deref(), number, to, tx))
+}
+
+/// A live row's one detail: the first error when it has one (a red main, a red run), else where it is.
+pub(crate) fn live_detail(r: &Record) -> String {
+    r.msg.clone().unwrap_or_else(|| r.id.split('/').next().unwrap_or("").to_string())
+}
+
+/// Where a live decision opens, by its path's shape, so a repository named like a surface still
+/// opens as one: a red main (`<repo>/main`) on that repository's checks; a change
+/// (`<repo>/cr/<n>`, or `<repo>/<n>/...`) where it is reviewed, in its repository; an agent's
+/// session (`agents/<a>/<s>`) on agents; a limit (`billing/<scope>`) on billing; anything else,
+/// such as a stranger's request or report, where it is reviewed. A run is never a decision (only
+/// blocked records are), so none opens from here.
+pub(crate) fn live_opens(id: &str) -> (Option<String>, Option<u32>, &'static str) {
+    let segs: Vec<&str> = id.split('/').collect();
+    let repo = || segs.first().map(|r| (*r).to_string());
+    match segs.as_slice() {
+        [_, "main"] => (repo(), None, "queue"),
+        [_, "cr", n, ..] if n.parse::<u32>().is_ok() => (repo(), n.parse().ok(), "review"),
+        ["report" | "request", _] => (None, None, "review"),
+        [_, n, ..] if n.parse::<u32>().is_ok() => (repo(), n.parse().ok(), "review"),
+        ["agents", _, _] => (None, None, "agents"),
+        ["billing", _] => (None, None, "billing"),
+        _ => (None, None, "review"),
+    }
 }
 
 /// Where a row opens, in words, for its tooltip.

@@ -1,15 +1,31 @@
 //! The one live model: a stream of status records (`crate::activity`) applied to state. Every
 //! surface renders from the `Feed`, so nothing is requested twice.
 //!
-//! A `Source` is the seam: today the in-app `Generator`, deterministic from a seed; later the
-//! server's push of mek-fake's event stream. The shell pulls from it on a timer while the page is
-//! visible, and not at all while it is hidden.
+//! A `Source` is the seam: today mek-fake's digital twin of the forge (`crate::twin`), seeded;
+//! later the server's push of the same records. The `Generator` is a smaller stream for tests. The
+//! shell pulls from a source on a timer while the page is visible, and not at all while it is hidden.
 
-use crate::activity::{Kind, Record, Status};
+use std::collections::{BTreeMap, HashMap};
 
-/// Where records come from. `pull` returns the records due by `now` (seconds).
+use crate::activity::{self, Kind, Record, Status};
+
+/// One report of the protocol: a record that replaces its path's whole, or a clear that removes a
+/// path and everything beneath it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Put(Record),
+    Clear(String),
+}
+
+impl From<Record> for Update {
+    fn from(r: Record) -> Update {
+        Update::Put(r)
+    }
+}
+
+/// Where records come from. `pull` returns the reports due by `now` (seconds).
 pub trait Source {
-    fn pull(&mut self, now: f64) -> Vec<Record>;
+    fn pull(&mut self, now: f64) -> Vec<Update>;
 }
 
 /// How many points a trend keeps.
@@ -22,7 +38,7 @@ pub struct Series {
     pub spend: Vec<f32>,
     /// Jobs waiting.
     pub depth: Vec<f32>,
-    /// main's pass rate over the last runs, 0 to 1.
+    /// main's health: the share of repositories whose main is green, 0 to 1.
     pub health: Vec<f32>,
     /// Agent updates per batch.
     pub agents: Vec<f32>,
@@ -38,49 +54,106 @@ fn push(v: &mut Vec<f32>, x: f32) {
 /// The state the stream builds: records by id, in the order first seen, and the trends.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feed {
+    /// Read it; change it only through `apply` and `update`, which keep the index.
     pub records: Vec<Record>,
     pub series: Series,
+    /// Where each id is in `records`, so applying one is not a search.
+    index: HashMap<String, usize>,
+    /// Whether each repository's main is green, by its main's path (`<repo>/main`): from the
+    /// record of main itself, or the last run on main.
+    mains: BTreeMap<String, bool>,
     /// Running totals the trends sample.
     spend: f32,
     depth: f32,
-    passes: u32,
-    runs: u32,
     agents: u32,
+}
+
+/// The path of the main a record reports on: `<repo>/main` itself, or a run on it
+/// (`<repo>/main/run-<n>`). A change's runs (`<repo>/cr/<n>/run/<m>`) are not main's.
+fn main_of(id: &str) -> Option<&str> {
+    if id.ends_with("/main") {
+        return Some(id);
+    }
+    id.find("/main/run-").map(|i| &id[..i + "/main".len()])
 }
 
 impl Feed {
     /// Applies one record: a known id changes in place; a new one goes at the end.
     pub fn apply(&mut self, r: Record) {
-        match &r {
-            r if r.id.contains("/main/run-") => {
-                self.runs += 1;
-                if r.state == Status::Done {
-                    self.passes += 1;
-                }
-                self.spend += 0.04;
-            }
-            r if r.app == "claude-code" => self.agents += 1,
-            r if r.id.starts_with("queue/") => self.depth = f32::from(r.progress.unwrap_or(0)) / 10.0,
-            _ => {}
+        let finished_run = r.id.contains("/run") && matches!(r.state, Status::Done | Status::Error);
+        if finished_run {
+            self.spend += 0.04;
         }
-        match self.records.iter_mut().find(|x| x.id == r.id) {
-            Some(x) => *x = r,
-            None => self.records.push(r),
+        if let Some(main) = main_of(&r.id) {
+            match r.state {
+                Status::Done => {
+                    self.mains.insert(main.to_owned(), true);
+                }
+                Status::Error | Status::Blocked => {
+                    self.mains.insert(main.to_owned(), false);
+                }
+                Status::Working | Status::Idle => {}
+            }
+        } else if r.app != "mek" {
+            // Anything an agent reports, not mek.
+            self.agents += 1;
+        } else if r.id.starts_with("queue/") {
+            self.depth = f32::from(r.progress.unwrap_or(0)) / 10.0;
+        }
+        match self.index.get(&r.id) {
+            Some(&i) => self.records[i] = r,
+            None => {
+                self.index.insert(r.id.clone(), self.records.len());
+                self.records.push(r);
+            }
         }
     }
 
+    /// Applies one report: a record, or a clear of a path and its subtree.
+    pub fn update(&mut self, u: Update) {
+        match u {
+            Update::Put(r) => self.apply(r),
+            Update::Clear(path) => {
+                let before = self.records.len();
+                activity::clear(&mut self.records, &path);
+                self.mains.retain(|m, _| !activity::under(m, &path));
+                if self.records.len() != before {
+                    self.index = self.records.iter().enumerate().map(|(i, r)| (r.id.clone(), i)).collect();
+                }
+            }
+        }
+    }
+
+    /// Whether the feed has heard of any repository's main yet.
+    pub fn heard_main(&self) -> bool {
+        !self.mains.is_empty()
+    }
+
+    /// Whether any repository's main is red, as far as the feed has heard.
+    pub fn main_red(&self) -> bool {
+        self.mains.values().any(|green| !green)
+    }
+
+    fn health(&self) -> f32 {
+        if self.mains.is_empty() {
+            return 1.0;
+        }
+        self.mains.values().filter(|g| **g).count() as f32 / self.mains.len() as f32
+    }
+
     /// Applies a batch and extends the trends by one point.
-    pub fn apply_all(&mut self, rs: Vec<Record>) -> bool {
+    pub fn apply_all<U: Into<Update>>(&mut self, rs: Vec<U>) -> bool {
         if rs.is_empty() {
             return false;
         }
         self.agents = 0;
         for r in rs {
-            self.apply(r);
+            self.update(r.into());
         }
         push(&mut self.series.spend, 14.82 + self.spend);
         push(&mut self.series.depth, self.depth);
-        push(&mut self.series.health, if self.runs == 0 { 1.0 } else { self.passes as f32 / self.runs as f32 });
+        let health = self.health();
+        push(&mut self.series.health, health);
         push(&mut self.series.agents, self.agents as f32);
         true
     }
@@ -96,7 +169,7 @@ impl Feed {
     }
 
     pub fn get(&self, id: &str) -> Option<&Record> {
-        self.records.iter().find(|r| r.id == id)
+        self.index.get(id).and_then(|&i| self.records.get(i))
     }
 }
 
@@ -159,10 +232,10 @@ impl Generator {
 }
 
 impl Source for Generator {
-    fn pull(&mut self, now: f64) -> Vec<Record> {
+    fn pull(&mut self, now: f64) -> Vec<Update> {
         let mut out = Vec::new();
         while self.next_at <= now && out.len() < MAX_PULL {
-            out.push(self.record());
+            out.push(Update::Put(self.record()));
             // 3 to 5 records a second.
             self.next_at += 0.2 + self.below(130) as f64 / 1000.0;
         }
@@ -181,7 +254,13 @@ mod tests {
     #[test]
     fn a_stream_lands_where_its_final_records_do() {
         let mut g = Generator::new(7);
-        let stream: Vec<Record> = (1..=40).flat_map(|t| g.pull(t as f64 * 0.5)).collect();
+        let stream: Vec<Record> = (1..=40)
+            .flat_map(|t| g.pull(t as f64 * 0.5))
+            .filter_map(|u| match u {
+                Update::Put(r) => Some(r),
+                Update::Clear(_) => None,
+            })
+            .collect();
         assert!(stream.len() > 40, "a few a second");
         let mut live = Feed::default();
         for r in stream.clone() {
@@ -219,6 +298,6 @@ mod tests {
         }
         assert_eq!(f.series.spend.len(), SERIES_LEN);
         assert!(f.series.spend.windows(2).all(|w| w[1] >= w[0]), "spend only grows");
-        assert!(!f.apply_all(Vec::new()), "an empty batch changes nothing");
+        assert!(!f.apply_all(Vec::<Update>::new()), "an empty batch changes nothing");
     }
 }

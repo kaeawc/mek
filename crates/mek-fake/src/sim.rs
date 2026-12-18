@@ -9,7 +9,8 @@
 use crate::config::{Plan, Profile, Rates};
 use crate::event::{
     AdvisoryId, AlertId, AlertKind, Basis, BurstKind, CauseId, CauseKind, ChangeId, Closure, Decision, Event, EventKind, Failure, Fixes,
-    InboxId, InboxKind, IssueId, JobId, Need, Outcome, ReportId, RequestId, RunId, Scope, Severity, Terminal, Truth, Verdict, Wait,
+    InboxId, InboxKind, IssueId, JobId, Need, Outcome, ReportId, RequestId, RunId, Scope, Severity, Subject, Terminal, Truth, Verdict,
+    Wait,
 };
 use crate::hash::{h, tag, whole};
 use crate::names;
@@ -697,22 +698,27 @@ impl Simulation {
         }
     }
 
-    fn inbox(&mut self, tenant: u32, person: PersonId, kind: InboxKind, cause: CauseId, deadline: Option<u64>) {
+    fn inbox(&mut self, tenant: u32, person: PersonId, kind: InboxKind, subject: Subject, cause: CauseId, deadline: Option<u64>) {
         let needed = match (kind, deadline) {
             (InboxKind::NeedsYou(decision), Some(d)) => Some(Need { decision, deadline_ms: self.now + d }),
             _ => None,
         };
         let notify = matches!(kind, InboxKind::NeedsYou(d) if d.interrupts());
         let item = InboxId(self.id());
-        self.emit(tenant, EventKind::InboxItem { item, person, kind, notify }, Truth { cause, person: Some(person), needed });
+        self.emit(tenant, EventKind::InboxItem { item, person, kind, subject, notify }, Truth { cause, person: Some(person), needed });
         if self.inbox.len() >= self.inbox_window {
             self.inbox.pop_front();
         }
         self.inbox.push_back(InboxEntry { item, person, kind, cause, at_ms: self.now, notify, needed });
     }
 
-    fn needs(&mut self, tenant: u32, person: PersonId, decision: Decision, cause: CauseId, within: u64) {
-        self.inbox(tenant, person, InboxKind::NeedsYou(decision), cause, Some(within));
+    /// What an item about one change is about: its repository and itself, never its cause.
+    fn about(&self, change: ChangeId) -> Subject {
+        Subject { repo: self.changes.get(&change).map(|c| c.repo), change: Some(change) }
+    }
+
+    fn needs(&mut self, tenant: u32, person: PersonId, decision: Decision, subject: Subject, cause: CauseId, within: u64) {
+        self.inbox(tenant, person, InboxKind::NeedsYou(decision), subject, cause, Some(within));
     }
 
     // ---- the loop ------------------------------------------------------------------------------
@@ -1077,13 +1083,13 @@ impl Simulation {
         let Some(reviewer) = self.one_of(&candidates) else { return };
         self.changes.get_mut(&change).unwrap_or_else(|| unreachable!()).asked = Some(reviewer);
         self.note(tenant, EventKind::ReviewRequested { change, reviewer, rule }, cause, Some(reviewer));
-        self.needs(tenant, reviewer, Decision::Approve, cause, DAY);
+        self.needs(tenant, reviewer, Decision::Approve, self.about(change), cause, DAY);
         let mut who = reviewer;
         if candidates.len() > 1 && self.chance(0.1) {
             let others: Vec<PersonId> = candidates.iter().copied().filter(|p| *p != reviewer).collect();
             if let Some(to) = self.one_of(&others) {
                 self.note(tenant, EventKind::ReviewHandedOff { change, from: reviewer, to }, cause, Some(to));
-                self.needs(tenant, to, Decision::Approve, cause, DAY);
+                self.needs(tenant, to, Decision::Approve, self.about(change), cause, DAY);
                 self.changes.get_mut(&change).unwrap_or_else(|| unreachable!()).asked = Some(to);
                 who = to;
             }
@@ -1116,7 +1122,7 @@ impl Simulation {
                     f.state = FState::Disputed;
                 }
                 self.note(tenant, EventKind::FindingDisputed { change, finding, by: author }, cause, Some(person));
-                self.needs(tenant, person, Decision::SettleDispute, cause, 8 * HOUR);
+                self.needs(tenant, person, Decision::SettleDispute, self.about(change), cause, 8 * HOUR);
                 let at = self.person_time(person);
                 self.schedule(at, Action::Settle(change, finding));
             }
@@ -1225,7 +1231,7 @@ impl Simulation {
         let repo = c.repo;
         self.note(c.tenant, EventKind::ChangeMerged { repo, change, patchset: c.patchset, commit, basis }, c.cause, Some(c.person));
         if !c.author.is_person() {
-            self.inbox(c.tenant, c.person, InboxKind::Merged, c.cause, None);
+            self.inbox(c.tenant, c.person, InboxKind::Merged, Subject { repo: Some(repo), change: Some(change) }, c.cause, None);
         }
         if let Some(issue) = c.issue
             && let Some(i) = self.issues.get(&issue)
@@ -1284,17 +1290,18 @@ impl Simulation {
         self.repo_mut(repo).red = Some(Red { cause, by, issue, fixer: None });
         self.note(repo.tenant, EventKind::MainRed { repo, commit, by_change: by, issue, fixing: fixer }, cause, Some(owner));
         let attention = self.attention(repo, author);
+        let merge = Subject { repo: Some(repo), change: Some(by) };
         if let Some(agent) = fixer {
-            self.inbox(repo.tenant, attention, InboxKind::HandledByAgents, cause, None);
+            self.inbox(repo.tenant, attention, InboxKind::HandledByAgents, merge, cause, None);
             let fix = self.open_change(repo, Actor::Agent(agent), None, Fixes::Main, Some(cause));
             self.repo_mut(repo).red.as_mut().unwrap_or_else(|| unreachable!()).fixer = fix;
             if fix.is_none() {
-                self.needs(repo.tenant, owner, Decision::MainRed, cause, HOUR);
+                self.needs(repo.tenant, owner, Decision::MainRed, merge, cause, HOUR);
                 let at = self.person_time(owner);
                 self.schedule(at, Action::FixMain(repo, owner));
             }
         } else {
-            self.needs(repo.tenant, owner, Decision::MainRed, cause, HOUR);
+            self.needs(repo.tenant, owner, Decision::MainRed, merge, cause, HOUR);
             let at = self.person_time(owner);
             self.schedule(at, Action::FixMain(repo, owner));
         }
@@ -1359,7 +1366,7 @@ impl Simulation {
         let idle_days = u32::try_from((self.now - c.last_activity) / DAY).unwrap_or(u32::MAX);
         self.changes.get_mut(&change).unwrap_or_else(|| unreachable!()).stale = true;
         self.note(tenant, EventKind::ChangeStale { repo, change, idle_days, why }, cause, Some(person));
-        self.inbox(tenant, person, InboxKind::Info, cause, None);
+        self.inbox(tenant, person, InboxKind::Info, self.about(change), cause, None);
         self.schedule(self.now + idle, Action::Stale(change));
     }
 
@@ -1711,7 +1718,7 @@ impl Simulation {
         }
         match author {
             Actor::Agent(_) if self.chance(self.rates.fix_forward) => {
-                self.inbox(tenant, person, InboxKind::HandledByAgents, cause, None);
+                self.inbox(tenant, person, InboxKind::HandledByAgents, self.about(change), cause, None);
                 self.after(10 * MINUTE, 60 * MINUTE, Action::Push(change));
             }
             Actor::Person(p) if self.chance(0.7) => {
@@ -1753,7 +1760,7 @@ impl Simulation {
         s.near = true;
         let cause = self.fresh_cause();
         self.note(tenant, EventKind::LimitNear { scope, percent: 80 }, cause, Some(admin));
-        self.needs(tenant, admin, Decision::RaiseLimit, cause, DAY);
+        self.needs(tenant, admin, Decision::RaiseLimit, Subject::default(), cause, DAY);
     }
 
     /// New jobs wait; a billing admin hears of it, and an agent may ask for a raise, never make one.
@@ -1770,7 +1777,7 @@ impl Simulation {
                 s.reached = Some(cause);
             }
             self.note(tenant, EventKind::LimitReached { scope }, cause, Some(admin));
-            self.needs(tenant, admin, Decision::LimitReached, cause, 4 * HOUR);
+            self.needs(tenant, admin, Decision::LimitReached, Subject::default(), cause, 4 * HOUR);
             cause
         };
         if let Actor::Agent(agent) = requester
@@ -1946,7 +1953,7 @@ impl Simulation {
         let cause = self.open_cause(repo.tenant, CauseKind::Request { request }, Some(owner));
         self.hold(cause);
         self.note(repo.tenant, EventKind::RequestReceived { repo, request, from }, cause, Some(owner));
-        self.needs(repo.tenant, owner, Decision::AcceptRequest, cause, 7 * DAY);
+        self.needs(repo.tenant, owner, Decision::AcceptRequest, Subject { repo: Some(repo), change: None }, cause, 7 * DAY);
         let at = self.person_time(owner);
         self.schedule(at, Action::Accept(repo, request, from, cause));
     }
@@ -1977,7 +1984,7 @@ impl Simulation {
             let cause = self.open_cause(repo.tenant, CauseKind::Alert { alert }, Some(person));
             self.note(repo.tenant, EventKind::PushRefused { repo, by, secret, line }, cause, Some(person));
             self.raise_alert(repo, alert, AlertKind::Secret { secret }, cause, person);
-            self.needs(repo.tenant, person, Decision::RotateSecret, cause, 30 * MINUTE);
+            self.needs(repo.tenant, person, Decision::RotateSecret, Subject { repo: Some(repo), change: None }, cause, 30 * MINUTE);
             let at = self.person_time(person).min(self.now + 2 * HOUR);
             self.schedule(at, Action::Rotate(alert));
         } else if roll < 0.35 {
@@ -1986,7 +1993,7 @@ impl Simulation {
             let alert = AlertId(self.id());
             let cause = self.open_cause(repo.tenant, CauseKind::Alert { alert }, Some(owner));
             self.raise_alert(repo, alert, AlertKind::PolicyDrift { what }, cause, owner);
-            self.inbox(repo.tenant, owner, InboxKind::Info, cause, None);
+            self.inbox(repo.tenant, owner, InboxKind::Info, Subject { repo: Some(repo), change: None }, cause, None);
             self.after(HOUR, 3 * DAY, Action::Rotate(alert));
         } else {
             let advisory = AdvisoryId(self.id());
@@ -2015,16 +2022,16 @@ impl Simulation {
         let kind = AlertKind::Dependency { advisory, severity, reachable, mapped };
         self.raise_alert(repo, alert, kind, cause, owner);
         if kind.interrupts() {
-            self.needs(repo.tenant, owner, Decision::FixAlert, cause, DAY);
+            self.needs(repo.tenant, owner, Decision::FixAlert, Subject { repo: Some(repo), change: None }, cause, DAY);
         } else {
-            self.inbox(repo.tenant, owner, InboxKind::Info, cause, None);
+            self.inbox(repo.tenant, owner, InboxKind::Info, Subject { repo: Some(repo), change: None }, cause, None);
         }
         let agents = self.repo(repo).r.agents.clone();
         if let Some(agent) = self.one_of(&agents)
             && self.chance(self.rates.delegate)
         {
             self.note(repo.tenant, EventKind::AlertDelegated { alert, agent, by: owner }, cause, Some(owner));
-            self.inbox(repo.tenant, owner, InboxKind::Delegated, cause, None);
+            self.inbox(repo.tenant, owner, InboxKind::Delegated, Subject { repo: Some(repo), change: None }, cause, None);
             self.after(10 * MINUTE, 2 * HOUR, Action::AlertFix(alert, agent));
         } else {
             self.after(DAY, 14 * DAY, Action::Rotate(alert));
@@ -2098,7 +2105,7 @@ impl Simulation {
         let cause = self.open_cause(repo.tenant, CauseKind::Report { report }, Some(owner));
         self.hold(cause);
         self.note(repo.tenant, EventKind::PrivateReportOpened { repo, report, from }, cause, Some(owner));
-        self.needs(repo.tenant, owner, Decision::TriageReport, cause, 3 * DAY);
+        self.needs(repo.tenant, owner, Decision::TriageReport, Subject { repo: Some(repo), change: None }, cause, 3 * DAY);
         let at = self.person_time(owner) + self.between(DAY, 5 * DAY);
         self.schedule(at, Action::Embargo(repo, report, cause));
     }
@@ -2238,7 +2245,7 @@ impl Simulation {
         };
         self.set_terminal(agent, session, next.0, next.1, cause, operator);
         if let Terminal::Blocked(_) = next.0 {
-            self.needs(agent.tenant, operator, Decision::AnswerAgent, cause, 15 * MINUTE);
+            self.needs(agent.tenant, operator, Decision::AnswerAgent, Subject { repo: Some(repo), change: next.1 }, cause, 15 * MINUTE);
             let at = self.person_time(operator).min(self.now + 12 * HOUR);
             self.schedule(at, Action::Permission(agent, session));
         }
