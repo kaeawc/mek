@@ -33,7 +33,14 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         clock: clock.clone(),
     };
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
-    let github = Github { http, api: settings.api, app_id: settings.app_id, key: settings.key, clock: clock.clone() };
+    let github = Github {
+        http,
+        api: settings.api,
+        app_id: settings.app_id,
+        key: settings.key,
+        clock: clock.clone(),
+        tokens: crate::api::Tokens::default(),
+    };
     let runs: Arc<dyn Store> = Arc::new(MemStore::default());
     let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
     let worker = Worker {
@@ -346,6 +353,43 @@ impl<S: Sleeper> Worker<S> {
         Ok((token_ms, fetched))
     }
 
+    /// The mirror a run reads its files from, with the run's two commits in it: GitHub's merge is on no
+    /// branch, so it is fetched by id, a small pack on top of what the push already brought. `None` when mek
+    /// keeps no mirror of the repository yet or the fetch failed: then the run reads through the API.
+    async fn run_mirror(&self, github: &InstallationApi<'_>, job: &Job, files: &Pipeline) -> Option<crate::mirrored::Mirror> {
+        let store = self.mirror.clone()?;
+        let name = mek_git::Name::parse(&job.repository.to_string())?;
+        if !store.exists(&name) {
+            return None;
+        }
+        let started = self.clock.now();
+        let objects = [files.merge.as_str().to_owned(), files.base.as_str().to_owned()];
+        let remote = format!("{}/{}.git", git_host(&self.github.api), job.repository);
+        let token = github.git_token();
+        let (fetch_store, fetch_name, clock) = (store.clone(), name.clone(), self.clock.clone());
+        let fetched = tokio::task::spawn_blocking(move || -> Result<bool, mek_git::Error> {
+            let ids: Vec<&str> = objects.iter().map(String::as_str).collect();
+            if fetch_store.has(&fetch_name, &ids)? {
+                return Ok(false);
+            }
+            fetch_store.fetch_objects(&*clock, &fetch_name, &remote, Some(&token), &ids)?;
+            Ok(true)
+        })
+        .await;
+        let ms = self.clock.now().saturating_duration_since(started).as_millis();
+        match fetched {
+            Ok(Ok(fetched)) => {
+                tracing::info!(repository = %job.repository, fetched, ms, "the run reads from the mirror");
+                Some(crate::mirrored::Mirror::new(store, name))
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(repository = %job.repository, ms, %error, "the mirror can't serve this run; reading through the API");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Asks GitHub which branch is the repository's default, and records the run only when its
     /// `head_branch` is that branch: the event's word is never believed.
     async fn record_run(&self, job: &Job, run: &RunEvent) -> Result<bool, Error> {
@@ -587,6 +631,7 @@ impl<S: Sleeper> Worker<S> {
             Kind::Run(_) | Kind::Mirror => (None, 0),
         };
         let change = subject.change.clone();
+        let mirror = self.run_mirror(github, job, files).await;
         let context = pipeline::Context {
             github,
             judge: &self.judge,
@@ -603,6 +648,7 @@ impl<S: Sleeper> Worker<S> {
             clock: &*self.clock,
             repository: job.repository.to_string(),
             provenance: self.provenance.as_deref(),
+            mirror,
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
@@ -1525,6 +1571,73 @@ mod tests {
         let job = job_of(&jobs, "lockRules");
         assert_eq!(job.answer_from, None);
         assert_eq!(job.answer.as_ref().map(|a| a.outcome), Some(mek_runs::Outcome::Failed));
+    }
+
+    /// A second look within the hour uses the first look's token: no ~190 ms wait for a new one (#211).
+    #[tokio::test]
+    async fn two_looks_ask_for_one_token() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        let first = app.github.tokens_issued();
+        app.deliver("synchronize");
+        app.work().await;
+        assert_eq!(first, 1);
+        assert_eq!(app.github.tokens_issued(), first, "the second look reused the token");
+    }
+
+    /// With a mirror that has the pull request's commits, a run reads its tree and every file from it: GitHub's
+    /// API is asked only for the pipeline. A file over the API's old 512 KiB cap is read too (#217, #218).
+    #[tokio::test]
+    async fn a_run_reads_its_files_from_the_mirror() {
+        let scratch = mek_testkit::Scratch::new("run-mirror");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let git = |args: &[&str]| {
+            #[expect(clippy::disallowed_methods, reason = "a real repository for the mirror to fetch")]
+            let mut command = std::process::Command::new("git");
+            command.arg("-C").arg(&source).args(args);
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+            command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+            let output = command.output().expect("git");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let rules = "[[forbid]]\nid = \"calls\"\nwhy = \"no\"\nfiles = [\"**/*.rs\"]\npattern = 'forbidden_call'\n";
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(source.join("repo-rules.toml"), rules).expect("write");
+        std::fs::write(source.join("Cargo.lock"), lockfile("three")).expect("write");
+        std::fs::create_dir_all(source.join("src")).expect("dir");
+        std::fs::write(source.join("src/lib.rs"), "fn a() {}\n").expect("write");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "--quiet", "-b", "topic"]);
+        std::fs::write(source.join("src/methods.rs"), format!("// {}\nfn b() {{ forbidden_call(); }}\n", "x".repeat(600 << 10)))
+            .expect("write");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "merge"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+
+        let store = mek_git::Store::new(scratch.join("mirror"));
+        let name = mek_git::Name::parse(crate::fake::REPOSITORY).expect("a name");
+        store.fetch(&mek_core::clock::System, &name, source.to_str().expect("UTF-8"), None).expect("mirror");
+
+        let mut app = app();
+        app.github.pull(5, &sha(2), &base, &base);
+        app.github.file_at(&merge, crate::pipeline::FILE, "await repoRules(); await lockRules();");
+        app.github.merge(5, &merge);
+        app.worker = app.worker.with_mirror(store);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / repoRules failure", "mek / lockRules success", "mek failure"], "{:?}", app.github.reads());
+        let found = app.started("mek / repoRules").2;
+        assert!(found.contains("src/methods.rs") && !found.contains("KiB"), "the long file was read and judged: {found}");
+        let reads = app.github.reads();
+        let from_api: Vec<&String> =
+            reads.iter().filter(|read| read.contains(merge.as_str()) && !read.starts_with(crate::pipeline::FILE)).collect();
+        assert!(from_api.is_empty(), "nothing of the merge but the pipeline from the API: {from_api:?}");
     }
 
     /// `repoRules`: the same rules and same files it reads are reused without re-reading them; a changed
