@@ -134,6 +134,10 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
 
 - **Trust ladder:** stranger (requests), vetted (issues), contributor (change requests), collaborator
   (review), maintainer (merge, moderate), owner. Each step up is a human decision by someone above.
+  Built as data (`crates/mek-settings` `trust`, issue #75): a level per person per tenant, each change an
+  entry in the action log that undo reverses exactly. Until the owner decides more, the safe default: only
+  a person changes a level, never an agent; a promotion is one step; whoever changes a level is above both
+  ends, so nobody is made owner or demoted from it, and nobody changes their own.
 - **Strangers send requests, not issues.** Requests live in separate lists and storage that agents never
   read, so they can't be prompt injection. Unlike GitHub's all-or-nothing block, this lets strangers ask
   something of a project.
