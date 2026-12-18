@@ -81,6 +81,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | --- | --- | --- |
 | `GET /` | public | a static page that says what this is; with Cloudflare Access configured, only for an admin signed in through it ([docs/access.md](docs/access.md)) |
 | `GET /admin/` | public | which admin is signed in through Cloudflare Access; a 404 until `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD` and `MEK_ADMIN_EMAILS` are set |
+| `GET /runs/` | public | mek's newest runs (`?repo=owner/name` for one repository) with their jobs, verdicts and times, for an admin signed in through Cloudflare Access; a 404 without Access or without `DATABASE_URL` |
 | `GET /healthz` | public | the process answers; it never asks the database |
 | `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `POST /daemon/blobs/missing` | public | `{"hashes": ["<64hex>", ...]}`: which of the hashes aren't stored; a 404 until `MEK_DAEMON_TOKEN` is set |

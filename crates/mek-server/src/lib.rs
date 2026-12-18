@@ -16,6 +16,7 @@ mod health;
 pub mod mail;
 pub mod provenance;
 pub mod requests;
+mod runs;
 mod serve;
 pub mod sessions;
 pub mod settings;

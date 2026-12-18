@@ -258,7 +258,7 @@ pub fn question(chunk: &str) -> Option<Question> {
                 ),
             ],
         ),
-        "queue" => Some(statement("main is red since #409.", true)),
+        "queue" => Some(statement("Main is red since #409 (lint); waaagh-ops's #417 fixes it.", true)),
         "repo" => Some(statement("ledger is green.", false)),
         "code" => Some(statement("src/billing/ has 2 open changes; period.rs fails lint on main.", true)),
         "search" => Some(statement("charge_customer: 1 definition.", false)),

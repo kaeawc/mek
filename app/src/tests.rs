@@ -2731,3 +2731,24 @@ fn security_says_what_each_fix_clears_and_whether_it_is_reachable() {
     assert!(texts.iter().any(|l| l == "clears 3 · reachable from src/ingest.rs:88"), "a reachable fix says so");
     assert!(!texts.iter().any(|l| l.ends_with("not reachable")), "unreachable fixes fold");
 }
+
+/// Checks asks whether main is green, names the merge, the failing check and who fixes it, then
+/// shows the queue in landing order with why; a green main asks only about the queue.
+#[test]
+fn checks_say_who_fixes_main_then_the_queue_in_order() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "queue", tx));
+    settle(&mut rt);
+    let answer = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(answer(&rt), "Main is red since #409 (lint); waaagh-ops's #417 fixes it.");
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("queue")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "lands first: it fixes main"), "each entry says why it is where it is");
+    assert!(texts.iter().any(|l| l.contains("src/billing/period.rs:41")), "what fails");
+    rt.update(|s, tx| s.go_in(Some("site"), None, "queue", tx));
+    settle(&mut rt);
+    assert_eq!(answer(&rt), "Main is green; 1 change is in the queue.");
+}

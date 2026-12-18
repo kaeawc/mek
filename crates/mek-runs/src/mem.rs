@@ -1,8 +1,8 @@
 //! In-memory [`Store`], for tests: the same rules as Postgres, and nothing left after a restart.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened,
-    Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, MAX_RECENT, NewRun,
+    Opened, Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::{SharedClock, lock};
@@ -204,6 +204,16 @@ impl Inner {
         self.runs.values().rev().filter(here).take(MAX_AT_HEAD).map(listed).collect()
     }
 
+    fn recent(&self, name: Option<&str>) -> Vec<Listed> {
+        let here = |row: &&Row| name.is_none_or(|name| row.run.about.repository.name.eq_ignore_ascii_case(name));
+        let listed = |row: &Row| Listed {
+            run: row.run.clone(),
+            times: row.times,
+            jobs: row.jobs.iter().map(|e| (e.job.clone(), e.times)).collect(),
+        };
+        self.runs.values().rev().filter(here).take(MAX_RECENT).map(listed).collect()
+    }
+
     fn record_timing(&mut self, run: RunId, timing: Timing) -> bool {
         let Some(row) = self.runs.get_mut(&run) else { return false };
         if row.run.timing.is_some() {
@@ -260,5 +270,9 @@ impl Store for MemStore {
 
     fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
         ready(Ok(lock(&self.inner).at_head(name, head)))
+    }
+
+    fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
+        ready(Ok(lock(&self.inner).recent(name)))
     }
 }

@@ -22,6 +22,7 @@ mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod lock;
+mod mirrored;
 mod pipeline;
 mod provenance;
 mod queue;
