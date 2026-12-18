@@ -106,8 +106,10 @@ Any view can be put beside any other at any time, to compare things or keep one 
   to the neighbor. The tab list, the breadcrumb, the address and the keys follow the focused pane;
   a press in a pane or a key moves the focus. Moving the focus is no step for Back; opening
   something in a pane is.
-- **Pane keys are one prefix, Cmd-\ (Ctrl-\ elsewhere), then a plain key**, so none is taken by a
-  browser or a desktop, and none is one modifier from an action that can't be taken back.
+- **Pane keys are a terminal's** (owner, 2026-12-18): Cmd-D splits right, Shift-Cmd-D splits
+  down and Cmd-W closes the focused pane, closing the window when it is the last (Ctrl elsewhere),
+  on the web and the desktop. A browser tab keeps Cmd-W for itself, so each of these also has a
+  chord under one prefix, Cmd-\ then a plain key, as the other pane keys have.
 - **Each pane lays out for its own width**: a narrow pane gets the phone's or the tablet's layout.
   The screen keeps one filled button, the focused pane's, and at most one modal sheet: in a split,
   a pane's detail opens inside the pane. Panes change in the next frame.

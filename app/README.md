@@ -22,16 +22,18 @@ Until the backend is served, an action only says which `mek` command would run.
   address; only opening something pushes one, so Back walks navigation. In a split, a tablet's
   detail stays inside its pane: the window has at most one modal side sheet. A phone shows the
   focused pane alone, and offers no split. Pane actions (`PANE_ACTIONS`) are the app's own, in
-  the palette and the keymap, never in `mek_ux::ACTIONS`. Their keys are one prefix, Cmd-\
-  (Ctrl-\ off macOS), then a plain key, so none is a browser's or a desktop's and none held with
-  Cmd closes or merges anything:
+  the palette and the keymap, never in `mek_ux::ACTIONS`. Cmd-D, Shift-Cmd-D and Cmd-W split
+  and close as in a terminal (owner, 2026-12-18; Ctrl off macOS), and Cmd-W on the last pane
+  closes the window. The rest are one prefix, Cmd-\ (Ctrl-\ off macOS), then a plain key, so
+  none is a browser's or a desktop's. A browser tab keeps Cmd-W and doesn't pass it to the page
+  (outside an installed app window), so the three also have a chord under the prefix:
 
   | Keys | Action |
   | --- | --- |
-  | Cmd-\ then → | Split right |
-  | Cmd-\ then ↓ | Split down |
+  | Cmd-D, or Cmd-\ then → | Split right |
+  | Shift-Cmd-D, or Cmd-\ then ↓ | Split down |
   | Cmd-\ then F | Maximize or restore the pane |
-  | Cmd-\ then X | Close the pane |
+  | Cmd-W, or Cmd-\ then X | Close the pane (the window, if it is the last) |
   | Cmd-\ then N | Next pane |
   | Cmd-\ then P | Previous pane |
 - `src/org.rs`: organization > directory > repository. Directories are optional and nest; a

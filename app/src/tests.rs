@@ -1720,26 +1720,77 @@ fn focusing_a_pane_replaces_the_address() {
     assert!(kept.is_some_and(|c| c == "review" || c == "issues"), "the other pane keeps its view: {kept:?}");
 }
 
-/// Every pane key is the prefix and one plain key: none is a browser's or a desktop's, and
-/// none is one modifier from a destructive one (review finding 4).
+/// The pane keys are the owner's (2026-12-18): Cmd-D, Shift-Cmd-D and Cmd-W, each also a
+/// chord under the prefix for a browser tab, which keeps Cmd-W; the rest are the prefix and one
+/// plain key. None is taken by a surface's action, and the README lists them all.
 #[test]
-fn pane_keys_collide_with_nothing() {
-    // Browser and desktop keys, and the app's own that do something that can't be taken back.
+fn pane_keys_are_the_owners_and_collide_with_nothing() {
+    let key = |id: &str| PANE_ACTIONS.iter().find(|a| a.id == id).expect(id);
+    assert_eq!(key("app.pane.split-right").key, "mod+d");
+    assert_eq!(key("app.pane.split-down").key, "mod+shift+d");
+    assert_eq!(key("app.pane.close").key, "mod+w");
     let taken = ["mod+alt+right", "mod+alt+left", "ctrl+alt+up", "ctrl+alt+down", "mod+alt+w", "f6", "shift+f6", "mod+shift+backslash"];
+    let mut all = Vec::new();
     for a in PANE_ACTIONS {
-        let (prefix, second) = a.key.split_once(' ').unwrap_or_else(|| panic!("{} is a chord", a.id));
-        assert_eq!(prefix, PANE_PREFIX, "{}", a.id);
-        assert!(!second.contains('+'), "{}: the second key is plain", a.id);
-        assert!(!["w", "q", "t", "enter", "r"].contains(&second), "{}: held with Cmd, {second} closes, quits or merges", a.id);
-        assert!(!taken.contains(&a.key), "{}", a.id);
+        for k in std::iter::once(a.key).chain(a.chord) {
+            if let Some((prefix, second)) = k.split_once(' ') {
+                assert_eq!(prefix, PANE_PREFIX, "{}", a.id);
+                assert!(!second.contains('+'), "{}: the second key is plain", a.id);
+                assert!(!["w", "q", "t", "enter", "r"].contains(&second), "{}: held with Cmd, {second} closes, quits or merges", a.id);
+            } else {
+                assert!(a.chord.is_some_and(|c| c.starts_with(PANE_PREFIX)), "{}: a one-stroke key has its chord too", a.id);
+            }
+            assert!(!taken.contains(&k), "{}", a.id);
+            all.push(k);
+        }
     }
+    let unique: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "a pane key twice");
     for a in ACTIONS.iter().filter_map(|a| a.key) {
-        assert!(!rune_keys(a).starts_with(PANE_PREFIX), "{a} shares the pane prefix");
+        let k = rune_keys(a);
+        assert!(!k.starts_with(PANE_PREFIX), "{a} shares the pane prefix");
+        assert!(!all.contains(&k.as_str()), "{a} is a pane key");
     }
     let readme = include_str!("../README.md");
     for a in PANE_ACTIONS {
         assert!(readme.contains(a.label), "app/README.md lists {}", a.label);
     }
+    for k in ["Cmd-D", "Shift-Cmd-D", "Cmd-W"] {
+        assert!(readme.contains(k), "app/README.md names {k}");
+    }
+}
+
+fn cmd(rt: &mut Runtime<State>, c: &str, shift: bool) {
+    rt.key(KeyEvent { key: Key::Text(c.into()), mods: Mods { cmd: true, shift, ..Mods::default() } });
+    settle(rt);
+}
+
+/// Cmd-D splits right and Shift-Cmd-D down; Cmd-W closes the focused pane, and the last one
+/// closes the window. The prefix chords do the same.
+#[test]
+fn cmd_d_splits_and_cmd_w_closes() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    cmd(&mut rt, "d", false);
+    assert_eq!(rt.state.panes.len(), 2, "Cmd-D splits");
+    let right = rt.state.panes.focus();
+    let first = rt.state.panes.visible().into_iter().find(|id| *id != right).expect("the first pane");
+    let (a, b) = (pane_rect(&rt, first), pane_rect(&rt, right));
+    assert!(b[0] > a[0] + 1.0 && (b[1] - a[1]).abs() < 1.0, "beside it: {a:?} {b:?}");
+    cmd(&mut rt, "d", true);
+    assert_eq!(rt.state.panes.len(), 3, "Shift-Cmd-D splits");
+    let down = rt.state.panes.focus();
+    let (b, c) = (pane_rect(&rt, right), pane_rect(&rt, down));
+    assert!(c[1] > b[1] + 1.0 && (c[0] - b[0]).abs() < 1.0, "under it: {b:?} {c:?}");
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 2, "Cmd-W closes the focused pane");
+    assert!(!rt.state.panes.visible().contains(&down));
+    pane_key(&mut rt, Key::Text("x".into()));
+    assert_eq!(rt.state.panes.len(), 1, "the chord closes one too");
+    assert!(!rt.state.window_closed);
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 1);
+    assert!(rt.state.window_closed, "the last pane's Cmd-W closes the window");
 }
 
 /// A phone shows one pane: no split in the palette or the keys; Search is one tap; the tab row
