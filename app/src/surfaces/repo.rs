@@ -56,7 +56,7 @@ const RELATED: &[(&str, &str, &str)] = &[
 ];
 
 fn repo<'a>(s: &State) -> &'a Repo {
-    REPOS.iter().find(|r| r.name == s.repo).unwrap_or(&REPOS[0])
+    REPOS.iter().find(|r| r.name == s.repo()).unwrap_or(&REPOS[0])
 }
 
 fn your_repos(p: &Pal) -> El {

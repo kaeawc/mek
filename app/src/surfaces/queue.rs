@@ -150,7 +150,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     })
     .fit(ui::rows_here());
     let runs = ui::folded_list(s, "main-runs", &f, 32.0, run_row, &p);
-    col().key("queue").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Main and queue", &s.repo, "queue", &p)).child(ui::ask(
+    col().key("queue").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Main and queue", s.repo(), "queue", &p)).child(ui::ask(
         s,
         "queue",
         Some(ui::sparkline(live_or(&s.feed.series.health, HEALTH), p.ok).help("main health")),

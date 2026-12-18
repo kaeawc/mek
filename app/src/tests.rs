@@ -425,35 +425,36 @@ fn every_surface_fits_every_size() {
 }
 
 #[test]
-fn a_phone_has_a_bottom_bar_and_sheets() {
+fn a_phone_has_one_tab_row_at_the_top_and_sheets() {
     let mut rt = runtime_at((360.0, 740.0));
-    for chunk in PHONE_NAV {
-        assert!(rt.find(&format!("nav-{chunk}")).is_some(), "{chunk} in the bottom bar");
+    // One row of tabs under the top bar, scrolling sideways: yours at your scope.
+    let nav = rect(&rt, "nav").expect("the tab row");
+    let top = rect(&rt, "top").expect("the top bar");
+    assert!(nav[1] >= top[1] + top[3] - 0.5 && nav[1] < 120.0, "under the top bar, not at the bottom: {nav:?}");
+    // The first few, then "More", which shows the rest in place.
+    for tb in mek_ux::tabs(Scope::You).take(fold::BUDGET) {
+        assert!(rt.find(&format!("tab-{}", tb.chunk)).is_some(), "{} in the tab row", tb.chunk);
     }
-    assert!(rt.find("nav-repos").is_none(), "the rest wait behind You");
-    rt.click("nav-more");
-    settle(&mut rt);
-    rt.click("nav-repos");
-    settle(&mut rt);
-    assert_eq!((rt.state.chunk(), rt.state.level), ("repos", Scope::You));
-    assert!(rt.state.sheet.is_none());
-    // A scope's tabs sit in a sheet from the top bar: three, then "More".
-    rt.update(|s, tx| s.go_at(Scope::Repo, "repo", tx));
-    settle(&mut rt);
-    assert!(rt.find("tabs").is_none(), "no tab row on a phone");
-    rt.click("scope-tabs");
-    settle(&mut rt);
-    let shown = mek_ux::tabs(Scope::Repo).filter(|tb| rt.find(&format!("tab-{}", tb.chunk)).is_some()).count();
-    assert_eq!(shown, PHONE_TABS, "at most three before More");
+    assert!(rt.find("nav-search").is_some(), "Search is a tap away");
     rt.click("tabs-more");
     settle(&mut rt);
-    assert_eq!(
-        mek_ux::tabs(Scope::Repo).filter(|tb| rt.find(&format!("tab-{}", tb.chunk)).is_some()).count(),
-        mek_ux::tabs(Scope::Repo).count()
-    );
-    rt.click("tab-issues");
+    for tb in mek_ux::tabs(Scope::You) {
+        assert!(rt.find(&format!("tab-{}", tb.chunk)).is_some(), "{} in the tab row, past More", tb.chunk);
+    }
+    rt.click("tab-changes");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("changes", Scope::You));
+    // A repository's tabs lead the same row, then yours.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "repo", tx));
+    settle(&mut rt);
+    assert!(mek_ux::tabs(Scope::Repo).all(|tb| rt.find(&format!("tab-{}", tb.chunk)).is_some()), "every tab of the scope");
+    assert!(rt.find("nav-inbox").is_some(), "and yours after them");
+    assert!(rt.find("pane-head").is_none(), "a phone draws one pane, with no header");
+    // Past the row's edge it scrolls; a press on the tab opens it.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.level), ("issues", Scope::Repo));
+    assert!(rt.find("tab-issues").is_some(), "the open tab stays in the row");
     // Every action of a surface that asks nothing is reachable in its Actions sheet.
     let quiet = SURFACES
         .iter()
@@ -473,7 +474,8 @@ fn a_phone_has_a_bottom_bar_and_sheets() {
     // Targets a thumb presses are at least 44 points tall.
     let acts: Vec<String> =
         ACTIONS.iter().filter(|a| a.surface() == quiet && !ui::navigates(a.id)).map(|a| format!("act-{}", a.id)).collect();
-    for key in ["nav-more", "sheet-close"].into_iter().chain(acts.iter().map(String::as_str)) {
+    let tab = rt.elements().into_iter().find(|e| on_screen(e) && e.role == "tab").and_then(|e| e.key).expect("a tab");
+    for key in [tab.as_str(), "sheet-close"].into_iter().chain(acts.iter().map(String::as_str)) {
         let r = rect(&rt, key).unwrap_or_else(|| panic!("{key}"));
         assert!(r[3] >= 44.0, "{key} is {} tall", r[3]);
     }
@@ -1009,8 +1011,8 @@ fn settings_show_where_each_value_comes_from() {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
     };
     assert!(label(&rt, "setting-review.required").contains("from payments/"), "{}", label(&rt, "setting-review.required"));
-    rt.click("settings-group-3");
-    settle(&mut rt);
+    // Every group is a section of the one page: no tabs to press.
+    assert!(rt.find("settings-group-3").is_some());
     assert!(label(&rt, "setting-ci.machine").contains("set here"));
     assert!(label(&rt, "setting-billing.limit").contains("from org"));
 }
@@ -1270,5 +1272,527 @@ fn a_navigation_asks_for_one_frame() {
         }
         let more = busy.iter().filter(|b| **b).count();
         assert_eq!(more, 0, "{chunk}: {more} frames still moving after it");
+    }
+}
+
+/// Whether element `i` sits under the element keyed `key`.
+fn under(els: &[rune::ElementInfo], mut i: usize, key: &str) -> bool {
+    loop {
+        match els[i].parent {
+            Some(p) if els[p].key.as_deref() == Some(key) => return true,
+            Some(p) => i = p,
+            None => return false,
+        }
+    }
+}
+
+/// One tab list at every width (owner, 2026-12-17): a sidebar on the left from a tablet up, a
+/// row under the top bar on a phone, never both, and no surface draws tabs of its own, with its
+/// lens or saved views open too.
+#[test]
+fn one_tab_list_at_every_width() {
+    for &size in SIZES {
+        let mut rt = runtime_at(size);
+        for (level, chunk) in [
+            (Scope::You, "inbox"),
+            (Scope::You, "repos"),
+            (Scope::Org, "settings"),
+            (Scope::Repo, "settings"),
+            (Scope::Repo, "queue"),
+            (Scope::Change, "review"),
+        ] {
+            rt.update(move |s, tx| s.go_at(level, chunk, tx));
+            settle(&mut rt);
+            for open in ["review-lens", "repo-views"] {
+                if !rt.state.is_open(open) {
+                    rt.update(move |s, _| s.toggle_open(open));
+                    settle(&mut rt);
+                }
+            }
+            let els = rt.elements();
+            let lists: Vec<usize> = (0..els.len()).filter(|i| !els[*i].exiting && els[*i].role == "tablist").collect();
+            assert_eq!(lists.len(), 1, "{chunk} at {size:?}: {} tab lists", lists.len());
+            for (i, e) in els.iter().enumerate().filter(|(_, e)| !e.exiting && e.role == "tab") {
+                assert!(under(&els, i, "tabs"), "{chunk} at {size:?}: tab {:?} outside the tab list", e.key);
+            }
+            let nav = rect(&rt, "nav").expect("the tab list");
+            let panes = rect(&rt, "panes").expect("the panes");
+            if ui::form_for(size.0) == ui::Form::Phone {
+                assert!(nav[1] + nav[3] <= panes[1] + 0.5 && (nav[2] - size.0).abs() < 1.0, "a phone's is a row on top: {nav:?}");
+            } else {
+                assert!(nav[0] < 0.5 && nav[0] + nav[2] <= panes[0] + 0.5 && nav[3] > size.1 * 0.5, "a sidebar on the left: {nav:?}");
+            }
+            let tabs_on: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.role == "tab" && e.fill == ui::pal(false).sel)
+                .filter_map(|e| e.key)
+                .collect();
+            assert_eq!(tabs_on, vec![format!("tab-{}", rt.state.chunk())], "{chunk} at {size:?}: one tab highlighted, its own");
+        }
+    }
+}
+
+fn pane_rect(rt: &Runtime<State>, id: PaneId) -> [f32; 4] {
+    rect(rt, &format!("pane-{id}")).unwrap_or_else(|| panic!("pane {id} is drawn"))
+}
+
+fn primaries(rt: &Runtime<State>) -> usize {
+    rt.elements().into_iter().filter(|e| on_screen(e) && e.test_id.as_deref() == Some(ui::PRIMARY_ID)).count()
+}
+
+/// Clicks `key` inside pane `id`: several panes may draw the same key.
+fn click_in(rt: &mut Runtime<State>, id: PaneId, key: &str) {
+    let els = rt.elements();
+    let i = (0..els.len())
+        .find(|i| !els[*i].exiting && els[*i].key.as_deref() == Some(key) && under(&els, *i, &format!("pane-{id}")))
+        .unwrap_or_else(|| panic!("{key} in pane {id}"));
+    let r = els[i].rect;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+/// Presses the pane prefix, Cmd-\ (Ctrl-\ off macOS), then `key`.
+fn pane_key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent { key: Key::Text("\\".into()), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.key(KeyEvent { key, mods: Mods::default() });
+    settle(rt);
+}
+
+/// Split right from the pane's header, then down from the palette: each pane shows its own
+/// view, a tab opens in the focused pane, the screen keeps one filled button, and a press in a
+/// pane focuses it.
+#[test]
+fn panes_split_and_each_shows_its_own_view() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.len(), 2);
+    assert_eq!(rt.state.panes.focus(), 1, "the new pane has the focus");
+    let (a, b) = (pane_rect(&rt, 0), pane_rect(&rt, 1));
+    assert!((a[1] - b[1]).abs() < 1.0 && b[0] > a[0] + a[2] - 0.5, "side by side: {a:?} {b:?}");
+    assert!((a[2] - b[2]).abs() < 2.0, "at equal shares: {a:?} {b:?}");
+    // A tab opens in the focused pane; the other keeps its view.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    let issues = rect(&rt, "issues").expect("the issues");
+    assert!(issues[0] >= b[0] - 0.5, "in the focused pane: {issues:?}");
+    let review = rect(&rt, "review").expect("the first pane still shows the review");
+    assert!(review[0] < b[0], "in the first pane: {review:?}");
+    assert!(primaries(&rt) <= 1, "one filled button on the screen");
+    // Down, from the palette: the right column splits again.
+    let down = PANE_ACTIONS.iter().position(|a| a.id == "app.pane.split-down").expect("split down");
+    assert!(palette_rows("split down").contains(&PaletteRow::Pane(down)), "the palette finds it");
+    rt.update(move |s, tx| choose(s, PaletteRow::Pane(down), tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.leaves(), vec![0, 1, 2]);
+    let (b, c) = (pane_rect(&rt, 1), pane_rect(&rt, 2));
+    assert!((b[0] - c[0]).abs() < 1.0 && c[1] > b[1] + b[3] - 0.5, "one over the other: {b:?} {c:?}");
+    assert_eq!(rt.state.chunk(), "issues", "a split pane shows a copy of the view");
+    // A press inside the first pane focuses it, and the tab list follows.
+    let a = pane_rect(&rt, 0);
+    rt.pointer_down(a[0] + 40.0, a[1] + 12.0);
+    rt.pointer_up(a[0] + 40.0, a[1] + 12.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.focus(), 0);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("review", Scope::Change));
+    let tab = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("tab-review")).expect("the review's tab");
+    assert_eq!(tab.fill, ui::pal(false).sel, "the tab list highlights the focused pane's tab");
+    assert!(rt.state.ran.is_empty(), "arranging panes runs no mek command");
+}
+
+/// Close gives the space back, maximize toggles, and the keys move the focus in reading order.
+#[test]
+fn panes_close_maximize_and_move_focus_by_key() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    pane_key(&mut rt, Key::Right);
+    pane_key(&mut rt, Key::Down);
+    assert_eq!(rt.state.panes.leaves(), vec![0, 1, 2], "split right, then down, by key");
+    assert_eq!(rt.state.panes.focus(), 2);
+    pane_key(&mut rt, Key::Text("n".into()));
+    assert_eq!(rt.state.panes.focus(), 0, "next wraps to the first");
+    pane_key(&mut rt, Key::Text("p".into()));
+    assert_eq!(rt.state.panes.focus(), 2, "previous goes back");
+    // Maximize shows the focused pane alone, and toggles back.
+    pane_key(&mut rt, Key::Text("f".into()));
+    assert_eq!(rt.state.panes.maximized(), Some(2));
+    assert!(rt.find("pane-0").is_none() && rt.find("pane-2").is_some());
+    click_in(&mut rt, 2, "pane-maximize");
+    assert_eq!(rt.state.panes.maximized(), None);
+    assert!(rt.find("pane-0").is_some());
+    // Close: the sibling takes the parent's place and the focus.
+    click_in(&mut rt, 2, "pane-close");
+    assert_eq!(rt.state.panes.leaves(), vec![0, 1]);
+    assert_eq!(rt.state.panes.focus(), 1);
+    let (a, b) = (pane_rect(&rt, 0), pane_rect(&rt, 1));
+    assert!((a[3] - b[3]).abs() < 1.0, "the right column is whole again: {a:?} {b:?}");
+    click_in(&mut rt, 1, "pane-close");
+    assert_eq!(rt.state.panes.len(), 1);
+    assert!(rt.find("pane-close").is_none() && rt.find("pane-maximize").is_none(), "one pane has nothing to close");
+    assert!(rt.find("pane-split-right").is_some(), "and can always split");
+}
+
+/// Dragging the gutter shares the space differently, and draws in the next frame.
+#[test]
+fn dragging_the_gutter_resizes_the_panes() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    let g = rect(&rt, "gutter-").expect("the gutter");
+    let before = pane_rect(&rt, 0)[2];
+    let (x, y) = (g[0] + g[2] / 2.0, g[1] + g[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 60.0, y);
+    rt.pointer_move(x + 120.0, y);
+    rt.pointer_up(x + 120.0, y);
+    rt.frame(DT);
+    let after = pane_rect(&rt, 0)[2];
+    assert!((after - before - 120.0).abs() < 4.0, "the first pane grew by the drag: {before} → {after}");
+}
+
+/// A pane narrower than a tablet lays out as a phone does; the window's tab list stays a sidebar.
+#[test]
+fn a_narrow_pane_lays_out_for_its_own_width() {
+    let mut rt = runtime_at((1024.0, 700.0));
+    open(&mut rt, "review");
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    assert!(pane_rect(&rt, 1)[2] < 600.0);
+    let els = rt.elements();
+    let decide = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("decide")).expect("a phone's decide button in a pane");
+    assert!(under(&els, decide, "pane-1") || under(&els, decide, "pane-0"));
+    assert!(rect(&rt, "nav").is_some_and(|n| n[3] > 600.0), "the sidebar stays");
+    assert!(primaries(&rt) <= 1);
+}
+
+/// The elements keyed `key` under pane `id`.
+fn in_pane(rt: &Runtime<State>, id: PaneId, key: &str) -> Vec<rune::ElementInfo> {
+    let els = rt.elements();
+    (0..els.len())
+        .filter(|i| !els[*i].exiting && els[*i].key.as_deref() == Some(key) && under(&els, *i, &format!("pane-{id}")))
+        .map(|i| els[i].clone())
+        .collect()
+}
+
+/// The rows of `list`'s opened fold `fold` in pane `id`: Rune builds them after the view.
+fn fold_rows(rt: &Runtime<State>, id: PaneId, list: &str, fold: &str, prefix: &str) -> Vec<rune::ElementInfo> {
+    let els = rt.elements();
+    let rows = format!("{list}-{fold}-rows");
+    (0..els.len())
+        .filter(|i| {
+            let e = &els[*i];
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| k.strip_prefix(prefix).is_some_and(|n| n.parse::<usize>().is_ok()))
+                && under(&els, *i, &rows)
+                && under(&els, *i, &format!("pane-{id}"))
+        })
+        .map(|i| els[i].clone())
+        .collect()
+}
+
+/// Rows of a long list are built after the view, while Rune measures, when no pane is being
+/// drawn: each pane's rows still read that pane's selection and width (review finding 1).
+#[test]
+fn virtual_rows_build_in_their_own_pane() {
+    let mut rt = runtime_at((1024.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    for key in ["fold-a", ui::deeper_key("issues")] {
+        rt.update(move |s, _| s.toggle_open(key));
+    }
+    settle(&mut rt);
+    let alone = fold_rows(&rt, 0, "issue-list", "fold-a", "fold-a-");
+    assert!(!alone.is_empty(), "the fold's rows are drawn");
+    assert!(alone[0].rect[3] < 44.0, "a lone pane at 1024 lays rows out as a desktop: {:?}", alone[0].rect);
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    assert!(pane_rect(&rt, 1)[2] < 600.0, "each pane is a phone's width");
+    for id in [0, 1] {
+        let rows = fold_rows(&rt, id, "issue-list", "fold-a", "fold-a-");
+        assert!(!rows.is_empty(), "pane {id} draws the fold's rows");
+        assert!(rows.iter().all(|r| r.rect[3] >= 44.0), "pane {id}'s rows are a phone's, title over meta: {:?}", rows[0].rect);
+    }
+    // Select a row of the fold in the focused pane: only that pane's row is selected.
+    let key = fold_rows(&rt, 1, "issue-list", "fold-a", "fold-a-")[0].key.clone().expect("a key");
+    click_in(&mut rt, 1, &key);
+    let on = |rt: &Runtime<State>, id: PaneId| in_pane(rt, id, &key).iter().any(|e| e.fill == ui::pal(false).sel);
+    assert!(on(&rt, 1), "the row is selected where it was clicked");
+    assert!(!on(&rt, 0), "and not in the other pane");
+    // Focus the other pane: its rows still show its own selection, the first one's theirs.
+    let a = pane_rect(&rt, 0);
+    rt.pointer_down(a[0] + 40.0, a[1] + 12.0);
+    rt.pointer_up(a[0] + 40.0, a[1] + 12.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.focus(), 0);
+    assert!(on(&rt, 1) && !on(&rt, 0), "each pane keeps its own selection when the focus moves");
+}
+
+/// Compare two issues: each pane has its own selection, lens, folds and detail, and a split
+/// copies them; the window has at most one modal side sheet (review finding 2).
+#[test]
+fn each_pane_keeps_its_own_view_state() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    rt.update(|s, _| s.peek(2));
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    let issues = SURFACES.iter().position(|s| s.chunk == "issues").expect("issues");
+    assert_eq!(rt.state.sel[issues], 2, "the split copies the selection");
+    assert!(pane_rect(&rt, 0)[2] < 1024.0 && pane_rect(&rt, 0)[2] >= 600.0, "each pane is a tablet's width");
+    let rows = |rt: &Runtime<State>, id: PaneId| -> Vec<usize> {
+        let els = rt.elements();
+        (0..els.len())
+            .filter(|i| !els[*i].exiting && under(&els, *i, &format!("pane-{id}")))
+            .filter_map(|i| els[i].key.as_deref()?.strip_prefix("issue-")?.parse().ok())
+            .collect()
+    };
+    let (a, b) = (rows(&rt, 0)[0], rows(&rt, 1)[1]);
+    assert_ne!(a, b);
+    click_in(&mut rt, 0, &format!("issue-{a}"));
+    click_in(&mut rt, 1, &format!("issue-{b}"));
+    assert_eq!(rt.state.panes.focus(), 1);
+    assert_eq!(rt.state.sel[issues], b);
+    assert_eq!(rt.state.panes.view(0).map(|v| v.view.sel[issues]), Some(a), "the first pane keeps its own row");
+    // Both have their detail open, each in its own pane: neither is modal.
+    for id in [0, 1] {
+        assert_eq!(in_pane(&rt, id, "detail-sheet").len(), 1, "pane {id} shows its detail");
+    }
+    assert!(rt.find("detail-scrim").is_none(), "no window-wide scrim while panes share the window");
+    assert!(rt.elements().iter().all(|e| !e.inert), "nothing is inert: no modal sheet traps the other pane");
+    // Pointing at a row in the pane without the focus previews it there only.
+    let other = rt.state.panes.leaves().into_iter().find(|id| *id != rt.state.panes.focus()).expect("two panes");
+    rt.update(move |s, _| s.peek_at(Some(other), 3));
+    assert_eq!(rt.state.sel[issues], b, "the focused pane's selection stays");
+    assert_eq!(rt.state.panes.view(other).map(|v| v.view.sel[issues]), Some(3));
+    // Lenses and folds diverge too: a review through two lenses.
+    rt.update(|s, tx| s.go_at(Scope::Change, "review", tx));
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.lens = 2;
+        s.toggle_open("folded-mechanical");
+    });
+    settle(&mut rt);
+    click_in(&mut rt, 0, "pane-head");
+    rt.update(|s, tx| s.go_at(Scope::Change, "review", tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.lens, rt.state.is_open("folded-mechanical")), (0, false), "the first pane has its own lens and folds");
+    assert_eq!(rt.state.panes.view(1).map(|v| (v.view.lens, v.view.open.contains(&"folded-mechanical"))), Some((2, true)));
+    // One pane alone on a tablet: its detail is the window's one modal sheet.
+    let mut rt = runtime_at((768.0, 1024.0));
+    open(&mut rt, "issues");
+    rt.update(|s, _| s.select(0));
+    settle(&mut rt);
+    assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some("detail-scrim")).count(), 1);
+}
+
+/// Back walks navigation, never focus: a press in another pane replaces the address, and only
+/// opening something in a pane pushes one (review finding 3).
+#[test]
+fn focusing_a_pane_replaces_the_address() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    let issues = rt.state.path(rt.state.surface);
+    assert_eq!(rt.state.urls.last(), Some(&(true, issues.clone())), "opening a tab pushes");
+    let pushes = |rt: &Runtime<State>| rt.state.urls.iter().filter(|u| u.0).count();
+    let before = pushes(&rt);
+    click_in(&mut rt, 0, "pane-head");
+    let review = rt.state.path(rt.state.surface);
+    assert_eq!(rt.state.urls.last(), Some(&(false, review.clone())), "focusing replaces the address with the pane's");
+    click_in(&mut rt, 1, "pane-head");
+    pane_key(&mut rt, Key::Text("n".into()));
+    assert_eq!(pushes(&rt), before, "no focus change is a step for Back");
+    // Back from here goes to what was before the issues, in the focused pane; the other keeps
+    // its own view.
+    let mut history: Vec<String> = Vec::new();
+    for (push, url) in &rt.state.urls {
+        if *push || history.is_empty() {
+            history.push(url.clone());
+        } else if let Some(top) = history.last_mut() {
+            *top = url.clone();
+        }
+    }
+    history.pop();
+    let back = history.last().cloned().expect("somewhere to go back to");
+    let focus = rt.state.panes.focus();
+    rt.update(move |s, tx| on_url(s, &back, tx));
+    settle(&mut rt);
+    let other = rt.state.panes.leaves().into_iter().find(|id| *id != focus).expect("two panes");
+    let kept = rt.state.panes.view(other).map(|v| SURFACES[v.route.surface].chunk);
+    assert!(kept.is_some_and(|c| c == "review" || c == "issues"), "the other pane keeps its view: {kept:?}");
+}
+
+/// Every pane key is the prefix and one plain key: none is a browser's or a desktop's, and
+/// none is one modifier from a destructive one (review finding 4).
+#[test]
+fn pane_keys_collide_with_nothing() {
+    // Browser and desktop keys, and the app's own that do something that can't be taken back.
+    let taken = ["mod+alt+right", "mod+alt+left", "ctrl+alt+up", "ctrl+alt+down", "mod+alt+w", "f6", "shift+f6", "mod+shift+backslash"];
+    for a in PANE_ACTIONS {
+        let (prefix, second) = a.key.split_once(' ').unwrap_or_else(|| panic!("{} is a chord", a.id));
+        assert_eq!(prefix, PANE_PREFIX, "{}", a.id);
+        assert!(!second.contains('+'), "{}: the second key is plain", a.id);
+        assert!(!["w", "q", "t", "enter", "r"].contains(&second), "{}: held with Cmd, {second} closes, quits or merges", a.id);
+        assert!(!taken.contains(&a.key), "{}", a.id);
+    }
+    for a in ACTIONS.iter().filter_map(|a| a.key) {
+        assert!(!rune_keys(a).starts_with(PANE_PREFIX), "{a} shares the pane prefix");
+    }
+    let readme = include_str!("../README.md");
+    for a in PANE_ACTIONS {
+        assert!(readme.contains(a.label), "app/README.md lists {}", a.label);
+    }
+}
+
+/// A phone shows one pane: no split in the palette or the keys; Search is one tap; the tab row
+/// folds after a few tabs; settings fold past the first group (review findings 5 and 6).
+#[test]
+fn a_phone_shows_one_pane_and_folds_its_tabs() {
+    let mut rt = runtime_at((390.0, 844.0));
+    assert!(!palette_rows_at("split", true).iter().any(|r| matches!(r, PaletteRow::Pane(_))), "no pane rows on a phone");
+    rt.update(|s, tx| {
+        open_palette(s, tx);
+    });
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("palette-pane-"))));
+    rt.update(|s, _| s.palette = None);
+    pane_key(&mut rt, Key::Right);
+    assert_eq!(rt.state.panes.len(), 1, "the key splits nothing on a phone");
+    // The tab row: a few tabs, Search, then More.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "settings", tx));
+    settle(&mut rt);
+    let tabs = |rt: &Runtime<State>| rt.elements().iter().filter(|e| !e.exiting && e.role == "tab").count();
+    let folded = tabs(&rt);
+    assert!(folded <= fold::BUDGET + 2, "a few tabs, the open one and Search: {folded}");
+    assert!(rt.find("tab-settings").is_some(), "the open tab shows, wherever it is");
+    rt.click("tabs-more");
+    settle(&mut rt);
+    assert!(tabs(&rt) > folded, "More shows the rest in place");
+    // Settings: the first group open, the rest a tap away.
+    deeper(&mut rt);
+    assert!(rt.find("setting-review.required").is_some(), "Policies, the first group, is open");
+    assert!(rt.find("setting-billing.limit").is_none(), "Limits is folded");
+    assert!(rt.find("settings-fold-3").is_some());
+    // Search is one tap.
+    rt.click("nav-search");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "search");
+}
+
+/// Two inbox panes keep a memo each for a live row: an update rebuilds it once per pane, and
+/// an idle build rebuilds none (review finding 7).
+#[test]
+fn two_inbox_panes_keep_their_own_live_rows() {
+    use std::sync::atomic::Ordering;
+    let mut rt = runtime_at((1440.0, 2000.0));
+    let recs: Vec<activity::Record> = (0..3)
+        .map(|i| activity::Record::blocked(&format!("ledger/{i}/review"), "mek", activity::Kind::Question).title(&format!("Decide {i}")))
+        .collect();
+    rt.update(move |s, _| {
+        s.feed.apply_all(recs);
+    });
+    settle(&mut rt);
+    rt.click("pane-split-right");
+    settle(&mut rt);
+    for id in [0, 1] {
+        let key = surfaces::inbox::live_memo_id(Some(id), "ledger/1/review");
+        assert_eq!(in_pane(&rt, id, &key).len(), 1, "pane {id} shows the live row");
+    }
+    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    rt.update(|s, _| s.toast = Some("idle".into()));
+    rt.frame(DT);
+    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 0, "nothing changed, nothing rebuilt");
+    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    rt.update(|s, _| {
+        s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1, again")]);
+    });
+    rt.frame(DT);
+    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 2, "one record changed: its row, once per pane");
+}
+
+/// Model test of the shell's panes: random splits, closes, focus moves (by press, key and an
+/// address), tab changes and view-state changes, against an oracle of what each pane shows.
+#[test]
+fn model_each_pane_keeps_what_it_shows() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    let mut oracle: std::collections::BTreeMap<PaneId, (usize, Scope, usize)> = std::collections::BTreeMap::new();
+    let snap = |s: &State| (s.surface, s.level, s.lens);
+    oracle.insert(0, snap(&rt.state));
+    let tabs: Vec<&mek_ux::Tab> = TABS.iter().collect();
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for _ in 0..160 {
+        let leaves = rt.state.panes.leaves();
+        let pick = leaves[(next() % leaves.len() as u64) as usize];
+        let op = next() % 8;
+        match op {
+            0 => {
+                let dir = if next() % 2 == 0 { Dir::Right } else { Dir::Down };
+                let from = oracle[&rt.state.panes.focus()];
+                rt.update(move |s, tx| s.split(dir, tx));
+                oracle.insert(rt.state.panes.focus(), from);
+            }
+            1 => {
+                rt.update(move |s, tx| s.close_pane(pick, tx));
+                if rt.state.panes.view(pick).is_none() {
+                    oracle.remove(&pick);
+                }
+            }
+            2 => rt.update(move |s, tx| s.focus_pane(pick, tx)),
+            3 => {
+                let fwd = next() % 2 == 0;
+                rt.update(move |s, tx| s.cycle_pane(fwd, tx));
+            }
+            4 => {
+                let tb = tabs[(next() % tabs.len() as u64) as usize];
+                rt.update(move |s, tx| s.go_at(tb.scope, tb.chunk, tx));
+            }
+            5 => {
+                let lens = (next() % 3) as usize;
+                rt.update(move |s, _| s.lens = lens);
+            }
+            6 => rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            }),
+            _ => {
+                // Ids that are no pane change nothing.
+                let bad = 1000 + (next() % 10) as PaneId;
+                rt.update(move |s, tx| {
+                    s.focus_pane(bad, tx);
+                    s.close_pane(bad, tx);
+                });
+            }
+        }
+        let focus = rt.state.panes.focus();
+        if matches!(op, 4 | 5) {
+            oracle.insert(focus, snap(&rt.state));
+        } else {
+            assert_eq!(snap(&rt.state), oracle[&focus], "op {op}: the focused pane shows its own view");
+        }
+        rt.frame(DT);
+        let mut ids: Vec<PaneId> = oracle.keys().copied().collect();
+        ids.sort_unstable();
+        let mut leaves = rt.state.panes.leaves();
+        leaves.sort_unstable();
+        assert_eq!(ids, leaves, "the oracle and the layout have the same panes");
+        if let Some(m) = rt.state.panes.maximized() {
+            assert_eq!(m, focus, "a maximized pane has the focus");
+        }
+        for id in leaves.into_iter().filter(|id| *id != focus) {
+            let v = rt.state.panes.view(id).expect("a view");
+            assert_eq!((v.route.surface, v.route.level, v.view.lens), oracle[&id], "pane {id} shows what it showed");
+        }
     }
 }
