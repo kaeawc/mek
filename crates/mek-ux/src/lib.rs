@@ -9,6 +9,7 @@
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
 mod author;
+pub mod inbox;
 pub mod session;
 pub use author::Author;
 

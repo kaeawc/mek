@@ -166,6 +166,11 @@ actionable, so no surface shows raw activity by default. mek folds activity into
   ("approve 3 hunks of billing/ in ledger #412"), at most about seven at once. What agents handled,
   what merged and what is delegated folds into one summary line each ("14 merged, 2 red and being
   fixed") that opens on demand.
+- **What unblocks most comes first** (owner, 2026-12-18). Decisions rank by what answering them
+  unblocks: agents waiting first, since an agent stops until you answer, then the merges it holds,
+  then people (`mek_ux::inbox`). Each row says so ("unblocks 1 agent and 2 merges"). New decisions
+  show above the ranked ones until their records carry what they unblock; `mek inbox list` gains the
+  same field when it is served.
 - **Fold by cause.** Items with one cause are one item: forty red runs after one bad merge are "main
   red after #411, 40 runs, agent fixing". The same goes for a CVE across twenty repositories, a burst
   of flaky failures, or a stack of changes.
