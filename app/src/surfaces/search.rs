@@ -1,5 +1,7 @@
-//! Search: every repository you can read, on main unless you ask for a ref. tot decides when to
-//! widen to public code and runs a small public search alongside; public results stand apart.
+//! Search: every repository you can read, on main unless you ask for a ref. It answers first: where
+//! the symbol is defined, what it does, who changed it last and what tests run it; then where it is
+//! used, and the changes that touch it. tot decides when to widen to public code and runs a small
+//! public search alongside; public results stand apart, folded.
 
 use rune::{Cx, El, col, row};
 
@@ -82,6 +84,54 @@ fn preview(r: &(&str, &str, &str, &str), p: &Pal) -> El {
     ))
 }
 
+/// The answer: the definition, what it does, who changed it last, and the tests that run it.
+fn answer(p: &Pal) -> El {
+    let (repo, at, line, _) = YOURS[0];
+    col()
+        .key("search-answer")
+        .w_full()
+        .px(ui::sp::X4)
+        .py(ui::sp::X3)
+        .gap(ui::sp::X2)
+        .radius(ui::RADIUS)
+        .fill(p.raised)
+        .border(1.0, p.line)
+        .child(t(format!("Defined in {repo} · {at}"), ui::small(), p.muted))
+        .child(ui::code(line.to_string(), p.ink))
+        .child(ui::para(
+            "Charges a customer for an invoice and writes the entry to the ledger. Changed 2 h ago by waaagh-impl in #412, not merged yet; 3 tests run it.",
+            p.ink,
+        ))
+}
+
+/// The open changes that touch the symbol: each opens.
+fn touching(p: &Pal) -> El {
+    let line = row()
+        .w_full()
+        .min_h(ui::hit(40.0))
+        .gap(ui::sp::X3)
+        .center_y()
+        .child(t("#412 Prorate invoices on plan change", ui::body(), p.ink).grow(1.0).shrink())
+        .child(t("ledger · waits on you", ui::small(), p.warn));
+    ui::section("search-changes", "Changes that touch it · 1", p).child(
+        row()
+            .key("search-change-412")
+            .test_id(ui::ROW_ID)
+            .role("link")
+            .focusable(true)
+            .w_full()
+            .px(ui::sp::X2)
+            .radius(ui::RADIUS)
+            .hover(p.ink.alpha(0.05))
+            .label("#412 Prorate invoices on plan change")
+            .child(line)
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.repo = "ledger".into();
+                s.go_change(412, tx);
+            }),
+    )
+}
+
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
@@ -97,7 +147,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .help("Every repository you can read, on main")
         .child(t("charge_customer", ui::mono(), p.ink).grow(1.0).shrink())
         .child(t("main", ui::small(), p.faint));
-    let mut yours = col().key("search-yours").w_full().gap(ui::sp::X1);
+    let mut yours = col().key("search-yours").w_full().gap(ui::sp::X1).child(answer(&p)).child(ui::section(
+        "search-used",
+        &format!("Where it is · {}", YOURS.len()),
+        &p,
+    ));
     let precise: Vec<_> = YOURS.iter().enumerate().filter(|(_, r)| !r.3.starts_with("text")).collect();
     let open = s.is_open("fold-text");
     let sel = s.selected().min(YOURS.len() - 1);
@@ -121,6 +175,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             yours = yours.child(pick(i, sel, r, &p));
         }
     }
+    let yours = yours.child(touching(&p));
     let public = || {
         let mut c = col().key("search-public").w_full().gap(ui::sp::X1);
         for (i, (repo, at, line)) in PUBLIC.iter().enumerate() {

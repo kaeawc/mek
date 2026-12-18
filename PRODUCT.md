@@ -406,6 +406,11 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
   waits on is this list's question, so here each row says why in one line ("4 of 9 checks running, 5
   reused") rather than a tap in. Where the open ones don't fit, each group past what waits on you
   shows one and folds the rest. `mek pr list` names the same group (`mek_ux::change::Waits`).
+- **Search answers first** (owner, 2026-12-18). A search for a symbol opens on where it is defined,
+  what it does, who changed it last and what tests run it; then where it is used, then the open
+  changes that touch it; public code stays folded. The command palette (Ctrl K) finds changes, code,
+  repositories and issues by name beside its commands, each row naming the `mek` command that shows
+  the same.
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.

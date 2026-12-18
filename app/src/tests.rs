@@ -2254,3 +2254,34 @@ fn changes_group_by_what_they_wait_on() {
     settle(&mut rt);
     assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a row opens its change");
 }
+
+/// Search answers first: where it is defined and what changed it, then where it is used, then the
+/// changes that touch it, each opening. The palette finds the same things by name beside its
+/// commands, each row naming its `mek` command.
+#[test]
+fn search_answers_first_and_the_palette_finds_things() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "search");
+    deeper(&mut rt);
+    let answer = rect(&rt, "search-answer").expect("the answer");
+    let used = rect(&rt, "search-used").expect("where it is");
+    assert!(answer[1] < used[1], "the answer comes first");
+    rt.click("search-change-412");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a change that touches it opens");
+
+    assert!(!palette_rows("").iter().any(|r| matches!(r, PaletteRow::Find(_))), "only when asked");
+    let rows = palette_rows("412");
+    let i = rows.iter().find_map(|r| if let PaletteRow::Find(i) = r { Some(*i) } else { None }).expect("#412 is found");
+    assert_eq!(FINDS[i].cli, "mek pr view 412");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(move |s, tx| choose(s, PaletteRow::Find(i), tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("change", "ledger", 412));
+    for f in FINDS {
+        let mut words = f.cli.split_whitespace().skip(1);
+        let (g, v) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let known = ACTIONS.iter().any(|a| a.command == (g, v)) || SURFACES.iter().any(|s| s.reads == (g, v));
+        assert!(known, "{}: a command the app has", f.cli);
+    }
+}
