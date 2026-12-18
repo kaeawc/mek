@@ -78,6 +78,10 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   a stack. Stacks land bottom-up, each when ready. Every landing goes through the merge queue. A
   change's page leads with its state and what is left; the author's description is labeled and mek's
   computed facts sit apart from it. Stale changes are surfaced, never closed automatically.
+  Built: a stack as pure types (`crates/mek-cli/src/stack.rs`), with no store yet. Proposed there, the
+  safest reading: a new commit or another change below makes a new patchset, whose verdict and reviews
+  start again; the change above one that lands keeps its patchset; a landed change id can't be pushed
+  changed, and a dropped one can be pushed again.
 - **Issues** (owner, 2026-12-16): work items for operators and their agents, with outside reports
   untrusted until accepted. An issue closes on landing or on its acceptance checks passing on main,
   set per repository and per issue; by default it is verified if it names checks. Sub-issues,
@@ -217,3 +221,7 @@ All directions proceed at once; agents organize the work.
 - The waaagh cloud service: where it runs and what it stores.
 - Which off-the-shelf moderation models to start with.
 - The markup, and the price of each unit.
+- Whether a review carries over when a change is only rebased or reordered in its stack, with the same
+  tree (today it doesn't).
+  The model in mek-fake keeps approvals for unchanged hunks across a patchset, while `stack.rs` resets
+  reviews on any new patchset, so the two differ until this is decided.

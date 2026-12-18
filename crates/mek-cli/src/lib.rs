@@ -8,6 +8,7 @@
 //! - [`Target`] is the server and repository a question is about, and [`Token::find`] the token for that
 //!   server. A token goes to its own server only.
 //! - [`Text`] is what strangers wrote, made safe to show.
+//! - [`stack`] is a branch's change requests, one per commit, and how they restack and land.
 //!
 //! This crate knows nothing of mek's server, so a program can have one without the other.
 
@@ -26,6 +27,7 @@ mod log;
 pub mod mcp;
 mod model;
 mod private;
+pub mod stack;
 mod table;
 mod text;
 mod time;
