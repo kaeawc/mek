@@ -1,0 +1,29 @@
+[package]
+name = "mek-machines"
+description = "Machines for jobs: the provider interface, a fake provider, the monthly limit and who gets a machine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+mek-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tear-pbt.workspace = true
+
+[lints]
+workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
