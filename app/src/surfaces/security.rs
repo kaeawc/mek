@@ -14,7 +14,8 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "security", render }
 }
 
-/// Each fix and the alerts it clears, reachable first, then the most cleared (`mek_ux::security::order`).
+/// Each fix and the alerts it clears, those that interrupt first, then the most cleared
+/// (`mek_ux::security::order`).
 const BY_FIX: &[Fix] = &[
     Fix { what: "Upgrade fastparse-x 1.4.0 → 1.4.2", clears: 3, severity: "high", reach: Reach::From("src/ingest.rs:88") },
     Fix { what: "Remove dev-dependency mockhttp", clears: 4, severity: "medium", reach: Reach::DevOnly },
@@ -72,26 +73,26 @@ fn advisory(p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1).child(ui::section("by-fix-head", "Waiting, grouped by the fix", &p));
+    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1).child(ui::section("by-fix-head", "By the fix that clears it", &p));
     // Reachable ones need action; the rest fold.
     let open = s.is_open("fold-fixes");
     let fix_row = |i: usize, f: &Fix| {
         ui::cells(&[
-            (24.0, ui::status(if f.reachable() { Status::Blocked } else { Status::Idle }, &p)),
+            (24.0, ui::status(if f.interrupts() { Status::Blocked } else { Status::Idle }, &p)),
             (0.0, t(f.what, ui::body(), p.ink)),
-            (290.0, t(f.line(), ui::small(), if f.reachable() { p.bad } else { p.muted })),
+            (290.0, t(f.line(), ui::small(), if f.interrupts() { p.bad } else { p.muted })),
             (70.0, if f.severity == "high" { ui::pill(f.severity, p.bad) } else { t(f.severity, ui::small(), p.faint) }),
         ])
         .key(format!("fix-{i}"))
     };
-    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.reachable()).collect();
-    for (i, f) in BY_FIX.iter().enumerate().filter(|(_, f)| f.reachable()) {
+    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.interrupts()).collect();
+    for (i, f) in BY_FIX.iter().enumerate().filter(|(_, f)| f.interrupts()) {
         fixes = fixes.child(fix_row(i, f));
     }
     fixes = fixes.child(ui::fold_line(
         "fold-fixes",
-        format!("Not reachable · {}", waits.len()),
-        "Nothing that ships calls the vulnerable code, as far as mek can tell.",
+        format!("Waiting · {}", waits.len()),
+        "mek shows none of these reachable from code that ships.",
         open,
         &p,
     ));
@@ -131,7 +132,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                         &[
                             ("How", "mek follows calls from your code to the vulnerable function".into()),
                             ("Reachable", "interrupts you".into()),
-                            ("Not reachable", "waits here, grouped by the fix".into()),
+                            ("Not shown reachable", "waits here, grouped by the fix".into()),
                         ],
                         &p,
                     ))
@@ -144,4 +145,16 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         },
         &p,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fixes_are_in_the_order_mek_lists_them() {
+        let mut v = BY_FIX.to_vec();
+        mek_ux::security::order(&mut v);
+        assert_eq!(v, BY_FIX);
+    }
 }

@@ -1,6 +1,6 @@
 //! A repository's Security page and `mek alert list`: a leaked secret interrupts; the rest waits
 //! grouped by the fix that clears it, each fix saying how many alerts it clears and whether mek
-//! shows the vulnerable code reachable from code that ships. Reachable fixes come first.
+//! shows the vulnerable code reachable from code that ships. Fixes that interrupt come first.
 
 /// Whether a fix's vulnerable code runs in what ships, as mek's call graph shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,14 +25,20 @@ pub struct Fix {
 }
 
 impl Fix {
-    /// It interrupts: mek shows the vulnerable code reachable.
+    /// mek shows the vulnerable code reachable from code that ships.
     pub fn reachable(&self) -> bool {
         matches!(self.reach, Reach::From(_))
     }
 
+    /// It interrupts (PRODUCT.md, Security): reachable, or the advisory names no function and is
+    /// high or critical.
+    pub fn interrupts(&self) -> bool {
+        self.reachable() || (self.reach == Reach::Unknown && matches!(self.severity, "high" | "critical"))
+    }
+
     /// The line beside it: "clears 3 · reachable from src/ingest.rs:88".
     pub fn line(&self) -> String {
-        let clears = if self.clears == 1 { "clears 1".to_string() } else { format!("clears {}", self.clears) };
+        let clears = format!("clears {}", self.clears);
         let reach = match self.reach {
             Reach::From(place) => format!("reachable from {place}"),
             Reach::Never => "not reachable".to_string(),
@@ -43,9 +49,10 @@ impl Fix {
     }
 }
 
-/// The order the page and the CLI list fixes in: reachable first, then the most alerts cleared.
+/// The order the page and the CLI list fixes in: those that interrupt first, then the most alerts
+/// cleared.
 pub fn order(fixes: &mut [Fix]) {
-    fixes.sort_by(|a, b| b.reachable().cmp(&a.reachable()).then(b.clears.cmp(&a.clears)));
+    fixes.sort_by(|a, b| b.interrupts().cmp(&a.interrupts()).then(b.clears.cmp(&a.clears)));
 }
 
 #[cfg(test)]
@@ -63,5 +70,15 @@ mod tests {
         assert_eq!(v.map(|f| f.what), ["b", "a", "c"]);
         assert_eq!(v[0].line(), "clears 1 · reachable from src/ingest.rs:88");
         assert_eq!(v[1].line(), "clears 4 · dev-only, ships nowhere");
+    }
+
+    #[test]
+    fn an_unknown_reach_interrupts_when_high_or_critical() {
+        let f = Fix { what: "x", clears: 1, severity: "critical", reach: Reach::Unknown };
+        assert!(f.interrupts() && !f.reachable());
+        assert!(!Fix { severity: "low", ..f }.interrupts());
+        let mut v = [Fix { what: "a", clears: 9, severity: "low", reach: Reach::Never }, f];
+        order(&mut v);
+        assert_eq!(v[0].what, "x");
     }
 }
