@@ -28,14 +28,14 @@ const DRIFT: &[(&str, &str)] = &[
 
 fn secret(s: &State, p: &Pal) -> El {
     let found = || {
-        ui::facts(
+        ui::facts_el(
             "what erk found",
-            &[
-                ("Where", "config/deploy.env line 14, commit pushed by Sam Rivera".into()),
-                ("Value", "not stored, not shown".into()),
-                ("Also in", "CI log of run 8807: scrubbed before saving".into()),
-                ("Do now", "rotate the key, then dismiss with the rotation's date".into()),
-                ("When", "10:12, refused before it was stored".into()),
+            vec![
+                ("Where", ui::Fact::Words("config/deploy.env line 14, commit pushed by Sam Rivera".into())),
+                ("Value", ui::Fact::Words("not stored, not shown".into())),
+                ("Also in", ui::Fact::Words("CI log of run 8807: scrubbed before saving".into())),
+                ("Do now", ui::Fact::Words("rotate the key, then dismiss with the rotation's date".into())),
+                ("When", ui::Fact::At(ui::ago_min(30), "refused before it was stored".into())),
             ],
             p,
         )

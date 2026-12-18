@@ -173,8 +173,9 @@ fn findings(s: &State, p: &Pal) -> El {
                                 "Possible off-by-one cent in refund_unused when used < whole.",
                                 p,
                             ))
-                            .child(ui::claim(
-                                "Ana Lima · 10:26",
+                            .child(ui::claim_at(
+                                "Ana Lima",
+                                ui::ago_min(16),
                                 "Agree. Please round the refund down and add a test with 31 and 30 day periods.",
                                 p,
                             ))

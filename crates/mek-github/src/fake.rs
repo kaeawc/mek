@@ -1,7 +1,7 @@
 //! A GitHub in memory, as strict as the real one about who asks and for what.
 
 use crate::PERMISSIONS;
-use crate::api::{Http, MAX_ANSWER};
+use crate::api::{Http, MAX_TREE};
 use crate::credentials::AppKey;
 #[cfg(test)]
 use crate::settings::Repository;
@@ -882,7 +882,7 @@ impl Http for FakeGithub {
         let answer = self.answer(&method, path, &headers, &body.unwrap_or_default());
         Box::pin(std::future::ready(match answer {
             None => Err(mek_client::Error::Timeout(std::time::Duration::from_secs(20))),
-            Some((_, _, body)) if body.len() > MAX_ANSWER => Err(mek_client::Error::TooLarge(MAX_ANSWER)),
+            Some((_, _, body)) if body.len() > MAX_TREE => Err(mek_client::Error::TooLarge(MAX_TREE)),
             Some((status, headers, body)) => Ok(Response { status, version: http::Version::HTTP_11, headers, body: Bytes::from(body) }),
         }))
     }

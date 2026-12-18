@@ -47,8 +47,19 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         clock,
         metrics: None,
         provenance: None,
+        mirror: None,
     };
     (receiver, worker)
+}
+
+/// Where git reads a repository, from the API's address: `api.github.com` is `github.com`, and a GitHub
+/// Enterprise Server's `https://host/api/v3` is `https://host`.
+fn git_host(api: &str) -> String {
+    let api = api.trim_end_matches('/');
+    if let Some(rest) = api.strip_prefix("https://api.") {
+        return format!("https://{rest}");
+    }
+    api.strip_suffix("/api/v3").unwrap_or(api).to_owned()
 }
 
 /// How often one look compares again because the pull request moved meanwhile.
@@ -76,6 +87,8 @@ pub struct Worker<S> {
     metrics: Option<Arc<Metrics>>,
     /// The provenance log a pipeline's `provenance()` reads, when mek keeps one.
     provenance: Option<Arc<dyn crate::provenance::ProvenanceLog>>,
+    /// The git mirrors a push brings up to date, when mek keeps them (#51).
+    mirror: Option<Arc<mek_git::Store>>,
 }
 
 /// What a look at a pull request came to.
@@ -145,6 +158,13 @@ impl<S: Sleeper> Worker<S> {
         self
     }
 
+    /// Brings a repository's mirror in `store` up to date on each push (#51).
+    #[must_use]
+    pub fn with_mirror(mut self, store: mek_git::Store) -> Self {
+        self.mirror = Some(Arc::new(store));
+        self
+    }
+
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
@@ -170,6 +190,7 @@ impl<S: Sleeper> Worker<S> {
             Kind::Pull(pull) => self.look_pull(job, pull).await,
             Kind::Run(run) => self.look_run(job, run).await,
             Kind::Group(group) => self.look_group(job, group).await,
+            Kind::Mirror => self.look_mirror(job).await,
         }
     }
 
@@ -280,6 +301,51 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
+    /// Fetches the repository into its mirror, when mek keeps mirrors, and logs how long each step took.
+    async fn look_mirror(&self, job: &Job) {
+        let Some(store) = self.mirror.clone() else { return };
+        let Some(name) = mek_git::Name::parse(&job.repository.to_string()) else {
+            tracing::error!(repository = %job.repository, "not a name the mirror takes");
+            return;
+        };
+        let started = self.clock.now();
+        let result = self
+            .retry
+            .run(|_| self.mirror_once(job, &store, &name), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop })
+            .await;
+        let total_ms = self.clock.now().saturating_duration_since(started).as_millis();
+        match result {
+            Ok((token_ms, fetched)) => tracing::info!(
+                repository = %job.repository,
+                created = fetched.created,
+                refs = fetched.after.len(),
+                total_ms,
+                token_ms,
+                init_ms = fetched.init.as_millis(),
+                fetch_ms = fetched.fetch.as_millis(),
+                refs_ms = fetched.refs.as_millis(),
+                "mirrored"
+            ),
+            Err(error) => tracing::error!(repository = %job.repository, total_ms, %error, "could not mirror"),
+        }
+    }
+
+    /// One try: a token for the repository, then the fetch off the async runtime. Also how long the
+    /// token took, so the fetch's whole time is accounted for.
+    async fn mirror_once(&self, job: &Job, store: &Arc<mek_git::Store>, name: &mek_git::Name) -> Result<(u128, mek_git::Fetched), Error> {
+        let asked = self.clock.now();
+        let github = self.github.installation(job.installation, &job.repository).await?;
+        let token = github.git_token();
+        let token_ms = self.clock.now().saturating_duration_since(asked).as_millis();
+        let remote = format!("{}/{}.git", git_host(&self.github.api), job.repository);
+        let (store, name, clock) = (store.clone(), name.clone(), self.clock.clone());
+        let fetched = tokio::task::spawn_blocking(move || store.fetch(&*clock, &name, &remote, Some(&token)))
+            .await
+            .map_err(|_| Error::Answer { what: "the mirror's fetch ended without an answer" })?
+            .map_err(Error::Mirror)?;
+        Ok((token_ms, fetched))
+    }
+
     /// Asks GitHub which branch is the repository's default, and records the run only when its
     /// `head_branch` is that branch: the event's word is never believed.
     async fn record_run(&self, job: &Job, run: &RunEvent) -> Result<bool, Error> {
@@ -329,7 +395,7 @@ impl<S: Sleeper> Worker<S> {
         let receipt = match &job.kind {
             Kind::Pull(pull) => Some(pull.receipt),
             Kind::Group(group) => Some(group.receipt),
-            Kind::Run(_) => None,
+            Kind::Run(_) | Kind::Mirror => None,
         };
         let stages = Stages::picked(receipt, &*self.clock);
         self.retry.run(|_| self.try_once(job, number, &stages), |e: &Error| if e.is_transient() { Retry::Retry } else { Retry::Stop }).await
@@ -481,7 +547,8 @@ impl<S: Sleeper> Worker<S> {
             Ok(true) => {
                 if let Some(metrics) = &self.metrics {
                     metrics.observe_verdict(timing.push_to_verdict_ms, timing.webhook_ms, timing.run_ms, timing.computed_ms);
-                    stages.observe(metrics, &*self.clock);
+                    let trace = stages.observe(metrics, &*self.clock);
+                    tracing::info!(run, trace = %trace, "push to verdict");
                 }
             }
             Ok(false) => {}
@@ -517,7 +584,7 @@ impl<S: Sleeper> Worker<S> {
         let (push_time, receipt) = match &job.kind {
             Kind::Pull(pull) => (pull.push_time, pull.receipt),
             Kind::Group(group) => (None, group.receipt),
-            Kind::Run(_) => (None, 0),
+            Kind::Run(_) | Kind::Mirror => (None, 0),
         };
         let change = subject.change.clone();
         let context = pipeline::Context {
@@ -601,6 +668,14 @@ mod tests {
     use crate::webhook::{Answer, Signature};
     use mek_core::clock::{Clock as _, Fake};
     use mek_core::retry::Instant;
+
+    #[test]
+    fn git_reads_from_the_host_the_api_belongs_to() {
+        assert_eq!(git_host("https://api.github.com"), "https://github.com");
+        assert_eq!(git_host("https://api.github.com/"), "https://github.com");
+        assert_eq!(git_host("https://ghe.example.com/api/v3"), "https://ghe.example.com");
+        assert_eq!(git_host("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
+    }
 
     struct App {
         github: Arc<FakeGithub>,
@@ -1016,6 +1091,20 @@ mod tests {
         assert!(app.summary("mek").starts_with("Passed: "), "{}", app.summary("mek"));
     }
 
+    /// A repository whose tree lists longer than any other answer mek reads (auto-mobile-oss/simee's is 4.3 MB) is
+    /// still judged: only the tree may be that long.
+    #[tokio::test]
+    async fn a_tree_longer_than_other_answers_is_read() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        let dir = "d".repeat(100);
+        for i in 0..20_000 {
+            app.github.file_at(&sha(9), &format!("{dir}/{i}.rs"), "");
+        }
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+    }
+
     /// The program ends well, but mek's verdict is about the jobs.
     #[tokio::test]
     async fn a_red_job_makes_mek_red() {
@@ -1355,6 +1444,9 @@ mod tests {
         assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="1.5",part="queue"} 1"#), "{text}");
         assert!(text.contains(r#"mek_push_to_verdict_part_seconds_bucket{le="0.25",part="plan"} 1"#), "{text}");
         assert_eq!(text.matches("mek_push_to_verdict_part_seconds_count{").count(), 4, "{text}");
+        // The parts cover the run: on the fake clock nothing is left unattributed (#190).
+        assert!(text.contains(r#"mek_unattributed_seconds_count{span="push to verdict"} 1"#), "{text}");
+        assert!(text.contains(r#"mek_unattributed_seconds_bucket{le="0.00025",span="push to verdict"} 1"#), "{text}");
     }
 
     /// The same lockfile blobs at a new merge: the passed answer is reused, and no lockfile contents are re-read.

@@ -37,9 +37,18 @@ const CHANGES: &[Change] = &[
     c(77, "gateway", "Revert one hunk of #409", "waaagh-fix", Waits::Checks, "4 of 9 checks running, 5 reused"),
     c(418, "ledger", "Upgrade fastparse-x", "waaagh-ops", Waits::Agent, "waaagh-ops is updating the lock file"),
     c(88, "gateway", "Retry budget per tenant", "Sam Rivera", Waits::Ready, "Green and approved; lands when main is green"),
-    c(31, "site", "Pricing page copy", "Lee Park", Waits::Settled, "Merged yesterday"),
-    c(414, "ledger", "Paginate invoice listing", "waaagh-impl", Waits::Settled, "Merged 2 days ago"),
+    c(31, "site", "Pricing page copy", "Lee Park", Waits::Settled, "Merged"),
+    c(414, "ledger", "Paginate invoice listing", "waaagh-impl", Waits::Settled, "Merged"),
 ];
+
+/// When a landed change merged, in minutes before now.
+fn merged(c: &Change) -> Option<i64> {
+    match c.number {
+        31 => Some(1_320),
+        414 => Some(2_880),
+        _ => None,
+    }
+}
 
 fn mine(s: &State) -> Vec<&'static Change> {
     CHANGES.iter().filter(|c| s.level() != Scope::Repo || c.repo == s.repo()).collect()
@@ -62,7 +71,10 @@ fn detail(s: &State, c: &Change, p: &Pal) -> El {
         .gap(ui::sp::X3)
         .child(t(format!("#{} {}", c.number, c.title), ui::strong(), p.ink))
         .child(ui::status_word(dot(c.waits), p))
-        .child(ui::para(c.why, p.ink))
+        .child(match merged(c) {
+            Some(m) => ui::kv_when(c.why, ui::ago_min(m), "", p),
+            None => ui::para(c.why, p.ink),
+        })
         .child(ui::kv("Where it stands", c.waits.title(), p))
         .child(ui::kv("Repository", s.org.path(c.repo), p))
         .child(ui::kv("By", c.by, p))
@@ -114,11 +126,12 @@ fn change_row(i: usize, c: &Change, sel: usize, p: &Pal) -> El {
         .gap(ui::sp::X3)
         .center_y()
         .child(row().w(16.0).justify_center().child(ui::status(dot(c.waits), p)))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(format!("#{} {}", c.number, c.title), ui::body(), p.ink)).child(t(
-            format!("{} · {}", c.repo, c.why),
-            ui::small(),
-            p.muted,
-        )));
+        .child(col().grow(1.0).shrink().min_w(0.0).child(t(format!("#{} {}", c.number, c.title), ui::body(), p.ink)).child(
+            match merged(c) {
+                Some(m) => ui::with_when(format!("{} · {}", c.repo, c.why), ui::ago_min(m), ui::small(), p.muted, p),
+                None => t(format!("{} · {}", c.repo, c.why), ui::small(), p.muted),
+            },
+        ));
     ui::link_row(format!("changes-list-{i}"), i, i == sel, p, line)
         .label(format!("#{} {}", c.number, c.title))
         .help(format!("by {}", c.by))
