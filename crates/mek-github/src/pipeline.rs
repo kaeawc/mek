@@ -47,9 +47,11 @@ const FUNCTIONS: &[(&str, &[&str])] = &[
 /// The most `Cargo.toml` files `plan({ reach: true })` reads: past them it answers every crate.
 const MAX_MANIFESTS: usize = 300;
 
-/// The longest file `repoRules()` reads, and the most it reads in one call.
-const MAX_TEXT: usize = 512 << 10;
-const MAX_REPO_TEXT: usize = 16 << 20;
+/// The longest file `repoRules()` reads, and the most it reads in one call. A generated source file can be
+/// several MiB (simee's method table is 680 KiB), and a large workspace's Rust is tens of MiB: read from the
+/// mirror, that is well under a second (#217, #218).
+const MAX_TEXT: usize = 8 << 20;
+const MAX_REPO_TEXT: usize = 128 << 20;
 /// The most files `repoRules()` looks at in one call.
 const MAX_REPO_FILES: usize = 5_000;
 
@@ -531,6 +533,9 @@ pub(crate) struct Context<'a> {
     pub(crate) repository: String,
     /// The provenance log `provenance()` reads; `None` when mek keeps none.
     pub(crate) provenance: Option<&'a dyn crate::provenance::ProvenanceLog>,
+    /// mek's git mirror of the repository, with `base` and `merge` in it: files are read there, and from
+    /// GitHub's API only when it can't answer (#217). `None`: every read goes to the API.
+    pub(crate) mirror: Option<crate::mirrored::Mirror>,
 }
 
 /// What the worker learned while the program ran.
@@ -781,7 +786,16 @@ impl Context<'_> {
         if let Some(entries) = lock(&self.trees).get(at.as_str()).cloned() {
             return Ok(entries);
         }
-        let entries = self.github.tree_entries(at).await?;
+        let entries = match &self.mirror {
+            Some(mirror) => match mirror.tree(at).await {
+                Ok(entries) => entries,
+                Err(error) => {
+                    tracing::warn!(%error, "the mirror couldn't list the tree; asking GitHub");
+                    self.github.tree_entries(at).await?
+                }
+            },
+            None => self.github.tree_entries(at).await?,
+        };
         lock(&self.trees).insert(at.as_str().to_owned(), entries.clone());
         Ok(entries)
     }
@@ -791,9 +805,30 @@ impl Context<'_> {
         if let Some(changed) = lock(&self.changed).clone() {
             return Ok(changed);
         }
-        let changed = self.github.changed_files(self.base, self.merge).await?;
+        let changed = match &self.mirror {
+            Some(mirror) => match mirror.changed(self.base, self.merge).await {
+                Ok(changed) => changed,
+                Err(error) => {
+                    tracing::warn!(%error, "the mirror couldn't list the changed files; asking GitHub");
+                    self.github.changed_files(self.base, self.merge).await?
+                }
+            },
+            None => self.github.changed_files(self.base, self.merge).await?,
+        };
         *lock(&self.changed) = Some(changed.clone());
         Ok(changed)
+    }
+
+    /// The file at `path` in `at`, if it has at most `max` bytes: from the mirror, or from GitHub's API when
+    /// there is none or it failed.
+    async fn file(&self, what: &'static str, at: &Sha, path: &str, max: usize) -> Result<File, Error> {
+        if let Some(mirror) = &self.mirror {
+            match mirror.file(at, path, max).await {
+                Ok(file) => return Ok(file),
+                Err(error) => tracing::warn!(%error, what, "the mirror couldn't read a file; asking GitHub"),
+            }
+        }
+        self.github.file(what, at, path, max).await
     }
 
     /// `repo-rules.toml` at the merge, read once in this run.
@@ -801,7 +836,7 @@ impl Context<'_> {
         if let Some(file) = lock(&self.rules_file).clone() {
             return Ok(file);
         }
-        let file = match self.github.file("reading repo-rules.toml", self.merge, "repo-rules.toml", MAX_TEXT).await? {
+        let file = match self.file("reading repo-rules.toml", self.merge, "repo-rules.toml", MAX_TEXT).await? {
             File::Missing => RulesFile::Missing,
             File::TooLarge => RulesFile::TooLarge,
             File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
@@ -821,7 +856,12 @@ impl Context<'_> {
         let (options, second) = lock_options("lockRules", &job.arguments).map_err(refused)?;
         let verdict = self
             .judge
-            .judge_with(self.github.lockfile(self.base).await?, self.github.lockfile(self.merge).await?, &options, "Cargo.lock")
+            .judge_with(
+                self.file("reading Cargo.lock", self.base, "Cargo.lock", crate::lock::MAX_LOCK).await?,
+                self.file("reading Cargo.lock", self.merge, "Cargo.lock", crate::lock::MAX_LOCK).await?,
+                &options,
+                "Cargo.lock",
+            )
             .await?;
         if second.is_empty() {
             let outcome = if verdict.conclusion == Conclusion::Failure { Outcome::Failed } else { Outcome::Passed };
@@ -840,8 +880,8 @@ impl Context<'_> {
             let other = self
                 .judge
                 .judge_with(
-                    self.github.file("reading Cargo.lock", self.base, path, crate::lock::MAX_LOCK).await?,
-                    self.github.file("reading Cargo.lock", self.merge, path, crate::lock::MAX_LOCK).await?,
+                    self.file("reading Cargo.lock", self.base, path, crate::lock::MAX_LOCK).await?,
+                    self.file("reading Cargo.lock", self.merge, path, crate::lock::MAX_LOCK).await?,
                     &options,
                     path,
                 )
@@ -979,7 +1019,7 @@ impl Context<'_> {
         if paths.len() > MAX_REPO_FILES {
             return failed("Too many files to check", &[format!("The rules look at over {MAX_REPO_FILES} files, more than mek checks.")]);
         }
-        let checked = repo_check(self.github, self.base, self.merge, rules, paths).await;
+        let checked = repo_check(self.github, self.mirror.clone(), self.base, self.merge, rules, paths).await;
         let checked = match checked {
             Ok(checked) => checked,
             Err(error) => return failed("Rules can't be checked", &[error]),
@@ -1072,7 +1112,7 @@ impl Context<'_> {
 
     /// A file's text at `at`, within [`MAX_TEXT`].
     async fn text_at(&self, at: &Sha, path: &str) -> Result<Text, Error> {
-        Ok(match self.github.file("reading a changed file", at, path, MAX_TEXT).await? {
+        Ok(match self.file("reading a changed file", at, path, MAX_TEXT).await? {
             File::Missing => Text::Missing,
             File::TooLarge => Text::Unreadable(format!("it is over {} KiB", MAX_TEXT >> 10)),
             File::Bytes(bytes) => match String::from_utf8(bytes.into()) {
@@ -1125,6 +1165,7 @@ fn fetch_cached(
 /// fields it doesn't expose, so only the channel learns every path it asks for.
 async fn repo_check(
     github: &InstallationApi<'_>,
+    mirror: Option<crate::mirrored::Mirror>,
     base: &Sha,
     merge: &Sha,
     rules: repo_rules::Rules,
@@ -1132,11 +1173,17 @@ async fn repo_check(
 ) -> Result<repo_rules::Checked, String> {
     let (sender, mut asked) = mpsc::unbounded_channel();
     let base_rev = base.as_str().to_owned();
+    let merge_rev = merge.as_str().to_owned();
     let handle = tokio::task::spawn_blocking(move || {
         let read_sender = sender.clone();
         let mut read_cache = BTreeMap::new();
+        let mirrored = Mirrored { mirror, total: std::cell::Cell::new(0) };
         let mut read = |path: &str| -> anyhow::Result<String> {
-            match fetch_cached(&read_sender, &mut read_cache, true, path) {
+            let found = match mirrored.read(&merge_rev, path) {
+                Some(found) => found,
+                None => fetch_cached(&read_sender, &mut read_cache, true, path),
+            };
+            match found {
                 Ok(Some(text)) => Ok(text),
                 Ok(None) => Err(anyhow::anyhow!("no {path}")),
                 Err(error) => Err(anyhow::anyhow!(error)),
@@ -1144,7 +1191,11 @@ async fn repo_check(
         };
         let mut base_cache = BTreeMap::new();
         let mut at_base = |path: &str| -> anyhow::Result<Option<String>> {
-            fetch_cached(&sender, &mut base_cache, false, path).map_err(anyhow::Error::msg)
+            match mirrored.read(&base_rev, path) {
+                Some(found) => found,
+                None => fetch_cached(&sender, &mut base_cache, false, path),
+            }
+            .map_err(anyhow::Error::msg)
         };
         let base = repo_rules::Base { rev: &base_rev, read: &mut at_base };
         rules.check(&[], &paths, &mut read, Some(base))
@@ -1156,7 +1207,7 @@ async fn repo_check(
             Ok(File::Bytes(bytes)) => {
                 total = total.saturating_add(bytes.len());
                 if total > MAX_REPO_TEXT {
-                    Err(format!("mek read over {} KiB of files for this call, the most it checks", MAX_REPO_TEXT >> 10))
+                    Err(format!("mek read over {} MiB of files for this call, the most it checks", MAX_REPO_TEXT >> 20))
                 } else {
                     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
                 }
@@ -1171,6 +1222,35 @@ async fn repo_check(
         Ok(Ok(checked)) => Ok(checked),
         Ok(Err(error)) => Err(format!("{error:#}")),
         Err(_) => Err("mek's checker stopped".to_owned()),
+    }
+}
+
+/// `repoRules()`' reads from the mirror, on the checker's own thread, within the same limits as the API's.
+struct Mirrored {
+    mirror: Option<crate::mirrored::Mirror>,
+    total: std::cell::Cell<usize>,
+}
+
+impl Mirrored {
+    /// The file at `path` in `rev`; `None` when there is no mirror or it failed, for the caller to ask GitHub.
+    fn read(&self, rev: &str, path: &str) -> Option<Result<Option<String>, String>> {
+        let mirror = self.mirror.as_ref()?;
+        match mirror.read(rev, path, MAX_TEXT) {
+            Ok(mek_git::Blob::Missing) => Some(Ok(None)),
+            Ok(mek_git::Blob::TooLarge(_)) => Some(Err(format!("`{path}` is over {} KiB, the most mek reads of it.", MAX_TEXT >> 10))),
+            Ok(mek_git::Blob::Bytes(bytes)) => {
+                let total = self.total.get().saturating_add(bytes.len());
+                self.total.set(total);
+                if total > MAX_REPO_TEXT {
+                    return Some(Err(format!("mek read over {} MiB of files for this call, the most it checks", MAX_REPO_TEXT >> 20)));
+                }
+                Some(Ok(Some(String::from_utf8_lossy(&bytes).into_owned())))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the mirror couldn't read a file for repo-rules; asking GitHub");
+                None
+            }
+        }
     }
 }
 

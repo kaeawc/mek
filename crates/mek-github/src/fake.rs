@@ -488,6 +488,11 @@ impl FakeGithub {
         lock(&self.state).reads.clone()
     }
 
+    /// How many installation tokens the fake gave out.
+    pub fn tokens_issued(&self) -> usize {
+        lock(&self.state).tokens.len()
+    }
+
     /// Every token the fake gave out or was shown: what must not be in a log.
     pub fn credentials(&self) -> Vec<String> {
         let state = lock(&self.state);
