@@ -71,7 +71,7 @@ lock-rules = { version = "0.5", default-features = false }
 ci-verdict = { version = "=0.4.3", default-features = false }
 # Which crates a change reaches (mek-github's `plan({ reach: true })`). Without `cli`: the library is std alone.
 # From git until one-unit 0.3.3 is on crates.io (tinkworks/one-unit#57); then `version = "=0.3.3"`.
-one-unit = { git = "https://github.com/tinkworks/one-unit", rev = "fc484bd08353d95fe2efc7778013225220a71a34", default-features = false }
+one-unit = { git = "https://github.com/tinkworks/one-unit", rev = "16ad6701a79bf7e816aeb77415d8cc7635d56e6e", default-features = false }
 # Checks repo-rules.toml (mek-github's `repoRules()`). Without `cli`, as lock-rules.
 repo-rules = { version = "=0.4.0", default-features = false }
 # Secret scanning and redaction before content leaves a machine (mek-cli) and after it arrives
