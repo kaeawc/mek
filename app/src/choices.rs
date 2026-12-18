@@ -42,11 +42,18 @@ pub struct Question {
     pub choices: Vec<Choice>,
     /// Whether the statement reports something wrong (main red): its dot is red.
     pub alarm: bool,
+    /// Whether it waits on someone, you included, with nothing wrong: its dot is amber.
+    pub waits: bool,
 }
 
 /// A screen that only reports: one sentence, no choice.
 pub fn statement(text: &str, alarm: bool) -> Question {
-    Question { text: text.to_string(), verb: "", choices: Vec::new(), alarm }
+    Question { text: text.to_string(), verb: "", choices: Vec::new(), alarm, waits: false }
+}
+
+/// A screen that reports something waiting on a person, with no choice on it.
+pub fn waiting(text: &str) -> Question {
+    Question { waits: true, ..statement(text, false) }
 }
 
 /// The most cards a choice shows, and the fewest that make it a choice.
@@ -135,7 +142,7 @@ fn approve_412() -> Vec<Choice> {
 /// The question surface `chunk` asks, if it asks one.
 pub fn question(chunk: &str) -> Option<Question> {
     let q = |text: &str, verb: &'static str, choices: Vec<Choice>| {
-        Some(Question { text: text.to_string(), verb, choices: pick(choices), alarm: false })
+        Some(Question { text: text.to_string(), verb, choices: pick(choices), alarm: false, waits: false })
     };
     match chunk {
         "inbox" | "review" => q("Approve 3 billing hunks in #412?", "Decide", approve_412()),
