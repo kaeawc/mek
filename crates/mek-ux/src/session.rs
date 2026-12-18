@@ -35,6 +35,9 @@ pub const MAX_BYTES: usize = 4096;
 /// The longest path of a pane.
 pub const MAX_PATH: usize = 256;
 
+/// The longest session id.
+pub const MAX_ID: usize = 40;
+
 /// The smallest and largest share of a split, in thousandths.
 pub const MIN_SHARE: u16 = 100;
 pub const MAX_SHARE: u16 = 900;
@@ -105,6 +108,8 @@ pub enum Error {
     TooManyPanes,
     /// The focused or maximized pane isn't one of the panes.
     NoSuchPane,
+    /// The text ends before the session does.
+    Ended,
     /// Lines after the last pane.
     Trailing(usize),
 }
@@ -117,12 +122,18 @@ impl fmt::Display for Error {
             Error::Line(n) => write!(f, "line {n} of the session isn't what belongs there"),
             Error::TooManyPanes => write!(f, "a session holds at most {MAX_PANES} panes"),
             Error::NoSuchPane => write!(f, "the focused or maximized pane isn't one of the panes"),
+            Error::Ended => write!(f, "the session ends before its last pane"),
             Error::Trailing(n) => write!(f, "line {n} of the session comes after its last pane"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+/// Whether `id` is a session's id: lowercase letters, digits and `-`, as the app makes them.
+pub fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
 
 /// Whether `path` is an app path a session may hold: `/`, then segments of letters, digits, `.`,
 /// `-` and `_`, as owners, repositories, numbers and the app's own words are.
@@ -224,7 +235,7 @@ impl Session {
             return Err(Error::Version);
         }
         let mut field = |name: &str| -> Result<(usize, String), Error> {
-            let (n, line) = lines.next().ok_or(Error::Line(0))?;
+            let (n, line) = lines.next().ok_or(Error::Ended)?;
             let value = line.strip_prefix(name).and_then(|v| v.strip_prefix(' ')).ok_or(Error::Line(n))?;
             Ok((n, value.to_owned()))
         };
@@ -264,7 +275,7 @@ fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
 }
 
 fn node<'a>(lines: &mut impl Iterator<Item = (usize, &'a str)>, count: &mut usize, depth: usize) -> Result<Node, Error> {
-    let (n, line) = lines.next().ok_or(Error::Line(0))?;
+    let (n, line) = lines.next().ok_or(Error::Ended)?;
     // A tree of MAX_PANES panes is at most MAX_PANES - 1 splits deep.
     if depth >= MAX_PANES {
         return Err(Error::TooManyPanes);

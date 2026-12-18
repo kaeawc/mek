@@ -115,9 +115,9 @@ Any view can be put beside any other at any time, to compare things or keep one 
 - **A phone shows the focused pane alone**, and offers no split. Its tab row shows Search, the first
   few tabs and "More".
 - **mek remembers your windows** (owner, 2026-12-18). The panes, what each showed, the focus, the
-  tab list's place and the theme are kept on mek's server as a session of yours and resume where you
-  left off, from the web, the desktop or `mek session view` (docs/sessions.md). Only where the panes
-  were is kept, never what they showed.
+  tab list's place and the theme are a session of yours on mek's server, which resumes where you left
+  off from the web, the desktop or `mek session view` (docs/sessions.md). Only where the panes were
+  is kept, never what they showed. The app sends its windows once it signs in (#63).
 - **Arranging panes is not a mek command.** It changes only what one window shows, so it is the
   app's own action, in the palette and the keymap like opening the palette, and outside mek-ux's
   actions, which are each a `mek` command and an MCP tool.

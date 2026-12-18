@@ -10,6 +10,7 @@ use crate::answer::Answer;
 use crate::backend::BoxFut;
 use crate::error::Error;
 use http::Method;
+use mek_ux::session::plain_id;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -45,11 +46,6 @@ impl SessionView {
     pub(crate) fn text(&self) -> String {
         if self.one { viewed(&Value::Object(self.answer.clone())) } else { listed(&Value::Object(self.answer.clone())) }
     }
-}
-
-/// A session's id: lowercase letters, digits and `-`, as the app makes them.
-pub(super) fn plain_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn list(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
@@ -112,7 +108,7 @@ fn listed(answer: &Value) -> String {
         })
         .collect();
     if rows.is_empty() {
-        return "no sessions yet: the app keeps one for each window you open\n".into();
+        return "no sessions yet\n".into();
     }
     let width = |i: usize| rows.iter().map(|r| r[i].len()).max().unwrap_or(0);
     let (id, client, at, panes) = (width(0), width(1), width(2), width(3));
@@ -182,6 +178,6 @@ mod tests {
             listed(&all),
             "w-3f2a  web      2026-12-17T14:05:09Z  2  /northwind/ledger/checks\nd-1     desktop  1970-01-01T00:00:00Z  1  /\n"
         );
-        assert_eq!(listed(&json!({"sessions": []})), "no sessions yet: the app keeps one for each window you open\n");
+        assert_eq!(listed(&json!({"sessions": []})), "no sessions yet\n");
     }
 }

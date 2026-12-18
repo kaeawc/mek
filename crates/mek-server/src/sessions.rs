@@ -35,8 +35,7 @@ pub const MAX_KEPT: usize = 20;
 /// The longest `PUT` body: the session's text at its limit, escaped, and the rest.
 const MAX_JSON: usize = mek_ux::session::MAX_BYTES * 2 + 256;
 
-/// The longest id.
-pub const MAX_ID: usize = 40;
+pub use mek_ux::session::{MAX_ID, plain_id};
 
 /// Where a session was: the app on the web or on the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,11 +82,6 @@ pub struct Kept {
 pub enum StoreError {
     #[error("sessions store: {0}")]
     Store(String),
-}
-
-/// Whether `id` is a session's id: lowercase letters, digits and `-`, as the app makes them.
-pub fn plain_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Where sessions are kept.
