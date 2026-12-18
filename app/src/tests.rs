@@ -2229,7 +2229,7 @@ fn agents_say_what_they_are_doing() {
     let mut rt = runtime_at((1440.0, 900.0));
     open(&mut rt, "agents");
     let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
-    assert!(answer.contains("wait on you"), "{answer}");
+    assert!(answer.contains("waits on you"), "{answer}");
     deeper(&mut rt);
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|t| t.starts_with("waits on you:")), "the first says on what it waits");

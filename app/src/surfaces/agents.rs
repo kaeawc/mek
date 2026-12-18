@@ -31,7 +31,7 @@ struct Agent {
     waits: &'static str,
     change: &'static str,
     last: &'static str,
-    /// Spent today and the grant's limit a day, in cents.
+    /// Spent this month and the grant's limit a month, in cents (as Billing shows them).
     spend: (u32, u32),
 }
 
@@ -48,20 +48,7 @@ const AGENTS: &[Agent] = &[
         waits: "your approval of 3 billing hunks",
         change: "ledger #412",
         last: "pushed patchset 3, 10:36",
-        spend: (210, 500),
-    },
-    Agent {
-        name: "waaagh-ops",
-        grant: "g-ops-3",
-        owner: "Sam Rivera",
-        may: &["send alerts", "ask for a higher limit", "open changes"],
-        repos: &["ledger", "gateway", "site"],
-        now: Now::WaitsOnYou,
-        doing: "upgrading fastparse-x for the advisory",
-        waits: "a person on a dependency change",
-        change: "ledger #418",
-        last: "updated the lock file, 10:41",
-        spend: (140, 200),
+        spend: (620, 1000),
     },
     Agent {
         name: "waaagh-fix",
@@ -69,12 +56,25 @@ const AGENTS: &[Agent] = &[
         owner: "Ana Lima",
         may: &["push", "open changes"],
         repos: &["ledger", "gateway"],
-        now: Now::Working,
+        now: Now::WaitsOnOther,
         doing: "reverting one hunk of #409",
-        waits: "",
+        waits: "checks: 4 of 9 running",
         change: "gateway #77",
-        last: "ran the checks, 10:44",
-        spend: (60, 300),
+        last: "pushed the revert, 10:44",
+        spend: (205, 500),
+    },
+    Agent {
+        name: "waaagh-ops",
+        grant: "g-ops-3",
+        owner: "Sam Rivera",
+        may: &["send alerts", "ask for a higher limit"],
+        repos: &["ledger", "gateway", "site"],
+        now: Now::Working,
+        doing: "upgrading fastparse-x for the advisory",
+        waits: "",
+        change: "ledger #418",
+        last: "updating the lock file, 10:41",
+        spend: (94, 300),
     },
     Agent {
         name: "review-bot",
@@ -87,7 +87,7 @@ const AGENTS: &[Agent] = &[
         waits: "",
         change: "",
         last: "found the rounding in #412, 10:20",
-        spend: (0, 100),
+        spend: (0, 0),
     },
 ];
 
@@ -113,7 +113,7 @@ fn second(a: &Agent) -> String {
     }
 }
 
-fn detail(a: &Agent, p: &Pal) -> El {
+fn detail(s: &State, a: &Agent, p: &Pal) -> El {
     let mut c = col().key("agent-detail").w_full().gap(ui::sp::X3).child(t(a.name, ui::strong(), p.agent));
     if !a.doing.is_empty() {
         c = c.child(ui::para(format!("Is {}.", a.doing), p.ink));
@@ -127,8 +127,17 @@ fn detail(a: &Agent, p: &Pal) -> El {
     c.child(ui::kv("Last", a.last, p))
         .child(ui::section("agent-grant", &format!("Grant {} for {}", a.grant, a.owner), p))
         .child(ui::para(grant_words(a.may, a.repos), p.ink))
-        .child(ui::kv("Spent today", format!("{} of {}", dollars(a.spend.0), dollars(a.spend.1)), p))
-        .child(t("A grant is what a person lets an agent do: where it may push and how much it may spend. Every line it writes is marked as its own.", ui::small(), p.muted).wrap())
+        .child(ui::kv(
+            "Spent this month",
+            if a.spend.1 == 0 { "nothing; no machine time".to_string() } else { format!("{} of {}", dollars(a.spend.0), dollars(a.spend.1)) },
+            p,
+        ))
+        .children(ui::hint(
+            s,
+            "grant",
+            "A grant is what a person lets an agent do: where it may act and how much it may spend. Every line it writes is marked as its own.",
+            p,
+        ))
 }
 
 #[inline(never)]
@@ -139,8 +148,8 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     let busy = list.iter().filter(|a| a.now != Now::Idle).count();
     let line = match on_you {
         0 => format!("{busy} of {} agents are working; none waits on you.", list.len()),
-        1 => "1 agent waits on you.".to_string(),
-        n => format!("{n} agents wait on you."),
+        1 => format!("1 agent waits on you; {busy} of {} are working.", list.len()),
+        n => format!("{n} agents wait on you; {busy} of {} are working.", list.len()),
     };
     let items: Vec<El> = list
         .iter()
@@ -171,7 +180,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .collect();
     let sel = s.selected().min(list.len().saturating_sub(1));
     let rows = ui::rows(s, "agent-list", "fold-agents", items, "Ranked below the ones above; idle agents last.", &p);
-    let side = list.get(sel).map_or(col(), |a| detail(a, &p));
+    let side = list.get(sel).map_or(col(), |a| detail(s, a, &p));
     let q = if on_you > 0 { crate::choices::waiting(&line) } else { crate::choices::statement(&line, false) };
     col().key("agents").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Agents", "", "agents", &p)).child(ui::ask_q(
         s,
