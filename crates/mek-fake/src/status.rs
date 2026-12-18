@@ -443,10 +443,16 @@ impl Event {
                 let _ = write!(path, "agents/a{}", agent.n);
                 (State::Done, None, None, "grant renewed".to_owned())
             }
-            EventKind::InboxItem { item, person, kind, .. } => {
+            EventKind::InboxItem { item, person, kind, subject, .. } => {
                 let _ = write!(path, "inbox/p{}/{}", person.n, item.0);
+                let mut about = subject.repo.map_or(String::new(), |r| format!(" in r{}", r.n));
+                if let Some(c) = subject.change {
+                    let _ = write!(about, " #{}", c.0);
+                }
                 match kind {
-                    crate::event::InboxKind::NeedsYou(d) => (State::Blocked, Some(BlockKind::Question), None, format!("needs you: {d:?}")),
+                    crate::event::InboxKind::NeedsYou(d) => {
+                        (State::Blocked, Some(BlockKind::Question), None, format!("needs you: {d:?}{about}"))
+                    }
                     other => (State::Done, None, None, format!("{other:?}")),
                 }
             }
