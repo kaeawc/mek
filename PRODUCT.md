@@ -353,8 +353,12 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Raising it.** A billing admin raises the limit from the notification, the CLI or the app, and queued
   jobs start at once. An agent may request a raise, which reaches a billing admin's inbox; it can never
   raise it itself.
-- **The billing page leads with the month:** spend so far, the forecast to month end and the limit, on
-  one line. Then the itemized bill by unit, then by repository, then what GitHub would have charged.
+- **Billing opens on whether the month fits its limit** (owner, 2026-12-18, from the organization
+  pages canvas): the forecast to month end in a sentence ("You'll spend about $21.40, under the $25
+  limit."), the spend so far and the forecast against the limit, then the one decision, an agent's
+  request to raise it, with what the month would come to if granted. Then where the money went by
+  repository (each opens the repository), the bill by unit, the agent grants, and what GitHub would
+  have charged (`mek_ux::spend`).
 - **Cost and markup shown per unit.** Each unit shows what mek pays for it and the markup on top.
 - **Limits below the tenant.** A repository and an agent's grant can each have their own limit, and
   queue at it like the tenant does, so one runaway agent can't spend the month.

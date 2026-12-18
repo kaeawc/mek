@@ -16,6 +16,7 @@ pub mod inbox;
 pub mod repo;
 pub mod rules;
 pub mod session;
+pub mod spend;
 pub use author::Author;
 
 /// A surface of the app: one screen, and one WebAssembly chunk on the web.
