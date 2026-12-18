@@ -1,5 +1,6 @@
 //! Agents: what each is doing now, and whom it waits on, the ones that wait on you first
 //! (`mek_ux::agent::Now`); its change and last action; its grant in words. Idle agents come last.
+//! No live bar: a sparkline of updates said nothing a row doesn't.
 //! At a repository's scope, the agents that may act there.
 
 use mek_ux::Scope;
@@ -108,12 +109,11 @@ fn second(a: &Agent) -> String {
         Now::WaitsOnYou => format!("waits on you: {}", a.waits),
         Now::WaitsOnOther => format!("waits on {}", a.waits),
         Now::Working => format!("{} · {}", a.change, a.last),
-        Now::Idle => format!("idle · last {}", a.last),
+        Now::Idle => format!("last {}", a.last),
     }
 }
 
-fn detail(s: &State, a: &Agent, p: &Pal) -> El {
-    let trend = if s.feed.series.agents.len() >= 2 { s.feed.series.agents.clone() } else { ui::sample_trend(a.name, 24) };
+fn detail(a: &Agent, p: &Pal) -> El {
     let mut c = col().key("agent-detail").w_full().gap(ui::sp::X3).child(t(a.name, ui::strong(), p.agent));
     if !a.doing.is_empty() {
         c = c.child(ui::para(format!("Is {}.", a.doing), p.ink));
@@ -129,7 +129,6 @@ fn detail(s: &State, a: &Agent, p: &Pal) -> El {
         .child(ui::para(grant_words(a.may, a.repos), p.ink))
         .child(ui::kv("Spent today", format!("{} of {}", dollars(a.spend.0), dollars(a.spend.1)), p))
         .child(t("A grant is what a person lets an agent do: where it may push and how much it may spend. Every line it writes is marked as its own.", ui::small(), p.muted).wrap())
-        .child(ui::sparkline(&trend, p.agent).help("Its updates, live"))
 }
 
 #[inline(never)]
@@ -172,7 +171,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .collect();
     let sel = s.selected().min(list.len().saturating_sub(1));
     let rows = ui::rows(s, "agent-list", "fold-agents", items, "Ranked below the ones above; idle agents last.", &p);
-    let side = list.get(sel).map_or(col(), |a| detail(s, a, &p));
+    let side = list.get(sel).map_or(col(), |a| detail(a, &p));
     let q = if on_you > 0 { crate::choices::waiting(&line) } else { crate::choices::statement(&line, false) };
     col().key("agents").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Agents", "", "agents", &p)).child(ui::ask_q(
         s,

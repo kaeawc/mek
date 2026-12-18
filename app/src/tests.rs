@@ -2238,4 +2238,5 @@ fn agents_say_what_they_are_doing() {
     let list = rect(&rt, "agent-list").expect("the list");
     let between = rt.elements().into_iter().filter(|e| on_screen(e) && e.rect[1] > q[1] + q[3] && e.rect[1] + e.rect[3] < list[1]);
     assert!(between.into_iter().all(|e| e.help.as_deref() != Some("Agent updates, live")), "no bar under the question");
+    assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
 }
