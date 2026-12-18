@@ -127,9 +127,30 @@ pub fn phone() -> bool {
     form() == Form::Phone
 }
 
-/// The tab list's width in each form: none on a phone (it is a row at the top), a sidebar
+thread_local! {
+    static TABS_ON_TOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets where the tab list is for this frame's build: a row on top, or a sidebar.
+pub fn set_tabs_on_top(top: bool) {
+    TABS_ON_TOP.with(|c| c.set(top));
+}
+
+/// Whether the tab list is a row at the top of a window this wide: always on a phone, and
+/// from a tablet up when the person chose it (owner, 2026-12-18).
+pub fn tabs_on_top(f: Form) -> bool {
+    f == Form::Phone || TABS_ON_TOP.with(std::cell::Cell::get)
+}
+
+/// The height of the tab list's row at the top.
+pub const TAB_ROW_H: f32 = 48.0;
+
+/// The tab list's width in each form: none where it is a row at the top, a sidebar
 /// elsewhere, narrower on a tablet.
 pub fn nav_w(f: Form) -> f32 {
+    if tabs_on_top(f) {
+        return 0.0;
+    }
     match f {
         Form::Phone => 0.0,
         Form::Tablet => 160.0,
