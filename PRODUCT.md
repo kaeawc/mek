@@ -397,6 +397,10 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **The description is the author's, labeled as theirs.** Below it, in a distinct style, mek adds what
   it computed: components touched, policy matches, tests added, provenance. Claims and facts never look
   alike.
+- **Repositories lead with what is wrong** (owner, 2026-12-18). A red main comes first, saying who
+  is on it ("ledger's main is red; waaagh-ops is on it"), then the repositories where something
+  waits on you or agents work, each in one line of words with main's last runs beside it; the quiet
+  ones come last. Its rules show in words; setting names are on Settings (`mek_ux::repo::Health`).
 - **Changes group by what they wait on** (owner, 2026-12-18). The Changes list opens on what waits on
   you, then on checks, then on agents, then what is ready to land; landed ones fold. What a change
   waits on is this list's question, so here each row says why in one line ("4 of 9 checks running, 5

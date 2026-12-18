@@ -56,6 +56,20 @@ pub const KEYS: &[&str] = &[
     "changes.stale_after",
 ];
 
+/// A setting's name in words, for where a person reads it rather than sets it.
+pub fn plain(key: &str) -> &'static str {
+    match key {
+        "review.required" => "Approvals a change needs",
+        "ci.required_checks" => "Checks a change must pass",
+        "billing.limit" => "Spend limit a month",
+        "review.self_approve_wait" => "Wait before approving your own",
+        "ci.flaky_retry" => "Retry a flaky test",
+        "ci.machine" => "Machine for checks",
+        "changes.stale_after" => "Stale after",
+        _ => "Setting",
+    }
+}
+
 /// The sample org: `payments/` (ledger, gateway), `web/` (site), and loose repositories.
 pub static NORTHWIND: Org = Org {
     name: "northwind",

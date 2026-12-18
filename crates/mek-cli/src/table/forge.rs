@@ -374,9 +374,9 @@ pub(super) const SEARCH_CODE: Operation = op(
 pub(super) const SEARCH_REPOS: Operation = op(
     ("search", "repos"),
     Safety::ReadOnly,
-    "Find repositories: yours first, then public ones.",
+    "Find repositories: yours first, a red main before the rest, then what waits on you, then where agents work; then public ones. Each says whether its main is red and who is on it.",
     &[QUERY, LIMIT],
-    &["description", "name", "public", "url"],
+    &["agents", "description", "main", "name", "onIt", "public", "url", "waitsOnYou"],
 );
 fn not_yet(_: &super::Context, _: super::Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(std::future::ready(Err(Error::Unsupported {
