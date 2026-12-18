@@ -12,7 +12,7 @@ use crate::api::{Error, File, InstallationApi, Sha, TreeEntry};
 use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
 use crate::time;
 use mek_core::clock::{Clock, lock};
-use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Store, Timing};
+use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Source, Store, Timing};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -115,7 +115,18 @@ pub(crate) fn job_verdict(job: &Job) -> Verdict {
         Outcome::Failed | Outcome::NoAnswer | Outcome::Cancelled => Conclusion::Failure,
     };
     let title = answer.value["title"].as_str().map_or_else(|| answer.outcome.as_str().replace('_', " "), str::to_owned);
-    Verdict::new(conclusion, title, answer.summary.clone())
+    Verdict::new(conclusion, title, with_source(&answer.summary, answer.outcome, job.source()))
+}
+
+/// The summary, then where the answer came from. A skipped job was not run, so it has no source to show.
+fn with_source(summary: &str, outcome: Outcome, source: Source) -> String {
+    let line = match (outcome, source) {
+        (Outcome::Skipped, _) => return summary.to_owned(),
+        (_, Source::Mek) => "Result: run by mek.",
+        (_, Source::Reused) => "Result: reused from an earlier run with the same inputs.",
+        (_, Source::Local) => "Result: reported from a local run on the owner's machine.",
+    };
+    if summary.is_empty() { line.to_owned() } else { format!("{summary}\n\n{line}") }
 }
 
 /// What the run's outcome says, as [`VERDICT`].
@@ -989,6 +1000,16 @@ fn summary(error: Option<&str>, refused: &[String], jobs: &BTreeMap<JobId, Job>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_check_says_where_its_result_came_from() {
+        let at = |outcome, source| with_source("Fine.", outcome, source);
+        assert_eq!(at(Outcome::Passed, Source::Mek), "Fine.\n\nResult: run by mek.");
+        assert!(at(Outcome::Passed, Source::Reused).ends_with("Result: reused from an earlier run with the same inputs."));
+        assert!(at(Outcome::Failed, Source::Local).ends_with("Result: reported from a local run on the owner's machine."));
+        assert_eq!(with_source("", Outcome::Passed, Source::Mek), "Result: run by mek.");
+        assert_eq!(at(Outcome::Skipped, Source::Mek), "Fine.", "a skipped job was not run");
+    }
 
     #[test]
     fn a_call_takes_only_its_options() {
