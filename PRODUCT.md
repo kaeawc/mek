@@ -397,6 +397,10 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **The description is the author's, labeled as theirs.** Below it, in a distinct style, mek adds what
   it computed: components touched, policy matches, tests added, provenance. Claims and facts never look
   alike.
+- **Repositories lead with what is wrong** (owner, 2026-12-18). A red main comes first, saying who
+  is on it ("ledger's main is red; waaagh-ops is on it"), then the repositories where something
+  waits on you or agents work, each in one line of words with main's last runs beside it; the quiet
+  ones come last. Its rules show in words; setting names are on Settings (`mek_ux::repo::Health`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.

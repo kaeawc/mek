@@ -2200,3 +2200,24 @@ fn a_change_tells_its_story() {
     assert_eq!(steps(&rt), 6, "the fold opens the earlier steps in place");
     assert!(rt.find("story-0-concept").is_some(), "the grant is named at the ask");
 }
+
+/// Repositories lead with what is wrong: a red main first, saying who is on it, then where
+/// something waits on you or agents work; the side says its rules in words, not setting names.
+#[test]
+fn repositories_lead_with_what_is_wrong() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.repo_view = 2;
+        s.go_at(Scope::You, "repos", tx);
+    });
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger") && answer.contains("on it"), "{answer}");
+    deeper(&mut rt);
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(labels.iter().any(|l| l.contains("Approvals a change needs")), "the rules in words");
+    assert!(!labels.iter().any(|l| l == "review.required"), "no setting names on the list's side");
+    rt.click("repo-list-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"), "the red one is first and opens");
+}

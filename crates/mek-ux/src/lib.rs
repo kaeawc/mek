@@ -10,6 +10,7 @@
 
 mod author;
 pub mod inbox;
+pub mod repo;
 pub mod session;
 pub use author::Author;
 
