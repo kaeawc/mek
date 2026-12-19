@@ -6,8 +6,8 @@
 //! The command runs with a cleared environment: `PATH`, `HOME` and what the spec names. On Linux as
 //! root, it runs in a network namespace of its own with only loopback (`unshare --net`) and as the
 //! `job` user when there is one (`setpriv`), so it can't reach the network or the machine's API
-//! socket. On macOS it runs under `sandbox-exec` with a profile that denies the network but loopback;
-//! a runner (`mek runner`) has already made it its own macOS user. Elsewhere it runs as it is, and the
+//! socket. On macOS a runner (`mek runner`) has already made it its own macOS user, and the command runs
+//! in that user's no-network group, which pf cuts off from all but loopback (scripts/mac-runner-setup.sh). Elsewhere it runs as it is, and the
 //! log's first line says so.
 //!
 //! A runner passes `MEK_JOB_CACHE`, a directory its slot keeps between jobs: `CARGO_HOME` and
@@ -473,8 +473,8 @@ struct Ran {
 
 /// What this host lets `mek job` do to keep a command in: who it is, and which tools it has.
 struct Host {
-    /// macOS with `/usr/bin/sandbox-exec`.
-    sandbox_exec: bool,
+    /// macOS with the runner's no-network group ([`NO_NETWORK_GROUP`]) and its pf rules ([`PF_ANCHOR`]).
+    mac_no_network: bool,
     linux_root: bool,
     unshare: bool,
     /// iproute2's `ip`, to bring loopback up in the new namespace: `unshare --net` leaves it down, and a
@@ -487,7 +487,7 @@ struct Host {
 impl Host {
     fn here() -> Host {
         Host {
-            sandbox_exec: cfg!(target_os = "macos") && Path::new(SANDBOX_EXEC).is_file(),
+            mac_no_network: cfg!(target_os = "macos") && Path::new(PF_ANCHOR).is_file(),
             linux_root: cfg!(target_os = "linux") && is_root(),
             unshare: on_path("unshare"),
             ip: on_path("ip"),
@@ -514,10 +514,18 @@ impl Host {
 
     /// `argv` cut off from the network as far as this host allows, and a line for the log on what was done.
     fn jailed(&self, argv: &[String]) -> (Vec<String>, &'static str) {
-        if self.sandbox_exec {
-            let mut out: Vec<String> = [SANDBOX_EXEC, "-p", NO_NETWORK].iter().map(|s| (*s).to_owned()).collect();
+        if self.mac_no_network {
+            // The same user, its group swapped for one pf blocks: nothing is gained, and the command's own
+            // tools (setuid `ps` included, which no sandbox-exec profile lets run) work as on the host.
+            let mut out: Vec<String> = [SUDO, "-n", "-E", "-g", NO_NETWORK_GROUP, "--"].iter().map(|s| (*s).to_owned()).collect();
             out.extend(argv.iter().cloned());
-            return (out, "mek job: the command runs under sandbox-exec with only loopback\n");
+            return (out, "mek job: the command runs in the group pf cuts off from all but loopback\n");
+        }
+        if cfg!(target_os = "macos") {
+            return (
+                argv.to_vec(),
+                "mek job: the command runs with this host's network: no `_meknonet` group (scripts/mac-runner-setup.sh)\n",
+            );
         }
         if !self.linux_root || !self.unshare {
             return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
@@ -630,19 +638,17 @@ impl Host {
     }
 }
 
-/// macOS's sandbox, deprecated as a public tool but what Apple's own build tools still use.
-const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+/// The group a Mac runner's slot user switches to for the command: scripts/mac-runner-setup.sh has pf drop
+/// every TCP and UDP packet its sockets send anywhere but loopback. Unix sockets, Mach and XPC (the simulator's)
+/// are not network and stay reachable. `sandbox-exec` did this once, but no profile of it lets a setuid binary
+/// run, and tests call `/bin/ps`.
+const NO_NETWORK_GROUP: &str = "_meknonet";
 
-/// The macOS profile: everything as usual, but no network except loopback and local sockets. Mach
-/// and XPC services (the simulator's, Xcode's) are not network and stay reachable.
-const NO_NETWORK: &str = r#"(version 1)
-(allow default)
-(deny network*)
-(allow network* (local unix))
-(allow network* (remote unix))
-(allow network* (local ip "localhost:*"))
-(allow network* (remote ip "localhost:*"))
-"#;
+/// sudo, which the runner's setup lets a slot's user run as itself in [`NO_NETWORK_GROUP`].
+const SUDO: &str = "/usr/bin/sudo";
+
+/// The pf rules scripts/mac-runner-setup.sh writes and loads with the group: there, the group is set up.
+const PF_ANCHOR: &str = "/etc/pf.anchors/mek";
 
 /// The directory on a slot's volume that is the job's `~/.cache` ([`Host::keep_home_cache`]).
 const HOME_CACHE: &str = "home-cache";
@@ -962,7 +968,7 @@ mod tests {
         let scratch = mek_testkit::Scratch::new("home-cache");
         let (cache, home) = (scratch.path().join("cache"), scratch.path().join("home"));
         std::fs::create_dir_all(home.join(".cache/old")).expect("home");
-        let host = Host { sandbox_exec: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        let host = Host { mac_no_network: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
         host.keep_home_cache(&cache, &home).expect("linked");
         std::fs::write(home.join(".cache/kept"), "x").expect("write through the link");
         assert!(cache.join(HOME_CACHE).join("kept").is_file());
@@ -974,7 +980,7 @@ mod tests {
     #[test]
     fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let all = Host { sandbox_exec: false, linux_root: true, unshare: true, ip: false, setpriv: true, job_user: true };
+        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: false, setpriv: true, job_user: true };
         let (out, note) = all.jailed(&cmd);
         assert_eq!(
             out,
@@ -1037,15 +1043,14 @@ mod tests {
     }
 
     #[test]
-    fn on_macos_the_command_runs_in_a_sandbox_with_only_loopback() {
+    fn on_a_mac_runner_the_command_runs_in_the_group_pf_cuts_off() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let mac = Host { sandbox_exec: true, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        let mac = Host { mac_no_network: true, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
         let (out, note) = mac.jailed(&cmd);
-        assert_eq!(out[..3], argv(&[SANDBOX_EXEC, "-p", NO_NETWORK])[..]);
-        assert_eq!(out[3..], cmd[..]);
-        assert!(note.contains("sandbox-exec"));
-        assert!(NO_NETWORK.contains("(deny network*)") && NO_NETWORK.contains(r#"(remote ip "localhost:*")"#));
-        // The runner already made the job its own user: prepare commands run as they are.
+        assert_eq!(out[..6], argv(&[SUDO, "-n", "-E", "-g", NO_NETWORK_GROUP, "--"])[..]);
+        assert_eq!(out[6..], cmd[..]);
+        assert!(note.contains("pf"));
+        // The runner already made the job its own user: prepare commands, which fetch, keep the network.
         assert_eq!(mac.as_job(&cmd), cmd);
     }
 

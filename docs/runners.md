@@ -27,9 +27,12 @@ runners reach it at (`MEK_PUBLIC_URL`, or the Fly app's).
   and reports a job from any other repository as broken. mek already never gives a fork a machine.
 - **Which user.** With `--user-prefix _mekjob`, slot `n` runs as the user `_mekjob<n>` through
   `sudo -n`, so a job can't read your files or another slot's.
-- **No network.** On macOS, `mek job` runs the command under `sandbox-exec` with a profile that denies
-  the network except loopback and local sockets. Mach and XPC services, the simulator's included, are
-  not network and stay reachable.
+- **No network.** On macOS, `mek job` runs the command as the slot's user in the group `_meknonet`
+  (`sudo -g`), and a pf rule the setup script loads at every boot drops what that group's sockets send
+  anywhere but loopback. Unix sockets, Mach and XPC services, the simulator's included, are not network
+  and stay reachable. Fetching the source and a fetch phase come before, in the user's own group, with
+  the network. `sandbox-exec` did this before (2026-12-19): no profile of it, not even `(allow default)`,
+  lets a setuid binary such as `/bin/ps` run, and simee's tests call it.
 - **You first.** While the 1-minute load per CPU is above `--max-load` (0.7 by default), the runner asks
   for nothing new and mek keeps the job queued.
 
@@ -58,9 +61,12 @@ scripts/mac-runner-setup.sh 1   # the number of slots
 [scripts/mac-runner-setup.sh](../scripts/mac-runner-setup.sh) makes, per slot `n`, a hidden user
 `_mekjob<n>` with no login shell and a random password nobody keeps, its directory `/var/mek/<n>` (mode
 700), and in its cache its own rustup (no toolchain yet: a job's `rustup show` installs the one the
-repository pins, once per slot) and cargo-nextest. Then one sudoers line, checked with `visudo`, that lets
-you run `/usr/local/bin/mek job` as those users and nothing else. Running it again changes nothing
-that is already set.
+repository pins, once per slot) and cargo-nextest. Once for all slots: the group `_meknonet`, the pf rule
+`/etc/pf.anchors/mek` (loaded under Apple's `com.apple/` anchor, so `/etc/pf.conf` is untouched, and again at
+every boot by the launch daemon `dev.mek.pf`), and sudoers lines, checked with `visudo`, that let you run
+`/usr/local/bin/mek job` as those users and nothing else, and let each of them run as itself in
+`_meknonet`. It ends by checking that a slot's user in that group can't reach the internet. Running it
+again changes nothing that is already set.
 
 mek's operator names the runner in `MEK_RUNNERS` (`name=tenant`, comma-separated) and sets
 `MEK_RUNNER_SECRET` (32 characters or more). The runner's token is printed once with
