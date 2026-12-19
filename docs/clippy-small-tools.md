@@ -158,7 +158,7 @@ the host, and a warm run has none of it.
 
 [`crates/syntax-lint`](../crates/syntax-lint): `syn` (without macros, printing or `proc-macro`) parses each file;
 one walk reports the lints. Nothing of mek's is used, per the owner's decision of 2026-12-19, and it is a
-workspace member only until its repository exists ([moving it out](#moving-it-out)).
+workspace member only until its repository exists ([moving it out](#moving-it-out-and-the-other-prototype)).
 
 ```
 syntax-lint [--lint NAME].. [--ignore-suppressions] [--cache FILE] [--too-many-arguments N] [--type-complexity N] [PATH]..
