@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use bytes::Bytes;
-use http::{HeaderName, HeaderValue, Method, header};
+use http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use mek_client::{ClientOptions, HttpClient};
 use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
@@ -54,6 +54,9 @@ const MAX_TARBALL: usize = 1 << 30;
 
 /// How often the log is sent while the command runs.
 const LOG_EVERY: Duration = Duration::from_secs(1);
+/// How long mek may answer that it doesn't know the job before the command is stopped: a restart lost the job,
+/// so nothing would take its report, and mek dispatches it again (mek#265). Longer than a deploy's overlap.
+const GONE_AFTER: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let began = Instant::now();
@@ -164,11 +167,15 @@ impl Mek {
         Ok(r.json()?)
     }
 
-    async fn log(&self, piece: Bytes) -> anyhow::Result<()> {
+    /// Posts a piece of the log. `Ok(false)`: mek doesn't know this job (404), as after a restart that lost it.
+    async fn log(&self, piece: Bytes) -> anyhow::Result<bool> {
         let url = format!("{}/log", self.base);
         let r = self.http.send(Method::POST, &url, &[(header::AUTHORIZATION, self.auth.clone())], Some(piece)).await?;
+        if r.status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
         anyhow::ensure!(r.status.is_success(), "mek answered {} for the log", r.status);
-        Ok(())
+        Ok(true)
     }
 
     async fn report(&self, report: &Report) -> anyhow::Result<()> {
@@ -635,6 +642,7 @@ async fn run_logged(
     let deadline = Instant::now() + limit;
     let mut timed_out = false;
     let mut sent = Instant::now();
+    let mut gone = Gone::default();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -644,8 +652,13 @@ async fn run_logged(
             kill(&mut child);
         }
         if sent.elapsed() >= LOG_EVERY {
-            send(&log, mek).await;
-            sent = Instant::now();
+            let now = Instant::now();
+            if gone.after(send(&log, mek).await, now, GONE_AFTER) {
+                kill(&mut child);
+                let _ = child.wait();
+                anyhow::bail!("mek stopped knowing this job for {} s (a restart lost it), so it was stopped", GONE_AFTER.as_secs());
+            }
+            sent = now;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
@@ -661,13 +674,36 @@ fn kill(child: &mut Child) {
 }
 
 /// Sends what the log holds, in pieces of at most [`MAX_PIECE`]; a piece mek refuses is dropped, as
-/// the report still counts.
-async fn send(log: &Mutex<Vec<u8>>, mek: &Mek) {
+/// the report still counts. False when mek answered that it doesn't know the job.
+async fn send(log: &Mutex<Vec<u8>>, mek: &Mek) -> bool {
     let held = std::mem::take(&mut *mek_core::clock::lock(log));
+    let mut known = true;
     for piece in held.chunks(MAX_PIECE) {
-        if let Err(e) = mek.log(Bytes::copy_from_slice(piece)).await {
-            tracing::warn!(error = %e, "a log piece wasn't taken");
+        match mek.log(Bytes::copy_from_slice(piece)).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!("mek doesn't know this job: a log piece wasn't taken");
+                known = false;
+            }
+            Err(e) => tracing::warn!(error = %e, "a log piece wasn't taken"),
         }
+    }
+    known
+}
+
+/// Since when mek has answered, without a break, that it doesn't know the job.
+#[derive(Default)]
+struct Gone(Option<Instant>);
+
+impl Gone {
+    /// Notes one answer; true once mek hasn't known the job for `limit`.
+    fn after(&mut self, known: bool, now: Instant, limit: Duration) -> bool {
+        if known {
+            self.0 = None;
+            return false;
+        }
+        let since = *self.0.get_or_insert(now);
+        now.saturating_duration_since(since) >= limit
     }
 }
 
@@ -710,6 +746,19 @@ mod tests {
         let (out, note) = not_root.jailed(&cmd);
         assert_eq!(out, cmd);
         assert!(note.contains("this host's network"));
+    }
+
+    #[test]
+    fn a_job_mek_stopped_knowing_is_stopped_only_after_the_limit_without_a_break() {
+        let limit = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let mut gone = Gone::default();
+        assert!(!gone.after(true, t0, limit));
+        assert!(!gone.after(false, t0, limit));
+        assert!(!gone.after(false, t0 + Duration::from_secs(59), limit));
+        assert!(!gone.after(true, t0 + Duration::from_secs(60), limit), "a taken piece starts it over");
+        assert!(!gone.after(false, t0 + Duration::from_secs(61), limit));
+        assert!(gone.after(false, t0 + Duration::from_secs(121), limit));
     }
 
     #[test]
