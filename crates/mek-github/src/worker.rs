@@ -1554,6 +1554,52 @@ mod tests {
         assert!(red.named().contains(&"mek failure".to_owned()), "{:?}", red.named());
     }
 
+    /// A job that started a run before mek restarted waits on that run when the run is taken over: it starts no
+    /// second one. Another attempt of the job starts its own.
+    #[tokio::test]
+    async fn an_actions_job_waits_on_the_run_it_started_before_a_restart() {
+        let app = pipeline_app("", &lockfile("three"));
+        let store = MemStore::default();
+        let boot = store.boot().await.expect("boot");
+        let files = mek_runs::Commit::new(&sha(9)).expect("a commit");
+        let about = mek_runs::NewRun {
+            repository: mek_runs::Repository { id: 1, name: crate::fake::REPOSITORY.to_owned() },
+            scope: mek_runs::Scope::Pull(5),
+            files: files.clone(),
+            head: None,
+            round: 1,
+        };
+        let mek_runs::Opened::New(held) = store.open(boot, &about).await.expect("open") else { panic!("a new run") };
+        let call = mek_runs::Call::new("actions", serde_json::json!([{"workflow": "ci.yml"}]), false, None).expect("a call");
+        let job = store.call(held, &call).await.expect("call");
+        let nap = |_| -> futures_util::future::BoxFuture<'_, ()> { Box::pin(std::future::ready(())) };
+        let repository = crate::fake::repository();
+        let workflows = crate::actions::Workflows {
+            github: &app.worker.github,
+            installation: crate::fake::INSTALLATION,
+            repository: &repository,
+            own: true,
+            nap: &nap,
+        };
+        let fields = serde_json::json!({"workflow": "ci.yml"});
+        let merge = Sha::of(&files);
+        let first = crate::actions::Kept { store: &store, held, job: job.id, attempt: 1 };
+        let answered = crate::actions::run(&workflows, fields.as_object(), &merge, &first).await.expect("an answer");
+        assert_eq!(app.github.dispatches().len(), 1);
+
+        // mek restarts: the next start takes the run over and calls the same job again.
+        let later = store.boot().await.expect("boot");
+        let (held, _) = store.take_over(later).await.expect("take over").runs.pop().expect("the open run");
+        let again = crate::actions::Kept { store: &store, held, job: job.id, attempt: 1 };
+        let waited = crate::actions::run(&workflows, fields.as_object(), &merge, &again).await.expect("an answer");
+        assert_eq!(app.github.dispatches().len(), 1, "no second run");
+        assert_eq!(waited.value["run"], answered.value["run"], "the same run's answer");
+
+        let second = crate::actions::Kept { store: &store, held, job: job.id, attempt: 2 };
+        crate::actions::run(&workflows, fields.as_object(), &merge, &second).await.expect("an answer");
+        assert_eq!(app.github.dispatches().len(), 2, "another attempt starts its own run");
+    }
+
     /// A fork's pull request starts no workflow, as its code would run with the default branch's secrets: the job has
     /// no answer, so the verdict stays red until someone runs it.
     #[tokio::test]

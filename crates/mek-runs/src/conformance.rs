@@ -66,6 +66,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
             a_run_has_a_limit_of_jobs(&*s),
             work_that_begins_again_has_new_inputs(&*s),
             timing_round_trips(&*s),
+            what_a_job_started_is_kept_per_attempt(&*s),
             the_runs_at_a_commit_are_listed(&*s),
             the_newest_runs_are_listed(&*s),
             a_job_knows_where_its_answer_came_from(&*s),
@@ -542,6 +543,23 @@ pub async fn timing_round_trips(s: &dyn Store) {
     assert_eq!(s.record_timing(held.run(), Timing::default()).await, Ok(false), "a later write loses");
     assert_eq!(s.record_timing(RunId::MAX, timing.clone()).await, Ok(false), "no run, no timing");
     assert_eq!(seen(s, held.run()).await.0.timing, Some(timing), "the first timing stays");
+}
+
+/// What a job started outside mek is kept per attempt: the first note stays, a later start of mek reads it,
+/// and the next attempt starts with none.
+pub async fn what_a_job_started_is_kept_per_attempt(s: &dyn Store) {
+    let held = opened(s, &about("conformance/started", Scope::Pull(5), 1)).await;
+    let job = s.call(held, &call("actions", false, None)).await.expect("call");
+    assert_eq!(s.started(job.id, 1).await, Ok(None), "nothing started yet");
+    assert_eq!(s.note_started(held, job.id, 1, "run 7").await, Ok("run 7".to_owned()), "the first note");
+    assert_eq!(s.note_started(held, job.id, 1, "run 8").await, Ok("run 7".to_owned()), "the first note stays");
+    assert_eq!(s.started(job.id, 1).await, Ok(Some("run 7".to_owned())));
+    assert_eq!(s.started(job.id, 2).await, Ok(None), "another attempt has its own");
+    assert!(s.note_started(held, job.id, 1, "").await.is_err(), "an empty note");
+    assert!(s.note_started(held, job.id, 1, &"x".repeat(crate::MAX_NOTE + 1)).await.is_err(), "a long note");
+    assert!(s.note_started(held, JobId::MAX, 1, "run 9").await.is_err(), "not this run's job");
+    s.end(held, Ending::Done, "").await.expect("end");
+    assert_eq!(s.started(job.id, 1).await, Ok(Some("run 7".to_owned())), "kept after the run ends");
 }
 
 /// The runs whose checks go on a commit: of the repository by its name in any case, newest first, each

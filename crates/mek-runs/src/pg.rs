@@ -3,7 +3,7 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, LocalAnswer, LocalId, MAX_AT_HEAD, MAX_ATTEMPTS,
-    MAX_JOBS, MAX_RECENT, NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job,
+    MAX_JOBS, MAX_RECENT, NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, check_note, no_such_job,
     nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
@@ -234,6 +234,27 @@ impl PgStore {
         Ok(job)
     }
 
+    async fn note_job_started(&self, held: Held, id: JobId, attempt: i16, note: &str) -> Result<String, Error> {
+        check_note(note)?;
+        let mut c = self.client().await?;
+        let tx = c.transaction().await.map_err(err)?;
+        lock(&tx, held).await?;
+        let mine = "SELECT 1 FROM mek_run_job WHERE id = $1 AND run_id = $2";
+        tx.query_opt(mine, &[&id, &held.run]).await.map_err(err)?.ok_or_else(|| no_such_job(id))?;
+        let add = "INSERT INTO mek_run_job_started (job_id, attempt, note) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING";
+        tx.execute(add, &[&id, &attempt, &note]).await.map_err(err)?;
+        let kept = "SELECT note FROM mek_run_job_started WHERE job_id = $1 AND attempt = $2";
+        let note: String = tx.query_one(kept, &[&id, &attempt]).await.map_err(err)?.get(0);
+        tx.commit().await.map_err(err)?;
+        Ok(note)
+    }
+
+    async fn job_started(&self, id: JobId, attempt: i16) -> Result<Option<String>, Error> {
+        let c = self.client().await?;
+        let kept = "SELECT note FROM mek_run_job_started WHERE job_id = $1 AND attempt = $2";
+        Ok(c.query_opt(kept, &[&id, &attempt]).await.map_err(err)?.map(|row| row.get(0)))
+    }
+
     async fn end_run(&self, held: Held, ending: Ending, summary: &str) -> Result<Run, Error> {
         let mut c = self.client().await?;
         let tx = c.transaction().await.map_err(err)?;
@@ -430,6 +451,14 @@ impl Store for PgStore {
 
     fn record_timing(&self, run: RunId, timing: Timing) -> BoxFut<'_, Result<bool, Error>> {
         Box::pin(self.record_timing_run(run, timing))
+    }
+
+    fn note_started<'a>(&'a self, held: Held, job: JobId, attempt: i16, note: &'a str) -> BoxFut<'a, Result<String, Error>> {
+        Box::pin(self.note_job_started(held, job, attempt, note))
+    }
+
+    fn started(&self, job: JobId, attempt: i16) -> BoxFut<'_, Result<Option<String>, Error>> {
+        Box::pin(self.job_started(job, attempt))
     }
 
     fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {

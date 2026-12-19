@@ -613,6 +613,14 @@ pub trait Store: Send + Sync {
     /// - An answer that comes twice, late, or for an earlier attempt changes nothing.
     fn finish<'a>(&'a self, held: Held, job: JobId, attempt: i16, answer: &'a Answer) -> BoxFut<'a, Result<Job, Error>>;
 
+    /// Notes what this attempt of the job started outside mek (an Actions run's id, say) and returns the note that
+    /// stays: the first one of the attempt. A later start of mek reads it with [`Store::started`] and waits on that
+    /// work instead of starting it again.
+    fn note_started<'a>(&'a self, held: Held, job: JobId, attempt: i16, note: &'a str) -> BoxFut<'a, Result<String, Error>>;
+
+    /// What this attempt of the job started outside mek, if [`Store::note_started`] noted it.
+    fn started(&self, job: JobId, attempt: i16) -> BoxFut<'_, Result<Option<String>, Error>>;
+
     /// Ends the run, cancels its open jobs, and returns it with its outcome. A run that had ended stays as it was.
     ///
     /// Only the jobs count that the program called for since the last start of mek. The run has
@@ -654,6 +662,17 @@ fn same_receipt_other_answer() -> Error {
 
 fn no_such_job(job: JobId) -> Error {
     Error::Refused(format!("the run has no job {job}"))
+}
+
+/// The longest note [`Store::note_started`] keeps.
+pub const MAX_NOTE: usize = 1_000;
+
+/// A note for [`Store::note_started`]: some text, at most [`MAX_NOTE`] bytes, with no NUL.
+fn check_note(note: &str) -> Result<(), Error> {
+    if note.is_empty() || note.len() > MAX_NOTE || note.contains('\0') {
+        return Err(Error::Refused(format!("a note of what a job started is 1 to {MAX_NOTE} bytes with no NUL")));
+    }
+    Ok(())
 }
 
 fn nothing_to_take_back(job: JobId) -> Error {
