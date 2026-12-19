@@ -34,6 +34,10 @@ impl LocalIntake {
     /// Public keys as 64 hex digits, separated by commas or white space. `None` if any isn't one.
     pub fn parse_signers(text: &str) -> Option<Vec<[u8; 32]>> {
         let one = |hex: &str| -> Option<[u8; 32]> {
+            // Exactly 64 hex digits: no sign, no odd digit read as a byte of its own.
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
             let bytes: Option<Vec<u8>> =
                 hex.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
             bytes?.try_into().ok()
@@ -272,7 +276,9 @@ mod tests {
         let hex = |k: [u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(LocalIntake::parse_signers(&format!("{}, {}\n", hex(a), hex(b))), Some(vec![a, b]));
         assert_eq!(LocalIntake::parse_signers(""), Some(vec![]));
-        for bad in ["zz", "abc", &hex(a)[2..], &format!("{}00", hex(a)), "é"] {
+        let odd = &hex(a)[1..];
+        let signed = format!("+{}", &hex(a)[1..]);
+        for bad in ["zz", "abc", &hex(a)[2..], odd, &signed, &format!("{}00", hex(a)), "é"] {
             assert_eq!(LocalIntake::parse_signers(bad), None, "{bad}");
         }
     }

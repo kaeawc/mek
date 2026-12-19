@@ -386,12 +386,16 @@ share its rate limit.
 
 ## Answers from the owner's machine
 
-`mek check` sends each job it ran on the owner's machine to `POST /daemon/local/{owner}/{repo}/pulls/{number}`, as
+`mek check` (not built yet) will send each job it ran on the owner's machine to `POST /daemon/local/{owner}/{repo}/pulls/{number}`, as
 a reseetz check receipt ([its format](https://github.com/tinkworks/reseetz/blob/main/docs/check-receipt.md)). The route
 is off unless `MEK_DAEMON_TOKEN`, `MEK_LOCAL_SIGNERS` and `DATABASE_URL` are set, and asks for the daemon token and
 shares its rate limit. Before anything is stored: the receipt's size (1 KiB at most), its strict format and
 signature, a key `MEK_LOCAL_SIGNERS` lists (403 otherwise), the repository in the path being the receipt's, and mek
-having seen a run of that repository. A receipt is kept in `mek_run_local` for that pull request; only a job of a
+having seen a run of that repository. A receipt is kept in `mek_run_local` for the pull request in the path, which
+the receipt doesn't sign: the first pull request a receipt is sent for keeps it, so another holder of the daemon token
+could replay it to another pull request first and make the owner's own send fail, but never make it answer a job whose
+inputs differ. Removing a key from `MEK_LOCAL_SIGNERS` stops new receipts, but answers it already sent still count
+until main contradicts them. Only a job of a
 repository whose `trust` is `local`, and only a platform-neutral one, takes it. To turn it on for a repository: set
 `MEK_LOCAL_SIGNERS` to the key `mek check` signs with, then `trust` to `local` for that repository
 ([settings.md](settings.md)).
