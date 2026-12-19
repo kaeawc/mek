@@ -49,6 +49,18 @@ pub(crate) enum Command {
     /// Whether `Cargo.lock` is in step with the manifests: `cargo metadata --locked --offline`, its output
     /// dropped.
     Locked,
+    /// Run a command unless it already passed with the same `--key` files, in a cache the directory named by the
+    /// environment variable `--stamp` holds: a warm slot's `cargo fetch` for an unchanged `Cargo.lock`. Without
+    /// that variable, it just runs. A stamp is written only after the command passes, and lives in that cache, so
+    /// what drops the cache drops the stamp.
+    Once {
+        #[arg(long = "key", required = true)]
+        keys: Vec<String>,
+        #[arg(long)]
+        stamp: String,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
 }
 
 pub(crate) fn run(command: Command) -> anyhow::Result<()> {
@@ -59,6 +71,10 @@ pub(crate) fn run(command: Command) -> anyhow::Result<()> {
         Command::Coverage { floor, runs } => coverage(floor, &runs)?,
         Command::Features { runs } => features(&runs)?,
         Command::KeepLock { argv } => keep_lock(Path::new("Cargo.lock"), &argv)?,
+        Command::Once { keys, stamp, argv } => {
+            let dir = std::env::var_os(&stamp).filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join(".mek-once"));
+            once(Path::new("."), dir.as_deref(), &keys, &argv)?
+        }
         Command::Locked => {
             let status = process("cargo")
                 .args(["metadata", "--locked", "--offline", "--format-version", "1"])
@@ -440,6 +456,54 @@ fn features(runs: &[String]) -> anyhow::Result<i32> {
     Ok(1)
 }
 
+/// The stamp of `argv` with `keys` (files below `root`) as they are: SHA-256 over the command and each file's
+/// name and bytes, a missing file as missing.
+fn once_stamp(root: &Path, keys: &[String], argv: &[String]) -> anyhow::Result<String> {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for a in argv {
+        ctx.update(a.as_bytes());
+        ctx.update(b"\0");
+    }
+    for k in keys {
+        ctx.update(k.as_bytes());
+        match std::fs::read(root.join(k)) {
+            Ok(bytes) => {
+                ctx.update(b"\x01");
+                ctx.update(&u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+                ctx.update(&bytes);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctx.update(b"\x02"),
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {k}"))),
+        }
+    }
+    Ok(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// [`Command::Once`]: runs `argv` in `root` unless its stamp is in `dir`, and writes the stamp once it passes.
+fn once(root: &Path, dir: Option<&Path>, keys: &[String], argv: &[String]) -> anyhow::Result<i32> {
+    let stamp = match dir {
+        Some(dir) => Some(dir.join(once_stamp(root, keys, argv)?)),
+        None => None,
+    };
+    if let Some(stamp) = &stamp
+        && stamp.is_file()
+    {
+        println!("mek tool once: `{}` already passed with these {}", argv.join(" "), keys.join(", "));
+        return Ok(0);
+    }
+    let (program, args) = argv.split_first().context("an empty command")?;
+    let code = exit_of(process(program).args(args).current_dir(root).status().with_context(|| format!("running {program}"))?);
+    if code == 0
+        && let Some(stamp) = &stamp
+    {
+        // Best effort: a stamp that can't be written only means the command runs again next time.
+        if let Some(dir) = stamp.parent() {
+            let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(stamp, b""));
+        }
+    }
+    Ok(code)
+}
+
 fn keep_lock(lock: &Path, argv: &[String]) -> anyhow::Result<i32> {
     let kept = match std::fs::read(lock) {
         Ok(bytes) => Some(bytes),
@@ -488,6 +552,30 @@ mod tests {
         std::fs::write(root.join("scripts/test-bad.sh"), "exit 3\n").expect("write");
         assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 1);
         assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()]).expect("ran"), 2);
+    }
+
+    #[test]
+    fn once_runs_again_only_when_a_key_changes_or_the_command_failed() {
+        let scratch = mek_testkit::Scratch::new("tool-once");
+        let root = scratch.path().to_path_buf();
+        let stamps = root.join("stamps");
+        let count = root.join("count");
+        let argv: Vec<String> =
+            ["sh", "-c", &format!("echo x >> {}; exit ${{FAIL:-0}}", count.display())].iter().map(|s| (*s).to_owned()).collect();
+        let runs = || std::fs::read_to_string(&count).map_or(0, |s| s.lines().count());
+        std::fs::write(root.join("Cargo.lock"), "one").expect("write");
+        let keys = ["Cargo.lock".to_owned()];
+        assert_eq!(once(&root, Some(&stamps), &keys, &argv).expect("once"), 0);
+        assert_eq!(once(&root, Some(&stamps), &keys, &argv).expect("once"), 0);
+        assert_eq!(runs(), 1, "the same lockfile: run once");
+        std::fs::write(root.join("Cargo.lock"), "two").expect("write");
+        assert_eq!(once(&root, Some(&stamps), &keys, &argv).expect("once"), 0);
+        assert_eq!(runs(), 2, "a new lockfile: run again");
+        assert_eq!(once(&root, None, &keys, &argv).expect("once"), 0);
+        assert_eq!(runs(), 3, "no stamp directory: always run");
+        let failing: Vec<String> = ["sh", "-c", "exit 3"].iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(once(&root, Some(&stamps), &keys, &failing).expect("once"), 3);
+        assert_eq!(once(&root, Some(&stamps), &keys, &failing).expect("once"), 3, "a failure leaves no stamp");
     }
 
     #[test]
