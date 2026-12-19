@@ -43,6 +43,12 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
   and named by it (`mek_slot` in the machine's metadata, `mek_<hash>_<n>` the volume, no snapshots). The volume is
   mounted at `/cache` and `mek job` gets `MEK_JOB_CACHE=/cache`: `CARGO_HOME`, `CARGO_TARGET_DIR` and `RUSTUP_HOME`
   are there, as on a [runner's slot](runners.md). The first job copies the image's toolchains in.
+- **The source** is a git checkout on the volume (`/cache/src`), moved to the job's commit instead of a tarball:
+  a tarball gives every file the commit's time and cargo would rebuild every crate, a checkout rewrites only the
+  files that changed. Its repository (`/cache/git`) is root's alone, partial (blobs as a checkout needs them), and
+  fetched with the job's token in git's environment, hooks off. On simee, 30 commits and 293 files apart, the move
+  took 2.0 s against 5.2 s for the tarball (2026-12-19, a cloud dev container); a slot's first checkout 6.7 s. The
+  job gets a `.git`. When git fails, the tarball.
 - **Between jobs** the machine is stopped, not removed. The next job updates its config (the job's environment,
   with `skip_launch`) and starts it: the image is already on its host, and the build is warm. The rest of the
   machine's disk starts clean every time.

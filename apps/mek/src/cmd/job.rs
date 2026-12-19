@@ -28,6 +28,7 @@ use http::{HeaderName, HeaderValue, Method, header};
 use mek_client::{ClientOptions, HttpClient};
 use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
+mod checkout;
 mod fetching;
 
 #[derive(clap::Args)]
@@ -75,21 +76,24 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     }
     let fetching = Instant::now();
-    let fetched = match fetch(&spec.source, &src).await {
-        Ok(()) => match host.hand_over(&a.dir, &home).and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c))) {
+    let fetched = match source(&spec.source, &src, &host).await {
+        Ok(src) => match host.hand_over(&a.dir, &home).and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c))) {
             Ok(()) => {
                 let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
-                fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await
+                fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await.map(|()| src)
             }
             Err(e) => Err(e),
         },
         Err(e) => Err(e.context("the source didn't fetch")),
     };
     phases.fetch_ms = ms(fetching.elapsed());
-    if let Err(e) = fetched {
-        let report = Report { ending: Ending::Broken, exit: None, summary: format!("{e:#}"), phases };
-        return mek.report(&report).await;
-    }
+    let src = match fetched {
+        Ok(src) => src,
+        Err(e) => {
+            let report = Report { ending: Ending::Broken, exit: None, summary: format!("{e:#}"), phases };
+            return mek.report(&report).await;
+        }
+    };
 
     let running = Instant::now();
     let workdir = src.join(&spec.workspace);
@@ -153,6 +157,24 @@ impl Mek {
 }
 
 /// Fetches `source` into `dir`.
+/// The source, and where it is: on a warm slot, the slot's checkout moved to the commit ([`checkout`]), handed to
+/// `job`; anywhere else, or when that fails, the tarball unpacked into `dir`.
+async fn source(source: &Source, dir: &Path, host: &Host) -> anyhow::Result<PathBuf> {
+    let Source::Tarball { url, token, commit } = source;
+    if let (Some(cache), Some((owner, name))) = (job_cache().filter(|_| host.switches_user()), checkout::github_repo(url)) {
+        let moved = {
+            let (cache, owner, name, token, commit) = (cache.clone(), owner.to_owned(), name.to_owned(), token.clone(), commit.clone());
+            tokio::task::spawn_blocking(move || checkout::checkout(&cache, &owner, &name, &token, &commit)).await?
+        };
+        match moved.and_then(|src| host.give(&src).map(|()| src)) {
+            Ok(src) => return Ok(src),
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "the slot's checkout failed: the tarball instead"),
+        }
+    }
+    fetch(source, dir).await?;
+    Ok(dir.to_path_buf())
+}
+
 async fn fetch(source: &Source, dir: &Path) -> anyhow::Result<()> {
     let Source::Tarball { url, token, commit } = source;
     let http =
@@ -320,7 +342,7 @@ impl Host {
         if !self.switches_user() {
             return Ok(());
         }
-        let out = Command::new("chown").args(["-R", "job:job"]).arg(dir).output().context("starting chown")?;
+        let out = Command::new("chown").args(["-R", "-h", "job:job"]).arg(dir).output().context("starting chown")?;
         anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         Ok(())
     }
@@ -336,7 +358,7 @@ impl Host {
 
     /// Readies a warm slot's cache on a machine where this runs as root (a Fly slot's volume, [`job_cache`]):
     /// its build is dropped when the volume is over [`FULL_PERCENT`] full, the image's toolchains are copied in
-    /// once, so a job installs none, and it is given to `job` the first time. A runner's slot does this itself.
+    /// once, so a job installs none, and the volume's root is given to `job`. A runner's slot does this itself.
     fn ready_cache(&self, cache: &Path) -> anyhow::Result<()> {
         if !self.switches_user() {
             return Ok(());
@@ -359,8 +381,12 @@ impl Host {
             }
             _ => false,
         };
-        if seeded || !owned_by_job(cache) {
-            self.give(cache)?;
+        if seeded {
+            self.give(&rustup)?;
+        }
+        // The cache itself, not what is in it: its `git` is root's alone ([`checkout`]).
+        if !owned_by_job(cache) {
+            chown_one(cache)?;
         }
         Ok(())
     }
@@ -372,7 +398,7 @@ impl Host {
         if !self.switches_user() {
             return Ok(());
         }
-        let out = Command::new("chown").args(["-R", "job:job"]).arg(dir).output().context("starting chown")?;
+        let out = Command::new("chown").args(["-R", "-h", "job:job"]).arg(dir).output().context("starting chown")?;
         anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         Ok(())
     }
@@ -416,6 +442,14 @@ fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
     let out = Command::new("cp").arg("-a").arg(from).arg(&partial).output().context("starting cp")?;
     anyhow::ensure!(out.status.success(), "cp failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     std::fs::rename(&partial, to).with_context(|| format!("moving the copy to {}", to.display()))?;
+    Ok(())
+}
+
+/// Gives `dir` itself, not what is in it, to `job`.
+#[expect(clippy::disallowed_methods, reason = "once per slot: its volume's root to the job's user")]
+fn chown_one(dir: &Path) -> anyhow::Result<()> {
+    let out = Command::new("chown").args(["-h", "job:job"]).arg(dir).output().context("starting chown")?;
+    anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(())
 }
 
