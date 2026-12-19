@@ -33,25 +33,25 @@ runners reach it at (`MEK_PUBLIC_URL`, or the Fly app's).
 - **You first.** While the 1-minute load per CPU is above `--max-load` (0.7 by default), the runner asks
   for nothing new and mek keeps the job queued.
 
-A slot keeps `<root>/<n>/cache` between jobs: `CARGO_HOME` and `CARGO_TARGET_DIR` are there, so the Mac
-builds warm as its self-hosted GitHub runner does. Only your repositories' jobs write it.
+A slot keeps `<root>/<n>/cache` between jobs: its `RUSTUP_HOME`, `CARGO_HOME` (with `cargo/bin` first on
+`PATH`) and `CARGO_TARGET_DIR` are there, so the Mac builds warm as its self-hosted GitHub runner does and
+a slot's user needs nothing from your home. Only your repositories' jobs write it. Xcode is the system's
+(`DEVELOPER_DIR` passes through).
 
 ## Setting up a Mac
 
-Once, as an administrator. Slot 1 shown; repeat with 2, 3 for more slots.
+Once, as yourself, after installing `mek` at `/usr/local/bin/mek` (the script says how):
 
 ```bash
-# A hidden user with no login shell, and its directory.
-sudo sysadminctl -addUser _mekjob1 -fullName "mek job 1" -shell /usr/bin/false -home /var/mek/1
-sudo dscl . create /Users/_mekjob1 IsHidden 1
-sudo mkdir -p /var/mek/1 && sudo chown _mekjob1 /var/mek/1 && sudo chmod 700 /var/mek/1
-# Let your user start `mek job` as it, with only the variables mek job reads.
-echo "$(whoami) ALL=(_mekjob1) NOPASSWD:SETENV: /usr/local/bin/mek job *" | sudo tee /etc/sudoers.d/mek-runner
-sudo chmod 440 /etc/sudoers.d/mek-runner && sudo visudo -c
+scripts/mac-runner-setup.sh 1   # the number of slots
 ```
 
-The job user reads the toolchain from your `RUSTUP_HOME` and Xcode from `DEVELOPER_DIR`, so both must
-be readable by it (they are by default).
+[scripts/mac-runner-setup.sh](../scripts/mac-runner-setup.sh) makes, per slot `n`, a hidden user
+`_mekjob<n>` with no login shell and a random password nobody keeps, its directory `/var/mek/<n>` (mode
+700), and in its cache its own rustup (no toolchain yet: a job's `rustup show` installs the one the
+repository pins, once per slot) and cargo-nextest. Then one sudoers line, checked with `visudo`, that lets
+you run `/usr/local/bin/mek job` as those users and nothing else. Running it again changes nothing
+that is already set.
 
 mek's operator names the runner in `MEK_RUNNERS` (`name=tenant`, comma-separated) and sets
 `MEK_RUNNER_SECRET` (32 characters or more). The runner's token is printed once with

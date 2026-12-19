@@ -11,7 +11,8 @@
 //! log's first line says so.
 //!
 //! A runner passes `MEK_JOB_CACHE`, a directory its slot keeps between jobs: `CARGO_HOME` and
-//! `CARGO_TARGET_DIR` go there, so a Mac builds warm as its self-hosted GitHub runner does. Only a
+//! `CARGO_TARGET_DIR` go there, with the slot's own `RUSTUP_HOME` and `cargo/bin` first on `PATH`, so a
+//! Mac builds warm as its self-hosted GitHub runner does. Only a
 //! runner of the owner's repositories sets it, so what one job leaves is read by the owner's next.
 
 use std::collections::BTreeMap;
@@ -301,19 +302,22 @@ fn has_job_user() -> bool {
 /// `CARGO_HOME` in the job's home, and the spec's. Nothing else of this process's.
 fn environment(spec_env: &BTreeMap<String, String>, home: &Path, cache: Option<&Path>) -> Vec<(String, String)> {
     let mut env = vec![("HOME".to_owned(), home.display().to_string())];
-    match cache {
-        Some(cache) => {
-            env.push(("CARGO_HOME".to_owned(), cache.join("cargo").display().to_string()));
-            env.push(("CARGO_TARGET_DIR".to_owned(), cache.join("target").display().to_string()));
-        }
-        None => env.push(("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())),
+    let path = std::env::var("PATH").ok();
+    // A runner's slot keeps its own toolchains, cargo and build between jobs: the slot's user can't
+    // read the owner's home, and nothing in it is shared with another slot.
+    if let Some(cache) = cache {
+        let bin = cache.join("cargo/bin").display().to_string();
+        env.push(("CARGO_HOME".to_owned(), cache.join("cargo").display().to_string()));
+        env.push(("CARGO_TARGET_DIR".to_owned(), cache.join("target").display().to_string()));
+        env.push(("RUSTUP_HOME".to_owned(), cache.join("rustup").display().to_string()));
+        env.push(("PATH".to_owned(), path.map_or_else(|| bin.clone(), |p| format!("{bin}:{p}"))));
+    } else {
+        env.push(("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string()));
+        env.extend(path.map(|p| ("PATH".to_owned(), p)));
+        env.extend(std::env::var("RUSTUP_HOME").ok().map(|v| ("RUSTUP_HOME".to_owned(), v)));
     }
     // `DEVELOPER_DIR` picks the Xcode a Mac's jobs build with.
-    for name in ["PATH", "RUSTUP_HOME", "DEVELOPER_DIR"] {
-        if let Ok(value) = std::env::var(name) {
-            env.push((name.to_owned(), value));
-        }
-    }
+    env.extend(std::env::var("DEVELOPER_DIR").ok().map(|v| ("DEVELOPER_DIR".to_owned(), v)));
     env.extend(spec_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env
 }
@@ -458,6 +462,9 @@ mod tests {
         let env = environment(&BTreeMap::new(), Path::new("/w/home"), Some(Path::new("/var/mek/1/cache")));
         assert!(env.contains(&("CARGO_HOME".to_owned(), "/var/mek/1/cache/cargo".to_owned())));
         assert!(env.contains(&("CARGO_TARGET_DIR".to_owned(), "/var/mek/1/cache/target".to_owned())));
+        assert!(env.contains(&("RUSTUP_HOME".to_owned(), "/var/mek/1/cache/rustup".to_owned())));
+        let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).expect("PATH");
+        assert!(path.starts_with("/var/mek/1/cache/cargo/bin"), "{path}");
         let env = environment(&BTreeMap::new(), Path::new("/w/home"), None);
         assert!(env.contains(&("CARGO_HOME".to_owned(), "/w/home/.cargo".to_owned())));
         assert!(!env.iter().any(|(k, _)| k == "CARGO_TARGET_DIR"));
