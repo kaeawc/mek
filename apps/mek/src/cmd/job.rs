@@ -630,6 +630,23 @@ impl Host {
         (out, note)
     }
 
+    /// `argv` with the network, for a box run, but never Fly's private network (#288): as root, policy routing rules
+    /// for the `job` user's uid alone make every `fdaa::/16` address unreachable for its sockets but DNS to Fly's
+    /// resolver (`fdaa::3`, the machine's only one), then the command runs as `job`. `mek job` itself, as root, still
+    /// reaches mek and grotz. Where the command can't run as another user than `mek job`, on a Linux host where `mek
+    /// job` is root, it doesn't run: nothing else here could tell its sockets from `mek job`'s.
+    fn open(&self, argv: &[String]) -> Result<(Vec<String>, &'static str), &'static str> {
+        if !cfg!(target_os = "linux") || !self.linux_root {
+            return Ok((argv.to_vec(), "mek job: the command runs with this host's network (a box run)\n"));
+        }
+        if !self.switches_user() || !self.ip {
+            return Err("a box run needs the `job` user, setpriv and iproute2's `ip` to keep its command off Fly's private network");
+        }
+        let mut out: Vec<String> = ["sh", "-c", PRIVATE_CUT, "sh"].iter().map(|s| (*s).to_owned()).collect();
+        out.extend(self.as_job(argv));
+        Ok((out, "mek job: the command runs as `job` with the network but not Fly's private network (a box run)\n"))
+    }
+
     /// Gives `dir` to the `job` user again, after the fetch phase put files in it as root.
     #[expect(clippy::disallowed_methods, reason = "once per fetch phase: chown hands what it fetched to the job's user")]
     fn give(&self, dir: &Path) -> anyhow::Result<()> {
@@ -865,6 +882,15 @@ fn expand(arg: &str, home: &Path) -> String {
     arg.to_owned()
 }
 
+/// As root: the `job` user's sockets may reach Fly's resolver for DNS and nothing else of `fdaa::/16`, Fly's private
+/// network; then the arguments run in its place (`sh -c PRIVATE_CUT sh <argv>`). Each rule is taken away before it is
+/// added, so a reused machine keeps one of each.
+const PRIVATE_CUT: &str = "u=$(id -u job) || exit 1; \
+for r in \"pref 100 uidrange $u-$u to fdaa::3/128 ipproto udp dport 53 lookup main\" \
+\"pref 101 uidrange $u-$u to fdaa::3/128 ipproto tcp dport 53 lookup main\" \
+\"pref 102 uidrange $u-$u to fdaa::/16 prohibit\"; do \
+while ip -6 rule del $r 2>/dev/null; do :; done; ip -6 rule add $r || exit 1; done; exec \"$@\"";
+
 /// Brings the namespace's loopback up, then runs its arguments in its place (`sh -c LOOPBACK_UP sh <argv>`).
 const LOOPBACK_UP: &str = "ip link set lo up && exec \"$@\"";
 
@@ -878,8 +904,8 @@ fn job_cache() -> Option<PathBuf> {
 async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
     let (argv, note) = match spec.network {
         mek_machines::job::Network::None => host.jailed(&spec.argv),
-        // A box run's command has the machine's network (the owner's decision, 2026-12-19), still as `job`.
-        mek_machines::job::Network::Full => (host.as_job(&spec.argv), "mek job: the command runs with the network (a box run)\n"),
+        // A box run's command has the network (the owner's decision, 2026-12-19), as `job`, without Fly's private one.
+        mek_machines::job::Network::Full => host.open(&spec.argv).map_err(|why| anyhow::anyhow!(why))?,
     };
     run_logged(&argv, &spec.argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek, Flush::Now).await
 }
@@ -1109,6 +1135,27 @@ mod tests {
         let (out, note) = not_root.jailed(&cmd);
         assert_eq!(out, cmd);
         assert!(note.contains("this host's network"));
+    }
+
+    #[test]
+    fn a_box_run_runs_as_job_off_flys_private_network_or_not_at_all() {
+        let cmd = argv(&["cargo", "test"]);
+        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: true, setpriv: true, job_user: true };
+        if cfg!(target_os = "linux") {
+            let (out, note) = all.open(&cmd).expect("runs");
+            assert_eq!(
+                out,
+                argv(&["sh", "-c", PRIVATE_CUT, "sh", "setpriv", "--reuid=job", "--regid=job", "--init-groups", "--", "cargo", "test"]),
+                "the rules go in as root, before the switch to `job`"
+            );
+            assert!(note.contains("not Fly's private network"));
+            assert!(PRIVATE_CUT.contains("to fdaa::/16 prohibit") && PRIVATE_CUT.contains("uidrange $u-$u"));
+            for missing in [Host { ip: false, ..all }, Host { setpriv: false, ..all }, Host { job_user: false, ..all }] {
+                assert!(missing.open(&cmd).is_err(), "root that can't tell the command's sockets apart runs nothing");
+            }
+        }
+        let not_root = Host { linux_root: false, ..all };
+        assert_eq!(not_root.open(&cmd).expect("runs").0, cmd, "not root: a developer's own host, as it is");
     }
 
     #[test]

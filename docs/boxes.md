@@ -23,8 +23,12 @@ mek box run --size 16x-64gb --limit 45m -- cargo build --release
 3. On the machine, `mek job` fetches the base commit's tarball from GitHub, writes the overlay over
    it (`GET /machine/jobs/{id}/blobs/{hash}`, 16 at a time, every blob's SHA-256 checked before
    anything is written; never through a symlink, never under `.git`), and runs the command.
-4. The command runs with the network on (the owner's decision on #279; CI jobs stay offline). Tiers
-   that limit it are #288.
+4. The command runs as the `job` user with the network on (the owner's decision on #279; CI jobs stay
+   offline), but never Fly's private network, where mek, grotz and other tenants' machines are: before the switch
+   to `job`, `mek job` adds policy routing rules for that user's uid alone (`ip -6 rule ... uidrange`) that make
+   every `fdaa::/16` address unreachable but Fly's resolver on port 53. `mek job` itself, as root, still reaches
+   mek. A Linux host where `mek job` is root but can't run the command as `job` refuses the run. Tiers that limit
+   the network further are #288.
 5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
    8 s for more, and exits with the command's code (125 when the end is unknown).
 
