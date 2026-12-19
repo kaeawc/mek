@@ -368,8 +368,8 @@ impl<H: Http> FlyProvider<H> {
                 Ok(id)
             }
             // A gateway that timed out or an error of Fly's own may have made the machine.
-            s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("creating a machine answered {s}"))),
-            s => Err(ProviderError::Refused(format!("creating a machine answered {s}"))),
+            s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("creating a machine answered {s}{}", reason(&a.body)))),
+            s => Err(ProviderError::Refused(format!("creating a machine answered {s}{}", reason(&a.body)))),
         }
     }
 
@@ -819,6 +819,23 @@ impl Machine {
     }
 }
 
+/// Fly's own words for a refusal (`{"error": "..."}`), as `: <words>`, so that a check says why: at most
+/// [`MAX_REASON`] characters, control characters dropped. Empty when Fly gave none.
+fn reason(body: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: String,
+    }
+    let Ok(refusal) = serde_json::from_slice::<Refusal>(body) else {
+        return String::new();
+    };
+    let words: String = refusal.error.chars().filter(|c| !c.is_control()).take(MAX_REASON).collect();
+    if words.trim().is_empty() { String::new() } else { format!(": {}", words.trim()) }
+}
+
+/// The most of Fly's words a refusal carries.
+const MAX_REASON: usize = 200;
+
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ProviderError> {
     serde_json::from_slice(body).map_err(|e| ProviderError::Failed(format!("Fly's answer didn't parse: {e}")))
 }
@@ -979,7 +996,17 @@ mod tests {
         assert!(matches!(ready(p.start(&job())), Err(ProviderError::Failed(_))));
         assert!(matches!(ready(p.start(&job())), Err(ProviderError::Failed(_))));
         let refused = ready(p.start(&job()));
-        assert_eq!(refused, Err(ProviderError::Refused("creating a machine answered 422".to_owned())));
+        assert_eq!(refused, Err(ProviderError::Refused("creating a machine answered 422: invalid image".to_owned())));
+    }
+
+    #[test]
+    fn a_refusal_carries_flys_words_short_and_without_control_characters() {
+        assert_eq!(reason(br#"{"error":"insufficient resources"}"#), ": insufficient resources");
+        assert_eq!(reason(br#"{"error":"a\nb"}"#), ": ab");
+        assert_eq!(reason(br#"{"error":"  "}"#), "");
+        assert_eq!(reason(b"<html>"), "");
+        let long = format!(r#"{{"error":"{}"}}"#, "x".repeat(500));
+        assert_eq!(reason(long.as_bytes()).len(), 2 + MAX_REASON);
     }
 
     #[test]
