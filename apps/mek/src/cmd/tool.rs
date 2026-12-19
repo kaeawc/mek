@@ -145,25 +145,26 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
     let mut jobs: Vec<(&str, Vec<String>)> = Vec::new();
     let chunk = scripts.len().div_ceil(parallelism()).clamp(1, CHUNK);
     for tool in &tools {
-        let words: Vec<&str> = match *tool {
-            "shellcheck" => vec!["shellcheck"],
-            "shfmt" => vec!["shfmt", "-d"],
-            "actionlint" => vec!["actionlint"],
-            "zizmor" => vec!["zizmor", "--offline", "--no-progress", ".github/workflows"],
-            "typos" => vec!["typos"],
+        let owned = |w: &[&str]| -> Vec<String> { w.iter().map(|w| (*w).to_owned()).collect() };
+        let words: Vec<String> = match *tool {
+            "shellcheck" => owned(&["shellcheck"]),
+            "shfmt" => owned(&["shfmt", "-d"]),
+            "actionlint" => actionlint_argv(root)?,
+            "zizmor" => owned(&["zizmor", "--offline", "--no-progress", ".github/workflows"]),
+            "typos" => owned(&["typos"]),
             // Offline: the job has no network, so only links within the repository are checked (lychee.toml's
             // other settings still apply).
-            "lychee" => vec!["lychee", "--offline", "--no-progress", "."],
-            _ => vec!["yamllint", "--strict", "."],
+            "lychee" => owned(&["lychee", "--offline", "--no-progress", "."]),
+            _ => owned(&["yamllint", "--strict", "."]),
         };
         if matches!(*tool, "shellcheck" | "shfmt") {
             for files in scripts.chunks(chunk) {
-                let mut argv: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+                let mut argv = words.clone();
                 argv.extend(files.iter().cloned());
                 jobs.push((tool, argv));
             }
         } else {
-            jobs.push((tool, words.iter().map(|w| (*w).to_owned()).collect()));
+            jobs.push((tool, words));
         }
     }
     let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
@@ -189,6 +190,25 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
         println!("failed: {}", failed.join(", "));
         Ok(1)
     }
+}
+
+/// actionlint over the workflow files by name, with the repository's config when it has one: given no files,
+/// actionlint looks for the project through `.git`, which a source unpacked from a tarball doesn't have.
+fn actionlint_argv(root: &Path) -> anyhow::Result<Vec<String>> {
+    let mut argv = vec!["actionlint".to_owned()];
+    if let Some(config) = [".github/actionlint.yaml", ".github/actionlint.yml"].into_iter().find(|c| root.join(c).is_file()) {
+        argv.extend(["-config-file".to_owned(), config.to_owned()]);
+    }
+    let mut files: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(root.join(".github/workflows")).context("reading .github/workflows")? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if Path::new(&name).extension().is_some_and(|e| e == "yml" || e == "yaml") {
+            files.push(format!(".github/workflows/{name}"));
+        }
+    }
+    files.sort();
+    argv.extend(files);
+    Ok(argv)
 }
 
 /// One command's end: whether it passed, and what it printed.
@@ -634,6 +654,19 @@ mod tests {
         assert!(glob("a/?.sh", "a/x.sh"));
         assert!(!glob("a/?.sh", "a/xy.sh"));
         assert!(glob("**", "any/thing"));
+    }
+
+    #[test]
+    fn actionlint_names_the_workflows_and_the_config_without_git() {
+        let scratch = mek_testkit::Scratch::new("tool-actionlint");
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("dirs");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: push\n").expect("write");
+        std::fs::write(root.join(".github/workflows/a.yaml"), "on: push\n").expect("write");
+        std::fs::write(root.join(".github/workflows/README.md"), "").expect("write");
+        assert_eq!(actionlint_argv(root).expect("argv"), ["actionlint", ".github/workflows/a.yaml", ".github/workflows/ci.yml"]);
+        std::fs::write(root.join(".github/actionlint.yaml"), "").expect("write");
+        assert_eq!(actionlint_argv(root).expect("argv")[1..3], ["-config-file", ".github/actionlint.yaml"]);
     }
 
     #[test]

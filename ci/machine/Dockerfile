@@ -39,7 +39,7 @@ RUN mkdir -p /opt/cargo/bin && cd /tmp \
 # The tools mek's machine functions run (crates/mek-github/src/commands.rs), each in its own layer after the
 # toolchains so a new one doesn't rebuild them. Versions as ci/tools.txt pins them, checked against ci/tools.sha256
 # (a file with no line there fails the build).
-ARG SHELLCHECK=0.11.0
+ARG SHELLCHECK=0.12.0
 RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && f="shellcheck-v${SHELLCHECK}.linux.x86_64.tar.xz" \
     && curl -fsSL -o "$f" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/$f" \
