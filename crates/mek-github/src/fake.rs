@@ -702,8 +702,7 @@ impl State {
         if let Some((range, query)) = path.strip_prefix("/compare/").and_then(|p| p.split_once('?')) {
             self.reads.push(format!("compare {range}"));
             if query == "per_page=1&page=2" {
-                let pull = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head));
-                return pull.map_or_else(missing, |p| ok(&json!({"merge_base_commit": {"sha": p.merge_base}})));
+                return self.compared_alone(range);
             }
             let page: usize = query.split('&').find_map(|part| part.strip_prefix("page=")).and_then(|n| n.parse().ok()).unwrap_or(1);
             // A compare of the target's newest commit with GitHub's merge of the pull request into it, or
@@ -916,6 +915,26 @@ impl State {
 
     /// A compare of `base...head` on main's line ([`FakeGithub::main_line`]): the commits after `base`
     /// through `head`, oldest first, 100 to a page. `None` when `base` isn't on `head`'s line.
+    /// A compare's second page of one: a pull request's merge base, or two commits of a branch's status.
+    fn compared_alone(&self, range: &str) -> Answered {
+        if let Some(p) = self.pulls.values().find(|p| range == format!("{}...{}", p.base, p.head)) {
+            return ok(&json!({"merge_base_commit": {"sha": p.merge_base}}));
+        }
+        self.on_line(range).map_or_else(|| refused(StatusCode::NOT_FOUND), |status| ok(&json!({"status": status})))
+    }
+
+    /// A compare's status for two commits of a branch: whether the second is the first or after it on its line.
+    fn on_line(&self, range: &str) -> Option<&'static str> {
+        let (older, newer) = range.split_once("...")?;
+        Some(if older == newer {
+            "identical"
+        } else if self.line(range, 1).is_some() {
+            "ahead"
+        } else {
+            "diverged"
+        })
+    }
+
     fn line(&self, range: &str, page: usize) -> Option<Value> {
         let (base, head) = range.split_once("...")?;
         let mut commits = Vec::new();
