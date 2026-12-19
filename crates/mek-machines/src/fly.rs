@@ -440,7 +440,19 @@ impl<H: Http> Provider for FlyProvider<H> {
         if !is_job_id(&job.id) {
             return Err(ProviderError::Refused(format!("not a job id: {:?}", job.id)));
         }
-        if let Some((slots, taken)) = self.slots.as_ref().and_then(|s| Some((s, s.take(job.pool.as_deref()?)?))) {
+        let taken = match (self.slots.as_ref(), job.pool.as_ref()) {
+            (Some(slots), Some(pool)) if pool.wait => {
+                if let Some(taken) = slots.take(&pool.repo) {
+                    Some(taken)
+                } else {
+                    tracing::info!(job = %job.id, "every slot is busy; waiting for one");
+                    slots.take_waiting(&pool.repo).await
+                }
+            }
+            (Some(slots), Some(pool)) => slots.take(&pool.repo),
+            _ => None,
+        };
+        if let Some((slots, taken)) = self.slots.as_ref().zip(taken) {
             match self.start_slot(job, &taken).await {
                 Ok(id) => {
                     slots.placed(&taken, &id.0);
@@ -885,7 +897,7 @@ mod tests {
     }
 
     fn pooled(id: &str) -> Job {
-        Job { id: id.to_owned(), pool: Some("o/r".to_owned()), ..job() }
+        Job { id: id.to_owned(), pool: Some(crate::provider::Pool { repo: "o/r".to_owned(), wait: false }), ..job() }
     }
 
     fn slot_machine(state: &str) -> serde_json::Value {

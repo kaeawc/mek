@@ -5,8 +5,8 @@
 //! reads it over the network until it is whole).
 //!
 //! Only the repositories in `MEK_MACHINE_SLOTS` get one, so what one job leaves is read by a later job of the
-//! same repository and no other. A job gets a free slot or, when every slot is busy, a clean machine: it never
-//! waits for one. This module is the plan and who holds which slot; [`crate::FlyProvider`] makes the volumes
+//! same repository and no other. A job gets a free slot or, when every slot is busy, a clean machine, unless it
+//! would outgrow one's disk: that job waits for a slot ([`Slots::take_waiting`]). This module is the plan and who holds which slot; [`crate::FlyProvider`] makes the volumes
 //! and machines.
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -117,13 +117,15 @@ impl Taken {
 pub struct Slots {
     plans: BTreeMap<String, Plan>,
     held: Mutex<BTreeMap<String, Vec<Held>>>,
+    /// Told whenever a slot is freed, for the jobs that wait for one.
+    freed: tokio::sync::Notify,
 }
 
 impl Slots {
     #[must_use]
     pub fn new(plans: BTreeMap<String, Plan>) -> Self {
         let held = plans.iter().map(|(repo, plan)| (repo.clone(), vec![Held::default(); usize::from(plan.count)])).collect();
-        Slots { plans, held: Mutex::new(held) }
+        Slots { plans, held: Mutex::new(held), freed: tokio::sync::Notify::new() }
     }
 
     /// The plans.
@@ -143,6 +145,22 @@ impl Slots {
         Some(Taken { repo, n: u8::try_from(n).ok()?, gb, machine: slot.machine.clone() })
     }
 
+    /// A free slot of `repo`, now held, waiting for one to be freed while all are busy; `None` at once when it
+    /// has none.
+    pub async fn take_waiting(&self, repo: &str) -> Option<Taken> {
+        if !self.plans.contains_key(&repo.to_ascii_lowercase()) {
+            return None;
+        }
+        loop {
+            // Made before the look, so a release between the two still wakes it.
+            let freed = self.freed.notified();
+            if let Some(taken) = self.take(repo) {
+                return Some(taken);
+            }
+            freed.await;
+        }
+    }
+
     /// Remembers `taken`'s machine.
     pub fn placed(&self, taken: &Taken, machine: &str) {
         if let Some(slot) = mek_core::clock::lock(&self.held).get_mut(&taken.repo).and_then(|s| s.get_mut(usize::from(taken.n))) {
@@ -158,6 +176,7 @@ impl Slots {
                 slot.machine = None;
             }
         }
+        self.freed.notify_waiters();
     }
 
     /// The held slot whose machine is `machine`, if any: a stop frees it.
@@ -218,5 +237,20 @@ mod tests {
         assert_eq!(slots.take("o/r").and_then(|t| t.machine), Some("m1".to_owned()), "the machine is remembered");
         slots.release(&second, true);
         assert_eq!(slots.take("o/r").map(|t| (t.n, t.machine)), Some((1, None)));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_needs_room_waits_for_a_slot_to_be_freed() {
+        let slots = std::sync::Arc::new(Slots::new(parse("o/r=1:10").expect("parse")));
+        assert_eq!(slots.take_waiting("o/other").await, None, "no plan: a clean machine at once");
+        let held = slots.take_waiting("o/r").await.expect("a free one, at once");
+        let waiting = tokio::spawn({
+            let slots = slots.clone();
+            async move { slots.take_waiting("o/r").await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "the only slot is busy");
+        slots.release(&held, false);
+        assert_eq!(waiting.await.expect("joined").map(|t| t.n), Some(0), "freed, then taken");
     }
 }

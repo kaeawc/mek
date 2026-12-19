@@ -76,6 +76,15 @@ pub(crate) fn warms(function: &str) -> bool {
     WARM.contains(&function)
 }
 
+/// The functions that outgrow a clean machine's 8 GB root file system: Bazel's output base for an Android build
+/// (its JDK, SDK and Maven jars) filled one twice on simee. When every slot is busy they wait for one.
+const ROOMY: &[&str] = &["bazel"];
+
+/// Whether `function` needs a slot's volume, and so waits for a slot rather than take a clean machine.
+pub(crate) fn needs_room(function: &str) -> bool {
+    ROOMY.contains(&function)
+}
+
 /// Whether `function` needs a machine.
 pub(crate) fn is_machine(function: &str) -> bool {
     MACHINE.iter().any(|(name, _)| *name == function)
@@ -622,6 +631,10 @@ mod tests {
             assert!(!warms(f), "{f}");
         }
         assert!(warms("lint") && warms("test") && warms("bazel"));
+        for f in ROOMY {
+            assert!(warms(f), "{f} waits for a slot, so it must be able to take one");
+        }
+        assert!(needs_room("bazel") && !needs_room("test"), "cargo fits a clean machine; it doesn't wait");
     }
 
     #[test]

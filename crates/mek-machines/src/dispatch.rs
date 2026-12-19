@@ -35,7 +35,7 @@ pub struct Request {
     /// The spec; its `id` is replaced by the booking's.
     pub spec: Spec,
     /// The repository, for a warm slot ([`Job::pool`]).
-    pub pool: Option<String>,
+    pub pool: Option<crate::provider::Pool>,
     /// What names this dispatch across restarts of mek, such as the run's job and its attempt: the booking's id
     /// is derived from it, so a mek that starts again in the middle of the job finds its machine still running
     /// and takes its report instead of starting another ([`Dispatcher::run`]). `None`: a random id.
