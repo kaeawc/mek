@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The one-unit that `plan({ reach: true })` answers with, one of that job's inputs.
-const ONE_UNIT: &str = "one-unit 0.3.3";
+const ONE_UNIT: &str = "one-unit 0.3.4";
 
 /// Where a repository has its pipeline.
 pub(crate) const FILE: &str = "mek/pull-request.js";
@@ -445,6 +445,14 @@ fn workspace_manifests(entries: &[TreeEntry]) -> Vec<&TreeEntry> {
     manifests
 }
 
+/// Whether `reach.platforms` can depend on the file at `path`: a source one-unit's `platforms` reads or names, or a
+/// manifest, which says where a package's files end.
+fn platform_input(path: &str) -> bool {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    name == "Cargo.toml"
+        || name.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext, "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "swift"))
+}
+
 /// A manifest's `[package] name`, or `None` for a virtual manifest or one that isn't TOML.
 fn package_name(text: &str) -> Option<String> {
     let table: toml::Table = text.parse().ok()?;
@@ -468,6 +476,27 @@ fn reach_value(reach: &one_unit::reach::Reach, all: &[String]) -> (Value, Vec<St
         one_unit::reach::Reach::Everything(why) => (
             json!({"everything": true, "why": why, "crates": all, "changed": all, "dependents": []}),
             vec![format!("reach: every crate ({why})")],
+        ),
+    }
+}
+
+/// `reach.platforms` of `plan({ reach: true })`, as data for the program: `macos.crates` is every crate of the workspace
+/// that can behave differently on macOS (Apple silicon) than on Linux (x86-64), with its first reason in
+/// `macos.why`, or every crate when it can't tell (`macos.everything`, with `macos.reason`). A crate the change
+/// reaches whose tests need a Mac is in both `reach.crates` and `reach.platforms.macos.crates`.
+fn platforms_value(platforms: &one_unit::platforms::Platforms, all: &[String]) -> (Value, String) {
+    let against = one_unit::cfg::X86_64_LINUX.triple;
+    let target = one_unit::cfg::AARCH64_MACOS.triple;
+    match platforms {
+        one_unit::platforms::Platforms::Crates(found) => {
+            let crates: Vec<&String> = found.keys().collect();
+            let why: Map<String, Value> = found.iter().map(|(name, reasons)| (name.clone(), json!(reasons.first()))).collect();
+            let line = format!("platforms: {} of {} crates can behave differently on macOS than on Linux", crates.len(), all.len());
+            (json!({"macos": {"target": target, "against": against, "everything": false, "crates": crates, "why": why}}), line)
+        }
+        one_unit::platforms::Platforms::Everything(reason) => (
+            json!({"macos": {"target": target, "against": against, "everything": true, "reason": reason, "crates": all, "why": {}}}),
+            format!("platforms: every crate ({reason})"),
         ),
     }
 }
@@ -971,6 +1000,11 @@ impl Context<'_> {
                     for manifest in workspace_manifests(&entries) {
                         slots.push((format!("merge:{}", manifest.path), manifest.kind, manifest.sha.clone()));
                     }
+                    // `reach.platforms` reads the crates' sources, and which directory is a package's: every
+                    // source and manifest of the tree, a superset of what it reads.
+                    for entry in entries.iter().filter(|entry| platform_input(&entry.path)) {
+                        slots.push((format!("platforms:{}", entry.path), entry.kind, entry.sha.clone()));
+                    }
                     for (slot, at) in [("base", self.base), ("merge", self.merge)] {
                         let entries = self.tree_entries(at).await?;
                         match entries.iter().find(|entry| entry.path == "Cargo.lock") {
@@ -1222,11 +1256,13 @@ impl Context<'_> {
 
     /// The crates the change of `reaching` reaches, from one-unit's `reach`, with no checkout: the workspace's
     /// manifests and `Cargo.lock` at the merge, and `Cargo.lock` at the base when the change edits it. Whatever
-    /// can't be read answers every crate, never none.
+    /// can't be read answers every crate, never none. Beside them, `platforms`: the workspace's crates that can
+    /// behave differently on macOS than on Linux ([`platforms_value`]).
     async fn reach(&self, reaching: &[String]) -> Result<(Value, Vec<String>), Error> {
         let entries = self.tree_entries(self.merge).await?;
         let manifests = workspace_manifests(&entries);
-        let mut packages: Vec<(String, String)> = Vec::new();
+        // Each package by path: its name, its directory and its manifest.
+        let mut packages: Vec<(String, String, String)> = Vec::new();
         let mut unread = None;
         if manifests.len() > MAX_MANIFESTS {
             unread = Some(format!("the workspace has over {MAX_MANIFESTS} Cargo.toml files"));
@@ -1236,7 +1272,7 @@ impl Context<'_> {
                 Text::Read(text) => {
                     if let Some(name) = package_name(&text) {
                         let dir = manifest.path.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/');
-                        packages.push((name, dir.to_owned()));
+                        packages.push((name, dir.to_owned(), text));
                     }
                 }
                 Text::Missing | Text::Unreadable(_) => {
@@ -1244,17 +1280,22 @@ impl Context<'_> {
                 }
             }
         }
-        let mut all: Vec<String> = packages.iter().map(|(name, _)| name.clone()).collect();
+        let mut all: Vec<String> = packages.iter().map(|(name, _, _)| name.clone()).collect();
         all.sort();
         all.dedup();
+        let everything = |why: String| {
+            let (mut value, mut lines) = reach_value(&one_unit::reach::Reach::Everything(why.clone()), &all);
+            let (platforms, line) = platforms_value(&one_unit::platforms::Platforms::Everything(why), &all);
+            value["platforms"] = platforms;
+            lines.push(line);
+            (value, lines)
+        };
         if let Some(why) = unread {
-            return Ok(reach_value(&one_unit::reach::Reach::Everything(why), &all));
+            return Ok(everything(why));
         }
         let lock = match self.text_at(self.merge, "Cargo.lock").await? {
             Text::Read(text) => text,
-            Text::Missing | Text::Unreadable(_) => {
-                return Ok(reach_value(&one_unit::reach::Reach::Everything("Cargo.lock can't be read".to_owned()), &all));
-            }
+            Text::Missing | Text::Unreadable(_) => return Ok(everything("Cargo.lock can't be read".to_owned())),
         };
         let old_lock = if reaching.iter().any(|path| path == "Cargo.lock") {
             match self.text_at(self.base, "Cargo.lock").await? {
@@ -1264,10 +1305,82 @@ impl Context<'_> {
         } else {
             None
         };
-        let placed: Vec<one_unit::reach::Package<'_>> = packages.iter().map(|(name, dir)| one_unit::reach::Package { name, dir }).collect();
+        let placed: Vec<one_unit::reach::Package<'_>> =
+            packages.iter().map(|(name, dir, _)| one_unit::reach::Package { name, dir }).collect();
         let paths: Vec<&str> = reaching.iter().map(String::as_str).collect();
         let reach = one_unit::reach::reach(&lock, old_lock.as_deref(), &placed, &paths);
-        Ok(reach_value(&reach, &all))
+        let (mut value, mut lines) = reach_value(&reach, &all);
+        let platforms = self.platforms(&entries, lock, packages).await;
+        let (platforms, line) = platforms_value(&platforms, &all);
+        value["platforms"] = platforms;
+        lines.push(line);
+        Ok((value, lines))
+    }
+
+    /// one-unit's `platforms` for macOS on Apple silicon against Linux on x86-64, on the merge: every Rust, C and C++
+    /// file of the workspace's crates, read from mek's mirror, never one by one through GitHub's API. Without a
+    /// mirror, past [`MAX_REPO_FILES`] files or [`MAX_REPO_TEXT`], or when the mirror fails, every crate. On a
+    /// workspace of 1,613 Rust files (34.5 MB) that is about 0.3 s of reading and 0.13 s of scanning (#232).
+    async fn platforms(
+        &self,
+        entries: &[TreeEntry],
+        lock: String,
+        packages: Vec<(String, String, String)>,
+    ) -> one_unit::platforms::Platforms {
+        use one_unit::platforms::{Platforms, Source};
+        let Some(mirror) = self.mirror.clone() else {
+            return Platforms::Everything("mek has no mirror of the repository, and doesn't read it file by file".to_owned());
+        };
+        let paths: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.kind != Kind::Submodule && entry.kind != Kind::Link)
+            .map(|entry| entry.path.clone())
+            .collect();
+        let merge = self.merge.as_str().to_owned();
+        let work = tokio::task::spawn_blocking(move || {
+            let crates: Vec<one_unit::platforms::Crate<'_>> =
+                packages.iter().map(|(name, dir, manifest)| one_unit::platforms::Crate { name, dir, manifest }).collect();
+            let listed: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let (mut files, mut total, mut failed) = (0usize, 0usize, None);
+            let answer = {
+                let mut source = |path: &str| -> Option<Source> {
+                    if failed.is_some() {
+                        return None;
+                    }
+                    files = files.saturating_add(1);
+                    if files > MAX_REPO_FILES {
+                        failed = Some(format!("the workspace has over {MAX_REPO_FILES} source files, more than mek reads"));
+                        return None;
+                    }
+                    match mirror.read(&merge, path, MAX_TEXT) {
+                        Ok(mek_git::Blob::Bytes(bytes)) => {
+                            total = total.saturating_add(bytes.len());
+                            if total > MAX_REPO_TEXT {
+                                failed = Some(format!("the workspace's sources are over {} MiB, the most mek reads", MAX_REPO_TEXT >> 20));
+                                return None;
+                            }
+                            Some(Source::read(path, &String::from_utf8_lossy(&bytes)))
+                        }
+                        // A file it can't read puts its crate in.
+                        Ok(mek_git::Blob::Missing | mek_git::Blob::TooLarge(_)) => None,
+                        Err(error) => {
+                            failed = Some(format!("the mirror couldn't read {path}: {error}"));
+                            None
+                        }
+                    }
+                };
+                one_unit::platforms::platforms(
+                    &lock,
+                    &crates,
+                    &listed,
+                    &mut source,
+                    &one_unit::cfg::AARCH64_MACOS,
+                    &one_unit::cfg::X86_64_LINUX,
+                )
+            };
+            failed.map_or(answer, Platforms::Everything)
+        });
+        work.await.unwrap_or_else(|_| Platforms::Everything("mek's scan of the sources stopped".to_owned()))
     }
 
     /// Which named checks the change needs, and why: the changed files are what a compare of the
@@ -1677,6 +1790,25 @@ mod tests {
         assert_eq!(kept, ["crates/x/src/lib.rs"]);
         let all = reaching_paths(&json!([{"check": {"r": {"always": true}}}]), &changed).expect("all");
         assert_eq!(all, changed, "no `nothing`: every path can reach a crate");
+    }
+
+    #[test]
+    fn platforms_depend_on_every_source_and_manifest() {
+        for path in ["Cargo.toml", "crates/a/Cargo.toml", "src/lib.rs", "native/a.c", "a/b.h", "x.mm", "y.swift"] {
+            assert!(platform_input(path), "{path}");
+        }
+        for path in ["README.md", "Cargo.lock", "rs", "src/rs.txt", "Cargo.toml.bak"] {
+            assert!(!platform_input(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn platforms_that_cant_tell_are_every_crate() {
+        let all = ["a".to_owned(), "b".to_owned()];
+        let (value, line) = platforms_value(&one_unit::platforms::Platforms::Everything("why".to_owned()), &all);
+        assert_eq!(value["macos"]["everything"], json!(true));
+        assert_eq!(value["macos"]["crates"], json!(["a", "b"]));
+        assert_eq!(line, "platforms: every crate (why)");
     }
 
     #[test]
