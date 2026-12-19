@@ -799,6 +799,7 @@ impl Context<'_> {
             computed_jobs: ran.computed,
             open_jobs,
             computed_ms: ran.computed_ms,
+            api_calls: None,
         };
         Ok((run, timing))
     }
