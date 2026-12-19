@@ -8,7 +8,26 @@
 //! - every operation is reachable from the app, so nothing is only a command;
 //! - every surface is a split chunk from the start (`app/src/surfaces.rs`).
 
+pub mod access;
+pub mod agent;
 mod author;
+pub mod change;
+pub mod code;
+pub mod graph;
+pub mod inbox;
+pub mod insight;
+pub mod issue;
+pub mod nav;
+pub mod queue;
+pub mod repo;
+pub mod rules;
+pub mod security;
+pub mod session;
+pub mod spend;
+pub mod term;
+pub mod text;
+pub mod verdict;
+pub mod when;
 pub use author::Author;
 
 /// A surface of the app: one screen, and one WebAssembly chunk on the web.
@@ -76,6 +95,7 @@ pub static SURFACES: &[Surface] = &[
     surface("repo", "Overview", "/{owner}/{repo}", ("repo", "view")),
     surface("code", "Code", "/{owner}/{repo}/code", ("code", "view")),
     surface("issues", "Issues", "/{owner}/{repo}/issues", ("issue", "list")),
+    surface("milestones", "Milestones", "/milestones", ("milestone", "list")),
     surface("queue", "Checks", "/{owner}/{repo}/checks", ("queue", "list")),
     surface("pipeline", "Pipeline", "/{owner}/{repo}/checks/pipeline", ("pipeline", "view")),
     surface("security", "Security", "/{owner}/{repo}/security", ("alert", "list")),
@@ -116,10 +136,12 @@ pub static TABS: &[Tab] = &[
     tab(Scope::You, "Inbox", "inbox", "/"),
     tab(Scope::You, "Changes", "changes", "/changes"),
     tab(Scope::You, "Issues", "issues", "/issues"),
+    tab(Scope::You, "Milestones", "milestones", "/milestones"),
     tab(Scope::You, "Repositories", "repos", "/repos"),
     tab(Scope::You, "Agents", "agents", "/agents"),
     tab(Scope::Org, "Overview", "org", "/{owner}"),
     tab(Scope::Org, "Repositories", "repos", "/{owner}/-/repos"),
+    tab(Scope::Org, "Milestones", "milestones", "/{owner}/-/milestones"),
     tab(Scope::Org, "Agents", "agents", "/{owner}/-/agents"),
     tab(Scope::Org, "People", "people", "/{owner}/-/people"),
     tab(Scope::Org, "Security", "security", "/{owner}/-/security"),
@@ -133,6 +155,7 @@ pub static TABS: &[Tab] = &[
     tab(Scope::Repo, "Code", "code", "/{owner}/{repo}/code"),
     tab(Scope::Repo, "Changes", "changes", "/{owner}/{repo}/changes"),
     tab(Scope::Repo, "Issues", "issues", "/{owner}/{repo}/issues"),
+    tab(Scope::Repo, "Milestones", "milestones", "/{owner}/{repo}/milestones"),
     tab(Scope::Repo, "Checks", "queue", "/{owner}/{repo}/checks"),
     tab(Scope::Repo, "Agents", "agents", "/{owner}/{repo}/agents"),
     tab(Scope::Repo, "Security", "security", "/{owner}/{repo}/security"),
@@ -153,6 +176,8 @@ pub fn tabs(scope: Scope) -> impl Iterator<Item = &'static Tab> {
 pub static ACTIONS: &[Action] = &[
     action("inbox.delegate", "Hand to an agent", Some("shift-d"), ("inbox", "delegate")),
     action("inbox.done", "Done", Some("e"), ("inbox", "done")),
+    action("inbox.resume", "Resume where you left off", None, ("session", "view")),
+    action("inbox.sessions", "Your sessions", None, ("session", "list")),
     action("inbox.snooze", "Snooze", Some("s"), ("inbox", "snooze")),
     action("repo.add", "Add a repository", None, ("repo", "add")),
     action("repo.search", "Find a repository", Some("cmd-shift-o"), ("search", "repos")),

@@ -48,9 +48,9 @@ const SETTLES: Safety = Safety::Limited { idempotent: true };
 pub(super) const ACCESS_AGENTS: Operation = op(
     ("access", "agents"),
     Safety::ReadOnly,
-    "Your agents: each grant, whose it is, what it may do, and what it is doing now.",
+    "Your agents: what each is doing now and whom it waits on (`waitsOn`), the ones waiting on you first; its change, its last action, and its grant: whose it is, what it may do, and what it spent this month against its limit.",
     &[LIMIT],
-    &["doing", "grant", "name", "owner", "scope"],
+    &["change", "doing", "grant", "lastAction", "name", "owner", "scope", "spend", "waitsOn"],
 );
 pub(super) const ACCESS_GRANT: Operation = op(
     ("access", "grant"),
@@ -64,7 +64,7 @@ pub(super) const ACCESS_LIST: Operation = op(
     Safety::ReadOnly,
     "Who and which agents can do what here, and which grant allows it.",
     &[LIMIT],
-    &["actions", "grant", "kind", "role", "who"],
+    &["actions", "can", "grant", "kind", "role", "who"],
 );
 pub(super) const ACCESS_REVOKE: Operation =
     op(("access", "revoke"), person(None), "Take a person's role or an agent's grant away.", &[TO], &["grant", "revokedAt", "to"]);
@@ -113,9 +113,9 @@ pub(super) const ALERT_DISMISS: Operation = op(
 pub(super) const ALERT_LIST: Operation = op(
     ("alert", "list"),
     Safety::ReadOnly,
-    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them.",
+    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them, reachable first.",
     &[LIMIT],
-    &["fix", "id", "kind", "reachable", "severity", "title"],
+    &["clears", "fix", "id", "kind", "reachable", "severity", "title"],
 );
 pub(super) const ALERT_VIEW: Operation = op(
     ("alert", "view"),
@@ -144,9 +144,9 @@ pub(super) const BILLING_REQUEST: Operation = op(
 pub(super) const BILLING_VIEW: Operation = op(
     ("billing", "view"),
     Safety::ReadOnly,
-    "This month: spend, forecast and limit, then each unit with mek's cost and markup, then each repository, then what GitHub would charge.",
+    "This month: whether it fits its limit, the open asks to raise it, each unit with mek's cost and markup, each repository, GitHub's price.",
     &[],
-    &["forecast", "github", "limit", "repositories", "spend", "units"],
+    &["asks", "fits", "forecast", "github", "limit", "repositories", "spend", "units"],
 );
 pub(super) const CODE_REFS: Operation = op(
     ("code", "refs"),
@@ -161,12 +161,12 @@ pub(super) const CODE_REFS: Operation = op(
 pub(super) const CODE_VIEW: Operation = op(
     ("code", "view"),
     Safety::ReadOnly,
-    "A file, with coverage, provenance blame, owners, matching policy rules and open changes.",
+    "A file or folder, with the one thing worth knowing about it, coverage, provenance blame, owners, matching policy rules and open changes.",
     &[
-        param("path", Kind::Text, Need::Always, "The file's path."),
+        param("path", Kind::Text, Need::Always, "The file's or folder's path."),
         param("ref", Kind::Text, Need::Never, "A branch or commit. Default: main."),
     ],
-    &["blame", "changes", "content", "coverage", "owners", "path", "policy"],
+    &["blame", "changes", "content", "coverage", "owners", "path", "policy", "summary"],
 );
 pub(super) const FLAKY_LIST: Operation = op(
     ("flaky", "list"),
@@ -186,9 +186,9 @@ pub(super) const INBOX_DONE: Operation = op(("inbox", "done"), SETTLES, "Mark an
 pub(super) const INBOX_LIST: Operation = op(
     ("inbox", "list"),
     Safety::ReadOnly,
-    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here.",
+    "What needs you: decisions only you can make, what you own that broke, money near a limit. Each says why it is here and what answering it unblocks; the ones that unblock agents come first, then merges, then people.",
     &[LIMIT],
-    &["id", "kind", "reason", "repository", "title", "url"],
+    &["id", "kind", "reason", "repository", "title", "unblocks", "url"],
 );
 pub(super) const INBOX_SNOOZE: Operation = op(
     ("inbox", "snooze"),
@@ -222,9 +222,9 @@ pub(super) const ISSUE_IMPORT: Operation = op(
 pub(super) const ISSUE_LIST: Operation = op(
     ("issue", "list"),
     Safety::ReadOnly,
-    "Issues. Default: ready ones, open, unblocked and unclaimed.",
+    "Issues. Default: ready ones, open, unblocked and unclaimed, each naming who could take it.",
     &[LIMIT, param("state", Kind::Text, Need::Never, "ready, open, closed or all. Default: ready.")],
-    &["blockedBy", "claimedBy", "id", "labels", "milestone", "state", "title"],
+    &["blockedBy", "claimedBy", "couldTake", "id", "labels", "milestone", "state", "title"],
 );
 pub(super) const ISSUE_VIEW: Operation = op(
     ("issue", "view"),
@@ -233,12 +233,19 @@ pub(super) const ISSUE_VIEW: Operation = op(
     &[ID],
     &["body", "changes", "checks", "closesWhen", "id", "state", "subIssues", "title"],
 );
+pub(super) const MILESTONE_LIST: Operation = op(
+    ("milestone", "list"),
+    Safety::ReadOnly,
+    "Milestones, the least done first: each with its issues closed, ready, claimed and blocked, across the repository or, without one, all of yours.",
+    &[LIMIT, param("state", Kind::Text, Need::Never, "open, closed or all. Default: open.")],
+    &["blocked", "claimed", "closed", "due", "id", "ready", "repository", "title"],
+);
 pub(super) const PIPELINE_VIEW: Operation = op(
     ("pipeline", "view"),
     Safety::ReadOnly,
-    "The repository's pipeline: its jobs, what each depends on and its inputs; for a change, which were skipped and why.",
+    "The repository's pipeline: its jobs in stages, what each depends on and its inputs; for a change, what each job did, the slowest path and which were skipped and why.",
     &[param("change", Kind::Number, Need::Never, "A change, to say what it skipped.")],
-    &["inputs", "jobs", "skipped"],
+    &["inputs", "jobs", "skipped", "slowest", "stages"],
 );
 pub(super) const PR_CLOSE: Operation = op(("pr", "close"), SETTLES, "Close a change.", &[NUMBER], &["closedAt", "number", "state"]);
 pub(super) const PR_CREATE: Operation = op(
@@ -261,9 +268,9 @@ pub(super) const PR_DIFF: Operation = op(
 pub(super) const PR_LIST: Operation = op(
     ("pr", "list"),
     Safety::ReadOnly,
-    "Open changes, and stale ones with why they are stuck.",
+    "Open changes and lately landed ones, each with what it waits on (`waitsOn`: you, checks, agent, ready, settled) and why (`reason`); stale ones say why they are stuck.",
     &[LIMIT],
-    &["number", "stale", "state", "title"],
+    &["number", "reason", "stale", "state", "title", "waitsOn"],
 );
 pub(super) const PR_MERGE: Operation = op(
     ("pr", "merge"),
@@ -282,16 +289,16 @@ pub(super) const PR_VIEW: Operation = op(
 pub(super) const QUEUE_LIST: Operation = op(
     ("queue", "list"),
     Safety::ReadOnly,
-    "Whether main is green, which merge broke it, then running and waiting jobs, machines against the limit, and spend.",
+    "Whether main is green, which merge broke it and who is fixing it, then the queue in landing order with why, machines against the limit, and spend.",
     &[],
-    &["jobs", "machines", "main", "spend"],
+    &["jobs", "machines", "main", "queue", "spend"],
 );
 pub(super) const QUEUE_TRENDS: Operation = op(
     ("queue", "trends"),
     Safety::ReadOnly,
-    "Trends for an organization or a repository: main's health, time to merge, cost and flake rate.",
+    "Trends against last week: each its name, unit, last week's and this week's value, how it moved and why.",
     &[],
-    &["cost", "flakeRate", "health", "timeToMerge"],
+    &["trends"],
 );
 pub(super) const REPO_ADD: Operation =
     op(("repo", "add"), person(None), "Add a repository to mek and run its pipeline on main at once.", &[], &["repository", "run"]);
@@ -305,27 +312,27 @@ pub(super) const REPO_ARCHIVE: Operation = op(
 pub(super) const REPO_DIR: Operation = op(
     ("repo", "dir"),
     Safety::ReadOnly,
-    "A directory of an organization: its repositories, main's health in each, and the rules they inherit from it.",
+    "A directory: its repositories and main's health in each, its own rules as set (`rules`) and in words: what it sets, what it inherits.",
     &[ID],
-    &["health", "name", "repos", "rules"],
+    &["health", "inherits", "name", "repos", "rules", "sets"],
 );
 pub(super) const REPO_EXPORT: Operation =
     op(("repo", "export"), Safety::ReadOnly, "Export a repository's runs, reviews, issues and provenance.", &[], &["bytes", "url"]);
 pub(super) const REPO_ORG: Operation = op(
     ("repo", "org"),
     Safety::ReadOnly,
-    "An organization: what needs you there, and main's health per directory.",
+    "An organization: what needs you, by what each unblocks; its directories and repositories, with main's health and what each sets.",
     &[],
-    &["directories", "health", "needsYou", "repos"],
+    &["directories", "health", "needsYou", "repos", "sets"],
 );
 pub(super) const REPO_RESTORE: Operation =
     op(("repo", "restore"), person(None), "Restore an archived repository within its 30 days.", &[], &["repository", "restoredAt"]);
 pub(super) const REPO_VIEW: Operation = op(
     ("repo", "view"),
     Safety::ReadOnly,
-    "A repository: main's health and what needs you there, then its files and README.",
+    "A repository: main's health and who is fixing it, what needs you there, then its files and README.",
     &[],
-    &["files", "main", "needsYou", "readme"],
+    &["files", "main", "needsYou", "onIt", "readme"],
 );
 pub(super) const REVIEW_APPROVE: Operation = op(
     ("review", "approve"),
@@ -374,9 +381,9 @@ pub(super) const SEARCH_CODE: Operation = op(
 pub(super) const SEARCH_REPOS: Operation = op(
     ("search", "repos"),
     Safety::ReadOnly,
-    "Find repositories: yours first, then public ones.",
+    "Find repositories: yours first, a red main before the rest, then what waits on you, then where agents work; then public ones. Each says whether its main is red and who is on it.",
     &[QUERY, LIMIT],
-    &["description", "name", "public", "url"],
+    &["agents", "description", "main", "name", "onIt", "public", "url", "waitsOnYou"],
 );
 fn not_yet(_: &super::Context, _: super::Params) -> BoxFut<'_, Result<Answer, Error>> {
     Box::pin(std::future::ready(Err(Error::Unsupported {

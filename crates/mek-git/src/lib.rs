@@ -1,0 +1,723 @@
+//! The git data mek keeps (#51, #183): one bare repository per repository under a root directory,
+//! `<root>/<owner>/<name>.git`, brought up to date by fetching every branch and tag from its remote.
+//!
+//! The owner decided on 2026-12-18 (#184) that git data starts as bare repositories on a Fly volume,
+//! served by `git` itself, so this runs the `git` binary. One process per fetch, never per file.
+//!
+//! **Every millisecond is attributed.** [`Fetched`] says how long each step took (creating the
+//! repository, the fetch, reading the refs), measured on the [`Clock`] mek is given, so a slow mirror
+//! shows where its time went.
+//!
+//! **The token stays out of sight.** It reaches git only through its environment, as an HTTP header
+//! that git doesn't print, never in a URL, an argument or an error; [`Token`] has no readable `Debug`.
+//!
+//! **One writer per repository.** Two fetches into the same repository at once can fail on git's ref
+//! locks; the caller runs one at a time per repository, as mek's worker does.
+#![deny(clippy::arithmetic_side_effects)]
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use mek_core::clock::Clock;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+/// What is fetched: every branch and every tag, as they are on the remote. A ref the remote deleted
+/// is deleted here too (`--prune`), and a force push is followed (`+`).
+pub const REFSPECS: &[&str] = &["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
+
+/// GitHub's longest owner name.
+const MAX_OWNER: usize = 39;
+/// GitHub's longest repository name.
+const MAX_REPO: usize = 100;
+
+/// A repository's `owner/name`, checked so that it names exactly one directory under the root.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Name {
+    owner: String,
+    repo: String,
+}
+
+impl Name {
+    /// Reads `owner/name` as GitHub writes it: ASCII letters, digits, `-`, `_` and `.`, neither part
+    /// empty nor starting with `.`, within GitHub's lengths. Anything else, `..` or a `/` too many
+    /// included, is `None`.
+    #[must_use]
+    pub fn parse(full_name: &str) -> Option<Name> {
+        let (owner, repo) = full_name.split_once('/')?;
+        let part = |text: &str, max: usize| {
+            !text.is_empty()
+                && text.len() <= max
+                && !text.starts_with('.')
+                && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        (part(owner, MAX_OWNER) && part(repo, MAX_REPO)).then(|| Name { owner: owner.to_owned(), repo: repo.to_owned() })
+    }
+
+    /// `owner/name`.
+    #[must_use]
+    pub fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    /// The repository's place under a root: `<owner>/<name>.git`.
+    fn relative(&self) -> PathBuf {
+        Path::new(&self.owner).join(format!("{}.git", self.repo))
+    }
+}
+
+/// A token that may read the remote, such as a GitHub App installation token.
+pub struct Token(String);
+
+impl Token {
+    /// Wraps a token.
+    #[must_use]
+    pub fn new(token: String) -> Token {
+        Token(token)
+    }
+
+    /// The header git sends with every request: GitHub takes an installation token as the password of
+    /// the user `x-access-token`.
+    fn header(&self) -> String {
+        format!("Authorization: Basic {}", STANDARD.encode(format!("x-access-token:{}", self.0)))
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// What went wrong. No variant quotes the token or the remote's URL, which can carry credentials.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// `git` couldn't be started.
+    #[error("starting git for {what}: {source}")]
+    Start {
+        /// The step.
+        what: &'static str,
+        /// Why.
+        source: std::io::Error,
+    },
+    /// `git` ended badly. `stderr` is git's own message, with the token never in it: git gets it as a
+    /// header, which it doesn't print.
+    #[error("git {what} failed ({status}): {stderr}")]
+    Git {
+        /// The step.
+        what: &'static str,
+        /// git's exit status.
+        status: String,
+        /// The end of what git wrote to stderr.
+        stderr: String,
+    },
+    /// The repository's directory couldn't be made.
+    #[error("creating {path}: {source}")]
+    Dir {
+        /// The directory.
+        path: PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
+    /// `git for-each-ref` printed a line that isn't `<object> <ref>`.
+    #[error("reading the refs: unexpected line {0:?}")]
+    Refs(String),
+    /// An object id that isn't hex, or a path git's batch protocol can't carry.
+    #[error("not an object id or a path git reads: {0}")]
+    Id(String),
+    /// `git cat-file --batch` stopped, or answered what it never answers.
+    #[error("reading a file: {0}")]
+    Read(String),
+}
+
+/// A ref and the object it names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ref {
+    /// The full name, such as `refs/heads/main`.
+    pub name: String,
+    /// The object id, in hex.
+    pub object: String,
+}
+
+/// What a fetch did, and how long each step took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    /// Whether the bare repository was created by this fetch.
+    pub created: bool,
+    /// Creating the repository, zero when it was there.
+    pub init: Duration,
+    /// The fetch itself: negotiation, the pack and the ref updates.
+    pub fetch: Duration,
+    /// Reading the refs afterwards.
+    pub refs: Duration,
+    /// Every branch and tag after the fetch, sorted by name.
+    pub after: Vec<Ref>,
+}
+
+impl Fetched {
+    /// The whole fetch, the sum of its steps.
+    #[must_use]
+    pub fn total(&self) -> Duration {
+        self.init.saturating_add(self.fetch).saturating_add(self.refs)
+    }
+}
+
+/// The bare repositories under one root.
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    /// The repositories under `root`, which mek's settings name (a Fly volume in production).
+    #[must_use]
+    pub fn new(root: PathBuf) -> Store {
+        Store { root }
+    }
+
+    /// Where `name`'s bare repository is, whether or not it exists yet.
+    #[must_use]
+    pub fn path(&self, name: &Name) -> PathBuf {
+        self.root.join(name.relative())
+    }
+
+    /// Brings `name`'s repository up to date with `remote`, creating it first if there is none. Blocks
+    /// for as long as git takes: call it off the async runtime.
+    ///
+    /// # Errors
+    /// [`Error`]: git couldn't run or failed, or the directory couldn't be made. A fetch that failed
+    /// leaves the refs as they were: git updates them only after the pack is in.
+    pub fn fetch(&self, clock: &dyn Clock, name: &Name, remote: &str, token: Option<&Token>) -> Result<Fetched, Error> {
+        let path = self.path(name);
+        let created = !path.join("HEAD").is_file();
+        let mut init = Duration::ZERO;
+        if created {
+            let start = clock.now();
+            std::fs::create_dir_all(&path).map_err(|source| Error::Dir { path: path.clone(), source })?;
+            run("init", git(&path).args(["init", "--bare", "--quiet"]))?;
+            init = clock.now().saturating_duration_since(start);
+        }
+        let fetched = clock.now();
+        let mut fetch = git(&path);
+        if let Some(token) = token {
+            // Read by git as `-c http.extraHeader=...`, but from the environment: not in `ps`.
+            fetch.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "http.extraHeader").env("GIT_CONFIG_VALUE_0", token.header());
+        }
+        fetch.args(["fetch", "--quiet", "--prune", "--no-write-fetch-head", "--", remote]).args(REFSPECS);
+        run("fetch", &mut fetch)?;
+        let listed = clock.now();
+        let after = refs_at(&path)?;
+        let end = clock.now();
+        Ok(Fetched { created, init, fetch: listed.saturating_duration_since(fetched), refs: end.saturating_duration_since(listed), after })
+    }
+
+    /// `name`'s branches and tags, sorted by name; none if it has no repository yet.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed.
+    pub fn refs(&self, name: &Name) -> Result<Vec<Ref>, Error> {
+        let path = self.path(name);
+        if !path.join("HEAD").is_file() {
+            return Ok(Vec::new());
+        }
+        refs_at(&path)
+    }
+}
+
+impl Store {
+    /// Whether `name` has a repository here, which [`Store::fetch`] made.
+    #[must_use]
+    pub fn exists(&self, name: &Name) -> bool {
+        self.path(name).join("HEAD").is_file()
+    }
+
+    /// Whether every one of `objects` (hex ids) is in `name`'s repository. One `git cat-file`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed; [`Error::Id`] for an id that isn't hex.
+    pub fn has(&self, name: &Name, objects: &[&str]) -> Result<bool, Error> {
+        if objects.is_empty() {
+            return Ok(true);
+        }
+        let mut input = String::new();
+        for object in objects {
+            input.push_str(hex(object)?);
+            input.push('\n');
+        }
+        let output = run_with_input("cat-file", git(&self.path(name)).args(["cat-file", "--batch-check=%(objectname)"]), input.as_bytes())?;
+        Ok(!String::from_utf8_lossy(&output.stdout).lines().any(|line| line.ends_with(" missing")))
+    }
+
+    /// Fetches `objects` (commits, by id) from `remote` into `name`'s repository without moving a ref: the
+    /// commits of a pull request that no branch has, such as GitHub's merge of it. Several of these can run
+    /// beside [`Store::fetch`]: git writes objects through temporary files, and this updates no ref.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed; [`Error::Id`] for an id that isn't hex.
+    pub fn fetch_objects(
+        &self,
+        clock: &dyn Clock,
+        name: &Name,
+        remote: &str,
+        token: Option<&Token>,
+        objects: &[&str],
+    ) -> Result<Duration, Error> {
+        let start = clock.now();
+        let mut fetch = git(&self.path(name));
+        if let Some(token) = token {
+            fetch.env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "http.extraHeader").env("GIT_CONFIG_VALUE_0", token.header());
+        }
+        fetch.args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote]);
+        for object in objects {
+            fetch.arg(hex(object)?);
+        }
+        run("fetch", &mut fetch)?;
+        Ok(clock.now().saturating_duration_since(start))
+    }
+
+    /// Every file of `commit`'s tree, as `git ls-tree -r` lists them: no directories. One `git ls-tree`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed, or printed an entry it can't read.
+    pub fn tree(&self, name: &Name, commit: &str) -> Result<Vec<Entry>, Error> {
+        let rev = format!("{}^{{tree}}", hex(commit)?);
+        let output = run("ls-tree", git(&self.path(name)).args(["ls-tree", "-r", "-z", "--full-tree", &rev]))?;
+        output.stdout.split(|b| *b == 0).filter(|line| !line.is_empty()).map(Entry::parse).collect()
+    }
+
+    /// The paths that `head` changed since it and `base` met (`base...head`), a rename under both names, as
+    /// GitHub's compare lists them. One `git diff`.
+    ///
+    /// # Errors
+    /// [`Error`] if git couldn't run or failed.
+    pub fn changed(&self, name: &Name, base: &str, head: &str) -> Result<Vec<String>, Error> {
+        let range = format!("{}...{}", hex(base)?, hex(head)?);
+        // Without rename detection a rename is a deletion and an addition: both names, as GitHub lists them.
+        let output = run("diff", git(&self.path(name)).args(["diff", "--name-only", "--no-renames", "-z", &range, "--"]))?;
+        Ok(output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect())
+    }
+
+    /// A reader of `name`'s files: one `git cat-file --batch` for as many reads as the caller makes.
+    ///
+    /// # Errors
+    /// [`Error::Start`] if git couldn't be started.
+    pub fn reader(&self, name: &Name) -> Result<Reader, Error> {
+        let mut command = git(&self.path(name));
+        command.args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|source| Error::Start { what: "cat-file", source })?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().map(std::io::BufReader::new);
+        if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
+            return Ok(Reader { child, stdin, stdout });
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(Error::Start { what: "cat-file", source: std::io::Error::other("no pipes") })
+    }
+}
+
+/// A file in a commit's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Git's mode, such as `100644`, `100755`, `120000` or `160000` (a submodule).
+    pub mode: String,
+    /// `blob`, or `commit` for a submodule.
+    pub kind: String,
+    /// The object id, in hex.
+    pub object: String,
+    /// The path from the top of the tree.
+    pub path: String,
+}
+
+impl Entry {
+    /// One `ls-tree -z` entry: `<mode> SP <type> SP <object> TAB <path>`.
+    fn parse(line: &[u8]) -> Result<Entry, Error> {
+        let bad = || Error::Refs(String::from_utf8_lossy(line).into_owned());
+        let tab = line.iter().position(|b| *b == b'\t').ok_or_else(bad)?;
+        let (head, path) = line.split_at(tab);
+        let path = path.get(1..).ok_or_else(bad)?;
+        let head = std::str::from_utf8(head).map_err(|_| bad())?;
+        let mut parts = head.split(' ');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(mode), Some(kind), Some(object), None) if !path.is_empty() => Ok(Entry {
+                mode: mode.to_owned(),
+                kind: kind.to_owned(),
+                object: object.to_owned(),
+                path: String::from_utf8_lossy(path).into_owned(),
+            }),
+            _ => Err(bad()),
+        }
+    }
+}
+
+/// A file read by a [`Reader`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blob {
+    /// No file at that path in that commit, or a directory there.
+    Missing,
+    /// Longer than the caller reads: its length.
+    TooLarge(u64),
+    /// The file's bytes.
+    Bytes(Vec<u8>),
+}
+
+/// One `git cat-file --batch` process, which reads file after file without starting git again. Stopped
+/// when dropped.
+pub struct Reader {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Reader {
+    /// The file at `path` in `commit`, if it has at most `max` bytes.
+    ///
+    /// # Errors
+    /// [`Error::Id`] for a commit id that isn't hex or a path git's batch protocol can't carry (a newline);
+    /// [`Error::Read`] if git stopped or answered what it never answers.
+    pub fn read(&mut self, commit: &str, path: &str, max: usize) -> Result<Blob, Error> {
+        use std::io::Write as _;
+        if path.contains(['\n', '\r']) || path.is_empty() {
+            return Err(Error::Id(path.escape_debug().to_string()));
+        }
+        let io = |source: std::io::Error| Error::Read(source.to_string());
+        writeln!(self.stdin, "{}:{path}", hex(commit)?).map_err(io)?;
+        self.stdin.flush().map_err(io)?;
+        answer(&mut self.stdout, max)
+    }
+
+    /// The objects named by `ids`, each if it is a blob of at most `max` bytes, in order. Every id is written while
+    /// the answers are read, so git never waits for a round trip: on simee's 1,550 crate sources (32 MB), 0.17 s
+    /// against 0.37 s for as many [`Reader::read`]s (4-core Linux, 2026-12-19, a bare clone at bfaa080).
+    ///
+    /// # Errors
+    /// [`Error::Id`] for an id that isn't hex; [`Error::Read`] if git stopped or answered what it never answers.
+    pub fn read_many(&mut self, ids: &[&str], max: usize) -> Result<Vec<Blob>, Error> {
+        use std::io::Write as _;
+        for id in ids {
+            hex(id)?;
+        }
+        let (stdin, stdout, child) = (&mut self.stdin, &mut self.stdout, &mut self.child);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || -> std::io::Result<()> {
+                let mut out = std::io::BufWriter::new(stdin);
+                for id in ids {
+                    writeln!(out, "{id}")?;
+                }
+                out.flush()
+            });
+            let mut blobs = Vec::with_capacity(ids.len());
+            let mut read = Ok(());
+            for _ in ids {
+                match answer(stdout, max) {
+                    Ok(blob) => blobs.push(blob),
+                    Err(error) => {
+                        // A writer blocked on a full pipe ends only when git does.
+                        let _ = child.kill();
+                        read = Err(error);
+                        break;
+                    }
+                }
+            }
+            let written = writer.join().map_err(|_| Error::Read("the writer to git cat-file stopped".to_owned()))?;
+            read?;
+            written.map_err(|source| Error::Read(source.to_string()))?;
+            Ok(blobs)
+        })
+    }
+}
+
+/// One answer of `git cat-file --batch`: its header, then the object's content and a newline.
+fn answer(stdout: &mut std::io::BufReader<std::process::ChildStdout>, max: usize) -> Result<Blob, Error> {
+    use std::io::{BufRead as _, Read as _};
+    let io = |source: std::io::Error| Error::Read(source.to_string());
+    let mut header = String::new();
+    if stdout.read_line(&mut header).map_err(io)? == 0 {
+        return Err(Error::Read("git cat-file stopped".to_owned()));
+    }
+    let header = header.trim_end_matches('\n');
+    if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+        return Ok(Blob::Missing);
+    }
+    let mut parts = header.rsplitn(3, ' ');
+    let (Some(size), Some(kind)) = (parts.next(), parts.next()) else {
+        return Err(Error::Read(format!("unexpected header {header:?}")));
+    };
+    let size: u64 = size.parse().map_err(|_| Error::Read(format!("unexpected header {header:?}")))?;
+    let length = usize::try_from(size).map_err(|_| Error::Read(format!("a file of {size} bytes")))?;
+    // The content and its newline follow even when it isn't read: a tree too, and one too long.
+    let with_newline = size.checked_add(1).ok_or_else(|| Error::Read(format!("a file of {size} bytes")))?;
+    if kind != "blob" || length > max {
+        std::io::copy(&mut stdout.take(with_newline), &mut std::io::sink()).map_err(io)?;
+        return Ok(if kind == "blob" { Blob::TooLarge(size) } else { Blob::Missing });
+    }
+    let mut bytes = vec![0; length];
+    stdout.read_exact(&mut bytes).map_err(io)?;
+    let mut newline = [0u8; 1];
+    stdout.read_exact(&mut newline).map_err(io)?;
+    Ok(Blob::Bytes(bytes))
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl fmt::Debug for Reader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Reader(..)")
+    }
+}
+
+/// `id` if it is an object id in hex: never an option or a revision expression.
+fn hex(id: &str) -> Result<&str, Error> {
+    if (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(Error::Id(id.escape_debug().to_string()))
+    }
+}
+
+/// Runs `command` with `input` on its stdin; its output if it succeeded.
+fn run_with_input(what: &'static str, command: &mut Command, input: &[u8]) -> Result<Output, Error> {
+    use std::io::Write as _;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|source| Error::Start { what, source })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input).map_err(|source| Error::Start { what, source })?;
+    }
+    let output = child.wait_with_output().map_err(|source| Error::Start { what, source })?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(Error::Git { what, status: output.status.to_string(), stderr: stderr.trim().chars().take(2000).collect() })
+}
+
+/// `git` in the bare repository at `path`, reading no configuration but the repository's own: no
+/// system or user config, no prompt for a password.
+fn git(path: &Path) -> Command {
+    #[expect(clippy::disallowed_methods, reason = "the owner chose git itself for git data (#184); one process per fetch")]
+    let mut command = Command::new("git");
+    command
+        .arg("--git-dir")
+        .arg(path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .stdin(Stdio::null());
+    command
+}
+
+/// Runs `command`, which is step `what`; its output if it succeeded.
+fn run(what: &'static str, command: &mut Command) -> Result<Output, Error> {
+    let output = command.output().map_err(|source| Error::Start { what, source })?;
+    if output.status.success() {
+        return Ok(output);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The end says why; a long stderr is mostly progress.
+    let tail: String = stderr.trim().chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect();
+    Err(Error::Git { what, status: output.status.to_string(), stderr: tail })
+}
+
+fn refs_at(path: &Path) -> Result<Vec<Ref>, Error> {
+    let output = run("for-each-ref", git(path).args(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"]))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut refs = text
+        .lines()
+        .map(|line| match line.split_once(' ') {
+            Some((object, name)) if !object.is_empty() && !name.is_empty() => Ok(Ref { name: name.to_owned(), object: object.to_owned() }),
+            _ => Err(Error::Refs(line.to_owned())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    refs.sort();
+    Ok(refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mek_core::clock::System;
+    use mek_testkit::Scratch;
+
+    /// A working repository at `dir` with one commit on `main`, as the remote.
+    fn remote(dir: &Path) -> String {
+        let work = |args: &[&str]| {
+            let mut command = git(&dir.join(".git"));
+            command.arg("--work-tree").arg(dir).args(args);
+            command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+            command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+            run("test", &mut command).expect("git in the remote");
+        };
+        work(&["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.join("a.txt"), "one\n").expect("write");
+        work(&["add", "a.txt"]);
+        work(&["commit", "--quiet", "-m", "one"]);
+        dir.to_str().expect("a UTF-8 path").to_owned()
+    }
+
+    fn commit(dir: &Path, message: &str) {
+        let mut command = git(&dir.join(".git"));
+        command.arg("--work-tree").arg(dir).args(["commit", "--quiet", "--allow-empty", "-m", message]);
+        command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+        command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+        run("test", &mut command).expect("commit");
+    }
+
+    fn head(dir: &Path, rev: &str) -> String {
+        let output = run("test", git(&dir.join(".git")).args(["rev-parse", rev])).expect("rev-parse");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn names_are_github_shaped_and_stay_under_the_root() {
+        let name = Name::parse("tinkworks/mek").expect("a name");
+        assert_eq!(name.full_name(), "tinkworks/mek");
+        assert_eq!(Store::new(PathBuf::from("/data")).path(&name), Path::new("/data/tinkworks/mek.git"));
+        assert!(Name::parse("a-b_c/d.e").is_some());
+        for bad in ["", "mek", "/mek", "tinkworks/", "a/b/c", "../mek", "a/..", "a/.git", ".a/b", "a b/c", "a/b\0", "ä/b", "a/b\\c"] {
+            assert!(Name::parse(bad).is_none(), "{bad:?}");
+        }
+        assert!(Name::parse(&format!("{}/x", "o".repeat(MAX_OWNER))).is_some());
+        assert!(Name::parse(&format!("{}/x", "o".repeat(MAX_OWNER + 1))).is_none());
+        assert!(Name::parse(&format!("o/{}", "r".repeat(MAX_REPO + 1))).is_none());
+    }
+
+    #[test]
+    fn the_token_is_never_shown() {
+        let token = Token::new("ghs_secret".to_owned());
+        assert_eq!(format!("{token:?}"), "Token(..)");
+        assert!(!token.header().contains("ghs_secret"), "only base64 of it, as HTTP basic auth");
+    }
+
+    #[test]
+    fn a_first_fetch_creates_the_mirror_and_later_ones_follow_the_remote() {
+        let scratch = Scratch::new("git-mirror");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let url = remote(&source);
+        let store = Store::new(scratch.join("mirror"));
+        let name = Name::parse("tinkworks/mek").expect("a name");
+        assert_eq!(store.refs(&name).expect("none yet"), Vec::new());
+
+        let first = store.fetch(&System, &name, &url, None).expect("first fetch");
+        assert!(first.created);
+        assert_eq!(first.after, vec![Ref { name: "refs/heads/main".to_owned(), object: head(&source, "HEAD") }]);
+        assert_eq!(first.total(), first.init.saturating_add(first.fetch).saturating_add(first.refs));
+
+        // A new commit, a tag, a branch that comes and goes, and a force push.
+        commit(&source, "two");
+        run("test", git(&source.join(".git")).args(["tag", "v1"])).expect("tag");
+        run("test", git(&source.join(".git")).args(["branch", "topic"])).expect("branch");
+        let second = store.fetch(&System, &name, &url, None).expect("second fetch");
+        assert!(!second.created);
+        assert_eq!(second.init, Duration::ZERO);
+        let names: Vec<&str> = second.after.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["refs/heads/main", "refs/heads/topic", "refs/tags/v1"]);
+
+        run("test", git(&source.join(".git")).args(["branch", "-D", "topic"])).expect("delete");
+        run("test", git(&source.join(".git")).args(["update-ref", "refs/heads/main", "HEAD~1"])).expect("rewind");
+        let third = store.fetch(&System, &name, &url, None).expect("third fetch");
+        let main = third.after.iter().find(|r| r.name == "refs/heads/main").expect("main");
+        assert_eq!(main.object, head(&source, "refs/heads/main"), "a force push is followed");
+        assert!(third.after.iter().all(|r| r.name != "refs/heads/topic"), "a deleted branch is pruned");
+        assert_eq!(store.refs(&name).expect("refs"), third.after);
+    }
+
+    #[test]
+    fn a_failed_fetch_says_which_step_and_keeps_the_refs() {
+        let scratch = Scratch::new("git-mirror-fail");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let url = remote(&source);
+        let store = Store::new(scratch.join("mirror"));
+        let name = Name::parse("o/r").expect("a name");
+        let before = store.fetch(&System, &name, &url, None).expect("fetch").after;
+        let missing = scratch.join("nothing-here");
+        let token = Token::new("ghs_secret".to_owned());
+        let err = store.fetch(&System, &name, missing.to_str().expect("UTF-8"), Some(&token)).expect_err("no remote");
+        assert!(matches!(err, Error::Git { what: "fetch", .. }), "{err}");
+        assert!(!err.to_string().contains("ghs_secret"));
+        assert_eq!(store.refs(&name).expect("refs"), before);
+    }
+
+    #[test]
+    fn a_commit_no_branch_has_is_fetched_and_read_without_moving_a_ref() {
+        let scratch = Scratch::new("git-mirror-read");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let url = remote(&source);
+        let store = Store::new(scratch.join("mirror"));
+        let name = Name::parse("o/r").expect("a name");
+        assert!(!store.exists(&name));
+        let before = store.fetch(&System, &name, &url, None).expect("fetch").after;
+        assert!(store.exists(&name));
+        let base = head(&source, "HEAD");
+
+        // A commit on no branch, as GitHub's merge of a pull request is: a file changed, one added, one removed,
+        // an executable, a nested one, and one longer than the reader's limit.
+        let work = |args: &[&str]| {
+            let mut command = git(&source.join(".git"));
+            command.arg("--work-tree").arg(&source).args(args);
+            command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+            command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+            run("test", &mut command).expect("git in the remote");
+        };
+        work(&["checkout", "--quiet", "--detach"]);
+        std::fs::write(source.join("a.txt"), "two\n").expect("write");
+        std::fs::create_dir_all(source.join("d/e")).expect("dir");
+        std::fs::write(source.join("d/e/f.rs"), "fn main() {}\n").expect("write");
+        std::fs::write(source.join("big.txt"), "x".repeat(100)).expect("write");
+        work(&["add", "a.txt", "d/e/f.rs", "big.txt"]);
+        work(&["commit", "--quiet", "-m", "merge"]);
+        let merge = head(&source, "HEAD");
+        work(&["checkout", "--quiet", "main"]);
+
+        assert!(store.has(&name, &[&base]).expect("has"));
+        assert!(!store.has(&name, &[&base, &merge]).expect("has"), "no branch has it yet");
+        store.fetch_objects(&System, &name, &url, None, &[&merge, &base]).expect("fetch the commit");
+        assert!(store.has(&name, &[&base, &merge]).expect("has"));
+        assert_eq!(store.refs(&name).expect("refs"), before, "no ref moved");
+
+        let paths: Vec<String> = store.tree(&name, &merge).expect("tree").into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["a.txt", "big.txt", "d/e/f.rs"]);
+        let entry = store.tree(&name, &merge).expect("tree").into_iter().find(|e| e.path == "d/e/f.rs").expect("nested");
+        assert_eq!((entry.mode.as_str(), entry.kind.as_str()), ("100644", "blob"));
+        assert_eq!(store.changed(&name, &base, &merge).expect("diff"), ["a.txt", "big.txt", "d/e/f.rs"]);
+
+        let mut reader = store.reader(&name).expect("reader");
+        assert_eq!(reader.read(&merge, "a.txt", 10).expect("read"), Blob::Bytes(b"two\n".to_vec()));
+        assert_eq!(reader.read(&base, "a.txt", 10).expect("read"), Blob::Bytes(b"one\n".to_vec()));
+        assert_eq!(reader.read(&merge, "big.txt", 10).expect("read"), Blob::TooLarge(100));
+        assert_eq!(reader.read(&merge, "d", 10).expect("read"), Blob::Missing, "a directory");
+        assert_eq!(reader.read(&base, "d/e/f.rs", 10).expect("read"), Blob::Missing);
+        assert_eq!(reader.read(&merge, "d/e/f.rs", 100).expect("read"), Blob::Bytes(b"fn main() {}\n".to_vec()), "after skipping");
+        assert!(matches!(reader.read(&merge, "a\nb", 10), Err(Error::Id(_))));
+        assert!(matches!(reader.read("HEAD", "a.txt", 10), Err(Error::Id(_))));
+        assert!(matches!(store.tree(&name, "--output=x"), Err(Error::Id(_))));
+
+        let ids: Vec<String> = store.tree(&name, &merge).expect("tree").into_iter().map(|e| e.object).collect();
+        let mut asked: Vec<&str> = ids.iter().map(String::as_str).collect();
+        asked.push(&merge);
+        asked.push("0000000000000000000000000000000000000000");
+        let blobs = reader.read_many(&asked, 50).expect("read many");
+        assert_eq!(
+            blobs,
+            [Blob::Bytes(b"two\n".to_vec()), Blob::TooLarge(100), Blob::Bytes(b"fn main() {}\n".to_vec()), Blob::Missing, Blob::Missing],
+            "blobs in order; a commit and an unknown id are missing"
+        );
+        assert_eq!(reader.read(&merge, "a.txt", 10).expect("read after"), Blob::Bytes(b"two\n".to_vec()), "the reader goes on");
+        assert_eq!(reader.read_many(&[], 10).expect("none"), Vec::<Blob>::new());
+        assert!(matches!(reader.read_many(&["HEAD"], 10), Err(Error::Id(_))));
+    }
+}

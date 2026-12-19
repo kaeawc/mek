@@ -1,0 +1,233 @@
+# Machines
+
+A job that needs a machine runs `mek job` on one: it reads its spec from mek, fetches the source, runs
+the spec's `prepare` commands with the network, then its command without, and sends its log and report
+back (`crates/mek-machines/src/job.rs`, `apps/mek/src/cmd/job.rs`). The machine is destroyed after.
+
+## From a pipeline
+
+`test({ workspace })` runs the merge's tests on a performance-8x machine paid for by the repository's owner:
+`rustup show` and `cargo fetch --locked` with the network (offline first, which answers on a warm slot), then `cargo nextest run --workspace --locked
+--offline --no-fail-fast` with none, for at most 30 minutes. The machine starts when the call is made, so a
+pipeline's calls run at once; the check is the report, with the log's end. Without machines (the variables in
+[hosting.md](hosting.md)) it answers "no machine", and mek is red. The worker looks at up to 16 pull requests
+at once, so one waiting on a machine holds up no other.
+
+Every machine check says where its time went, from dispatch to answer, in one line: `start` (booking and the
+provider's calls), `boot and report` (what the machine's own phases leave: its boot and the report's way back),
+`spec`, `source` (a slot's checkout or the tarball), `ready` (handing the files to `job`, a slot's cache), the
+`fetch phase`, the `command`, and `settle` (stopping the machine and settling its booking). The check's value has
+the same numbers as `phases` and `timing`.
+
+`test({ on: "mac" })` runs the same spec on the repository owner's own Mac, through a runner that asks mek for
+work ([runners.md](runners.md)): nothing is booked, as it costs mek nothing. With no runner of the owner's
+online, it answers at once with no machine. `on: "fly"` is the default.
+
+`bazel({ targets, command, configs, sdk, workspace })` builds (`command: "build"`, the default) or tests
+(`"test"`) Bazel targets with a [fetch phase](#the-fetch-phase): Bazel at the version `.bazelversion` names and the
+`sdk` packages, both from mek's pins, then `bazel fetch` and `bazel shutdown` with the network, then the command with
+`--nofetch` and none. Targets start with `//` or `@`, `configs` are `.bazelrc` names. Before any job is made, mek reads
+`.bazelversion`, `MODULE.bazel` and the module files it includes at the merge: a call whose Bazel or SDK package mek
+doesn't pin, or with no `MODULE.bazel`, is refused, and the verdict says why. simee's `ondevice-android` is:
+
+```js
+await bazel({
+  command: "test",
+  targets: ["//ondevice/android:apks", "//ondevice/android/protocol:tests"],
+  configs: ["android", "ci"],
+  sdk: ["build-tools;37.0.0", "platforms;android-37.1"],
+});
+```
+
+## Warm slots
+
+A clean machine builds everything: a cargo workspace's own crates as well as its dependencies. For a repository in
+`MEK_MACHINE_SLOTS` (`owner/name=count:gb`, [hosting.md](hosting.md)), a Fly job runs on a slot instead
+([#162](https://github.com/tinkworks/mek/issues/162), `crates/mek-machines/src/slots.rs`):
+
+- **A slot** is a machine and a volume of `gb` GB of its own, in `MEK_MACHINE_REGION`, made by the slot's first job
+  and named by it (`mek_slot` in the machine's metadata, `mek_<hash>_<n>` the volume, no snapshots). The volume is
+  mounted at `/cache` and `mek job` gets `MEK_JOB_CACHE=/cache`: `CARGO_HOME`, `CARGO_TARGET_DIR` and `RUSTUP_HOME`
+  are there, as on a [runner's slot](runners.md). The first job copies the image's toolchains in.
+- **The source** is a git checkout on the volume (`/cache/src`), moved to the job's commit instead of a tarball:
+  a tarball gives every file the commit's time and cargo would rebuild every crate, a checkout rewrites only the
+  files that changed. Its repository (`/cache/git`) is root's alone, partial (blobs as a checkout needs them), and
+  fetched with the job's token in git's environment, hooks off. On simee, 30 commits and 293 files apart, the move
+  took 2.0 s against 5.2 s for the tarball (2026-12-19, a cloud dev container); a slot's first checkout 6.7 s. The
+  job gets a `.git`. When git fails, the tarball.
+- **Between jobs** the machine is stopped, not removed, and its config names no job: only mek's address and the
+  machine's own token (`MEK_MACHINE_TOKEN`, an HMAC of its id). The next job is noted on mek's board for that
+  machine, its label goes on with Fly's metadata call, and the machine is started as it is; `mek job` asks
+  `GET /machine/seats/{machine}` which job it was started for and gets the job's token and spec in one answer.
+  Only a config that differs (a new image after a deploy, another size) is updated first, with `skip_launch`:
+  Fly applies an update before it starts the machine, 2.5 s of a 3.6 s start on simee (2026-12-19). The image is
+  already on its host, and the build is warm. The rest of the machine's disk starts clean every time. A spare is
+  moved to that config when mek starts, and started for no job then: `mek job` finds no seat and ends.
+- **Which jobs:** only the functions that build: cargo's (`check`, `coverage`, `docs`, `features`, `lint`, `test`)
+  and `bazel`, whose `~/.cache` (Bazel's output base and repository cache) is the volume's `home-cache`, kept between
+  jobs. An Android build also outgrows a machine's 8 GB root file system: simee's ran out of room extracting the JDK
+  on 2026-12-19. `format` and the shell and Python checks take a clean machine and leave the slots free.
+- **Which slot:** a job takes the free slot that last ran its kind (`commands::kind`: the function and the options
+  that change what cargo compiles, so test shards over different packages are one kind), else one that has run
+  none, else any.
+- **Busy or broken:** a job takes a free slot. With none it waits for one, as long as slots have usually taken to
+  come: a second over the 90th percentile of the repository's last 100 acquisitions (a free slot counts as zero;
+  `Slots::patience`, the owner's rule of 2026-12-19), and never past 90 s (`commands::WARM_PATIENCE`, before any is
+  seen): on simee a warm slot's clippy answers in 1.4 s and a clean machine's in about 2 minutes. So a clean machine
+  starts as soon as a warm one is unlikely to come in time. Then, or when Fly refuses the slot's update or start, it gets a clean machine. A `bazel` job,
+  which a clean machine's disk can't hold, waits for as long as it takes (`commands::needs_room`); a repository with
+  no slots gives every job a clean machine at once. A start that got no answer may be running the job, so it gets
+  no second machine.
+- **Full:** at 80% of the volume, the job drops `target/` first and builds cold once.
+- **Whose:** only the named repository's jobs use its slots, so what one job leaves is read by the next of the same
+  repository. A fork never gets a machine.
+- **Paid for:** each job its own run, from its `start` event to the `exit` after it. The volumes every month, run
+  or not: Fly's $0.15 per GB, booked in the owner's budget when mek starts (`auto-mobile-oss/simee=2:100` is
+  $30 of a month).
+
+Measured on simee's `lint` (`cargo clippy --all-targets -- -D warnings`, 47 crates), 2026-12-19, iad, from the
+check's own output and its times on GitHub ([simee#4427](https://github.com/auto-mobile-oss/simee/pull/4427), a
+one-line change to `mek/pull-request.js` each push):
+
+| Where it ran | clippy | Push to check |
+| --- | --- | --- |
+| A clean machine (image pull about 20 s, fetch 15 to 32 s) | about 91 s | about 2 min 8 s |
+| A slot, first job (everything built once) | 106 s | 128 s |
+| A slot, after a checkout that rewrote 11 crates' files | 25.0 s | 40 s |
+| A slot, warm (only `mek/` changed) | 0.61 s | 33 s |
+| GitHub's `linux-lint` on the same kind of push, for comparison | | about 102 s |
+
+Before [#295](https://github.com/tinkworks/mek/pull/295) every warm job re-checked all 47 crates (38 s): the
+`chown` after a checkout changed every file's ctime and owner, so git rewrote all 13,747 files and cargo saw them
+as new. With `core.checkStat=minimal` and `core.trustctime=false` the same move rewrote 284. A warm job's 33 s is
+now almost all before the command: the push reaching mek, the machine's start and the source's fetch.
+
+## The image
+
+[ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`
+([hosting.md](hosting.md)):
+
+- Ubuntu 24.04, pinned by digest, as GitHub's runners: a tenant's C dependencies build here as there.
+- The system packages in [packages.txt](../ci/machine/packages.txt). A pipeline can't install anything;
+  a repository that needs a package asks for it there, and adding one is a mek release (owner's choice,
+  [#164](https://github.com/tinkworks/mek/issues/164)).
+- The Rust toolchains in [toolchains.txt](../ci/machine/toolchains.txt) with clippy and rustfmt, in
+  `/opt/rustup`. A repository that pins another installs it in the job's network phase: the machine runs one
+  job, so `/opt/rustup` belongs to the job's user.
+- cargo-nextest at the version `ci/tools.txt` pins, checked against `ci/tools.sha256`.
+- The tools the machine functions run (docs/design.md, "What a pipeline can call"), each in a layer of its own after
+  the toolchains': shellcheck, shfmt, actionlint, zizmor and cargo-llvm-cov at `ci/tools.txt`'s versions, checked
+  against `ci/tools.sha256`, and Ubuntu's yamllint.
+- A `job` user (uid 1001). `mek job` starts as root, hands the source to `job`, and runs every command
+  as `job`; the command also gets a network namespace with only loopback (`unshare --net`, then `ip link set lo up`: a new namespace's loopback is down, and Bazel's client reaches its server over it).
+
+Its layout on the machine: the source in `/work/src`, `HOME` and `CARGO_HOME` in `/work/home`, and what
+only `mek job` reads (the fetch phase's signed URLs, a packed cache) in `/var/tmp/mek-job`, root's alone.
+
+## The fetch phase
+
+A job that needs downloads gets them before its command, with the network on, and then runs offline
+([#230](https://github.com/tinkworks/mek/issues/230), the owner's decision; `crates/mek-machines/src/fetch.rs`,
+`apps/mek/src/cmd/job/fetching.rs`). In order, all before the command:
+
+1. **Restore.** The spec's `fetch.cache` has signed `GET` URLs for the cache's levels, the job's own first. The
+   first that answers is streamed through `zstd` into the job's home; a level that is missing or breaks partway
+   leaves nothing behind.
+2. **Downloads.** Each file mek pins (`fetch::SDK`, `fetch::BAZEL`) is fetched with `curl`, checked against its
+   SHA-256, and put in the home: a program in `~/bin`, an SDK package's zip unpacked under `~/android-sdk`. One
+   already there from the cache, with the same SHA-256 beside it, is skipped. A pipeline names a package, never a
+   URL; adding one is a mek release.
+3. **`prepare`.** The spec's commands, as the job's user, with the network: for Bazel, `bazel fetch` of the job's
+   targets into the repository cache, then `bazel shutdown`, so the build's server doesn't keep this phase's
+   network.
+4. **Save.** Only when nothing was restored: every process of the job's user is ended, the cache's directories
+   are packed and put to the job's own level with a signed `PUT`. Nothing the command does afterwards reaches the
+   cache.
+
+The command then runs with only loopback, `--nofetch` for Bazel. In `prepare`, the command and the environment's
+values, a leading `~/` is the job's home.
+
+**The key** is a SHA-256 over the files that declare what is fetched (`.bazelversion`, `MODULE.bazel`, its lock,
+each `include()`d module file and `lock_file`), the downloads and the `prepare` commands. A key that misses a file
+costs downloads, never a wrong build: Bazel's repository cache is addressed by each file's own SHA-256, and the
+fetch phase still runs after a restore and gets what the cache lacks.
+
+**The levels** follow [Who may write the cache](design.md#who-may-write-the-cache): a run of main reads and writes
+`fetch/<owner>/<repo>/main/<key>`; a pull request reads its own level, then main's, and writes only
+`.../pr-<n>/<key>`. What `bazel fetch` runs is not only mek's code: a repository's module extensions and
+repository rules run in that phase, as the job's user, with no secret on the machine. What they leave reaches
+only their own level, and main's only from main.
+
+**The objects** of a level are the packed `tar.zst` cut into parts of 4 GiB, `<key>.tar.zst.0` to `.7` (one `PUT`
+each, under R2's 5 GiB for a single upload), and `<key>.manifest`, which names each part's length and is written
+last: a save cut off partway leaves no manifest, and the level counts as missing. A cache over 32 GiB packed isn't
+saved, and the log says so. simee's Android repository cache was 5.9 GB packed on 2026-12-19 (the
+`mek / bazel` check's log on simee#4428), over the single object's 4 GiB that came before.
+
+**On a warm slot** the cache's directories under `~/.cache` are the volume's, and `~/.cache/mek-fetch-key` records
+whose they are. The same key: nothing is restored or saved. Another key: nothing is restored (the fetch adds what
+that cache lacks, which beats unpacking gigabytes over it), and the save runs only when the job's level has no
+manifest yet. On a slot the parts are cut on the volume, not the 8 GB root file system.
+
+**The store** is any S3-compatible bucket, Cloudflare R2 first (no charge for traffic out). mek signs one URL per
+object and method (AWS Signature Version 4, `crates/mek-machines/src/store.rs`, checked against AWS's own example)
+and never carries the bytes. Its variables, all needed, none with a default: `MEK_CACHE_ENDPOINT`
+(`https://<account>.r2.cloudflarestorage.com`), `MEK_CACHE_BUCKET`, `MEK_CACHE_KEY_ID`, `MEK_CACHE_SECRET`, and
+`MEK_CACHE_REGION` (default `auto`). Without them a job downloads everything every time. A pull request's
+level is `pr-<number>`; a merge group reads main's and writes nothing. Nothing writes main's level until mek runs
+pipelines on pushes to main. A pull request's level
+should go when it closes: a lifecycle rule on `fetch/*/*/pr-*` that expires objects after 14 days does that
+without mek asking the store anything.
+
+**For simee's `ondevice-android`** the cache holds Bazel, two Android SDK packages and Bazel's repository
+cache. Measured on 2026-12-19 from a cloud dev container, by a `HEAD` of each artifact in
+`ondevice/android/maven_install.json` at simee bfaa080: the 262 of its 474 Maven artifacts served by Google's Maven
+are 82 MB. Not measured yet: the other 212, on Maven Central, and Robolectric's 12 `android-all-instrumented` jars
+(Central redirects to a host that container couldn't reach), Bazel, the SDK packages and the JDK Bazel fetches. A
+run of the job on a machine puts the cache's packed size and the restore, download and save times here; the
+report's `restore_ms`, `download_ms` and `save_ms` carry them.
+
+### The remote cache
+
+A Bazel job's command has no network, so it reaches grotz (tinkworks/grotz) through `mek job`
+(`apps/mek/src/cmd/job/proxy.rs`, #59): a unix socket at `~/.mek-cache.sock` that `mek job` serves from outside the
+command's network namespace, forwarding each gRPC call over one HTTP/2 connection to `<GROTZ_APP>.flycast:8081`,
+Fly's private network, where traffic within `iad` isn't billed and `.flycast` wakes grotz. `bazel()` adds
+`--remote_cache=grpc://mek-cache --remote_proxy=unix:~/.mek-cache.sock --remote_upload_local_results=false` before
+the targets. The proxy adds `x-grotz-key` and `x-grotz-client: <owner>/<repo>/mek` to every call, replacing any the
+job sent, so the key is in the spec's fetch phase only and never in the command's arguments, environment or log. It
+answers `UpdateActionResult` with `PERMISSION_DENIED`: a pull request reads what main's builds left and writes
+nothing. Variables, both needed, no default: `GROTZ_APP`, `GROTZ_KEY`. Without them Bazel jobs build with no remote
+cache. Before the command, `mek job` makes one `GetCapabilities` call upstream (5 s at most): Bazel stops a
+build whose remote cache won't answer it, so when grotz doesn't, the job drops the remote flags, says so in its
+log and builds without the cache. grotz's app needs a flycast address and a plain HTTP/2 service on 8081 for
+this route (`fly ips allocate-v6 --private` on grotz's side).
+
+## Measured
+
+On 2026-12-19, in a cloud dev container (x86_64), built with `docker build -f ci/machine/Dockerfile .`:
+
+| What | Value |
+| --- | --- |
+| Image, unpacked | 3.54 GB: packages 1.18 GB, two toolchains 1.3 GB, mek 34 MB, nextest 37 MB |
+| Image, gzip -1 (`docker save \| gzip -1 \| wc -c`) | 897 MB: a Fly host pulls this once, then keeps it |
+| Cold build | about 3 minutes; a deploy that changes only mek rebuilds the last layers |
+| The machine functions' tools (2026-12-19, layers built alone on `ubuntu:24.04` with `docker build`) | 70 MB unpacked: shellcheck 16 MB, shfmt 3.6 MB, actionlint 6 MB, zizmor 40 MB, cargo-llvm-cov 4.6 MB; yamllint 47 MB on a bare Ubuntu with its Python, less here where packages.txt has python3 |
+| A job: repo-rules at 03c924e, `cargo fetch --locked` then `cargo nextest run --offline` | 11.4 s in all: spec 4 ms, fetch and unpack 1.4 s, prepare and run 9.4 s; 49 of 50 tests passed |
+
+The test that failed reads `git ls-files`: a tarball has no `.git`. Tests that need git history wait for
+mek's own git service ([#185](https://github.com/tinkworks/mek/issues/185)), which gives a real checkout.
+
+## Spare machines
+
+A clean machine lands on whichever Fly host has room. On a host that never pulled the machine image, the pull
+takes about 20 s: 19.5 s and 19.9 s for simee's first two jobs (iad, 2026-12-19, from the machines' Fly logs).
+On a host that has an earlier `machine-<sha>` image, a newer one pulls only the changed top layer: 0.81 to 1.41 s,
+median about 1.0 s, over 8 updates of simee's slot machines the same day.
+
+So mek keeps `MEK_MACHINE_SPARES` spare machines: slots with no volume, stopped between jobs, made at start and
+moved to each new image then by running `/bin/true` on them (`FlyProvider::prewarm`). A job with no free slot
+takes a free spare (an update of its config, then a start, as a slot's), and only when every spare is busy gets
+a new machine. A spare's root filesystem is the image's again at each start: nothing of one job is left for the
+next. A stopped spare costs only its root filesystem.
+

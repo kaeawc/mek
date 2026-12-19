@@ -51,6 +51,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures",
+ "password-hash",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -199,6 +211,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "base64ct"
+version = "1.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -214,12 +232,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "blowfish"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
+dependencies = [
+ "byteorder",
+ "cipher",
 ]
 
 [[package]]
@@ -302,6 +339,16 @@ dependencies = [
  "regex-automata",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "cipher"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+dependencies = [
+ "crypto-common",
+ "inout",
 ]
 
 [[package]]
@@ -1112,6 +1159,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1134,6 +1190,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -1160,6 +1217,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "js-sys"
@@ -1201,12 +1264,13 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock-rules"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97896a9c88b6d443acd11eef234ea4ac54fb14e413589e9fc9729cf8d495c406"
+checksum = "399f4ac02337264ef8d8acf13d1afa43979a50e380ff09b2235531abc553ced2"
 dependencies = [
  "serde",
  "toml",
+ "toml_parser",
 ]
 
 [[package]]
@@ -1272,13 +1336,20 @@ dependencies = [
  "bytes",
  "clap",
  "erk-store",
+ "futures-util",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mek-accounts",
  "mek-cli",
  "mek-client",
  "mek-core",
  "mek-db",
+ "mek-git",
  "mek-github",
  "mek-jobs",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-server",
@@ -1286,8 +1357,28 @@ dependencies = [
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
+ "pgmem",
  "psychoscript",
+ "ring",
  "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mek-accounts"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "base64",
+ "mek-core",
+ "mek-db",
+ "mek-ux",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -1323,6 +1414,7 @@ dependencies = [
  "tear-pbt",
  "thiserror",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -1386,6 +1478,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mek-git"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "mek-core",
+ "mek-testkit",
+ "thiserror",
+]
+
+[[package]]
 name = "mek-github"
 version = "0.1.0"
 dependencies = [
@@ -1393,15 +1495,20 @@ dependencies = [
  "base64",
  "bytes",
  "ci-verdict",
+ "futures-util",
  "http",
  "lock-rules",
  "mek-client",
  "mek-core",
+ "mek-git",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
+ "mek-settings",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
+ "one-unit",
  "psychoscript",
  "repo-rules",
  "ring",
@@ -1435,9 +1542,18 @@ dependencies = [
 name = "mek-machines"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http",
+ "mek-client",
  "mek-core",
+ "mek-db",
+ "ring",
+ "serde",
+ "serde_json",
  "tear-pbt",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1472,21 +1588,27 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "bytes",
  "erk-scan",
  "futures-util",
  "http",
  "hyper",
  "hyper-util",
+ "mek-accounts",
+ "mek-client",
  "mek-core",
  "mek-db",
  "mek-github",
  "mek-jobs",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-settings",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",
+ "mek-ux",
+ "reseetz-receipt",
  "ring",
  "serde",
  "serde_json",
@@ -1550,6 +1672,7 @@ dependencies = [
  "mek-cli",
  "serde",
  "serde_json",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -1692,6 +1815,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "one-unit"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61219681b7b838477847e701f79a3e7d1f127712370b70d937e18e5b7365e0fc"
 
 [[package]]
 name = "openssl-probe"
@@ -2025,6 +2154,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "password-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
+dependencies = [
+ "phc",
+]
+
+[[package]]
 name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2045,6 +2183,115 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "pgmem"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffcd996bea0fce6a80df3c483ba908b76ac7d054a7116e816f04f69ec1d1bab4"
+dependencies = [
+ "pgmem-exec",
+ "pgmem-parse",
+ "pgmem-storage",
+ "pgmem-types",
+ "pgmem-wire",
+ "tokio",
+]
+
+[[package]]
+name = "pgmem-catalog"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddfd9d0e7096c33811a85fe69976dee1879d1d6643edba613df392f2eae58e27"
+dependencies = [
+ "pgmem-ir",
+ "pgmem-types",
+]
+
+[[package]]
+name = "pgmem-exec"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06bacb2d1bcb0efc57827af2bd70d0297b3875b24311ee068d8f12308b15a2c8"
+dependencies = [
+ "blowfish",
+ "getrandom 0.4.3",
+ "md-5",
+ "pgmem-catalog",
+ "pgmem-ir",
+ "pgmem-parse",
+ "pgmem-storage",
+ "pgmem-types",
+ "regex",
+ "serde_json",
+ "sha2",
+ "sqlparser",
+]
+
+[[package]]
+name = "pgmem-ir"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c881792807a7ac98e3521dea0d7bfdeec0422bb352cc4ff9534bd6edacce9b1d"
+
+[[package]]
+name = "pgmem-parse"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d588165cb1678e1e80e0b4ad1f0057ddd3b4d579945e674ad81fb5291f299cf"
+dependencies = [
+ "pgmem-ir",
+ "pgmem-types",
+ "sqlparser",
+]
+
+[[package]]
+name = "pgmem-storage"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f3269db7f230ef394ff6f0662a1414ca641bec7f220e7aed9099c938aa0b8"
+dependencies = [
+ "pgmem-catalog",
+ "pgmem-types",
+]
+
+[[package]]
+name = "pgmem-types"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cca5b31ca91ce8774d3545ed357746cd64ed556f43d97ab7e42a5b11f89f59c1"
+dependencies = [
+ "jiff",
+ "num-bigint 0.5.1",
+ "num-integer",
+ "num-traits",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "pgmem-wire"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1cbab0e2f95741b5f976528b2c8527794056284b0c28adf0cdc4a2c666982fb"
+dependencies = [
+ "pgmem-exec",
+ "pgmem-ir",
+ "pgmem-parse",
+ "pgmem-storage",
+ "pgmem-types",
+ "tokio",
+]
+
+[[package]]
+name = "phc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
+dependencies = [
+ "base64ct",
+ "ctutils",
+]
 
 [[package]]
 name = "phf"
@@ -2452,15 +2699,24 @@ dependencies = [
 
 [[package]]
 name = "repo-rules"
-version = "0.4.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e60b8bd0688baa890578b073702afad303998260928f5a6e2fcc743a603b87"
+checksum = "edd1a0e58a2a4d4237d489b6de3159260062fe0b407679d2d66e72ade64d3bbf"
 dependencies = [
  "anyhow",
  "globset",
  "regex",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "reseetz-receipt"
+version = "0.1.0"
+source = "git+https://github.com/tinkworks/reseetz?rev=88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d#88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d"
+dependencies = [
+ "ring",
+ "thiserror",
 ]
 
 [[package]]
@@ -2809,6 +3065,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sqlparser"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
+dependencies = [
+ "log",
 ]
 
 [[package]]

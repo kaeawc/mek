@@ -21,9 +21,17 @@ use std::time::Duration;
 /// The longest answer mek reads. A pull request with a long description is some 300 KB.
 pub(crate) const MAX_ANSWER: usize = 2 << 20;
 
-/// The longest mek waits for a rate limit to end. Other pull requests wait too, but they would meet the
-/// same limit.
-pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
+/// The longest answer mek reads at all: a repository's whole tree, which [`MAX_ANSWER`] can't hold. GitHub
+/// lists at most 100,000 entries, about 30 MB with the fields it sends; auto-mobile-oss/simee's 15,234 were
+/// 4.3 MB on 2026-12-18 (`gh api repos/auto-mobile-oss/simee/git/trees/<tree>?recursive=1 | wc -c`). Only
+/// [`InstallationApi::tree_entries`] may read more than [`MAX_ANSWER`].
+pub(crate) const MAX_TREE: usize = 48 << 20;
+
+/// The longest mek waits for a rate limit to end before it gives up on a pull request ("not judged"). GitHub's
+/// limit is hourly, so a wait can be minutes: on 2026-12-19 12:25 UTC it was 218 s, and 60 s gave up on every
+/// pull request instead of judging them at the reset. A newer push stops the wait (`Worker::run`), and the other
+/// pull requests are looked at meanwhile, up to `MAX_LOOKING` at once.
+pub(crate) const MAX_WAIT: Duration = Duration::from_mins(15);
 
 /// The name of the check on a commit.
 pub(crate) const CHECK: &str = "mek / Cargo.lock";
@@ -55,7 +63,7 @@ impl Http for HttpClient {
 
 /// The client for GitHub's API, with its limits.
 pub fn http_client() -> Result<HttpClient, mek_client::Error> {
-    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_ANSWER), ..ClientOptions::default() })
+    HttpClient::new(ClientOptions { timeout: Duration::from_secs(20), max_body: Some(MAX_TREE), ..ClientOptions::default() })
 }
 
 /// Why a call failed. `what` says which.
@@ -78,6 +86,9 @@ pub enum Error {
     NotMerged,
     #[error("runs: {0}")]
     Runs(mek_runs::Error),
+    /// The mirror's git failed, or couldn't run.
+    #[error("mirror: {0}")]
+    Mirror(mek_git::Error),
 }
 
 impl Error {
@@ -89,6 +100,8 @@ impl Error {
             Error::RateLimited { wait, .. } => *wait <= MAX_WAIT,
             Error::Busy | Error::NotMerged => true,
             Error::Runs(error) => matches!(error, mek_runs::Error::Store(_)),
+            // A fetch that failed is most often the network; the others won't change by waiting.
+            Error::Mirror(error) => matches!(error, mek_git::Error::Git { .. }),
             Error::Answer { .. } | Error::Key => false,
         }
     }
@@ -238,6 +251,86 @@ pub(crate) struct Github {
     pub(crate) app_id: u64,
     pub(crate) key: AppKey,
     pub(crate) clock: SharedClock,
+    /// Installation tokens still good, so a look doesn't wait ~190 ms for a new one (#211).
+    pub(crate) tokens: Tokens,
+    /// GET answers with their `ETag`, so asking again costs nothing of the rate limit when nothing changed.
+    pub(crate) answers: Answers,
+}
+
+/// Earlier GET answers by URL and `Accept`, each with the `ETag` GitHub gave it. Asked again with
+/// `If-None-Match`, GitHub answers 304 when nothing changed, and a 304 counts nothing against the hour's
+/// budget (docs.github.com, "Rate limits for the REST API", conditional requests). GitHub checks the token
+/// before it compares tags, so an answer is only handed back to a caller GitHub let read it. At most
+/// [`Answers::MAX_BYTES`] of bodies are kept; the oldest go first.
+#[derive(Default)]
+pub(crate) struct Answers(std::sync::Mutex<AnswersInner>);
+
+#[derive(Default)]
+pub(crate) struct AnswersInner {
+    by_key: std::collections::HashMap<String, (HeaderValue, Response)>,
+    order: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+impl Answers {
+    /// The bodies kept, at most: simee's largest reads are trees of a few MiB.
+    const MAX_BYTES: usize = 32 << 20;
+
+    fn tag(&self, key: &str) -> Option<HeaderValue> {
+        mek_core::clock::lock(&self.0).by_key.get(key).map(|(tag, _)| tag.clone())
+    }
+
+    /// The answer kept for `key`, as a fresh 200.
+    fn kept(&self, key: &str) -> Option<Response> {
+        let inner = mek_core::clock::lock(&self.0);
+        inner.by_key.get(key).map(|(_, answer)| answer.clone())
+    }
+
+    fn keep(&self, key: String, tag: HeaderValue, answer: &Response) {
+        let size = answer.body.len();
+        if size > Self::MAX_BYTES {
+            return;
+        }
+        let mut inner = mek_core::clock::lock(&self.0);
+        if let Some((_, old)) = inner.by_key.remove(&key) {
+            inner.bytes = inner.bytes.saturating_sub(old.body.len());
+            inner.order.retain(|k| k != &key);
+        }
+        while inner.bytes.saturating_add(size) > Self::MAX_BYTES {
+            let Some(oldest) = inner.order.pop_front() else { break };
+            if let Some((_, old)) = inner.by_key.remove(&oldest) {
+                inner.bytes = inner.bytes.saturating_sub(old.body.len());
+            }
+        }
+        inner.bytes = inner.bytes.saturating_add(size);
+        inner.order.push_back(key.clone());
+        inner.by_key.insert(key, (tag, answer.clone()));
+    }
+}
+
+/// Installation tokens by installation, repository and permissions, each with when it stops being used: 5
+/// minutes before GitHub's `expires_at`, an hour after it was made. A 401 for a token forgets it.
+#[derive(Default)]
+pub(crate) struct Tokens(std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>);
+
+impl Tokens {
+    /// How long before GitHub's `expires_at` a token is no longer handed out, so no call starts with one about to end.
+    const MARGIN_MS: i64 = 5 * 60 * 1000;
+
+    fn get(&self, key: &str, now_ms: i64) -> Option<Secret> {
+        let tokens = mek_core::clock::lock(&self.0);
+        tokens.get(key).filter(|(_, until)| now_ms < *until).map(|(token, _)| Secret(token.clone()))
+    }
+
+    fn keep(&self, key: String, token: &str, expires_at: Option<&str>) {
+        let Some(until) = expires_at.and_then(crate::time::rfc3339_ms).map(|ms| ms.saturating_sub(Self::MARGIN_MS)) else { return };
+        let mut tokens = mek_core::clock::lock(&self.0);
+        tokens.insert(key, (token.to_owned(), until));
+    }
+
+    fn forget(&self, token: &str) {
+        mek_core::clock::lock(&self.0).retain(|_, (kept, _)| kept != token);
+    }
 }
 
 impl Github {
@@ -250,19 +343,58 @@ impl Github {
         raw: bool,
         body: Option<serde_json::Value>,
     ) -> Result<Response, Error> {
+        self.call_up_to(what, method, path, token, raw, body, MAX_ANSWER).await
+    }
+
+    /// [`Github::call`], reading an answer of at most `max` bytes (at most [`MAX_TREE`]: the client stops there).
+    #[expect(clippy::too_many_arguments, reason = "`call`'s arguments and the one limit that differs")]
+    async fn call_up_to(
+        &self,
+        what: &'static str,
+        method: Method,
+        path: &str,
+        token: &Secret,
+        raw: bool,
+        body: Option<serde_json::Value>,
+        max: usize,
+    ) -> Result<Response, Error> {
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.0)).map_err(|_| Error::Answer { what })?;
         // Keeps it out of every `Debug`, so out of hyper's and h2's trace logs too.
         authorization.set_sensitive(true);
         let accept = if raw { "application/vnd.github.raw+json" } else { "application/vnd.github+json" };
-        let headers = [
+        let mut headers = vec![
             (header::AUTHORIZATION, authorization),
             (header::ACCEPT, HeaderValue::from_static(accept)),
             (header::USER_AGENT, HeaderValue::from_static("mek")),
             (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
         ];
+        let key = (method == Method::GET).then(|| format!("{accept} {path}"));
+        let tag = key.as_deref().and_then(|key| self.answers.tag(key));
+        if let Some(tag) = &tag {
+            headers.push((header::IF_NONE_MATCH, tag.clone()));
+        }
         let body = body.map(|b| Bytes::from(b.to_string()));
         let answer = self.http.send(method, &format!("{}{path}", self.api), &headers, body).await;
-        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        let mut answer = answer.map_err(|source| Error::Transport { what, source })?;
+        budget(&answer);
+        if let Some(key) = &key {
+            if answer.status == StatusCode::NOT_MODIFIED {
+                match self.answers.kept(key) {
+                    Some(kept) => answer = kept,
+                    None => return Err(Error::Status { what, status: answer.status }),
+                }
+            } else if answer.status == StatusCode::OK
+                && let Some(tag) = answer.headers.get(header::ETAG)
+            {
+                self.answers.keep(key.clone(), tag.clone(), &answer);
+            }
+        }
+        if answer.status == StatusCode::UNAUTHORIZED {
+            self.tokens.forget(&token.0);
+        }
+        if answer.body.len() > max {
+            return Err(Error::Transport { what, source: mek_client::Error::TooLarge(max) });
+        }
         match rate_limit(&answer, self.clock.unix()) {
             Some(wait) => Err(Error::RateLimited { what, wait }),
             None => Ok(answer),
@@ -273,6 +405,44 @@ impl Github {
     /// more. It lasts an hour; mek uses it for one look at one pull request.
     pub(crate) async fn installation<'a>(&'a self, id: u64, repository: &'a Repository) -> Result<InstallationApi<'a>, Error> {
         self.installation_with(id, repository, PERMISSIONS).await
+    }
+
+    /// The id of the App's installation on `repository`: what a run resumed after a restart is looked at with.
+    pub(crate) async fn installation_of(&self, repository: &Repository) -> Result<u64, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            id: u64,
+        }
+        let what = "finding the App's installation";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        let path = format!("/repos/{repository}/installation");
+        let answer: Answer = read(what, &self.call(what, Method::GET, &path, &app, false, None).await?)?;
+        Ok(answer.id)
+    }
+
+    /// The GitHub login a person's own token (the App's user token from `mek box login`) belongs to: one
+    /// `GET /user`, never kept in the answers' cache, so one person's answer is never another's.
+    pub(crate) async fn user_login(&self, token: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            login: String,
+        }
+        let what = "reading who signed in";
+        let mut authorization = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| Error::Answer { what })?;
+        authorization.set_sensitive(true);
+        let headers = vec![
+            (header::AUTHORIZATION, authorization),
+            (header::ACCEPT, HeaderValue::from_static("application/vnd.github+json")),
+            (header::USER_AGENT, HeaderValue::from_static("mek")),
+            (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
+        ];
+        let answer = self.http.send(Method::GET, &format!("{}/user", self.api), &headers, None).await;
+        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        if answer.body.len() > MAX_ANSWER {
+            return Err(Error::Transport { what, source: mek_client::Error::TooLarge(MAX_ANSWER) });
+        }
+        let answer: Answer = read(what, &answer)?;
+        if is_login(&answer.login) { Ok(answer.login) } else { Err(Error::Answer { what }) }
     }
 
     /// The login of the App's bot, `<slug>[bot]`: who GitHub says opened what the App opened.
@@ -299,13 +469,21 @@ impl Github {
         #[derive(Deserialize)]
         struct Token {
             token: String,
+            #[serde(default)]
+            expires_at: Option<String>,
         }
         let what = "asking for a token";
-        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
         let permissions: serde_json::Map<_, _> = permissions.iter().map(|(name, level)| ((*name).to_owned(), json!(level))).collect();
+        let key = format!("{id} {repository} {}", serde_json::Value::Object(permissions.clone()));
+        let now_ms = crate::time::unix_ms(&*self.clock);
+        if let Some(token) = self.tokens.get(&key, now_ms) {
+            return Ok(InstallationApi { github: self, repository, token });
+        }
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
         let body = json!({"repositories": [repository.name()], "permissions": permissions});
         let answer = self.call(what, Method::POST, &format!("/app/installations/{id}/access_tokens"), &app, false, Some(body)).await?;
         let token: Token = read(what, &answer)?;
+        self.tokens.keep(key, &token.token, token.expires_at.as_deref());
         Ok(InstallationApi { github: self, repository, token: Secret(token.token) })
     }
 }
@@ -318,6 +496,17 @@ pub(crate) struct InstallationApi<'a> {
 }
 
 impl InstallationApi<'_> {
+    /// The installation token, for a machine to fetch the repository's tarball: it reads only this
+    /// repository, and expires within the hour.
+    pub(crate) fn token(&self) -> String {
+        self.token.0.clone()
+    }
+
+    /// The installation token, for git: it reads the repository with [`PERMISSIONS`]' `contents: read`.
+    pub(crate) fn git_token(&self) -> mek_git::Token {
+        mek_git::Token::new(self.token.0.clone())
+    }
+
     async fn get<T: DeserializeOwned>(&self, what: &'static str, path: &str) -> Result<T, Error> {
         let path = format!("/repos/{}{path}", self.repository);
         read(what, &self.github.call(what, Method::GET, &path, &self.token, false, None).await?)
@@ -378,6 +567,25 @@ impl InstallationApi<'_> {
             repository_id: answer.base.repo.id,
             labels: answer.labels.into_iter().map(|label| label.name).collect(),
         })
+    }
+
+    /// What `login` may do in the repository now, as GitHub's role name (`admin`, `maintain`, `write`,
+    /// `triage`, `read`, or a custom role's name); `none` for a stranger. One call.
+    pub(crate) async fn role_of(&self, login: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            role_name: String,
+        }
+        let what = "reading a person's role";
+        if !is_login(login) {
+            return Err(Error::Answer { what });
+        }
+        match self.get::<Answer>(what, &format!("/collaborators/{login}/permission")).await {
+            Ok(answer) => Ok(answer.role_name),
+            // GitHub's answer for a login it doesn't know, or one it won't say about.
+            Err(Error::Status { status: StatusCode::NOT_FOUND, .. }) => Ok("none".to_owned()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The repository's default branch and its number, from GitHub. A `workflow_run` event has no default
@@ -574,6 +782,39 @@ impl InstallationApi<'_> {
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
 
+    /// Starts `workflow` from `branch`'s copy of it, with these inputs, and answers the run it started: its id
+    /// and page (GitHub's `return_run_details`, 2026-02). It needs a token that may write to Actions.
+    pub(crate) async fn dispatch_run(
+        &self,
+        workflow: &str,
+        branch: &str,
+        inputs: serde_json::Value,
+    ) -> Result<(u64, Option<String>), Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            workflow_run_id: u64,
+            #[serde(default)]
+            html_url: Option<String>,
+        }
+        let what = "starting a workflow";
+        let path = format!("/repos/{}/actions/workflows/{}/dispatches", self.repository, encoded(workflow).replace('/', "%2F"));
+        let body = json!({"ref": branch, "inputs": inputs, "return_run_details": true});
+        let answer: Answer = read(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)?;
+        Ok((answer.workflow_run_id, answer.html_url))
+    }
+
+    /// An Actions run's status (`queued`, `in_progress`, `completed`, ...) and, once completed, its conclusion.
+    pub(crate) async fn run_state(&self, run: u64) -> Result<(String, Option<String>), Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            status: String,
+            #[serde(default)]
+            conclusion: Option<String>,
+        }
+        let answer: Answer = self.get("reading the run", &format!("/actions/runs/{run}")).await?;
+        Ok((answer.status, answer.conclusion))
+    }
+
     /// An Actions run's page on GitHub.
     pub(crate) async fn run_url(&self, run: u64) -> Result<Option<String>, Error> {
         #[derive(Deserialize)]
@@ -677,7 +918,8 @@ impl InstallationApi<'_> {
             truncated: bool,
         }
         let what = "listing the commit's files";
-        let answer: Answer = self.get(what, &format!("/git/trees/{at}?recursive=1")).await?;
+        let path = format!("/repos/{}/git/trees/{at}?recursive=1", self.repository);
+        let answer: Answer = read(what, &self.github.call_up_to(what, Method::GET, &path, &self.token, false, None, MAX_TREE).await?)?;
         if answer.truncated || answer.tree.len() > 100_000 {
             return Err(Error::Answer { what });
         }
@@ -700,7 +942,7 @@ impl InstallationApi<'_> {
     /// or a pipeline named and mek validated, never raw text from a stranger: it is percent-encoded here.
     pub(crate) async fn file(&self, what: &'static str, at: &Sha, path: &str, max: usize) -> Result<File, Error> {
         let path = format!("/repos/{}/contents/{}?ref={at}", self.repository, encoded(path));
-        match self.github.call(what, Method::GET, &path, &self.token, true, None).await {
+        match self.github.call_up_to(what, Method::GET, &path, &self.token, true, None, max.saturating_add(1).min(MAX_TREE)).await {
             Ok(answer) if answer.status == StatusCode::NOT_FOUND => Ok(File::Missing),
             Ok(answer) if answer.body.len() > max => Ok(File::TooLarge),
             Ok(answer) => success(what, &answer).map(|()| File::Bytes(answer.body)),
@@ -740,7 +982,10 @@ impl InstallationApi<'_> {
         Ok(answer.check_runs.into_iter().map(|run| (run.name, run.external_id.unwrap_or_default())).collect())
     }
 
-    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<(), Error> {
+    /// Posts a finished check. With `started_ms`, when its work began (milliseconds since the Unix epoch), it
+    /// carries `started_at`, and GitHub shows how long it took. `completed_at` is left to GitHub: it orders
+    /// `filter=latest` by it, and the newest check must be the last posted by GitHub's clock, not mek's.
+    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict, started_ms: Option<i64>) -> Result<(), Error> {
         let what = "posting the check";
         let body = json!({
             "name": name,
@@ -751,7 +996,31 @@ impl InstallationApi<'_> {
             "output": {"title": verdict.title, "summary": verdict.summary},
         });
         let path = format!("/repos/{}/check-runs", self.repository);
+        let now = crate::time::unix_ms(&*self.github.clock);
+        // 0 is a delivery restored without its time; a start after now is mek's clock running ahead.
+        let started = started_ms.filter(|ms| *ms > 0).map(|ms| ms.min(now)).and_then(crate::time::rfc3339);
+        if let Some(started) = started {
+            let mut timed = body.clone();
+            timed["started_at"] = json!(started);
+            let answer = self.github.call(what, Method::POST, &path, &self.token, false, Some(timed)).await?;
+            // GitHub refuses a start after its own now. The check matters more than its time: post it without.
+            if answer.status != StatusCode::UNPROCESSABLE_ENTITY {
+                return success(what, &answer);
+            }
+        }
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
+    }
+}
+
+/// Below this many calls left in the hour, each answer logs what is left, so a run that spends the budget shows
+/// in the log before GitHub refuses.
+const LOW_BUDGET: u64 = 500;
+
+/// Logs the hour's budget when it runs low, from GitHub's `x-ratelimit-*` headers.
+fn budget(answer: &Response) {
+    let number = |name: &str| answer.headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    if let Some(left) = number("x-ratelimit-remaining").filter(|left| *left < LOW_BUDGET) {
+        tracing::warn!(left, limit = number("x-ratelimit-limit"), reset = number("x-ratelimit-reset"), "GitHub's hourly budget is low");
     }
 }
 
@@ -791,7 +1060,113 @@ fn success(what: &'static str, answer: &Response) -> Result<(), Error> {
 }
 
 /// Reads an answer. serde's own message is dropped: it can quote the value it didn't expect.
+/// Whether `login` is a GitHub login: 1 to 39 letters, digits and single hyphens, not at either end.
+pub fn is_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+}
+
 fn read<T: DeserializeOwned>(what: &'static str, answer: &Response) -> Result<T, Error> {
     success(what, answer)?;
     serde_json::from_slice(&answer.body).map_err(|_| Error::Answer { what })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token is handed out until 5 minutes before it expires, never without an expiry, and not after a 401.
+    #[test]
+    fn a_token_is_kept_until_shortly_before_it_expires() {
+        let tokens = Tokens::default();
+        let expires = "2026-12-18T21:00:00Z";
+        let at = crate::time::rfc3339_ms(expires).expect("a time");
+        tokens.keep("k".to_owned(), "ghs_a", Some(expires));
+        tokens.keep("never".to_owned(), "ghs_b", None);
+        assert_eq!(tokens.get("k", at - Tokens::MARGIN_MS - 1).map(|t| t.0), Some("ghs_a".to_owned()));
+        assert!(tokens.get("k", at - Tokens::MARGIN_MS).is_none(), "5 minutes before it expires");
+        assert!(tokens.get("never", 0).is_none(), "no expiry, not kept");
+        assert!(tokens.get("other", 0).is_none());
+        tokens.forget("ghs_a");
+        assert!(tokens.get("k", 0).is_none(), "a 401 forgets it");
+    }
+
+    /// Answers 200 with an `ETag` the first time, then 304 to a request that names it; records each request's
+    /// `If-None-Match`.
+    #[derive(Default)]
+    struct Tagged {
+        asked: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl Http for Tagged {
+        fn send<'a>(
+            &'a self,
+            _method: Method,
+            _url: &'a str,
+            headers: &'a [(HeaderName, HeaderValue)],
+            _body: Option<Bytes>,
+        ) -> BoxFut<'a, Result<Response, mek_client::Error>> {
+            let tag = headers.iter().find(|(k, _)| k == header::IF_NONE_MATCH).map(|(_, v)| v.to_str().expect("ascii").to_owned());
+            mek_core::clock::lock(&self.asked).push(tag.clone());
+            let mut answer = Response {
+                status: StatusCode::OK,
+                version: http::Version::HTTP_2,
+                headers: http::HeaderMap::new(),
+                body: Bytes::from_static(b"{\"id\":7}"),
+            };
+            answer.headers.insert(header::ETAG, HeaderValue::from_static("\"t1\""));
+            if tag.as_deref() == Some("\"t1\"") {
+                answer.status = StatusCode::NOT_MODIFIED;
+                answer.body = Bytes::new();
+            }
+            Box::pin(std::future::ready(Ok(answer)))
+        }
+    }
+
+    /// A GET asked again names the `ETag` it got, and GitHub's 304 (which costs nothing of the hour's budget)
+    /// is answered with the body kept from the first time. A POST is never kept or tagged.
+    #[tokio::test]
+    async fn a_get_asked_again_is_answered_from_its_etag() {
+        let http = Arc::new(Tagged::default());
+        let github = Github {
+            http: http.clone(),
+            api: "https://api.github.test".to_owned(),
+            app_id: 1,
+            key: AppKey::parse(&mek_testkit::rsa_key()).expect("a key"),
+            clock: Arc::new(mek_core::clock::Fake::default()),
+            tokens: Tokens::default(),
+            answers: Answers::default(),
+        };
+        let token = Secret("ghs_t".to_owned());
+        for _ in 0..2 {
+            let answer = github.call("reading", Method::GET, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(&answer.body[..], b"{\"id\":7}");
+        }
+        github.call("writing", Method::POST, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+        assert_eq!(*mek_core::clock::lock(&http.asked), [None, Some("\"t1\"".to_owned()), None]);
+    }
+
+    /// Bodies past the cap push out the oldest answers, never the newest.
+    #[test]
+    fn the_kept_answers_stay_under_their_cap() {
+        let answers = Answers::default();
+        let big = |n: u8| Response {
+            status: StatusCode::OK,
+            version: http::Version::HTTP_2,
+            headers: http::HeaderMap::new(),
+            body: Bytes::from(vec![n; Answers::MAX_BYTES / 2 + 1]),
+        };
+        let tag = HeaderValue::from_static("\"t\"");
+        answers.keep("a".to_owned(), tag.clone(), &big(1));
+        answers.keep("b".to_owned(), tag.clone(), &big(2));
+        assert!(answers.kept("a").is_none(), "the oldest went");
+        assert_eq!(answers.kept("b").map(|r| r.body[0]), Some(2));
+        answers.keep("huge".to_owned(), tag, &Response { body: Bytes::from(vec![0; Answers::MAX_BYTES + 1]), ..big(3) });
+        assert!(answers.kept("huge").is_none(), "one answer past the cap isn't kept");
+        assert!(answers.kept("b").is_some());
+    }
 }

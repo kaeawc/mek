@@ -1,8 +1,11 @@
+use crate::accounts::AccountsApi;
 use crate::bodies::Bodies;
 use crate::checks::ChecksApi;
 use crate::daemon::Daemon;
 use crate::health::{Probe, ProbeResult, run_all};
 use crate::provenance::Provenance;
+use crate::requests::RequestsApi;
+use crate::sessions::SessionsApi;
 use crate::settings::SettingsApi;
 use mek_core::clock::{SharedClock, System};
 use mek_core::idgen::{IdGen, Random};
@@ -12,6 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub struct Config {
+    /// Cloudflare Access in front of `/`, `/app/` and `/admin/` (`access`). `None`: those pages are
+    /// public, and `/admin/` is a 404.
+    pub access: Option<Arc<crate::access::Access>>,
     pub clock: SharedClock,
     pub ids: Arc<dyn IdGen>,
     pub probe_timeout: Duration,
@@ -29,18 +35,38 @@ pub struct Config {
     pub daemon: Option<Daemon>,
     /// The provenance intake (needs the daemon's token too). `None`: its routes are a 404.
     pub provenance: Option<Arc<Provenance>>,
+    /// Answers from the owner's machine (`MEK_LOCAL_SIGNERS`, the daemon's token and a run store). `None`: its
+    /// route is a 404.
+    pub local: Option<crate::local::LocalIntake>,
     /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
     pub settings: Option<SettingsApi>,
+    /// Strangers' requests (`MEK_API_TOKENS` names the tenants that take them, and their maintainers).
+    /// `None`: their routes are a 404.
+    pub requests: Option<RequestsApi>,
+    /// The app's sessions (`MEK_API_TOKENS` and the store). `None`: their routes are a 404.
+    pub sessions: Option<SessionsApi>,
     /// GitHub's check-runs and status routes over mek's runs (`MEK_API_TOKENS` and a run store).
     /// `None`: their paths answer 501, as every unserved GitHub API shape.
     pub checks: Option<ChecksApi>,
+    /// mek's runs, listed at `/runs/` for an admin (a run store and Cloudflare Access). `None`: no `/runs/`.
+    pub runs: Option<Arc<dyn mek_runs::Store>>,
+    /// People's accounts and their sessions (`MEK_ACCOUNTS=on`). `None`: their routes are a 404.
+    pub accounts: Option<AccountsApi>,
     /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
     pub app: Option<std::path::PathBuf>,
+    /// The routes a machine's `mek job` calls (`/machine/jobs/*`, `MEK_MACHINE_SECRET`). `None`: off.
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
+    /// The route a runner on someone's own computer claims jobs on (`/runner/claim`, `MEK_RUNNER_SECRET`
+    /// and `MEK_RUNNERS`). `None`: off.
+    pub runners: Option<Arc<crate::runners::Runners>>,
+    /// Box runs (`/api/v1/box/*`, `MEK_BOXES`, the daemon's token and machines). `None`: off.
+    pub boxes: Option<Arc<crate::boxes::BoxApi>>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
+            access: None,
             clock: Arc::new(System),
             ids: Arc::new(Random::default()),
             probe_timeout: Duration::from_secs(2),
@@ -51,9 +77,17 @@ impl Default for Config {
             jobs: None,
             daemon: None,
             provenance: None,
+            local: None,
             settings: None,
+            requests: None,
+            sessions: None,
             checks: None,
+            runs: None,
+            accounts: None,
             app: None,
+            machine_jobs: None,
+            runners: None,
+            boxes: None,
         }
     }
 }
@@ -63,6 +97,7 @@ impl Default for Config {
 pub struct AppState(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
+    pub access: Option<Arc<crate::access::Access>>,
     pub clock: SharedClock,
     pub ids: Arc<dyn IdGen>,
     pub probes: Vec<Arc<dyn Probe>>,
@@ -72,9 +107,17 @@ pub(crate) struct Inner {
     pub jobs: Option<mek_jobs::Client>,
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
+    pub local: Option<crate::local::LocalIntake>,
     pub settings: Option<SettingsApi>,
+    pub requests: Option<RequestsApi>,
+    pub sessions: Option<SessionsApi>,
     pub checks: Option<ChecksApi>,
+    pub runs: Option<Arc<dyn mek_runs::Store>>,
+    pub accounts: Option<AccountsApi>,
     pub app: Option<std::path::PathBuf>,
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
+    pub runners: Option<Arc<crate::runners::Runners>>,
+    pub boxes: Option<Arc<crate::boxes::BoxApi>>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -83,6 +126,7 @@ pub(crate) struct Inner {
 impl AppState {
     pub fn new(cfg: Config) -> Self {
         AppState(Arc::new(Inner {
+            access: cfg.access,
             clock: cfg.clock,
             ids: cfg.ids,
             probes: cfg.probes,
@@ -92,9 +136,17 @@ impl AppState {
             jobs: cfg.jobs,
             daemon: cfg.daemon,
             provenance: cfg.provenance,
+            local: cfg.local,
             settings: cfg.settings,
+            requests: cfg.requests,
+            sessions: cfg.sessions,
             checks: cfg.checks,
+            runs: cfg.runs,
+            accounts: cfg.accounts,
             app: cfg.app,
+            machine_jobs: cfg.machine_jobs,
+            runners: cfg.runners,
+            boxes: cfg.boxes,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

@@ -1,0 +1,312 @@
+//! `POST /daemon/local/{owner}/{repo}/pulls/{number}`: a job's answer from the owner's own machine, as a reseetz
+//! check receipt (mek#46; docs/design.md, "Answers from the owner's machine"). The body is the receipt's bytes.
+//!
+//! In order, before anything is stored: the daemon's token, the rate limit, the size, the receipt's own checks
+//! (its strict format and its signature, `reseetz_receipt::check`), a signer the server lists
+//! (`MEK_LOCAL_SIGNERS`), and the repository in the path being the one the receipt names. The answer is kept for
+//! that pull request only (`mek_runs::Store::report_local`), and a job takes it only where the change trusts local
+//! answers. Nothing in a receipt is free text but the check's name, a short printable word, so it isn't scanned.
+
+use crate::daemon;
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use reseetz_receipt::check::{CheckReceipt, MAX_CHECK_RECEIPT_BYTES};
+use serde_json::json;
+use std::sync::Arc;
+
+/// A key whose check receipts count, and whose it is: the owner (`owner`) or one of their agents (owner,
+/// 2026-12-19). The name is shown in the job's check, so it is a short word: `a-z`, `0-9` and `-`, at most 32.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signer {
+    pub name: String,
+    pub key: [u8; 32],
+}
+
+/// The keys whose check receipts count, and where answers are kept.
+pub struct LocalIntake {
+    signers: Vec<Signer>,
+    runs: Arc<dyn mek_runs::Store>,
+}
+
+impl LocalIntake {
+    /// With no signer, nothing would ever count: that is `None` at the caller.
+    pub fn new(signers: Vec<Signer>, runs: Arc<dyn mek_runs::Store>) -> Self {
+        LocalIntake { signers, runs }
+    }
+
+    /// Entries separated by commas or white space, each `name=key` or a bare key (named `owner`); a key is an
+    /// Ed25519 public key as exactly 64 hex digits. `None` if any entry isn't one, or a name or key comes twice.
+    pub fn parse_signers(text: &str) -> Option<Vec<Signer>> {
+        let key = |hex: &str| -> Option<[u8; 32]> {
+            // Exactly 64 hex digits: no sign, no odd digit read as a byte of its own.
+            if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let bytes: Option<Vec<u8>> =
+                hex.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
+            bytes?.try_into().ok()
+        };
+        let good_name =
+            |name: &str| (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let one = |entry: &str| -> Option<Signer> {
+            let (name, hex) = entry.split_once('=').unwrap_or(("owner", entry));
+            good_name(name).then_some(())?;
+            Some(Signer { name: name.to_owned(), key: key(hex)? })
+        };
+        let signers: Vec<Signer> =
+            text.split(|c: char| c == ',' || c.is_whitespace()).filter(|part| !part.is_empty()).map(one).collect::<Option<_>>()?;
+        let names: std::collections::BTreeSet<&str> = signers.iter().map(|s| s.name.as_str()).collect();
+        let keys: std::collections::BTreeSet<[u8; 32]> = signers.iter().map(|s| s.key).collect();
+        (names.len() == signers.len() && keys.len() == signers.len()).then_some(signers)
+    }
+}
+
+/// `POST /daemon/local/{owner}/{repo}/pulls/{number}`.
+pub(crate) async fn report(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, u64)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(intake) = &state.0.local else { return ApiError::not_found().into_response() };
+    let daemon = match daemon::authorize(&state, &headers) {
+        Ok(daemon) => daemon,
+        Err(response) => return response,
+    };
+    if !daemon.limiter.allow() {
+        return daemon::rate_limited();
+    }
+    if daemon::content_length(&headers).is_some_and(|length| length > MAX_CHECK_RECEIPT_BYTES) {
+        return daemon::too_large("the check receipt");
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_CHECK_RECEIPT_BYTES).await else {
+        return daemon::too_large("the check receipt");
+    };
+    let receipt = match CheckReceipt::parse(&bytes) {
+        Ok(receipt) => receipt,
+        Err(reseetz_receipt::Error::BadSignature) => return daemon::unprocessable("the signature doesn't verify with the receipt's key"),
+        Err(error) => return daemon::malformed(format!("not a check receipt: {error}")),
+    };
+    let Some(signer) = intake.signers.iter().find(|signer| signer.key == receipt.signer) else {
+        return ApiError::new(StatusCode::FORBIDDEN, "unknown_signer", "the receipt's key isn't one whose answers count here")
+            .into_response();
+    };
+    let name = format!("{owner}/{repo}").to_ascii_lowercase();
+    if receipt.body.repository != name {
+        return daemon::unprocessable(format!("the receipt is for {}, not {name}", receipt.body.repository));
+    }
+    if number == 0 {
+        return daemon::malformed("a pull request's number starts at 1");
+    }
+    let known = match intake.runs.recent(Some(&name)).await {
+        Ok(runs) => runs.into_iter().next().map(|listed| listed.run.about.repository),
+        Err(error) => return store_failed(&error),
+    };
+    let Some(repository) = known else {
+        return daemon::unprocessable(format!("mek has no run of {name} yet, so it doesn't know the repository"));
+    };
+    let (outcome, said) = if receipt.body.passed() { (mek_runs::Outcome::Passed, "passed") } else { (mek_runs::Outcome::Failed, "failed") };
+    let seconds = receipt.body.elapsed_ns / 1_000_000_000;
+    let summary = format!("`{}` {said} on a machine of {}'s in {seconds} s.", receipt.body.check, signer.name);
+    let value = json!({"local": true, "check": receipt.body.check, "signer": signer.name});
+    let answer = match mek_runs::Answer::new(outcome, value, &summary) {
+        Ok(answer) => answer,
+        Err(error) => return daemon::malformed(error.to_string()),
+    };
+    let local = mek_runs::LocalAnswer {
+        repository,
+        scope: mek_runs::Scope::Pull(number),
+        inputs: mek_runs::Inputs::from_digest(receipt.body.subject),
+        signer: receipt.signer,
+        receipt: bytes.to_vec(),
+        answer,
+    };
+    match intake.runs.report_local(&local).await {
+        Ok(id) => Json(json!({"id": id})).into_response(),
+        Err(mek_runs::Error::Refused(why)) => daemon::unprocessable(why),
+        Err(error) => store_failed(&error),
+    }
+}
+
+fn store_failed(error: &mek_runs::Error) -> Response {
+    tracing::warn!(error = %error, "local answers: the run store failed");
+    ApiError::internal("the run store failed; see the log").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+    use crate::daemon::{Daemon, DaemonToken};
+    use mek_runs::{Call, Commit, Inputs, NewRun, Opened, Repository, Scope, Source};
+    use reseetz_receipt::check::{CheckBody, OUTCOME_FAILED, OUTCOME_PASSED};
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use serde_json::Value;
+    use tower::ServiceExt as _;
+
+    const NAME: &str = "Tinkworks/Simee";
+
+    fn key(seed: u8) -> (Ed25519KeyPair, [u8; 32]) {
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("a key");
+        let public = pair.public_key().as_ref().try_into().expect("32 bytes");
+        (pair, public)
+    }
+
+    fn format_inputs() -> Inputs {
+        Inputs::new("format", &Value::Null, [("mek", "local-test")], [])
+    }
+
+    fn format_call() -> Call {
+        Call::new("format", Value::Null, true, Some(format_inputs())).expect("a call")
+    }
+
+    fn receipt(seed: u8, repository: &str, subject: [u8; 32], outcome: u64) -> Vec<u8> {
+        let (pair, public) = key(seed);
+        let body = CheckBody {
+            repository: repository.to_owned(),
+            subject,
+            check: "format".to_owned(),
+            outcome,
+            started_ns: 1,
+            elapsed_ns: 3_000_000_000,
+            log: [5; 32],
+        };
+        let signed = CheckReceipt::build(&body, public, |message| pair.sign(message).as_ref().try_into().expect("64 bytes"));
+        signed.expect("a receipt").encode()
+    }
+
+    /// A router with the owner's key `1` listed, and a store that has one open run of pull request 1.
+    async fn app() -> (axum::Router, Arc<dyn mek_runs::Store>, mek_runs::Held) {
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::default());
+        let runs: Arc<dyn mek_runs::Store> = Arc::new(mek_runs::MemStore::with_clock(clock.clone()));
+        let boot = runs.boot().await.expect("boot");
+        let about = NewRun {
+            repository: Repository { id: 42, name: NAME.to_owned() },
+            scope: Scope::Pull(1),
+            files: Commit::new(&"ab".repeat(20)).expect("a commit"),
+            head: None,
+            round: 1,
+        };
+        let Opened::New(held) = runs.open(boot, &about).await.expect("open") else { panic!("a new run") };
+        let store = Arc::new(crate::unpushed::MemUnpushed::new());
+        let daemon = Daemon::new(DaemonToken::new("secret".into()), store, clock.clone());
+        let local = LocalIntake::new(vec![Signer { name: "owner".into(), key: key(1).1 }], runs.clone());
+        let state = AppState::new(Config { daemon: Some(daemon), local: Some(local), clock, ..Config::default() });
+        (crate::router(state), runs, held)
+    }
+
+    async fn post(app: &axum::Router, path: &str, body: Vec<u8>, token: Option<&str>) -> (StatusCode, Value) {
+        let mut request = axum::http::Request::builder().method("POST").uri(path);
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = app.clone().oneshot(request.body(Body::from(body)).expect("request")).await.expect("response");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await.expect("body");
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    const PATH: &str = "/daemon/local/tinkworks/simee/pulls/1";
+
+    #[tokio::test]
+    async fn a_listed_signers_receipt_answers_a_trusting_job_of_its_pull_request() {
+        let (app, runs, held) = app().await;
+        let subject = format_inputs().digest();
+        let (status, body) = post(&app, PATH, receipt(1, "tinkworks/simee", subject, OUTCOME_PASSED), Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = body["id"].clone();
+        let again = post(&app, PATH, receipt(1, "tinkworks/simee", subject, OUTCOME_PASSED), Some("secret")).await;
+        assert_eq!(again, (StatusCode::OK, json!({"id": id})), "the same receipt again is the same answer");
+
+        let job = runs.call(held, &format_call().trusting_local()).await.expect("call");
+        assert_eq!(job.source(), Source::Local);
+        let answer = job.answer.expect("an answer");
+        assert_eq!(answer.outcome, mek_runs::Outcome::Passed);
+        assert_eq!(answer.summary, "`format` passed on a machine of owner's in 3 s.");
+    }
+
+    #[tokio::test]
+    async fn the_token_comes_before_the_body() {
+        let (app, _, _) = app().await;
+        for token in [None, Some("wrong")] {
+            let (status, _) = post(&app, PATH, b"not a receipt".to_vec(), token).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_isnt_a_listed_signers_receipt_for_this_repository_is_refused() {
+        let (app, _, _) = app().await;
+        let subject = [9; 32];
+        let mut forged = receipt(1, "tinkworks/simee", subject, OUTCOME_PASSED);
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        let cases = [
+            ("not a receipt", PATH, b"not a receipt".to_vec(), StatusCode::BAD_REQUEST),
+            ("a bad signature", PATH, forged, StatusCode::UNPROCESSABLE_ENTITY),
+            ("a key not listed", PATH, receipt(2, "tinkworks/simee", subject, OUTCOME_PASSED), StatusCode::FORBIDDEN),
+            ("another repository", PATH, receipt(1, "tinkworks/other", subject, OUTCOME_PASSED), StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                "a repository with no run",
+                "/daemon/local/tinkworks/other/pulls/1",
+                receipt(1, "tinkworks/other", subject, OUTCOME_PASSED),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "pull request 0",
+                "/daemon/local/tinkworks/simee/pulls/0",
+                receipt(1, "tinkworks/simee", subject, OUTCOME_PASSED),
+                StatusCode::BAD_REQUEST,
+            ),
+            ("too large", PATH, vec![0; MAX_CHECK_RECEIPT_BYTES + 1], StatusCode::PAYLOAD_TOO_LARGE),
+        ];
+        for (case, path, body, want) in cases {
+            let (status, body) = post(&app, path, body, Some("secret")).await;
+            assert_eq!(status, want, "{case}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_kept_but_never_answers_a_job() {
+        let (app, runs, held) = app().await;
+        let subject = format_inputs().digest();
+        let (status, body) = post(&app, PATH, receipt(1, "tinkworks/simee", subject, OUTCOME_FAILED), Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let job = runs.call(held, &format_call().trusting_local()).await.expect("call");
+        assert_eq!(job.answer, None);
+    }
+
+    #[tokio::test]
+    async fn without_an_intake_the_route_is_not_there() {
+        let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::Fake::default());
+        let daemon = Daemon::new(DaemonToken::new("secret".into()), Arc::new(crate::unpushed::MemUnpushed::new()), clock);
+        let app = crate::router(AppState::new(Config { daemon: Some(daemon), ..Config::default() }));
+        let (status, _) = post(&app, PATH, receipt(1, "tinkworks/simee", [9; 32], OUTCOME_PASSED), Some("secret")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn signers_are_named_hex_keys_separated_by_commas_or_space() {
+        let (a, b) = (key(1).1, key(2).1);
+        let hex = |k: [u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let signer = |name: &str, key| Signer { name: name.to_owned(), key };
+        let both = LocalIntake::parse_signers(&format!("{}, agent-1={}\n", hex(a), hex(b)));
+        assert_eq!(both, Some(vec![signer("owner", a), signer("agent-1", b)]));
+        assert_eq!(LocalIntake::parse_signers(""), Some(vec![]));
+        let odd = &hex(a)[1..];
+        let signed = format!("+{}", &hex(a)[1..]);
+        let twice = format!("{} x={}", hex(a), hex(a));
+        let same_name = format!("x={} x={}", hex(a), hex(b));
+        let upper = format!("Agent={}", hex(a));
+        let empty = format!("={}", hex(a));
+        let long = format!("{}={}", "a".repeat(33), hex(a));
+        for bad in ["zz", "abc", &hex(a)[2..], odd, &signed, &format!("{}00", hex(a)), "é", &twice, &same_name, &upper, &empty, &long] {
+            assert_eq!(LocalIntake::parse_signers(bad), None, "{bad}");
+        }
+    }
+}

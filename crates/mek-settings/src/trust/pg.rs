@@ -1,4 +1,4 @@
-//! Postgres [`Store`], over `mek-db`'s pool (migration `000013_trust_ladder`). A change runs in a READ
+//! Postgres [`Store`], over `mek-db`'s pool (migration `000023_trust_ladder`). A change runs in a READ
 //! COMMITTED transaction, set here, that first takes the tenant's advisory lock, so the changes in one
 //! tenant are serialized; it then reads the levels it needs, appends its entry to `mek_action` and
 //! writes the level, and commits both or neither. A level this build doesn't know, written by a newer

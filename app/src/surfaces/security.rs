@@ -2,6 +2,7 @@
 //! interrupts; a vulnerability does when mek shows it is reachable. Everything else waits here,
 //! grouped by the fix that clears it. A secret is never stored or shown.
 
+use mek_ux::security::{Fix, Reach};
 use rune::{Cx, El, col};
 
 use crate::State;
@@ -13,12 +14,13 @@ pub(crate) fn module() -> Surface {
     Surface { chunk: "security", render }
 }
 
-/// Fix, alerts it clears, severity, reachable.
-const BY_FIX: &[(&str, &str, &str, &str)] = &[
-    ("Upgrade fastparse-x 1.4.0 → 1.4.2", "3 alerts", "high", "reachable: Decoder::read_frame is called from src/ingest.rs:88"),
-    ("Upgrade tinyurl-norm 0.9.1 → 0.9.3", "1 alert", "medium", "not reachable: url::normalize_host is never called"),
-    ("Upgrade chrono-lite 2.0.4 → 2.0.6", "2 alerts", "low", "advisory names no function"),
-    ("Remove dev-dependency mockhttp", "4 alerts", "medium", "dev-only: not in any shipped binary"),
+/// Each fix and the alerts it clears, those that interrupt first, then the most cleared
+/// (`mek_ux::security::order`).
+const BY_FIX: &[Fix] = &[
+    Fix { what: "Upgrade fastparse-x 1.4.0 → 1.4.2", clears: 3, severity: "high", reach: Reach::From("src/ingest.rs:88") },
+    Fix { what: "Remove dev-dependency mockhttp", clears: 4, severity: "medium", reach: Reach::DevOnly },
+    Fix { what: "Upgrade chrono-lite 2.0.4 → 2.0.6", clears: 2, severity: "low", reach: Reach::Unknown },
+    Fix { what: "Upgrade tinyurl-norm 0.9.1 → 0.9.3", clears: 1, severity: "medium", reach: Reach::Never },
 ];
 
 const DRIFT: &[(&str, &str)] = &[
@@ -28,14 +30,14 @@ const DRIFT: &[(&str, &str)] = &[
 
 fn secret(s: &State, p: &Pal) -> El {
     let found = || {
-        ui::facts(
+        ui::facts_el(
             "what erk found",
-            &[
-                ("Where", "config/deploy.env line 14, commit pushed by Sam Rivera".into()),
-                ("Value", "not stored, not shown".into()),
-                ("Also in", "CI log of run 8807: scrubbed before saving".into()),
-                ("Do now", "rotate the key, then dismiss with the rotation's date".into()),
-                ("When", "10:12, refused before it was stored".into()),
+            vec![
+                ("Where", ui::Fact::Words("config/deploy.env line 14, commit pushed by Sam Rivera".into())),
+                ("Value", ui::Fact::Words("not stored, not shown".into())),
+                ("Also in", ui::Fact::Words("CI log of run 8807: scrubbed before saving".into())),
+                ("Do now", ui::Fact::Words("rotate the key, then dismiss with the rotation's date".into())),
+                ("When", ui::Fact::At(ui::ago_min(30), "refused before it was stored".into())),
             ],
             p,
         )
@@ -71,32 +73,32 @@ fn advisory(p: &Pal) -> El {
 #[inline(never)]
 fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
-    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1);
-    // Reachable ones need action; the rest fold, and say why on hover.
+    let mut fixes = col().key("by-fix").w_full().gap(ui::sp::X1).child(ui::section("by-fix-head", "By the fix that clears it", &p));
+    // Reachable ones need action; the rest fold.
     let open = s.is_open("fold-fixes");
-    let fix_row = |i: usize, fix: &str, n: &str, sev: &str, reach: &str| {
+    let fix_row = |i: usize, f: &Fix| {
         ui::cells(&[
-            (24.0, ui::status(if reach.starts_with("reachable") { Status::Blocked } else { Status::Idle }, &p)),
-            (0.0, t(fix.to_string(), ui::body(), p.ink)),
-            (70.0, if sev == "high" { ui::pill(sev.to_string(), p.bad) } else { t(sev.to_string(), ui::small(), p.faint) }),
+            (24.0, ui::status(if f.interrupts() { Status::Blocked } else { Status::Idle }, &p)),
+            (0.0, t(f.what, ui::body(), p.ink)),
+            (290.0, t(f.line(), ui::small(), if f.interrupts() { p.bad } else { p.muted })),
+            (70.0, if f.severity == "high" { ui::pill(f.severity, p.bad) } else { t(f.severity, ui::small(), p.faint) }),
         ])
-        .help(format!("{n} · {reach}"))
         .key(format!("fix-{i}"))
     };
-    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.3.starts_with("reachable")).collect();
-    for (i, (fix, n, sev, reach)) in BY_FIX.iter().enumerate().filter(|(_, f)| f.3.starts_with("reachable")) {
-        fixes = fixes.child(fix_row(i, fix, n, sev, reach));
+    let waits: Vec<_> = BY_FIX.iter().enumerate().filter(|(_, f)| !f.interrupts()).collect();
+    for (i, f) in BY_FIX.iter().enumerate().filter(|(_, f)| f.interrupts()) {
+        fixes = fixes.child(fix_row(i, f));
     }
     fixes = fixes.child(ui::fold_line(
         "fold-fixes",
-        format!("Not reachable · {}", waits.len()),
-        "Nothing that ships calls the vulnerable code.",
+        format!("Waiting · {}", waits.len()),
+        "mek shows none of these reachable from code that ships.",
         open,
         &p,
     ));
     if open {
-        for (i, (fix, n, sev, reach)) in waits {
-            fixes = fixes.child(fix_row(i, fix, n, sev, reach));
+        for (i, f) in waits {
+            fixes = fixes.child(fix_row(i, f));
         }
     }
     let drift = || {
@@ -122,7 +124,19 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                     drift,
                     &p,
                 )),
-                ui::more(s, "security-advisory", "Private advisory", || advisory(&p), &p),
+                col()
+                    .w_full()
+                    .gap(ui::sp::X3)
+                    .child(ui::facts(
+                        "reachability",
+                        &[
+                            ("How", "mek follows calls from your code to the vulnerable function".into()),
+                            ("Reachable", "interrupts you".into()),
+                            ("Not shown reachable", "waits here, grouped by the fix".into()),
+                        ],
+                        &p,
+                    ))
+                    .child(ui::more(s, "security-advisory", "Private advisory", || advisory(&p), &p)),
                 420.0,
                 520.0,
                 false,
@@ -131,4 +145,16 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         },
         &p,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fixes_are_in_the_order_mek_lists_them() {
+        let mut v = BY_FIX.to_vec();
+        mek_ux::security::order(&mut v);
+        assert_eq!(v, BY_FIX);
+    }
 }

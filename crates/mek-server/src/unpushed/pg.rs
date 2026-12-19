@@ -171,6 +171,14 @@ impl Unpushed for PgUnpushed {
         })
     }
 
+    fn blob<'a>(&'a self, hash: &'a str) -> BoxFut<'a, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async move {
+            let client = self.client().await?;
+            let row = client.query_opt("SELECT bytes FROM mek_blob WHERE hash = $1", &[&hash]).await.map_err(store)?;
+            Ok(row.map(|row| row.get::<_, Vec<u8>>("bytes")))
+        })
+    }
+
     fn record<'a>(&'a self, manifest: &'a Manifest, now: Duration) -> BoxFut<'a, Result<ChangeId, Error>> {
         Box::pin(self.record_pg(manifest, now))
     }

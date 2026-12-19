@@ -1,0 +1,225 @@
+//! Jobs waiting for a machine or running on one: what mek's `/machine/jobs/*` routes serve (`mek-server`'s
+//! `machine_jobs`) and what a [`Dispatcher`](crate::dispatch::Dispatcher) posts and waits on.
+//!
+//! The board is in memory: a job whose mek restarts is lost, its booking stays open until the sweep
+//! stops its machine, and the job is asked for again. A run's jobs are short (an hour at most), so
+//! this costs one job's time, not a run's correctness.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use mek_core::clock::lock;
+use tokio::sync::watch;
+
+use crate::job::{self, MAX_LOG, Report, Spec};
+
+/// Jobs waiting for a machine or running on one.
+pub struct Board {
+    secret: Vec<u8>,
+    jobs: Mutex<HashMap<String, Entry>>,
+    /// Which job each reused machine was started for, by machine id ([`Board::seat`]).
+    seats: Mutex<HashMap<String, String>>,
+    /// Told whenever a job's log grows or its report comes, for a reader that follows a log (a box run, #279).
+    changed: tokio::sync::Notify,
+}
+
+struct Entry {
+    spec: Spec,
+    log: Vec<u8>,
+    dropped: usize,
+    report: watch::Sender<Option<Report>>,
+}
+
+impl std::fmt::Debug for Board {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Board").field("jobs", &lock(&self.jobs).len()).finish_non_exhaustive()
+    }
+}
+
+/// A posted job: its token for the machine, and its report when it comes.
+pub struct Posted {
+    /// The token to start the machine with, as `MEK_JOB_TOKEN`.
+    pub token: String,
+    report: watch::Receiver<Option<Report>>,
+}
+
+impl Posted {
+    /// The report, or `None` when `limit` passes first or the job is forgotten.
+    pub async fn report(mut self, limit: Duration) -> Option<Report> {
+        let wait = self.report.wait_for(Option::is_some);
+        match tokio::time::timeout(limit, wait).await {
+            Ok(Ok(r)) => r.clone(),
+            _ => None,
+        }
+    }
+}
+
+impl Board {
+    /// A board whose tokens are HMACs under `secret`.
+    pub fn new(secret: Vec<u8>) -> Self {
+        Board { secret, jobs: Mutex::default(), seats: Mutex::default(), changed: tokio::sync::Notify::new() }
+    }
+
+    /// Posts `spec` for a machine to take, replacing a job with the same id.
+    pub fn post(&self, spec: Spec) -> Posted {
+        let token = job::token(&self.secret, &spec.id);
+        let (tx, rx) = watch::channel(None);
+        lock(&self.jobs).insert(spec.id.clone(), Entry { spec, log: Vec::new(), dropped: 0, report: tx });
+        Posted { token, report: rx }
+    }
+
+    /// Whether `presented` is job `id`'s token and the job is here. The token is checked first, in constant
+    /// time; an unknown job and a wrong token answer alike.
+    pub fn known(&self, id: &str, presented: &str) -> bool {
+        job::verify(&self.secret, id, presented) && lock(&self.jobs).contains_key(id)
+    }
+
+    /// Job `id`'s spec.
+    pub fn spec(&self, id: &str) -> Option<Spec> {
+        lock(&self.jobs).get(id).map(|e| e.spec.clone())
+    }
+
+    /// Adds `piece` to job `id`'s log, dropping what is past [`MAX_LOG`]; `false` for an unknown job.
+    pub fn append(&self, id: &str, piece: &[u8]) -> bool {
+        let mut jobs = lock(&self.jobs);
+        let Some(e) = jobs.get_mut(id) else { return false };
+        let take = MAX_LOG.saturating_sub(e.log.len()).min(piece.len());
+        e.log.extend_from_slice(&piece[..take]);
+        e.dropped = e.dropped.saturating_add(piece.len().saturating_sub(take));
+        drop(jobs);
+        self.changed.notify_waiters();
+        true
+    }
+
+    /// What tells a follower that some job's log grew or its report came: make the [`Notify::notified`] future
+    /// before looking, so a change between the look and the wait still wakes it.
+    ///
+    /// [`Notify::notified`]: tokio::sync::Notify::notified
+    #[must_use]
+    pub fn changes(&self) -> &tokio::sync::Notify {
+        &self.changed
+    }
+
+    /// Job `id`'s log from byte `from` on, at most `max` bytes, and whether its report has come; `None` for a job
+    /// not here.
+    pub fn log_from(&self, id: &str, from: usize, max: usize) -> Option<(Vec<u8>, bool)> {
+        let jobs = lock(&self.jobs);
+        let e = jobs.get(id)?;
+        let end = e.log.len().min(from.saturating_add(max));
+        let piece = e.log.get(from..end).map_or_default(<[u8]>::to_vec);
+        Some((piece, e.report.borrow().is_some()))
+    }
+
+    /// Job `id`'s report. The first counts: a second changes nothing. `false` for an unknown job.
+    pub fn finish(&self, id: &str, report: Report) -> bool {
+        let jobs = lock(&self.jobs);
+        let Some(e) = jobs.get(id) else { return false };
+        e.report.send_if_modified(|r| {
+            if r.is_some() {
+                return false;
+            }
+            *r = Some(report);
+            true
+        });
+        drop(jobs);
+        self.changed.notify_waiters();
+        true
+    }
+
+    /// Job `id`'s log so far, and how many bytes past [`MAX_LOG`] were dropped.
+    pub fn log(&self, id: &str) -> Option<(Vec<u8>, usize)> {
+        lock(&self.jobs).get(id).map(|e| (e.log.clone(), e.dropped))
+    }
+
+    /// Forgets job `id`: its machine's later calls are refused, and a machine seated for it is no longer.
+    pub fn forget(&self, id: &str) {
+        lock(&self.jobs).remove(id);
+        lock(&self.seats).retain(|_, job| job != id);
+    }
+
+    /// The token reused machine `machine` keeps in its config ([`job::machine_token`]).
+    #[must_use]
+    pub fn machine_token(&self, machine: &str) -> String {
+        job::machine_token(&self.secret, machine)
+    }
+
+    /// Notes that machine `machine` is started for job `job`: what it is told when it asks ([`Board::seated`]).
+    /// Before the machine starts, so its first question has the answer.
+    pub fn seat(&self, machine: &str, job: &str) {
+        lock(&self.seats).insert(machine.to_owned(), job.to_owned());
+    }
+
+    /// The job machine `machine` was started for, when `presented` is its token and that job is here. The
+    /// token is checked first, in constant time; a wrong token, a machine with no seat and a seat whose job
+    /// is gone all answer `None`.
+    pub fn seated(&self, machine: &str, presented: &str) -> Option<job::Seat> {
+        if !job::verify_machine(&self.secret, machine, presented) {
+            return None;
+        }
+        let id = lock(&self.seats).get(machine).cloned()?;
+        let spec = self.spec(&id)?;
+        Some(job::Seat { token: job::token(&self.secret, &id), job: id, spec })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::job::Source;
+
+    fn spec(id: &str) -> Spec {
+        Spec {
+            id: id.to_owned(),
+            function: "lint".to_owned(),
+            source: Source::Tarball { url: "https://example.invalid/t".to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
+            argv: vec!["true".to_owned()],
+            env: BTreeMap::new(),
+            time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
+        }
+    }
+
+    #[test]
+    fn a_seated_machine_learns_its_job_with_its_own_token_only() {
+        let board = Board::new(b"a secret of thirty-two characters".to_vec());
+        let posted = board.post(spec("job1"));
+        let token = board.machine_token("m1");
+        assert_eq!(board.seated("m1", &token), None, "no seat yet");
+        board.seat("m1", "job1");
+        let seat = board.seated("m1", &token).expect("seated");
+        assert_eq!((seat.job.as_str(), seat.token.as_str(), seat.spec.id.as_str()), ("job1", posted.token.as_str(), "job1"));
+        assert_eq!(board.seated("m1", &board.machine_token("m2")), None, "another machine's token");
+        assert_eq!(board.seated("m1", &posted.token), None, "the job's own token isn't the machine's");
+        assert!(!board.known("machine:m1", &token) || board.spec("machine:m1").is_none(), "a machine token opens no job");
+        board.forget("job1");
+        assert_eq!(board.seated("m1", &token), None, "the job is gone, and its seat with it");
+    }
+
+    #[tokio::test]
+    async fn a_follower_reads_the_log_from_where_it_was_and_is_woken_by_more() {
+        let board = std::sync::Arc::new(Board::new(b"a secret of thirty-two characters".to_vec()));
+        let _posted = board.post(spec("job1"));
+        assert_eq!(board.log_from("job1", 0, 10), Some((Vec::new(), false)));
+        let woken = board.changes().notified();
+        assert!(board.append("job1", b"hello "));
+        woken.await;
+        assert!(board.append("job1", b"world"));
+        assert_eq!(board.log_from("job1", 6, 3), Some((b"wor".to_vec(), false)));
+        assert_eq!(board.log_from("job1", 99, 3), Some((Vec::new(), false)), "past the end is nothing yet");
+        let woken = board.changes().notified();
+        assert!(board.finish(
+            "job1",
+            Report { ending: crate::job::Ending::Passed, exit: Some(0), summary: String::new(), phases: crate::job::Phases::default() }
+        ));
+        woken.await;
+        assert_eq!(board.log_from("job1", 11, 3), Some((Vec::new(), true)), "the report has come");
+        assert_eq!(board.log_from("nope", 0, 3), None);
+    }
+}

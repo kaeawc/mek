@@ -1,0 +1,30 @@
+[package]
+name = "mek-git"
+description = "The git data mek keeps: one bare repository per repository, fetched from its remote, each step timed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+base64.workspace = true
+mek-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mek-testkit.workspace = true
+
+[lints]
+workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -1,4 +1,5 @@
-//! Checks of a change: the verdict and why in one line; below it only failing and running jobs,
+//! Checks of a change: the verdict and why in one line, saying whose failure it is (main's when main
+//! fails the same, with the change that fixes it); below it only failing and running jobs,
 //! failures with their cause and whether main fails the same; flaky named with evidence, never
 //! retried to green; reused jobs with their proof; and what each job cost.
 
@@ -27,12 +28,12 @@ const JOBS: &[Job] = &[
     Job {
         name: "lint",
         state: Status::Error,
-        line: "1 error in a changed line",
+        line: "fails as it does on main",
         durations: &[36.0, 41.0, 35.0, 39.0, 38.0, 40.0, 38.0],
         facts: &[
             ("Command", "clippy -D warnings"),
-            ("Points to", "src/billing/period.rs:41 (patchset 2)"),
-            ("Same job on main", "passes"),
+            ("Points to", "src/billing/period.rs:41, changed in #409"),
+            ("Same job on main", "fails the same since #409"),
             ("Time", "38s"),
             ("Cost", "$0.021"),
             ("Machine", "fly-shared-2x"),
@@ -121,7 +122,7 @@ fn job_detail(s: &State, i: usize, p: &Pal) -> El {
                     .child(ui::code("  --> src/billing/period.rs:41:23", p.accent))
                     .child(ui::code("41 |     let days = used.days_in(&whole.start());", p.ink)),
             ))
-            .child(ui::agent_text("waaagh-impl", "g-17", "Fixing forward: patchset 3 removes the borrow.", p));
+            .child(ui::agent_text("waaagh-ops", "grant g-ops-3", "Fixing it on main in #417: 1 of 3 jobs done.", p));
     }
     let rows: Vec<(&str, String)> = j.facts.iter().map(|(k, v)| (*k, v.to_string())).collect();
     c.child(ui::more(s, "job-facts", "All facts", move || ui::facts(j.name, &rows, p), p))
@@ -172,17 +173,31 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         main = main.child(h);
     }
     let cost = || {
-        ui::facts(
+        ui::facts_el(
             "cost of this change",
-            &[
+            vec![
                 ("Total", "$0.221 machine time at cost × 1.3".into()),
                 ("Reuse saved", "$0.58 (5 jobs)".into()),
                 ("On GitHub's runners", "$1.12 for the same jobs".into()),
-                ("Measured", ui::AS_OF.into()),
+                ("Measured", ui::Fact::At(ui::SAMPLE_NOW, String::new())),
             ],
             &p,
         )
     };
+    // Whose failure it is, under the question: the job and line, main's state, the cause.
+    let why = crate::choices::CI_FAILING.first().map(|f| {
+        let main = f.on_main.map_or("passes".to_string(), |(by, _)| format!("fails the same since #{by}"));
+        ui::facts(
+            &format!("why {} fails", f.job),
+            &[
+                ("Failing", format!("{} · {}", f.job, f.at)),
+                ("On main", main),
+                ("Cause", mek_ux::verdict::cause(f).to_string()),
+            ],
+            &p,
+        )
+        .key("ci-why")
+    });
     let side = col().w_full().gap(ui::sp::X4).child(job_detail(s, sel, &p)).child(ui::more(s, "ci-cost", "Cost of this change", cost, &p));
     col()
         .key("ci")
@@ -190,5 +205,5 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .gap(ui::sp::X4)
         .child(ui::head(s, "Checks", &format!("#{} · run 8815", s.number()), "ci", &p))
-        .child(ui::ask(s, "ci", None, || ui::split(s, "ci-body", main.child(list).child(passed(s, &p)), side, 380.0, 480.0, false, &p), &p))
+        .child(ui::ask(s, "ci", why, || ui::split(s, "ci-body", main.child(list).child(passed(s, &p)), side, 380.0, 480.0, false, &p), &p))
 }

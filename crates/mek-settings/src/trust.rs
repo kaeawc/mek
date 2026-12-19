@@ -25,7 +25,7 @@
 //! entry.
 //!
 //! [`MemStore`] is for tests and a server without a database; [`PgStore`] (feature `postgres`,
-//! migration `000013_trust_ladder`) is the same contract on Postgres, checked by [`conformance`].
+//! migration `000023_trust_ladder`) is the same contract on Postgres, checked by [`conformance`].
 #![deny(clippy::arithmetic_side_effects)]
 
 use crate::action::{self, Action, AppendError, Entry, Name, Principal, Step};

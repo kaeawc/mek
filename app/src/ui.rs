@@ -127,9 +127,50 @@ pub fn phone() -> bool {
     form() == Form::Phone
 }
 
-/// The tab list's width in each form: none on a phone (it is a row at the top), a sidebar
+thread_local! {
+    static TABS_ON_TOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets where the tab list is for this frame's build: a row on top, or a sidebar.
+pub fn set_tabs_on_top(top: bool) {
+    TABS_ON_TOP.with(|c| c.set(top));
+}
+
+/// Whether the tab list is a row at the top of a window this wide: always on a phone, and
+/// from a tablet up when the person chose it (owner, 2026-12-18).
+pub fn tabs_on_top(f: Form) -> bool {
+    f == Form::Phone || TABS_ON_TOP.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static TERM: std::cell::Cell<mek_ux::term::Term> = const { std::cell::Cell::new(mek_ux::term::Term::ChangeRequest) };
+}
+
+/// Sets the word for a proposed change for this frame's build: the person's ([`crate::State::term`]).
+pub fn set_term(term: mek_ux::term::Term) {
+    TERM.with(|c| c.set(term));
+}
+
+/// The word this frame says for a proposed change.
+pub fn term() -> mek_ux::term::Term {
+    TERM.with(std::cell::Cell::get)
+}
+
+/// A label of mek-ux's tables in the person's word (owner, 2026-12-19): "Changes" reads "Pull
+/// requests" to one who picked those. Every label that names a change goes through this.
+pub fn say(label: &'static str) -> &'static str {
+    term().say(label)
+}
+
+/// The height of the tab list's row at the top.
+pub const TAB_ROW_H: f32 = 48.0;
+
+/// The tab list's width in each form: none where it is a row at the top, a sidebar
 /// elsewhere, narrower on a tablet.
 pub fn nav_w(f: Form) -> f32 {
+    if tabs_on_top(f) {
+        return 0.0;
+    }
     match f {
         Form::Phone => 0.0,
         Form::Tablet => 160.0,
@@ -321,15 +362,73 @@ pub fn title() -> TextStyle {
     TextStyle::new(20.0, 600.0)
 }
 
+/// Text in `style`, each code word in it (a path, a directory, a file, a sha: `mek_ux::text`) in
+/// the monospaced font, wherever it appears (owner, 2026-12-18). Text that is all code takes the
+/// monospaced font as its own.
+pub fn words(s: impl Into<String>, style: TextStyle) -> El {
+    let s = s.into();
+    let ranges = mek_ux::text::code_ranges(&s);
+    if ranges.first() == Some(&(0, s.len())) {
+        return text(s).font(style.mono());
+    }
+    let spans: Vec<rune::Span> = ranges.into_iter().map(|(a, b)| rune::Span::new(a, b).mono()).collect();
+    let e = text(s).font(style);
+    if spans.is_empty() { e } else { e.spans(spans) }
+}
+
 /// A line of text that never wraps.
 pub fn t(s: impl Into<String>, style: TextStyle, c: Color) -> El {
-    text(s.into()).font(style).color(c).truncate()
+    words(s, style).color(c).truncate()
 }
 
 /// A paragraph.
 pub fn para(s: impl Into<String>, c: Color) -> El {
-    text(s.into()).font(body()).color(c).wrap().w_full()
+    words(s, body()).color(c).wrap().w_full()
 }
+
+/// The moment the sample data is as of: 2026-12-17 10:42 UTC, in milliseconds since
+/// 1970. Sample moments are minutes before it; live ones will carry their own.
+pub const SAMPLE_NOW: i64 = 1_797_504_120_000;
+
+/// The sample moment `minutes` before [`SAMPLE_NOW`] (after it, when negative).
+pub const fn ago_min(minutes: i64) -> i64 {
+    SAMPLE_NOW - minutes * 60_000
+}
+
+/// A moment as a chip: how long ago, small; its full date and time on the viewer's clock on hover
+/// or focus (owner, 2026-12-18).
+pub fn when(at: i64, p: &Pal) -> El {
+    let short = mek_ux::when::ago(SAMPLE_NOW, at);
+    let lt = rune::LocalTime::at(at);
+    let full = mek_ux::when::full(&mek_ux::when::Clock {
+        year: lt.year,
+        month: lt.month,
+        day: lt.day,
+        hour: lt.hour,
+        minute: lt.minute,
+        second: lt.second,
+        offset: lt.offset,
+    });
+    row()
+        .h(20.0)
+        .px(sp::X2)
+        .center_y()
+        .radius(RADIUS)
+        .fill(p.ink.alpha(0.06))
+        .focusable(true)
+        .test_id(WHEN_ID)
+        .label(format!("{short}, {full}"))
+        .help(full)
+        .child(text(short).font(meta()).color(p.muted))
+}
+
+/// Words, then a moment's chip: "#77, opened by mek  37 min ago".
+pub fn with_when(words_text: impl Into<String>, at: i64, style: TextStyle, c: Color, p: &Pal) -> El {
+    row().gap(sp::X2).center_y().min_w(0.0).child(t(words_text, style, c).shrink()).child(when(at, p))
+}
+
+/// The test id of a moment's chip.
+pub const WHEN_ID: &str = "when";
 
 pub fn code(s: impl Into<String>, c: Color) -> El {
     text(s.into()).font(mono()).color(c).truncate()
@@ -394,11 +493,12 @@ pub fn btn(key: String, text_label: &str, kind: Btn, p: &Pal) -> El {
 /// A button for an action of `ACTIONS`: its label, and a press that dispatches its id.
 pub fn button(id: &'static str, p: &Pal, kind: Btn) -> El {
     let a = action(id);
+    let label = say(a.label);
     let help = match a.key {
-        Some(k) => format!("{}  ·  {}  ·  {}", a.label, k, a.cli()),
-        None => format!("{}  ·  {}", a.label, a.cli()),
+        Some(k) => format!("{label}  ·  {k}  ·  {}", a.cli()),
+        None => format!("{label}  ·  {}", a.cli()),
     };
-    btn(format!("act-{id}"), a.label, kind, p).label(a.label).help(help).on_press(move |_: &mut State, tx: &mut Tx| tx.dispatch_action(id))
+    btn(format!("act-{id}"), label, kind, p).label(label).help(help).on_press(move |_: &mut State, tx: &mut Tx| tx.dispatch_action(id))
 }
 
 /// The actions on `surface`, behind one quiet "Actions" button.
@@ -413,6 +513,8 @@ pub const NAVIGATES: &[&str] = &[
     "ci.why",
     "code.refs",
     "code.search",
+    "inbox.resume",
+    "inbox.sessions",
     "issues.view",
     "queue.flaky",
     "repo.search",
@@ -550,7 +652,7 @@ pub fn fold_line(key: &'static str, text_line: String, why: &str, open: bool, p:
             .key(format!("{key}-open"))
             .w_full()
             .child(head)
-            .child(row().w_full().pl(sp::X6).pb(sp::X1).child(text(why.to_string()).font(small()).color(p.faint).wrap().w_full()))
+            .child(row().w_full().pl(sp::X6).pb(sp::X1).child(words(why.to_string(), small()).color(p.faint).wrap().w_full()))
     } else {
         head
     }
@@ -726,7 +828,7 @@ pub fn answer(line: impl Into<String>, tone: Tone, p: &Pal) -> El {
         .gap(sp::X2)
         .center_y()
         .child(dot(tone.color(p)))
-        .child(text(line.into()).font(headline()).color(p.ink).wrap().grow(1.0).shrink())
+        .child(words(line.into(), headline()).color(p.ink).wrap().grow(1.0).shrink())
 }
 
 /// A section: a small sentence-case heading over its rows, divided from the next by space.
@@ -737,9 +839,21 @@ pub fn section(key: &str, title_text: &str, p: &Pal) -> El {
 /// A key and its value on one line.
 pub fn kv(k: &str, v: impl Into<String>, p: &Pal) -> El {
     if phone() {
-        return col().w_full().py(sp::X1).child(t(k, small(), p.muted)).child(text(v.into()).font(body()).color(p.ink).wrap().w_full());
+        return col().w_full().py(sp::X1).child(t(k, small(), p.muted)).child(words(v.into(), body()).color(p.ink).wrap().w_full());
     }
     row().w_full().h(28.0).gap(sp::X3).center_y().child(t(k, small(), p.muted).w(key_w())).child(t(v, body(), p.ink).grow(1.0).shrink())
+}
+
+/// A key and a moment's chip on one line, with words after it if any: "Waiting on you  12 min ago".
+pub fn kv_when(k: &str, at: i64, after: &str, p: &Pal) -> El {
+    let mut v = row().gap(sp::X2).center_y().child(when(at, p));
+    if !after.is_empty() {
+        v = v.child(t(after, body(), p.ink).shrink());
+    }
+    if phone() {
+        return col().w_full().py(sp::X1).gap(sp::X1).child(t(k, small(), p.muted)).child(v);
+    }
+    row().w_full().h(28.0).gap(sp::X3).center_y().child(t(k, small(), p.muted).w(key_w())).child(v.grow(1.0).shrink())
 }
 
 /// The width of a key column.
@@ -765,26 +879,54 @@ pub fn agent_text(agent: &str, grant: &str, body_text: &str, p: &Pal) -> El {
                 .child(t(agent, meta(), p.agent).shrink())
                 .child(t(format!("under {grant}"), small(), p.muted).shrink()),
         )
-        .child(text(body_text.to_string()).font(body()).color(p.ink).wrap().w_full())
+        .child(words(body_text.to_string(), body()).color(p.ink).wrap().w_full())
 }
 
 /// What mek computed itself: facts, apart from anyone's claims.
 pub fn facts(title_text: &str, rows: &[(&str, String)], p: &Pal) -> El {
+    facts_el(title_text, rows.iter().map(|(k, v)| (*k, Fact::Words(v.clone()))).collect(), p)
+}
+
+/// The value of one fact: words, or a moment's chip with words after it.
+pub enum Fact {
+    Words(String),
+    At(i64, String),
+}
+
+impl From<String> for Fact {
+    fn from(s: String) -> Self {
+        Fact::Words(s)
+    }
+}
+
+impl From<&str> for Fact {
+    fn from(s: &str) -> Self {
+        Fact::Words(s.to_string())
+    }
+}
+
+/// `facts`, where a value may be a moment.
+pub fn facts_el(title_text: &str, rows: Vec<(&str, Fact)>, p: &Pal) -> El {
     let mut c =
         col().w_full().py(sp::X2).px(sp::X3).gap(sp::X1).radius(RADIUS).fill(p.fact_bg).child(
             row().gap(sp::X2).center_y().child(t("Computed by mek", meta(), p.fact)).child(t(title_text, small(), p.muted).shrink()),
         );
     for (k, v) in rows {
+        let value = match v {
+            Fact::Words(v) if phone() => words(v, body()).color(p.ink).wrap().w_full(),
+            Fact::Words(v) => t(v, body(), p.ink).grow(1.0).shrink(),
+            Fact::At(at, after) => {
+                let mut r = row().gap(sp::X2).center_y().min_w(0.0).child(when(at, p));
+                if !after.is_empty() {
+                    r = r.child(t(after, body(), p.ink).shrink());
+                }
+                r.grow(1.0).shrink()
+            }
+        };
         c = c.child(if phone() {
-            col().w_full().py(sp::X1).child(t(*k, small(), p.muted)).child(text(v.clone()).font(body()).color(p.ink).wrap().w_full())
+            col().w_full().py(sp::X1).gap(sp::X1).child(t(k, small(), p.muted)).child(value)
         } else {
-            row()
-                .w_full()
-                .h(28.0)
-                .gap(sp::X3)
-                .center_y()
-                .child(t(*k, small(), p.muted).w(key_w()))
-                .child(t(v.clone(), body(), p.ink).grow(1.0).shrink())
+            row().w_full().h(28.0).gap(sp::X3).center_y().child(t(k, small(), p.muted).w(key_w())).child(value)
         });
     }
     c
@@ -793,6 +935,11 @@ pub fn facts(title_text: &str, rows: &[(&str, String)], p: &Pal) -> El {
 /// A person's claim, labeled as theirs.
 pub fn claim(author: &str, body_text: &str, p: &Pal) -> El {
     col().w_full().gap(sp::X1).child(t(author, meta(), p.muted)).child(para(body_text, p.ink))
+}
+
+/// `claim`, with when it was written.
+pub fn claim_at(author: &str, at: i64, body_text: &str, p: &Pal) -> El {
+    col().w_full().gap(sp::X1).child(with_when(author, at, meta(), p.muted, p)).child(para(body_text, p.ink))
 }
 
 /// A stranger's words: shown as untrusted, and never sent to an agent.
@@ -931,6 +1078,37 @@ pub fn deeper_key(chunk: &str) -> &'static str {
     }
 }
 
+/// The choices a desktop or tablet shows before the fold.
+pub const FIRST_CHOICES: usize = 3;
+
+/// The fold over a surface's choices past the first three: one per surface, so opening it on one
+/// leaves another's closed.
+pub fn choices_more_key(chunk: &str) -> &'static str {
+    match chunk {
+        "inbox" => "inbox-choices-more",
+        "repo" => "repo-choices-more",
+        "code" => "code-choices-more",
+        "search" => "search-choices-more",
+        "change" => "change-choices-more",
+        "review" => "review-choices-more",
+        "ci" => "ci-choices-more",
+        "queue" => "queue-choices-more",
+        "pipeline" => "pipeline-choices-more",
+        "issues" => "issues-choices-more",
+        "security" => "security-choices-more",
+        "billing" => "billing-choices-more",
+        "settings" => "settings-choices-more",
+        _ => "choices-more",
+    }
+}
+
+/// A thin mark beside a line of code, in a diff's gutter: who wrote the line, or whether a test ran
+/// it. A transparent one keeps the column.
+pub fn gutter_mark(c: Color, help: &str) -> El {
+    let r = row().w(12.0).h(20.0).justify_center().center_y().child(row().w(3.0).h(16.0).fill(c));
+    if help.is_empty() { r } else { r.help(help.to_string()) }
+}
+
 /// A screen's first view: its one question, an optional sparkline or status under it, and the one
 /// filled button that opens the choices. Tapping the question goes one level deeper, into
 /// `deeper`: everything else, built only when opened.
@@ -988,7 +1166,7 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .gap(sp::X2)
                 .center_y()
                 .child(dot(tone))
-                .child(text(text_line).font(headline()).color(p.ink).wrap().grow(1.0).shrink()),
+                .child(words(text_line, headline()).color(p.ink).wrap().grow(1.0).shrink()),
         );
     if let Some(u) = under {
         center = center.child(u);
@@ -996,12 +1174,21 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
     let cards = q.as_ref().map_or(&[][..], |q| &q.choices[..]);
     if !cards.is_empty() {
         let two = f == Form::Tablet;
+        // At most three before a fold (owner, 2026-12-17): the rest, a click away, in place.
+        let more_key = choices_more_key(chunk);
+        let open = s.is_open(more_key);
+        let shown = if open { cards.len() } else { cards.len().min(FIRST_CHOICES) };
         let mut grid = row().key("choices").w_full().gap(sp::X3).flex_wrap().items_start();
-        for (i, c) in cards.iter().enumerate() {
+        for (i, c) in cards.iter().enumerate().take(shown) {
             let card = crate::choice_card(i, c, i == 0, p);
             grid = grid.child(if two { card.w(((content_w().min(CENTER_MAX) - sp::X3) / 2.0).max(200.0)) } else { card });
         }
         center = center.child(grid);
+        if cards.len() > FIRST_CHOICES {
+            let rest = cards.len() - FIRST_CHOICES;
+            let line = format!("{rest} more {}", if rest == 1 { "choice" } else { "choices" });
+            center = center.child(fold_line(more_key, line, "Three come first; the rest change less, or wait.", open, p));
+        }
     }
     center = center.child(col().key(format!("{key}-body")).w_full().grow(1.0).shrink().min_h(0.0).gap(sp::X4).child(body));
     match f {
@@ -1034,7 +1221,9 @@ pub fn ask_q(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
                 .fill(p.ink.alpha(0.025))
                 .scroll(ScrollSpec { stick_bottom: false });
             if !cards.is_empty() {
-                let i = s.preview().unwrap_or(0).min(cards.len() - 1);
+                // Only a card on screen is previewed: a preview past the fold falls back to the first.
+                let on_screen = if s.is_open(choices_more_key(chunk)) { cards.len() } else { cards.len().min(FIRST_CHOICES) };
+                let i = s.preview().filter(|i| *i < on_screen).unwrap_or(0);
                 pane = pane.child(crate::evidence_view(&cards[i], false, p));
             }
             if let Some(side) = side {
@@ -1094,7 +1283,7 @@ fn side_sheet(side: El, p: &Pal) -> El {
 fn question_tone(q: Option<&crate::choices::Question>, p: &Pal) -> Color {
     match q {
         Some(q) if q.alarm => p.bad,
-        Some(q) if !q.choices.is_empty() => p.warn,
+        Some(q) if !q.choices.is_empty() || q.waits => p.warn,
         _ => p.ok,
     }
 }
@@ -1122,7 +1311,7 @@ fn ask_phone(s: &State, chunk: &str, q: Option<crate::choices::Question>, under:
             .hover(p.ink.alpha(0.04))
             .on_press(move |s: &mut State| s.toggle_open(key))
             .child(dot(tone))
-            .child(text(text_line).font(headline()).color(p.ink).wrap().grow(1.0).shrink())
+            .child(words(text_line, headline()).color(p.ink).wrap().grow(1.0).shrink())
             .child(t(if open { "▾" } else { "›" }, body(), p.faint)),
     );
     if let Some(u) = under {
@@ -1159,7 +1348,7 @@ pub fn hint(s: &State, concept: &'static str, line: &str, p: &Pal) -> Option<El>
             .center_y()
             .radius(RADIUS)
             .fill(p.sel)
-            .child(text(line.to_string()).font(small()).color(p.ink).wrap().grow(1.0).shrink())
+            .child(words(line.to_string(), small()).color(p.ink).wrap().grow(1.0).shrink())
             .child(
                 row()
                     .key(format!("hint-{concept}-ok"))
@@ -1194,9 +1383,6 @@ pub fn empty(key: &str, line: &str, way: &str, p: &Pal, f: fn(&mut State)) -> El
             .child(t(format!("{way} ›"), label(), p.accent)),
     )
 }
-
-/// "Measured" numbers say when: this suffix goes after each.
-pub const AS_OF: &str = "as of 2026-12-17 10:42 UTC";
 
 /// A long list: only the rows on screen are built (`virtual_rows`), inside its own scroll view.
 ///

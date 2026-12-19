@@ -1160,8 +1160,9 @@ mod tests {
                 }
             })
             .cover("undone", 10.0)
-            // Both ways to complete are reached; an override needs four steps in order, so it is rarer.
-            .cover("completed by override", 0.2)
+            // Both ways to complete are reached; an override needs four steps in order, so it is rarer:
+            // about 0.4% of runs, and a bar of 0.2% left the check undecided at 10,000 runs (#235).
+            .cover("completed by override", 0.1)
             .cover("completed after the wait", 0.5)
             .cover("an agent refused", 1.0)
             .cover("an agent's request completed", 0.1)

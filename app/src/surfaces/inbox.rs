@@ -11,6 +11,7 @@ use crate::activity::{Kind, Record, Rollup, Status, rollup};
 use crate::fold::{self, Class, Folded};
 use crate::surfaces::Surface;
 use crate::ui::{self, Pal, t};
+use mek_ux::inbox::Unblocks;
 
 pub(crate) fn module() -> Surface {
     Surface { chunk: "inbox", render }
@@ -26,19 +27,32 @@ struct Decision {
     action: &'static str,
     agent: Option<(&'static str, &'static str, &'static str)>,
     why: &'static str,
+    /// What answering it unblocks: the inbox's order (`mek_ux::inbox`).
+    unblocks: Unblocks,
+    /// How long it has waited on you, in minutes.
+    waited: i64,
 }
 
-/// The blocked records routed to you, ranked (by tot, once it is wired).
+/// The blocked records routed to you, ranked by what each answer unblocks: agents, then merges,
+/// then people (`mek_ux::inbox`). How long one has waited doesn't rank it yet; tot will rank
+/// within a tie, once it is wired. Live decisions show above these, newest first, until the
+/// server's records say what they unblock.
 fn decisions() -> Vec<Decision> {
-    vec![
+    let mut v = vec![
         Decision {
             short: "Billing hunks in #412",
             repo: "ledger",
             record: Record::blocked("ledger/412/review", "mek", Kind::Permission)
                 .title("#412 Prorate invoices on plan change: 3 hunks under billing/ wait on you"),
             action: "review.approve",
-            agent: None,
+            agent: Some((
+                "waaagh-impl",
+                "grant g-17 (for Sam Rivera)",
+                "Patchset 3 is pushed. The billing hunks wait on your approval; #415 is stacked on #412 and lands after it.",
+            )),
             why: "you approve changes to billing/ (rule billing-paths)",
+            unblocks: Unblocks::new(1, 2, 0),
+            waited: 12,
         },
         Decision {
             short: "Disputed finding on #88",
@@ -52,6 +66,8 @@ fn decisions() -> Vec<Decision> {
                 "The budget is per route, not global; the finding reads it as global. Test retry_budget_per_route covers it.",
             )),
             why: "a blocking finding is disputed and only you decide",
+            unblocks: Unblocks::new(1, 1, 0),
+            waited: 40,
         },
         Decision {
             short: "Raise the limit to $40",
@@ -65,6 +81,8 @@ fn decisions() -> Vec<Decision> {
                 "Forecast reaches $21.40 by Dec 31; two release branches will add about $9. Requesting $40.",
             )),
             why: "only a billing admin raises a limit",
+            unblocks: Unblocks::new(1, 0, 0),
+            waited: 60,
         },
         Decision {
             short: "fastparse-x bump in #418",
@@ -78,6 +96,8 @@ fn decisions() -> Vec<Decision> {
                 "Opened #418 for the advisory you delegated. Lock diff only; all checks green.",
             )),
             why: "rule deps-need-a-person",
+            unblocks: Unblocks::new(0, 1, 0),
+            waited: 120,
         },
         Decision {
             short: "Renew GitHub App access",
@@ -87,6 +107,8 @@ fn decisions() -> Vec<Decision> {
             action: "settings.grant",
             agent: None,
             why: "only an owner can renew an installation",
+            unblocks: Unblocks::new(0, 3, 0),
+            waited: 180,
         },
         Decision {
             short: "Docs version for #77",
@@ -100,8 +122,41 @@ fn decisions() -> Vec<Decision> {
                 "Both v2 and v3 docs link to the moved anchors. Fix v3 only, or both?",
             )),
             why: "you filed #77",
+            unblocks: Unblocks::new(1, 0, 1),
+            waited: 1440,
         },
-    ]
+    ];
+    v.sort_by(|a, b| a.unblocks.rank(&b.unblocks));
+    v
+}
+
+/// One decision as another surface lists it: the org's Overview ranks the same records the same way.
+pub(crate) struct Need {
+    pub short: &'static str,
+    pub repo: &'static str,
+    /// Where it is decided: the action's surface.
+    pub chunk: &'static str,
+    /// The change or issue it is on, if its title names one.
+    pub number: Option<u32>,
+    pub unblocks: Unblocks,
+}
+
+/// The inbox's decisions in its order, with where each is decided.
+pub(crate) fn needs() -> Vec<Need> {
+    decisions()
+        .into_iter()
+        .map(|d| Need {
+            short: d.short,
+            repo: d.repo,
+            chunk: d.action.split('.').next().unwrap_or("inbox"),
+            number: d
+                .record
+                .title
+                .as_deref()
+                .and_then(|t| t.strip_prefix('#').and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok())),
+            unblocks: d.unblocks,
+        })
+        .collect()
 }
 
 const TITLES: &[(&str, &str)] = &[
@@ -211,25 +266,59 @@ pub(crate) fn live_memo_id(shared: Option<u32>, id: &str) -> String {
     }
 }
 
-/// How many live rows were built: a test-build count, for the test that one update rebuilds one row.
 #[cfg(test)]
-pub(crate) static LIVE_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static LIVE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many live rows this thread built: a test-build count, for the test that one update rebuilds
+/// one row. Per thread, so tests that draw live rows at the same time don't count each other's.
+#[cfg(test)]
+pub(crate) fn live_builds() -> usize {
+    LIVE_BUILDS.with(std::cell::Cell::get)
+}
 
 fn build_live_row(j: usize, r: &Record, _first: bool, p: &Pal) -> El {
     #[cfg(test)]
-    LIVE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    LIVE_BUILDS.with(|n| n.set(n.get() + 1));
     let title = r.title.clone().unwrap_or_default();
-    let repo = r.id.split('/').next().unwrap_or("").to_string();
-    let line = row()
-        .w_full()
-        .min_h(ui::hit(44.0))
-        .py(ui::sp::X1)
-        .gap(ui::sp::X3)
-        .center_y()
-        .child(ui::status(r.state, p))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(title, ui::strong(), p.ink)).child(t(repo, ui::small(), p.muted)));
+    let line = row().w_full().min_h(ui::hit(44.0)).py(ui::sp::X1).gap(ui::sp::X3).center_y().child(ui::status(r.state, p)).child(
+        col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .child(t(title, ui::strong(), p.ink))
+            .child(t(live_detail(r), ui::small(), p.muted).key(format!("decision-live-detail-{}", r.id))),
+    );
+    let (repo, number, to) = live_opens(&r.id);
     ui::link_row(format!("decision-live-{}", r.id), LIVE + j, false, p, line)
-        .on_press(|s: &mut State, tx: &mut Tx| s.go_chunk("review", tx))
+        .help(format!("Opens {}", where_word(to)))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.go_in(repo.as_deref(), number, to, tx))
+}
+
+/// A live row's one detail: the first error when it has one (a red main, a red run), else where it is.
+pub(crate) fn live_detail(r: &Record) -> String {
+    r.msg.clone().unwrap_or_else(|| r.id.split('/').next().unwrap_or("").to_string())
+}
+
+/// Where a live decision opens, by its path's shape, so a repository named like a surface still
+/// opens as one: a red main (`<repo>/main`) on that repository's checks; a change
+/// (`<repo>/cr/<n>`, or `<repo>/<n>/...`) where it is reviewed, in its repository; an agent's
+/// session (`agents/<a>/<s>`) on agents; a limit (`billing/<scope>`) on billing; anything else,
+/// such as a stranger's request or report, where it is reviewed. A run is never a decision (only
+/// blocked records are), so none opens from here.
+pub(crate) fn live_opens(id: &str) -> (Option<String>, Option<u32>, &'static str) {
+    let segs: Vec<&str> = id.split('/').collect();
+    let repo = || segs.first().map(|r| (*r).to_string());
+    match segs.as_slice() {
+        [_, "main"] => (repo(), None, "queue"),
+        [_, "cr", n, ..] if n.parse::<u32>().is_ok() => (repo(), n.parse().ok(), "review"),
+        ["report" | "request", _] => (None, None, "review"),
+        [_, n, ..] if n.parse::<u32>().is_ok() => (repo(), n.parse().ok(), "review"),
+        ["agents", _, _] => (None, None, "agents"),
+        ["billing", _] => (None, None, "billing"),
+        _ => (None, None, "review"),
+    }
 }
 
 /// Where a row opens, in words, for its tooltip.
@@ -249,7 +338,14 @@ fn decision_row(n: usize, d: &Decision, on: bool, _first: bool, p: &Pal) -> El {
         .gap(ui::sp::X3)
         .center_y()
         .child(ui::status(r.state, p))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(t(d.short, ui::strong(), p.ink)).child(t(d.repo, ui::small(), p.muted)))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(t(d.short, ui::strong(), p.ink))
+                .child(t(format!("{} · {}", d.repo, d.unblocks.line()), ui::small(), p.muted).key(format!("decision-{n}-unblocks"))),
+        )
         .child(t(ui::action(d.action).label, ui::small(), p.muted));
     let to = ui::action(d.action).surface();
     ui::link_row(format!("decision-{n}"), n, on, p, line)
@@ -265,7 +361,9 @@ fn detail(s: &State, d: &Decision, p: &Pal) -> El {
         .w_full()
         .gap(ui::sp::X3)
         .child(row().child(ui::status_word(r.state, p)))
-        .child(ui::para(r.title.clone().unwrap_or_default(), p.ink));
+        .child(ui::para(r.title.clone().unwrap_or_default(), p.ink))
+        .child(ui::kv("Answering it", d.unblocks.line(), p).key("inbox-unblocks"))
+        .child(ui::kv_when("Waiting on you", ui::ago_min(d.waited), "", p));
     if let Some((agent, grant, said)) = d.agent {
         c = c.child(ui::agent_text(agent, grant, said, p));
     }
@@ -457,11 +555,22 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     // The top decision's question; with none left, a statement and no choice.
     let q = if total == 0 { Some(crate::choices::statement("Nothing needs you.", false)) } else { crate::choices::question("inbox") };
+    // Under the question: how many wait, and why this one is first.
+    let under = (total > 0).then(|| {
+        let first = ds.first().map(|&(_, d)| d.unblocks.line()).unwrap_or_default();
+        let n = if total == 1 { "1 waits on you".to_string() } else { format!("{total} wait on you") };
+        let why = if live.is_empty() && s.cleared == 0 && ds.first().is_some_and(|&(_, d)| d.unblocks != Unblocks::default()) {
+            format!(" · this one {first}")
+        } else {
+            String::new()
+        };
+        t(format!("{n}{why}"), ui::small(), p.muted).key("inbox-count")
+    });
     col().key("inbox").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Inbox", "", "inbox", &p)).child(ui::ask_q(
         s,
         "inbox",
         q,
-        None,
+        under,
         || ui::split(s, "inbox-body", main, detail(s, &all[sel], &p), 380.0, 560.0, false, &p),
         &p,
     ))
@@ -482,5 +591,18 @@ mod tests {
         assert!(f.groups.len() <= 7, "a few fold lines, not rows");
         assert!(decisions().iter().all(|d| d.record.needs_you()));
         assert!(decisions().len() <= 7);
+    }
+
+    /// The decisions that unblock agents come first, then merges; the top one is the one the
+    /// inbox's question asks.
+    #[test]
+    fn what_unblocks_most_comes_first() {
+        let ds = decisions();
+        assert!(ds.windows(2).all(|w| w[0].unblocks.rank(&w[1].unblocks).is_le()), "ranked");
+        assert_eq!(ds[0].short, "Billing hunks in #412");
+        let q = crate::choices::question("inbox").expect("the inbox asks");
+        assert!(q.text.contains("#412"), "the question is the top decision's: {}", q.text);
+        let agents = ds.iter().take_while(|d| d.unblocks.agents > 0).count();
+        assert!(ds[agents..].iter().all(|d| d.unblocks.agents == 0), "every agent-blocking decision is above the rest");
     }
 }

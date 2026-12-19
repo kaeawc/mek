@@ -1,5 +1,5 @@
 # Fly.io configuration of mek. How it is hosted and the owner's one-time steps: docs/hosting.md.
-# The database is Neon's, so there is no Fly Postgres and no volume here.
+# The database is Neon's, so there is no Fly Postgres. One volume holds the git mirrors (#51).
 app = "mek"
 primary_region = "iad"
 # `mek serve` fails readiness on SIGTERM, then drains requests for up to 10 s.
@@ -23,9 +23,23 @@ MEK_ADDR = "0.0.0.0:8080"
 MEK_INTERNAL_ADDR = "[::]:9091"
 # Applies pending migrations before it listens. Without DATABASE_URL it warns and starts anyway.
 MEK_MIGRATE_ON_BOOT = "true"
+# mek's public address (owner, 2026-12-19): mailed links lead here and passkeys are bound to its host, so
+# changing the host makes every passkey stop working (docs/accounts.md).
+MEK_PUBLIC_URL = "https://mekkee.com"
 
 # Which repositories' pull requests mek acts on, once the GitHub App's secrets are set (docs/hosting.md).
 MEK_GITHUB_REPOSITORIES = "tinkworks/mek"
+
+# Where the git mirrors live, on the volume below. Unset, mek keeps none.
+MEK_GIT_DIR = "/data/git"
+
+# The git mirrors (#51): bare repositories on one small volume, the owner's choice of 10 GB
+# (2026-12-18). `fly deploy` creates it in the machine's region the first time. GitHub has every
+# ref too, so a lost volume is fetched again.
+[mounts]
+source = "mek_git"
+destination = "/data"
+initial_size = "10gb"
 
 [http_service]
 internal_port = 8080

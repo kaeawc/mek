@@ -231,7 +231,7 @@ fn page<T>(items: Vec<T>, asked: &Asked) -> Vec<T> {
 /// A moment in milliseconds since the Unix epoch as GitHub writes it, `2026-12-17T09:30:00Z`; `None`
 /// outside the years 1970 to 9999.
 #[expect(clippy::arithmetic_side_effects, reason = "the range is checked first, so nothing below can overflow")]
-fn utc(ms: i64) -> Option<String> {
+pub(crate) fn utc(ms: i64) -> Option<String> {
     if !(0..=253_402_300_799_999).contains(&ms) {
         return None;
     }

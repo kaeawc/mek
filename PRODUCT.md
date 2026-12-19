@@ -75,22 +75,51 @@ answer.
 Four scopes, each a breadcrumb level with its own tabs and its own settings (owner, 2026-12-17,
 after GitHub's layout; its tabs are in the one tab list below):
 
-- **You:** Inbox (home), Changes, Issues, Repositories (with saved views) and Agents, across every
-  organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
+- **You:** Inbox (home), Changes, Issues, Milestones, Repositories (with saved views) and Agents, across
+  every organization. The top bar holds the breadcrumb, one search-and-command field, Create, the inbox
   and the person.
-- **Organization:** Overview, Repositories, Agents, People, Security, Insights, Billing, Settings.
+- **Organization:** Overview, Repositories, Milestones, Agents, People, Security, Insights, Billing, Settings.
 - **Directory** (optional): Overview, Repositories, Settings, its values inherited by what is under it.
 - **Repository:** Overview (its state), Code, Changes (each with Overview, Review, Checks and Files),
-  Issues, Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
+  Issues, Milestones (each milestone's issues closed, ready, claimed and blocked, the least done first), Checks (main, the queue, the pipeline), Agents, Security, Insights, Settings.
 
 The breadcrumb is the switcher at every level. Settings are grouped the same way at every scope
 (General, Access, Policies, Limits, Integrations), as sections of one page (on a phone, the first
 open and the rest a tap away), and show which scope
 each value comes from. A tab shows a count only when it means something needs the person.
 
+**A change's files answer whether it can merge** (owner, 2026-12-18, from three explored
+directions). Files opens on that question and, under it, what answers it: the checks (and how many
+were reused), who wrote the lines, and the rule that asks for a person, which opens the review. The
+files that need you come first, each saying what it asks of you; the ones the checks settled and the
+generated ones wait behind a fold each. Choosing a file opens its diff in place, one at a time, with two thin marks
+beside each line number: who wrote the line (an agent or a person) and whether a test ran it on this
+push. Review's diff uses the same marks. The change's Overview is its story: the ask, each push,
+the checks run or reused, what review found, and what waits now; the latest three steps show and the
+earlier ones wait behind one fold. Each of mek's words (a grant, agent lines, reuse, a blocking note) is said in
+a quiet line under the step where it first happens, not in a glossary.
+
 **One tab list, and split panes** (owner, 2026-12-17). The app has exactly one tab list: a sidebar
 on the left from a tablet up, or one row at the top on a phone, never both, and never a second row
-of tabs inside a surface. It lists the focused pane's scope's tabs, then yours, one highlighted.
+of tabs inside a surface. From a tablet up each person chooses the sidebar or the row at the
+top, from the You menu or the command palette (owner, 2026-12-18); a phone's is always the row.
+
+**What the tab list pins depends on the person** (owner, 2026-12-18). A solo developer mostly wants
+their open changes and how their milestones are going; a team or an enterprise wants more tools at
+hand. So the list shows a few pinned tabs, then "More" over the rest, and every tab stays in the
+command palette. A person starts from a preset (`mek_ux::nav::PRESETS`): Solo (Changes, Milestones,
+Inbox; a new person's), Team, Admin, or Everything (the scope's tabs, then yours, nothing folded).
+From "Customize navigation" (the sidebar, the You menu or the palette) they pin, unpin and reorder;
+their list is kept in their session. A pin names a surface, not a route: it opens at the scope the
+person is at, or the nearest broader one, so Changes in a repository is that repository's and the
+list never shows a surface twice. A change's own tabs (Overview, Review, Checks, Files) always lead
+inside a change, and the open tab shows wherever it is. Arranging the list is the app's own action,
+like the panes, not a `mek` command.
+
+**Your word for a change** (owner, 2026-12-19). Sign-up asks each person whether they call a proposed
+change a change request (mek's word) or a pull request, and every label that names one says theirs:
+tabs, titles, actions, the palette ("Pull requests", "New pull request"). They switch it from the You
+menu or the palette; the account keeps it once the app signs in (docs/accounts.md). Commands keep their names (`mek pr ...`).
 What a surface used to switch with tabs of its own is content: settings' groups are sections, and
 review's lens and your repositories' saved views are a choice that opens in place.
 
@@ -106,13 +135,19 @@ Any view can be put beside any other at any time, to compare things or keep one 
   to the neighbor. The tab list, the breadcrumb, the address and the keys follow the focused pane;
   a press in a pane or a key moves the focus. Moving the focus is no step for Back; opening
   something in a pane is.
-- **Pane keys are one prefix, Cmd-\ (Ctrl-\ elsewhere), then a plain key**, so none is taken by a
-  browser or a desktop, and none is one modifier from an action that can't be taken back.
+- **Pane keys are a terminal's** (owner, 2026-12-18): Cmd-D splits right, Shift-Cmd-D splits
+  down and Cmd-W closes the focused pane, closing the window when it is the last (Ctrl elsewhere),
+  on the web and the desktop. A browser tab keeps Cmd-W for itself, so each of these also has a
+  chord under one prefix, Cmd-\ then a plain key, as the other pane keys have.
 - **Each pane lays out for its own width**: a narrow pane gets the phone's or the tablet's layout.
   The screen keeps one filled button, the focused pane's, and at most one modal sheet: in a split,
   a pane's detail opens inside the pane. Panes change in the next frame.
 - **A phone shows the focused pane alone**, and offers no split. Its tab row shows Search, the first
-  few tabs and "More". The panes live in the app, not on the server.
+  few tabs and "More".
+- **mek remembers your windows** (owner, 2026-12-18). The panes, what each showed, the focus, the
+  tab list's place and the theme are a session of yours on mek's server, which resumes where you left
+  off from the web, the desktop or `mek session view` (docs/sessions.md). Only where the panes were
+  is kept, never what they showed. The app sends its windows once it signs in (#63).
 - **Arranging panes is not a mek command.** It changes only what one window shows, so it is the
   app's own action, in the palette and the keymap like opening the palette, and outside mek-ux's
   actions, which are each a `mek` command and an MCP tool.
@@ -148,6 +183,11 @@ actionable, so no surface shows raw activity by default. mek folds activity into
   ("approve 3 hunks of billing/ in ledger #412"), at most about seven at once. What agents handled,
   what merged and what is delegated folds into one summary line each ("14 merged, 2 red and being
   fixed") that opens on demand.
+- **What unblocks most comes first** (owner, 2026-12-18). Decisions rank by what answering them
+  unblocks: agents waiting first, since an agent stops until you answer, then the merges it holds,
+  then people (`mek_ux::inbox`). Each row says so ("unblocks 1 agent and 2 merges"). New decisions
+  show above the ranked ones until their records carry what they unblock; `mek inbox list` gains the
+  same field when it is served.
 - **Fold by cause.** Items with one cause are one item: forty red runs after one bad merge are "main
   red after #411, 40 runs, agent fixing". The same goes for a CVE across twenty repositories, a burst
   of flaky failures, or a stack of changes.
@@ -187,6 +227,10 @@ actionable, so no surface shows raw activity by default. mek folds activity into
   next frame, with no transition. Animation is kept for a few moments of happiness (a change
   landed, main green again, the inbox at zero, a raise approved), is brief, never blocks input, and
   is off with reduced motion.
+- **Code reads as code, times as chips** (owner, 2026-12-18). Paths, files, directories, commit
+  messages and shas are always set in the monospaced font, inside a sentence too. How long ago
+  something happened is a small chip ("12 min ago"); hovering or focusing it shows the whole
+  moment, to the second, on the viewer's clock and with its offset from UTC.
 - **Self-explanatory by discovery.** Concepts explain themselves through use, not copy: a fold opens
   in place to show what it folded; an icon or mark says what it means on hover, long-press or focus;
   an action shows its consequence before it acts; an empty state is one line and a next step; a
@@ -309,6 +353,9 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Failures come with their cause.** The failing lines (test, assertion, compiler error) sit at the top,
   with the changed lines they point to and whether the same job fails on main. The full log is one step
   away.
+- **A change's failure says whose it is.** A change's Checks ask first whether what fails is this
+  change's fault: a job that fails the same way on main is main's, and the page names the change that
+  fixes it and offers to wait for it; one that fails only here is the change's own.
 - **Flaky is named, never hidden.** A test is called flaky only with evidence: it passed and failed on
   the same inputs. A flaky failure stays red with that evidence beside it; mek never retries it to
   green. Each repository has a list of flaky tests with owners.
@@ -330,8 +377,13 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Raising it.** A billing admin raises the limit from the notification, the CLI or the app, and queued
   jobs start at once. An agent may request a raise, which reaches a billing admin's inbox; it can never
   raise it itself.
-- **The billing page leads with the month:** spend so far, the forecast to month end and the limit, on
-  one line. Then the itemized bill by unit, then by repository, then what GitHub would have charged.
+- **Billing opens on whether the month fits its limit** (owner, 2026-12-18, from the organization
+  pages canvas): with a request to raise the limit open, the one question carries the forecast
+  ("With about $21.40 of $25 forecast, raise the limit to $40?"); then the spend so far and the
+  forecast against the limit, colored by where the month lands, and the agent's request with what
+  the month would come to if granted. Then where the money went by
+  repository (each opens the repository), the bill by unit, the agent grants, and what GitHub would
+  have charged (`mek_ux::spend`).
 - **Cost and markup shown per unit.** Each unit shows what mek pays for it and the markup on top.
 - **Limits below the tenant.** A repository and an agent's grant can each have their own limit, and
   queue at it like the tenant does, so one runaway agent can't spend the month.
@@ -374,6 +426,45 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **The description is the author's, labeled as theirs.** Below it, in a distinct style, mek adds what
   it computed: components touched, policy matches, tests added, provenance. Claims and facts never look
   alike.
+- **Repositories lead with what is wrong** (owner, 2026-12-18). A red main comes first, saying who
+  is on it ("ledger's main is red; waaagh-ops is on it"), then the repositories where something
+  waits on you or agents work, each in one line of words with main's last runs beside it; the quiet
+  ones come last. Its rules show in words; setting names are on Settings (`mek_ux::repo::Health`).
+- **Changes group by what they wait on** (owner, 2026-12-18). The Changes list opens on what waits on
+  you, then on checks, then on agents, then what is ready to land; landed ones fold. What a change
+  waits on is this list's question, so here each row says why in one line ("4 of 9 checks running, 5
+  reused") rather than a tap in. Where the open ones don't fit, each group past what waits on you
+  shows one and folds the rest. `mek pr list` names the same group (`mek_ux::change::Waits`).
+- **Search answers first** (owner, 2026-12-18). A search for a symbol opens on where it is defined,
+  what it does and what tests run it; then where it is used, then the open changes that touch it;
+  public code stays folded. The command palette (Ctrl K) finds changes, code and repositories by name
+  beside its commands, each row naming the `mek` command that shows what it opens.
+- **Agents say what they are doing** (owner, 2026-12-18). The Agents list opens on the agents that
+  wait on you, each saying what it is doing and on what it waits, then those waiting on someone or
+  something else, then those at work with their change and last action; idle ones last. A grant reads
+  as a sentence ("May push and open changes in ledger.") with what it spent this month against its
+  limit, as Billing shows it (`mek_ux::agent`).
+- **Insights say what changed and why** (owner, 2026-12-18, from the organization pages canvas).
+  Each trend is a sentence of how it moved since last week ("Flaky runs fell from 6 to 1."), with
+  its cause where mek knows it and it is about where you are. What got worse comes first, then what
+  got better; trends that moved less than a tenth (two points, for a percentage) say they held and
+  come last. Its week is the one Checks shows (`mek_ux::insight`).
+- **People says who can do what** (owner, 2026-12-18, from the organization pages canvas). People
+  lists people and agents together, most able first: those who change rules and merge, those who push
+  and open changes, agents that only alert and ask, then those who only comment and read. Each row
+  says what its role or grant allows, in words, and where; an agent's detail names its grant, whose
+  it is and what it spent, and opens what it is doing (`mek_ux::access`).
+- **The org shows what each level sets** (owner, 2026-12-18, from the organization pages canvas). An org's
+  Overview opens on what needs you there: a leaked secret first, then the inbox's decisions in its order.
+  Below them the org as a tree: the org,
+  each directory and each repository, each tagged with what it sets in words ("2 people review",
+  "lint, test-e2e must pass") and each repository with main's health. Everything under a level
+  inherits what it sets (`mek_ux::rules`).
+- **A directory says what it sets and what it inherits** (owner, 2026-12-18, from the organization
+  pages canvas). A directory's Overview asks one thing: main's health and the first rule it sets
+  ("ledger's main is red; here 2 people review."). Then its repositories with main's health, what
+  it sets itself with what that replaces ("northwind: 1 person reviews"), and what it inherits from
+  above with where it comes from. Each rule opens the settings where it is set (`mek_ux::rules`).
 - **Stale changes are surfaced, never closed for you.** After a repository's idle time, a change shows
   as stale to its owner, or the operator of the agent that wrote it, with why it is stuck. Owners can
   close in bulk.

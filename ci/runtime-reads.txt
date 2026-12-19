@@ -3,6 +3,6 @@
 # `!path` accepts that a change to `path` skips its readers; say why. See crates/mek-classify.
 apps/                # e2e walks every Rust source for compile-time manifest dirs
 crates/              # e2e walks every Rust source for compile-time manifest dirs
-ci/Dockerfile        # e2e checks that fly.toml's dockerfile exists
+ci/Dockerfile        # e2e checks that fly.toml's dockerfile exists and builds the app
 clippy.toml          # e2e checks its msrv
 ci/runtime-reads.txt # mek-classify reads these declarations

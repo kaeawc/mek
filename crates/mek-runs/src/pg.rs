@@ -2,8 +2,9 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, NewRun,
-    Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, LocalAnswer, LocalId, MAX_AT_HEAD, MAX_ATTEMPTS,
+    MAX_JOBS, MAX_RECENT, NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job,
+    nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -15,7 +16,7 @@ pub struct PgStore {
 }
 
 const RUN: &str = "r.id, r.epoch, r.repository, r.name, r.scope, r.files, r.head, r.round, r.outcome, r.summary, r.timing";
-const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.taken_back_at IS NOT NULL AS taken_back";
+const JOB: &str = "j.id, j.function, j.arguments, j.machine, j.inputs, j.attempt, j.outcome, j.value, j.summary, j.answer_from, j.local_from, j.taken_back_at IS NOT NULL AS taken_back";
 
 /// When a run or a job began and ended, as `started_ms` and `ended_ms`, for the table `t`.
 fn times_of(t: &str) -> String {
@@ -78,6 +79,7 @@ fn job(row: &Row) -> Result<Job, Error> {
         attempt: row.get("attempt"),
         answer,
         answer_from: row.get("answer_from"),
+        local_from: row.get("local_from"),
         taken_back: row.get("taken_back"),
     })
 }
@@ -97,10 +99,27 @@ async fn earlier(tx: &Transaction<'_>, run: RunId, inputs: &[u8]) -> Result<Opti
             "SELECT j.id FROM mek_run_job j
              JOIN mek_run r ON r.id = j.run_id
              JOIN mek_run mine ON mine.id = $1
-             WHERE j.inputs = $2 AND j.outcome = 'passed' AND j.answer_from IS NULL AND j.taken_back_at IS NULL
+             WHERE j.inputs = $2 AND j.outcome = 'passed' AND j.answer_from IS NULL AND j.local_from IS NULL AND j.taken_back_at IS NULL
                AND r.repository = mine.repository
                AND (NOT j.machine OR r.scope = 'main' OR r.scope = mine.scope)
              ORDER BY j.id DESC LIMIT 1 FOR SHARE OF j",
+            &[&run, &inputs],
+        )
+        .await
+        .map_err(err)?;
+    Ok(row.map(|row| row.get(0)))
+}
+
+/// The newest local answer that passed and that a job of the run may use: one of its own pull request. Locked like
+/// [`earlier`]'s.
+async fn local(tx: &Transaction<'_>, run: RunId, inputs: &[u8]) -> Result<Option<LocalId>, Error> {
+    let row = tx
+        .query_opt(
+            "SELECT l.id FROM mek_run_local l
+             JOIN mek_run mine ON mine.id = $1
+             WHERE l.inputs = $2 AND l.outcome = 'passed' AND l.taken_back_at IS NULL
+               AND l.repository = mine.repository AND l.scope = mine.scope AND mine.scope <> 'main'
+             ORDER BY l.id DESC LIMIT 1 FOR SHARE OF l",
             &[&run, &inputs],
         )
         .await
@@ -170,15 +189,21 @@ impl PgStore {
             Some(inputs) => earlier(&tx, held.run, inputs).await?,
             None => None,
         };
+        let local_from = match inputs {
+            Some(inputs) if from.is_none() && call.local => local(&tx, held.run, inputs).await?,
+            _ => None,
+        };
         let row = tx
             .query_one(
                 &format!(
-                    "UPDATE mek_run_job j SET machine = $2, inputs = $3, answer_from = e.id, outcome = e.outcome, value = e.value,
-                         summary = e.summary, ended_at = CASE WHEN e.id IS NOT NULL THEN now() END
-                     FROM (SELECT) one LEFT JOIN mek_run_job e ON e.id = $4
+                    "UPDATE mek_run_job j SET machine = $2, inputs = $3, answer_from = e.id, local_from = l.id,
+                         outcome = coalesce(e.outcome, l.outcome), value = coalesce(e.value, l.value),
+                         summary = coalesce(e.summary, l.summary),
+                         ended_at = CASE WHEN e.id IS NOT NULL OR l.id IS NOT NULL THEN now() END
+                     FROM (SELECT) one LEFT JOIN mek_run_job e ON e.id = $4 LEFT JOIN mek_run_local l ON l.id = $5
                      WHERE j.id = $1 RETURNING {JOB}"
                 ),
-                &[&id, &call.machine, &inputs, &from],
+                &[&id, &call.machine, &inputs, &from, &local_from],
             )
             .await
             .map_err(err)?;
@@ -237,9 +262,49 @@ impl PgStore {
         Ok(run)
     }
 
+    async fn report_local_answer(&self, local: &LocalAnswer) -> Result<LocalId, Error> {
+        local.check()?;
+        let c = self.client().await?;
+        let (repository, scope, inputs) = (local.repository.number()?, local.scope.to_string(), local.inputs.0.as_slice());
+        let (signer, receipt, outcome) = (local.signer.as_slice(), local.receipt.as_slice(), local.answer.outcome.as_str());
+        let row = c
+            .query_opt(
+                "INSERT INTO mek_run_local (repository, scope, inputs, signer, receipt, outcome, value, summary)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (receipt) DO NOTHING RETURNING id",
+                &[&repository, &scope, &inputs, &signer, &receipt, &outcome, &local.answer.value, &local.answer.summary],
+            )
+            .await
+            .map_err(err)?;
+        if let Some(row) = row {
+            return Ok(row.get(0));
+        }
+        let known = c
+            .query_one(
+                "SELECT id, repository = $2 AND scope = $3 AND inputs = $4 AND signer = $5 AND outcome = $6 AND value = $7
+                     AND summary = $8
+                 FROM mek_run_local WHERE receipt = $1",
+                &[&receipt, &repository, &scope, &inputs, &signer, &outcome, &local.answer.value, &local.answer.summary],
+            )
+            .await
+            .map_err(err)?;
+        if known.get(1) { Ok(known.get(0)) } else { Err(crate::same_receipt_other_answer()) }
+    }
+
     async fn take_back_answer(&self, job: JobId) -> Result<Vec<RunId>, Error> {
         let mut c = self.client().await?;
         let tx = c.transaction().await.map_err(err)?;
+        let local = "SELECT local_from FROM mek_run_job WHERE id = $1 AND outcome = 'passed' AND local_from IS NOT NULL";
+        if let Some(row) = tx.query_opt(local, &[&job]).await.map_err(err)? {
+            let local: LocalId = row.get(0);
+            // The local answer first: this waits for a copy that is being made, so that the next statement sees it.
+            let set = "taken_back_at = coalesce(taken_back_at, now())";
+            tx.execute(&format!("UPDATE mek_run_local SET {set} WHERE id = $1"), &[&local]).await.map_err(err)?;
+            tx.execute(&format!("UPDATE mek_run_job SET {set} WHERE local_from = $1"), &[&local]).await.map_err(err)?;
+            let runs = "SELECT DISTINCT run_id FROM mek_run_job WHERE local_from = $1 ORDER BY run_id";
+            let runs = tx.query(runs, &[&local]).await.map_err(err)?;
+            tx.commit().await.map_err(err)?;
+            return Ok(runs.iter().map(|row| row.get(0)).collect());
+        }
         let first = "SELECT coalesce(answer_from, id) FROM mek_run_job WHERE id = $1 AND outcome = 'passed'";
         let first: JobId = tx.query_opt(first, &[&job]).await.map_err(err)?.ok_or_else(|| nothing_to_take_back(job))?.get(0);
         // The first answer alone, and before the copies: this waits for a copy that is being made, so that the next
@@ -254,16 +319,29 @@ impl PgStore {
     }
 
     async fn runs_at_head(&self, name: &str, head: &Commit) -> Result<Vec<Listed>, Error> {
-        let mut c = self.client().await?;
-        // One moment for both tables, as `look`.
-        let tx = c.build_transaction().isolation_level(mek_db::pg::tokio_postgres::IsolationLevel::RepeatableRead);
-        let tx = tx.read_only(true).start().await.map_err(err)?;
         let limit = i64::try_from(MAX_AT_HEAD).map_err(err)?;
         let runs = format!(
             "SELECT {RUN}, {} FROM mek_run r WHERE r.head = $1 AND lower(r.name) = lower($2) ORDER BY r.id DESC LIMIT $3",
             times_of("r")
         );
-        let runs = tx.query(&runs, &[&head.as_str(), &name, &limit]).await.map_err(err)?;
+        self.listed(&runs, &[&head.as_str(), &name, &limit]).await
+    }
+
+    async fn recent_runs(&self, name: Option<&str>) -> Result<Vec<Listed>, Error> {
+        let limit = i64::try_from(MAX_RECENT).map_err(err)?;
+        let runs = format!(
+            "SELECT {RUN}, {} FROM mek_run r WHERE $1::text IS NULL OR lower(r.name) = lower($1) ORDER BY r.id DESC LIMIT $2",
+            times_of("r")
+        );
+        self.listed(&runs, &[&name, &limit]).await
+    }
+
+    /// The runs `runs` selects, with their jobs, read at one moment for both tables, as `look`.
+    async fn listed(&self, runs: &str, params: &[&(dyn mek_db::pg::tokio_postgres::types::ToSql + Sync)]) -> Result<Vec<Listed>, Error> {
+        let mut c = self.client().await?;
+        let tx = c.build_transaction().isolation_level(mek_db::pg::tokio_postgres::IsolationLevel::RepeatableRead);
+        let tx = tx.read_only(true).start().await.map_err(err)?;
+        let runs = tx.query(runs, params).await.map_err(err)?;
         let jobs = format!("SELECT j.run_id, {JOB}, {} FROM mek_run_job j WHERE j.run_id = ANY($1) ORDER BY j.id", times_of("j"));
         let ids: Vec<RunId> = runs.iter().map(|row| row.get("id")).collect();
         let jobs = tx.query(&jobs, &[&ids]).await.map_err(err)?;
@@ -319,6 +397,10 @@ impl Store for PgStore {
         Box::pin(self.call_job(held, call))
     }
 
+    fn report_local<'a>(&'a self, answer: &'a LocalAnswer) -> BoxFut<'a, Result<LocalId, Error>> {
+        Box::pin(self.report_local_answer(answer))
+    }
+
     fn finish<'a>(&'a self, held: Held, job: JobId, attempt: i16, answer: &'a Answer) -> BoxFut<'a, Result<Job, Error>> {
         Box::pin(self.finish_job(held, job, attempt, answer))
     }
@@ -352,5 +434,9 @@ impl Store for PgStore {
 
     fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
         Box::pin(self.runs_at_head(name, head))
+    }
+
+    fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
+        Box::pin(self.recent_runs(name))
     }
 }

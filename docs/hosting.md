@@ -6,7 +6,9 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | --- | --- |
 | App | Fly app `mek`, <https://mek.fly.dev>, one `shared-cpu-1x` machine with 1 GB in `iad`, always running ([fly.toml](../fly.toml)) |
 | Image | [ci/Dockerfile](../ci/Dockerfile) with the `postgres` feature, built on Fly's builder |
-| Database | Neon Postgres in AWS us-east-1, next to `iad`. Nothing is stored on Fly: no volume, no Fly Postgres |
+| Machine image | [ci/machine/Dockerfile](../ci/machine/Dockerfile): what `mek job` runs a job on ([machines.md](machines.md)); built on Fly's builder by each deploy and pushed to the app's registry as `machine-<commit>` |
+| Database | Neon Postgres in AWS us-east-1, next to `iad`. No Fly Postgres |
+| Git mirrors | one 10 GB Fly volume `mek_git` at `/data`, bare repositories under `MEK_GIT_DIR` ([below](#git-mirrors)) |
 | Health | Fly asks `/healthz` every 15 s. It answers without asking the database |
 | Deploys | [deploy.yml](../.github/workflows/deploy.yml), after CI passes on a push to main |
 
@@ -14,11 +16,15 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 
 | Address | What | Who |
 | --- | --- | --- |
-| `https://mek.fly.dev/` | a static page that says what this is | anyone |
+| `https://mek.fly.dev/` | a static page that says what this is | anyone; only an admin signed in through Cloudflare Access once it is configured ([access.md](access.md)) |
+| `/admin/`, `/app/`, `/runs/` | who is signed in; the app; mek's newest runs with their jobs and times | only an admin signed in through Cloudflare Access; `/admin/` and `/runs/` are a 404 without it ([access.md](access.md)) |
 | `https://mek.fly.dev/healthz` | `{"status":"ok"}` | anyone |
 | `https://mek.fly.dev/github/webhook` | takes a delivery, once [the GitHub App](#the-first-check) is set up; a 404 before | whoever has the webhook secret: GitHub. Others get a 401 |
 | `https://mek.fly.dev/daemon/*` | takes a local `mek daemon`'s blobs and change manifests; a 404 before `MEK_DAEMON_TOKEN` is set | whoever has the daemon token. Others get a 401 |
+| `https://mek.fly.dev/machine/jobs/*` | a machine's `mek job` reads its spec and sends its log and report; a 404 before `MEK_MACHINE_SECRET` is set | the job's own token, an HMAC of its id; anything else gets the same 404 as an unknown job |
+| `https://mek.fly.dev/machine/seats/*` | a reused machine's `mek job` asks which job it was started for; a 404 before `MEK_MACHINE_SECRET` is set | the machine's own token, an HMAC of its id; anything else gets the same 404 |
 | `https://mek.fly.dev/api/owners/*`, `/api/repos/*` | the settings stored for a tenant or a repository, and their audit log ([settings.md](settings.md)); a 404 before `MEK_API_TOKENS` is set | whoever has a token for that tenant; changing needs `maintain`, `admin` or an agent's `settings:write`. Others get a 401 or a 403 |
+| `https://mek.fly.dev/api/repos/*/requests` | `POST` keeps a stranger's request to a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names, for 30 days, rate-limited and capped per client and per network (the next-to-last `X-Forwarded-For` entry: Fly's proxy appends the client's address, then the app's IP; a call over Fly's private network has neither and counts by its connection's address. Check it with a forged header after a deploy; the counts reset on every deploy) and for all, and capped per repository and tenant ([requests.md](requests.md)); `GET` lists them | `POST`: anyone, and it answers only `received`. `GET`: a person with `maintain` or `admin`; an agent's token gets a 403 |
 | port 9091: `/metrics`, `/readyz` | request counts and latency, push-to-verdict timing; database probe | Fly's private network: its Prometheus, and the owner through `fly proxy 9091 --app mek` |
 | port 9091: `POST /jobs/ping` | adds a `ping` job, deduped per message per minute; only with `MEK_JOBS` | the same |
 
@@ -38,9 +44,29 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `DATABASE_URL` | the app's queries: Neon's **pooled** URL | no database |
 | `DATABASE_URL_DIRECT` | migrations and the job queue's `LISTEN`: Neon's **direct** URL | `DATABASE_URL` |
 | `MEK_DAEMON_TOKEN` | the bearer token the `/daemon/*` routes ask for; no default | the daemon routes are off, and the boot log names `MEK_DAEMON_TOKEN` |
+| `MEK_MACHINE_SECRET` | the key that signs each machine job's token (32 characters or more); no default | the machine job routes are off, and the boot log names `MEK_MACHINE_SECRET` |
+| `MEK_MACHINE_IMAGE` | the image machines start from; deploy.yml sets it to the one it just pushed; not a secret | no machines start |
+| `GROTZ_APP`, `GROTZ_KEY` | grotz, `bazel()`'s remote cache, reached at `<GROTZ_APP>.flycast:8081` over Fly's private network through `mek job`'s proxy ([machines.md](machines.md#the-remote-cache)); the key is a secret, no default | `bazel()` jobs build with no remote cache; the boot log names the first missing variable |
+| `MEK_CACHE_ENDPOINT`, `MEK_CACHE_BUCKET`, `MEK_CACHE_KEY_ID`, `MEK_CACHE_SECRET`, `MEK_CACHE_REGION` | the S3-compatible bucket (Cloudflare R2: `https://<account>.r2.cloudflarestorage.com`, region `auto`, the default) that keeps `bazel()`'s fetch phase cache ([machines.md](machines.md#the-fetch-phase)); the key's secret is a secret, no default | every `bazel()` job downloads everything; the boot log names the first missing variable |
+| `MEK_MACHINE_APP`, `MEK_FLY_API_TOKEN` | the Fly app machines start in, and a token that may create machines there (a secret, no default) | no machines start; the boot log names the missing variable |
+| `MEK_BOXES` | boxes: `owner/name=gb` separated by commas (`auto-mobile-oss/simee=100`), one warm slot each with a volume of that size, booked in the owner's box budget every month ([boxes.md](boxes.md)); needs machines and `MEK_DAEMON_TOKEN` | no boxes; `/api/v1/box/*` is a 404 |
+| `MEK_GITHUB_CLIENT_ID` | the GitHub App's client id (public; the App's settings, with "Enable Device Flow" ticked): developers sign in for boxes with `mek box login`, and their tokens are signed under `MEK_MACHINE_SECRET` ([boxes.md](boxes.md#who-may)) | only `MEK_DAEMON_TOKEN` runs boxes |
+| `MEK_BOX_BUDGETS` | each tenant's monthly limit for boxes, `owner=cents` separated by commas (`auto-mobile-oss=5000`), apart from its CI budget | a box run is refused for want of money |
+| `MEK_MACHINE_BUDGETS` | each tenant's monthly limit for machines, `owner=cents` separated by commas (`tinkworks=500`); stored on boot | no machines start |
+| `MEK_MACHINE_REGION` | the Fly region machines start in | `iad` |
+| `MEK_MACHINE_SLOTS` | warm slots: `owner/name=count:gb` separated by commas (`auto-mobile-oss/simee=2:100`); their volumes are booked in the owner's budget every month ([machines.md](machines.md#warm-slots)) | every job gets a clean machine |
+| `MEK_MACHINE_SPARES` | how many stopped machines with no volume mek keeps for jobs with no slot, with the machine image already on their host; made and moved to each new image at start ([machines.md](machines.md#spare-machines)) | a job with no slot gets a new machine, and on a host that never pulled the image waits about 20 s for it |
 | `MEK_PROVENANCE_KEY` | the provenance log's signing key, base64 PKCS#8 Ed25519 (`mek hook keygen --key <file>` writes one); a secret, no default | the provenance routes are off, and the boot log names `MEK_PROVENANCE_KEY` |
+| `MEK_LOCAL_SIGNERS` | `name=key` entries separated by commas: the Ed25519 public keys (64 hex digits) of the owner and of each of their agents, whose reseetz check receipts count; a bare key is named `owner`, and the name (`a-z`, `0-9`, `-`) is shown in the job's row of the `mek` check as a job's answer from the owner's machine ([design.md](design.md#answers-from-the-owners-machine)); not a secret. Needs `MEK_DAEMON_TOKEN` and `DATABASE_URL` | `/daemon/local/*` is off; a malformed list, or one without the other two, is named in the boot log |
 | `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |
+| `MEK_ACCOUNTS` | `on` serves sign-up and sign-in ([accounts.md](accounts.md)); not a secret. Leave it unset until the `MEK_MAIL_*` variables below are set | the `/api/account*` routes are off, and the boot log names `MEK_ACCOUNTS` |
+| `MEK_APP_DIR` | the app's web build, served under `/app/`; ci/Dockerfile builds it into the image and sets `/app` | `/app/` is a 404 |
+| `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD`, `MEK_ADMIN_EMAILS` | Cloudflare Access in front of the pages ([access.md](access.md)) | the pages are public, `/admin/` is off, and the boot log says so |
+| `MEK_ACCOUNTS_KEY` | seals authenticator apps' secrets ([accounts.md](accounts.md)): 32 random bytes in base64 (`openssl rand -base64 32`); a secret, no default. Changing it turns off every account's two-factor in effect, so keep it | two-factor can't be turned on, and an account that has it can't finish signing in; the boot log names `MEK_ACCOUNTS_KEY` |
+| `MEK_MAIL_ACCOUNT_ID`, `MEK_MAIL_TOKEN`, `MEK_MAIL_FROM` | mail to people through Cloudflare Email ([accounts.md](accounts.md#mail)): the Cloudflare account's id, an API token that may send email (a secret, no default), and the sender, an address on a domain onboarded in Email Service | no mail: no address can be verified and no password reset; the boot log names the missing variable |
+| `MEK_PUBLIC_URL` | the `https://` address the mailed links lead to and passkeys are bound to; not a secret. Changing its host makes every passkey stop working | on Fly, `https://<app>.fly.dev`; elsewhere no mail and no passkeys. `fly.toml` sets `https://mekkee.com` |
+| `MEK_MACHINE_URL` | the `https://` address machines and runners fetch a job's spec from and send its log and report to; not a secret. Not the public address behind Cloudflare Access, which answers them with a 302 to its sign-in | the Fly app's own address, else `MEK_PUBLIC_URL` |
 | `MEK_PROVENANCE_ORIGIN` | the log's name, in every checkpoint it signs | `mek` |
 
 - **Without `DATABASE_URL`** it logs a warning and answers the health check, so the first deploy can
@@ -204,7 +230,7 @@ The App has these permissions and one event, `Pull request`:
 | Pull requests | read | the event, and whether the pull request is open and at which commit |
 
 GitHub adds Metadata, read, to every App. mek asks for each token with exactly these, for one repository.
-Writing to Actions comes with the step that starts `ci.yml`: the bisect of a red main (#40) asks for a
+`actions()` in a pipeline asks for the same token as the bisect, Actions write and Contents read, to start a workflow and read its run; until the App may write to Actions, its job has no answer and says so. Writing to Actions comes with the step that starts `ci.yml`: the bisect of a red main (#40) asks for a
 token of its own, with Actions write and Contents read, and nothing calls it until the App may write to
 Actions and `ci.yml` takes `job`, `ref` and `test` inputs. Writing to Issues comes with the issue for a red
 main (#41): its report asks for a token of its own, with Actions read, Issues write and Pull requests read,
@@ -221,6 +247,19 @@ they are there, or GitHub refuses every token:
 
 and the event `Workflow run`, subscribed in the App's settings. The code handles `workflow_run`; that a
 delivery is recorded for a run on main is still to be seen (redeliver one from the App's Advanced tab).
+
+Judging the merge queue's groups (#160) needs one more, which mek doesn't ask for in its tokens, so it can be
+added at any time:
+
+| Permission | Level | For |
+| --- | --- | --- |
+| Merge queues | read | the `merge_group` event |
+
+and the event `Merge group`, subscribed in the App's settings. A `checks_requested` group on the default
+branch gets the checks of the base's pipeline (never one that the group brings) on the group's own commit,
+or the check on `Cargo.lock` where the base has no pipeline. Its run is main's, so it reuses a pull
+request's answers for the same inputs. For the queue to land on `mek`, the branch's ruleset requires `mek`
+and the merge queue is turned on.
 
 ### Switching it on
 
@@ -349,6 +388,41 @@ share its rate limit.
 - **The key.** Rotating `MEK_PROVENANCE_KEY` starts checkpoints under a new key; receipts signed with
   the old one still verify with the old public key, which `GET /daemon/provenance/checkpoint` showed.
 
+## Answers from the owner's machine
+
+`mek check` (not built yet) will send each job it ran on the owner's machine to `POST /daemon/local/{owner}/{repo}/pulls/{number}`, as
+a reseetz check receipt ([its format](https://github.com/tinkworks/reseetz/blob/main/docs/check-receipt.md)). The route
+is off unless `MEK_DAEMON_TOKEN`, `MEK_LOCAL_SIGNERS` and `DATABASE_URL` are set, and asks for the daemon token and
+shares its rate limit. Before anything is stored: the receipt's size (1 KiB at most), its strict format and
+signature, a key `MEK_LOCAL_SIGNERS` lists (403 otherwise), the repository in the path being the receipt's, and mek
+having seen a run of that repository. A receipt is kept in `mek_run_local` for the pull request in the path, which
+the receipt doesn't sign: the first pull request a receipt is sent for keeps it, so another holder of the daemon token
+could replay it to another pull request first and make the owner's own send fail, but never make it answer a job whose
+inputs differ. Removing a key from `MEK_LOCAL_SIGNERS` stops new receipts, but answers it already sent still count
+until main contradicts them. Only a job of a
+repository whose `trust` is `local`, and only a platform-neutral one, takes it. To turn it on for a repository: set
+`MEK_LOCAL_SIGNERS` to the keys `mek check` signs with, yours and one per agent (`owner=<hex>,agent-1=<hex>`), then `trust` to `local` for that repository
+([settings.md](settings.md)).
+
+## Git mirrors
+
+mek keeps a bare copy of each repository of `MEK_GITHUB_REPOSITORIES` under `MEK_GIT_DIR` (`/data/git`),
+fetched on every `push` delivery with the App's installation token (#51; epic #183). The owner chose
+bare repositories on a Fly volume, served by `git` itself, and 10 GB as the smallest useful size
+(2026-12-18, #184). So the image is Debian slim with `git`, not distroless, and its entrypoint
+([ci/entrypoint.sh](../ci/entrypoint.sh)) gives the volume to user 65532 before it runs `mek serve` as that user.
+
+- **The volume.** `fly.toml`'s `[mounts]` asks for `mek_git`, 10 GB, at `/data`; `fly deploy` creates it
+  in the machine's region the first time. If a deploy says the machine has no volume, create it once by
+  hand: `fly volumes create mek_git --size 10 --region iad --app mek`. GitHub has every ref too, so a lost
+  volume is fetched again on the next push.
+- **The App.** It must be subscribed to `push` events (`EVENTS` in `crates/mek-github`); its
+  `contents: read` permission is all a fetch needs.
+- **Where the time goes.** Each fetch logs `mirrored` with `token_ms` (asking GitHub for the token),
+  `init_ms`, `fetch_ms` and `refs_ms` (mek-git's steps) and `total_ms`, so no part of it is unaccounted.
+- **Later.** Packs in object storage, probably Cloudflare's, for cheap storage with backups and fast
+  reads anywhere (the owner, 2026-12-18); refs in Postgres.
+
 ## Deploys
 
 A push to main runs CI; when it passes, `deploy.yml` deploys that commit, waits for Fly's health
@@ -374,11 +448,17 @@ route. The labels are the four fixed names below, never a repository, a pull req
 | `queue` | the delivery accepted and queued | the worker takes the job up |
 | `plan` | the worker takes it up | the pull request and its merged files read, the run opened |
 | `jobs` | the pipeline's program starts | its jobs answered (reused or computed) |
-| `checks` | the jobs answered | each job's check and the `mek` verdict posted |
+| `checks` | the jobs answered | the `mek` verdict, with every job in its summary, posted |
 
 The push to the delivery's receipt is `mek_webhook_delivery_seconds`. A retry after a failure counts
 in `plan`, `jobs` or `checks`, not `queue`: the clock for `queue` stops at the first take-up. A run
 that another mek already ended has no parts here.
+
+The parts are the spans of the run's trace (`mek_runs::trace`, #190), and the log line `push to
+verdict` prints that tree for each verdict. Whatever time in a span its children don't cover is
+`mek_unattributed_seconds{span=...}`: the owner's rule is that every millisecond of a run is
+attributed (#189), so anything above the first bucket there is a gap to name. Its labels are mek's own
+span names.
 
 Per-repository numbers are not yet measured: the labels carry no repository, so a per-repository
 table needs another way to read them.
@@ -395,6 +475,12 @@ Neon suspends a database that nobody queries, and bills the hours it is awake.
 - `/readyz` asks once per request. Nothing calls it on a schedule.
 - **With the job queue on** (`MEK_JOBS`, which `fly.toml` leaves off), idle: never either, after
   one look at boot.
+- **A stranger's request** (`POST /api/repos/*/requests`) asks once, and can wake a suspended compute:
+  accepted. Only a well-formed request to a served repository, within the per-client, per-network and
+  global rate limits and the client's share of the repository, gets that far ([requests.md](requests.md));
+  a malformed body, a limited client or another repository never does. At most 2 a second, so a
+  stranger can keep Neon awake by sending one every few minutes, at the cost of the compute hours.
+  Expired requests are deleted in the same transaction, never on a timer.
 
 Neon suspends after [5 minutes](https://neon.com/docs/introduction/scale-to-zero) without a query, so
 a poll every 5 minutes keeps it awake all month, and one every 15 minutes still

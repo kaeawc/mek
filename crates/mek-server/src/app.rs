@@ -1,9 +1,9 @@
 //! The app: the files of a Rune web build (`app/`, `scripts/web-build.sh --split`), served under
-//! `/app/` only when `mek serve --app-dir` names them. Off by default, so off on Fly until the owner
-//! turns it on. Its surfaces show sample data until their operations are served (PRODUCT.md).
+//! `/app/` only when `mek serve --app-dir` names them. Off by default; the deployed image (ci/Dockerfile)
+//! builds the app and turns it on. Its surfaces show sample data until their operations are served (PRODUCT.md).
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::path::PathBuf;
 
@@ -86,6 +86,46 @@ fn hashed(name: &str) -> bool {
     file.split('.').any(|part| part.len() == 12 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Whether the address names its content's hash in `?v=`, as the page's links to `app.js`,
+/// `app_bg.wasm`, the loaders and the manifest do (`web-build.sh` stamps 16 hex digits): that address
+/// never changes what it serves, so a browser keeps it without asking again on the next visit.
+fn versioned(query: Option<&str>) -> bool {
+    query.is_some_and(|q| {
+        q.split('&').any(|pair| pair.strip_prefix("v=").is_some_and(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit())))
+    })
+}
+
+/// The encodings the build has a copy in, best first: the suffix of the copy beside the file and
+/// the `Content-Encoding` it is served with. A build compresses its wasm and scripts once, at the
+/// highest levels (`app/web/finish.py`), so no request spends CPU on it and the bytes are the fewest.
+const ENCODINGS: [(&str, &str); 2] = [(".br", "br"), (".gz", "gzip")];
+
+/// Whether the request's `Accept-Encoding` takes `coding` (and not with `q=0`).
+fn accepts(headers: &HeaderMap, coding: &str) -> bool {
+    headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|item| {
+        let mut parts = item.split(';').map(str::trim);
+        let name = parts.next().unwrap_or("");
+        let refused = parts.any(|p| p.strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)));
+        name.eq_ignore_ascii_case(coding) && !refused
+    })
+}
+
+/// The file's bytes, from its compressed copy when the request takes that encoding and the build
+/// has one, with the encoding they are in.
+fn read(full: &std::path::Path, headers: &HeaderMap) -> Option<(Vec<u8>, Option<&'static str>)> {
+    for (suffix, coding) in ENCODINGS {
+        if !accepts(headers, coding) {
+            continue;
+        }
+        let mut copy = full.as_os_str().to_owned();
+        copy.push(suffix);
+        if let Ok(bytes) = std::fs::read(std::path::Path::new(&copy)) {
+            return Some((bytes, Some(coding)));
+        }
+    }
+    std::fs::read(full).ok().map(|bytes| (bytes, None))
+}
+
 /// The one hidden file served: the build stamp that a watch build (`web-build.sh --watch`) rewrites
 /// after each build, and that its `reload.js` polls to reload the page. Absent outside watch builds.
 const STAMP: &str = ".stamp";
@@ -101,12 +141,17 @@ async fn stamp(root: PathBuf) -> Response {
     (StatusCode::OK, headers, bytes.into_iter().take(64).collect::<Vec<u8>>()).into_response()
 }
 
-pub(crate) async fn index(state: State<AppState>) -> Response {
-    file(state, Path(String::new())).await
+pub(crate) async fn index(state: State<AppState>, query: RawQuery, headers: HeaderMap) -> Response {
+    file(state, Path(String::new()), query, headers).await
 }
 
 /// A file of the build. A path without an extension is a route of the app, which `index.html` draws.
-pub(crate) async fn file(State(state): State<AppState>, Path(path): Path<String>) -> Response {
+pub(crate) async fn file(
+    State(state): State<AppState>,
+    Path(path): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     let Some(root) = state.0.app.clone() else { return ApiError::not_found().into_response() };
     if path == STAMP {
         return stamp(root).await;
@@ -115,20 +160,36 @@ pub(crate) async fn file(State(state): State<AppState>, Path(path): Path<String>
     let name = if route { "index.html".to_owned() } else { path };
     let (Some(parts), Some(kind)) = (inside(&name), content_type(&name)) else { return ApiError::not_found().into_response() };
     let full: PathBuf = parts.iter().fold(root, |at, part| at.join(part));
-    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(full)).await else {
+    let html = kind.starts_with("text/html");
+    // The page is rewritten below, so it is read as it is; the rest may come from a compressed copy.
+    let wanted = if html { HeaderMap::new() } else { headers };
+    let Ok(Some((bytes, encoding))) = tokio::task::spawn_blocking(move || read(&full, &wanted)).await else {
         return ApiError::not_found().into_response();
     };
-    // A chunk named by its hash never changes; everything else, the page and the manifests included, may.
-    let cache = if !route && hashed(&name) { "public, max-age=31536000, immutable" } else { "no-cache" };
-    let bytes = if kind.starts_with("text/html") { based(bytes) } else { bytes };
-    let page = kind.starts_with("text/html").then_some(bytes.as_slice());
+    // A chunk named by its hash, or an address carrying it, never changes; everything else, the
+    // page and the manifests' bare addresses included, may.
+    let cache = if !route && (hashed(&name) || versioned(query.as_deref())) { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let bytes = if html { based(bytes) } else { bytes };
+    let page = html.then_some(bytes.as_slice());
     let Ok(policy) = HeaderValue::from_str(&policy(page)) else { return ApiError::not_found().into_response() };
-    let headers = [
-        (header::CONTENT_TYPE, HeaderValue::from_static(kind)),
-        (header::CONTENT_SECURITY_POLICY, policy),
-        (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
-    ];
-    (StatusCode::OK, headers, bytes).into_response()
+    let mut response = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(kind)),
+            (header::CONTENT_SECURITY_POLICY, policy),
+            (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
+        ],
+        bytes,
+    )
+        .into_response();
+    if !html {
+        // A cache in between keeps one copy per encoding the browser takes.
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if let Some(coding) = encoding {
+        response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
+    response
 }
 
 #[cfg(test)]
@@ -167,6 +228,27 @@ mod tests {
     fn only_hashed_files_are_cached_for_good() {
         assert!(hashed("review.0123456789ab.wasm") && hashed("x/shared.abcdef012345.wasm"));
         assert!(!hashed("app_bg.wasm") && !hashed("split-manifest.json") && !hashed("index.html"));
+    }
+
+    #[test]
+    fn an_address_with_its_hash_is_cached_for_good() {
+        assert!(versioned(Some("v=0123456789abcdef")) && versioned(Some("x=1&v=0123456789ABCDEF")));
+        for other in [None, Some(""), Some("v=0123"), Some("v=0123456789abcdeg"), Some("w=0123456789abcdef")] {
+            assert!(!versioned(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_compressed_copy_is_served_only_to_a_browser_that_takes_it() {
+        let with = |value: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(value).expect("a header value"));
+            h
+        };
+        assert!(accepts(&with("gzip, deflate, br, zstd"), "br") && accepts(&with("gzip, deflate, br, zstd"), "gzip"));
+        assert!(accepts(&with("BR;q=0.5"), "br"));
+        assert!(!accepts(&with("gzip"), "br") && !accepts(&with("br;q=0"), "br") && !accepts(&HeaderMap::new(), "gzip"));
+        assert!(!accepts(&with("brotli"), "br"), "a name, not a prefix");
     }
 
     #[test]

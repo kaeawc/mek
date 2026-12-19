@@ -2,8 +2,8 @@
 //! on `PgStore` too. [`replay`] is its model test: meks that crash, restart and overlap at any point.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Held, Inputs, Job, JobId, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome, Repository, Run,
-    RunId, Scope, Seen, Source, Store, Timing,
+    Answer, Boot, Call, Commit, Ending, Error, Held, Inputs, Job, JobId, LocalAnswer, MAX_ATTEMPTS, MAX_JOBS, NewRun, Opened, Outcome,
+    Repository, Run, RunId, Scope, Seen, Source, Store, Timing,
 };
 use mek_core::random::{Pcg32, Random as _};
 use serde_json::{Value, json};
@@ -52,22 +52,29 @@ async fn seen(s: &dyn Store, run: RunId) -> Seen {
 
 /// Every check, on one store: each has a repository of its own.
 pub async fn run_all(s: Arc<dyn Store>) {
-    tokio::join!(
-        the_same_files_are_one_run(&*s),
-        the_same_call_is_one_job(&*s),
-        values_come_back_as_they_were(&*s),
-        a_failed_machine_gets_one_more_attempt(&*s),
-        the_jobs_decide_how_a_run_ends(&*s),
-        an_answer_can_be_taken_back(&*s),
-        a_repository_is_its_number(&*s),
-        answers_go_to_whom_they_may(&*s),
-        a_run_has_a_limit_of_jobs(&*s),
-        work_that_begins_again_has_new_inputs(&*s),
-        timing_round_trips(&*s),
-        the_runs_at_a_commit_are_listed(&*s),
-        a_job_knows_where_its_answer_came_from(&*s),
-        no_copy_escapes_a_take_back(&s),
-    );
+    // Boxed: together they make a future too large for the stack of whoever awaits this.
+    Box::pin(async {
+        tokio::join!(
+            the_same_files_are_one_run(&*s),
+            the_same_call_is_one_job(&*s),
+            values_come_back_as_they_were(&*s),
+            a_failed_machine_gets_one_more_attempt(&*s),
+            the_jobs_decide_how_a_run_ends(&*s),
+            an_answer_can_be_taken_back(&*s),
+            a_repository_is_its_number(&*s),
+            answers_go_to_whom_they_may(&*s),
+            a_run_has_a_limit_of_jobs(&*s),
+            work_that_begins_again_has_new_inputs(&*s),
+            timing_round_trips(&*s),
+            the_runs_at_a_commit_are_listed(&*s),
+            the_newest_runs_are_listed(&*s),
+            a_job_knows_where_its_answer_came_from(&*s),
+            local_answers_stay_in_their_pull_request(&*s),
+            a_local_answer_can_be_taken_back(&*s),
+            no_copy_escapes_a_take_back(&s),
+        )
+    })
+    .await;
     // These take runs over, which takes those of any other check too.
     asking_again_changes_nothing(&*s).await;
     jobs_that_are_no_longer_called_for_dont_count(&*s).await;
@@ -369,6 +376,75 @@ pub async fn a_job_knows_where_its_answer_came_from(s: &dyn Store) {
     }
 }
 
+fn local(name: &str, scope: Scope, call: &Call, outcome: Outcome, receipt: u8) -> LocalAnswer {
+    LocalAnswer {
+        repository: repository(name),
+        scope,
+        inputs: call.inputs.expect("inputs"),
+        signer: [7; 32],
+        receipt: vec![receipt; 3],
+        answer: answer(outcome),
+    }
+}
+
+pub async fn local_answers_stay_in_their_pull_request(s: &dyn Store) {
+    let name = "conformance/local";
+    let format = call("format", true, Some("local"));
+    let trusting = format.clone().trusting_local();
+    let id = s.report_local(&local(name, Scope::Pull(1), &format, Outcome::Passed, 1)).await.expect("report");
+    assert_eq!(s.report_local(&local(name, Scope::Pull(1), &format, Outcome::Passed, 1)).await, Ok(id), "the same receipt again");
+    let elsewhere = s.report_local(&local(name, Scope::Pull(2), &format, Outcome::Passed, 1)).await;
+    assert!(matches!(elsewhere, Err(Error::Refused(_))), "the same receipt for another pull request: {elsewhere:?}");
+    s.report_local(&local(name, Scope::Pull(1), &call("lint", true, Some("local")), Outcome::Failed, 2)).await.expect("report");
+    for (scope, outcome) in [(Scope::Main, Outcome::Passed), (Scope::Pull(1), Outcome::NoAnswer), (Scope::Pull(1), Outcome::Skipped)] {
+        let refused = s.report_local(&local(name, scope, &format, outcome, 3)).await;
+        assert!(matches!(refused, Err(Error::Refused(_))), "{scope} {outcome:?}: {refused:?}");
+    }
+
+    let mine = opened(s, &about(name, Scope::Pull(1), 1)).await;
+    let job = s.call(mine, &trusting).await.expect("call");
+    assert_eq!((job.source(), job.local_from, job.answer.map(|a| a.outcome)), (Source::Local, Some(id), Some(Outcome::Passed)));
+    let failed = s.call(mine, &call("lint", true, Some("local")).trusting_local()).await.expect("call");
+    assert_eq!(failed.answer, None, "only a local answer that passed is used");
+
+    // Not without trust, not for another pull request or main, not for a call that needs no machine, and a copy
+    // is never an answer of mek's for another run.
+    let again = opened(s, &about(name, Scope::Pull(1), 2)).await;
+    assert_eq!(s.call(again, &format).await.expect("call").answer, None, "without trust");
+    let plain = call("format", false, Some("local")).trusting_local();
+    s.report_local(&local(name, Scope::Pull(1), &plain, Outcome::Passed, 4)).await.expect("report");
+    assert_eq!(s.call(again, &plain).await.expect("call").answer, None, "a call that needs no machine");
+    for (scope, files) in [(Scope::Pull(2), 3), (Scope::Main, 4)] {
+        let other = opened(s, &about(name, scope, files)).await;
+        assert_eq!(s.call(other, &trusting).await.expect("call").answer, None, "{scope}");
+        s.end(other, Ending::Cancelled, "").await.expect("end");
+    }
+    let elsewhere = opened(s, &about("conformance/local-other", Scope::Pull(1), 1)).await;
+    assert_eq!(s.call(elsewhere, &trusting).await.expect("call").answer, None, "another repository");
+    for held in [mine, again, elsewhere] {
+        s.end(held, Ending::Cancelled, "").await.expect("end");
+    }
+}
+
+pub async fn a_local_answer_can_be_taken_back(s: &dyn Store) {
+    let name = "conformance/local-back";
+    let format = call("format", true, Some("back")).trusting_local();
+    s.report_local(&local(name, Scope::Pull(1), &format, Outcome::Passed, 9)).await.expect("report");
+    let (first, second) = (opened(s, &about(name, Scope::Pull(1), 1)).await, opened(s, &about(name, Scope::Pull(1), 2)).await);
+    let one = s.call(first, &format).await.expect("call");
+    let two = s.call(second, &format).await.expect("call");
+    assert_eq!(one.local_from, two.local_from);
+    assert_eq!(s.take_back(two.id).await, Ok(vec![first.run(), second.run()]));
+    for (held, id) in [(first, one.id), (second, two.id)] {
+        let (_, jobs) = seen(s, held.run()).await;
+        assert!(jobs.iter().any(|j| j.id == id && j.taken_back), "every copy is taken back");
+        assert_eq!(s.end(held, Ending::Done, "").await.expect("end").outcome, Some(Outcome::NoAnswer));
+    }
+    let third = opened(s, &about(name, Scope::Pull(1), 3)).await;
+    assert_eq!(s.call(third, &format).await.expect("call").answer, None, "a taken-back answer is never used again");
+    s.end(third, Ending::Cancelled, "").await.expect("end");
+}
+
 pub async fn a_run_has_a_limit_of_jobs(s: &dyn Store) {
     let held = opened(s, &about("conformance/limit", Scope::Main, 1)).await;
     for n in 0..MAX_JOBS {
@@ -516,6 +592,30 @@ pub async fn the_runs_at_a_commit_are_listed(s: &dyn Store) {
     opened_ids.reverse();
     opened_ids.truncate(crate::MAX_AT_HEAD);
     assert_eq!(listed.iter().map(|l| l.run.id).collect::<Vec<_>>(), opened_ids);
+}
+
+/// The newest runs of a repository, by its name in any case, newest first and at most `MAX_RECENT`; without a name,
+/// every repository's, among which this one's keep their order.
+pub async fn the_newest_runs_are_listed(s: &dyn Store) {
+    let runs: Vec<NewRun> =
+        (0..=crate::MAX_RECENT).map(|n| about("conformance/Recent", Scope::Pull(9), u8::try_from(n).expect("small"))).collect();
+    let mut ids = Vec::new();
+    for run in &runs {
+        let held = opened(s, run).await;
+        let job = s.call(held, &call("lint", false, None)).await.expect("call");
+        s.finish(held, job.id, 1, &answer(Outcome::Passed)).await.expect("finish");
+        s.end(held, Ending::Done, "").await.expect("end");
+        ids.push(held.run());
+    }
+    s.end(opened(s, &about("conformance/recent-other", Scope::Main, 1)).await, Ending::Done, "").await.expect("end");
+    ids.reverse();
+    let listed = s.recent(Some("CONFORMANCE/recent")).await.expect("recent");
+    assert_eq!(listed.iter().map(|l| l.run.id).collect::<Vec<_>>(), ids[..crate::MAX_RECENT], "newest first, this repository only");
+    assert!(listed.iter().all(|l| l.jobs.len() == 1 && l.run.outcome == Some(Outcome::Passed)), "{listed:?}");
+    let all = s.recent(None).await.expect("recent");
+    let mine: Vec<RunId> = all.iter().map(|l| l.run.id).filter(|id| ids.contains(id)).collect();
+    assert!(mine.windows(2).all(|w| w[0] > w[1]), "newest first: {mine:?}");
+    assert!(all.len() <= crate::MAX_RECENT);
 }
 
 pub async fn many_at_once_agree(s: &Arc<dyn Store>) {

@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- mek's page for the app's web build. app/web/finish.py fills the marked comments; see app/README.md, "First load". -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>mek</title>
+<link rel="modulepreload" href="./loader.js?v=<!-- mek:loader -->">
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:pinch-zoom;background:#f6f7f9}
+:root{--rune-sans:Inter,system-ui,sans-serif;--rune-mono:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){html,body{background:#0c0e11}}
+#boot-error{font:14px/1.5 system-ui,sans-serif;padding:24px;position:fixed;inset:0;background:inherit;color:CanvasText}
+/* The first frame's stylesheet sits in the body, where Rune's export rules would show it as text. */
+style{display:none!important}
+:focus-visible{outline:2px solid var(--rune-focus,Highlight);outline-offset:2px}
+</style>
+<body>
+<template id="first-light"><!-- mek:first-light --></template>
+<template id="first-dark"><!-- mek:first-dark --></template>
+<script>
+// Before any wasm arrives: start the downloads the loader would start only after it runs, and draw
+// a frame of the app, so the first paint is the app and not a loading line.
+(() => {
+    const build = <!-- mek:build -->;
+    const here = location.pathname.replace(/\/+$/, '') || '/';
+    const query = new URLSearchParams(location.search);
+    let kept = null;
+    try {
+        // The view this browser last left (`first_frame.rs`): its address, its chunk, then the frame.
+        const text = localStorage.getItem(build.key);
+        const [path, chunk] = text ? text.split('\n', 2) : [];
+        if (text && path.replace(/\/+$/, '') === here) {
+            kept = { chunk, html: text.slice(path.length + chunk.length + 2) };
+        }
+    } catch {}
+    // The variant loader.js will pick, as far as it can be told without waiting on the GPU: its
+    // `?renderer=` override, its fallback marker, then the variant it picked last time here, since a
+    // browser can offer `navigator.gpu` and still have no adapter.
+    const forced = (query.get('renderer') || '').trim().toLowerCase();
+    let webgl = !navigator.gpu;
+    try {
+        webgl ||= sessionStorage.getItem('rune:gpu-fallback-webgl') === '1' || localStorage.getItem(build.key + '.variant') === 'webgl';
+    } catch {}
+    if (forced === 'webgpu') webgl = false;
+    if (forced === 'webgl' || forced === 'webgl2') webgl = true;
+    const variant = webgl ? build.webgl : build.webgpu;
+    const link = (rel, href, as) => {
+        const l = document.createElement('link');
+        l.rel = rel;
+        l.href = href;
+        if (as) { l.as = as; l.crossOrigin = 'anonymous'; }
+        document.head.appendChild(l);
+    };
+    for (const href of [build.chunkLoader, variant.js]) link('modulepreload', href);
+    for (const href of [variant.wasm, variant.manifest, variant.shared]) link('preload', href, 'fetch');
+    const chunk = kept ? variant.chunks[kept.chunk] : here === build.home ? variant.chunks[build.homeChunk] : null;
+    if (chunk) link('preload', chunk, 'fetch');
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const html = kept ? kept.html : here === build.home ? document.getElementById(dark ? 'first-dark' : 'first-light').innerHTML : '';
+    if (html) document.body.insertAdjacentHTML('afterbegin', html);
+})();
+</script>
+<script type="module">
+import { bootRune } from './loader.js?v=<!-- mek:loader -->';
+try {
+    const { variant } = await bootRune();
+    try { localStorage.setItem('mek.first-frame.variant', variant); } catch {}
+} catch (error) {
+    const box = document.createElement('main');
+    box.id = 'boot-error';
+    box.setAttribute('role', 'alert');
+    box.textContent = `mek didn't start: ${error}`;
+    document.body.appendChild(box);
+    console.error(error);
+}
+</script>
+</html>

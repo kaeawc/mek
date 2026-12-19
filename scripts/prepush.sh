@@ -36,9 +36,9 @@ step_cmd() {
     doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --all-features --profile ci" ;;
     test)
       if command -v cargo-nextest >/dev/null 2>&1; then
-        echo "cargo nextest run --locked --cargo-profile ci --profile ci"
+        echo "cargo nextest run --locked --features mek/postgres --cargo-profile ci --profile ci"
       else
-        echo "cargo test --locked --profile ci"
+        echo "cargo test --locked --features mek/postgres --profile ci"
       fi ;;
     *) echo "unknown step: $1" >&2; return 2 ;;
   esac

@@ -102,3 +102,86 @@ fn every_tab_is_a_surface_and_every_surface_is_reachable() {
         assert!(tabs(scope).count() >= 3, "{scope:?} has its tabs");
     }
 }
+
+/// Every preset pins surfaces that can be pinned, each once, within the limit; ids are unique and
+/// the first, a new person's, is the solo developer's: changes, milestones, inbox (owner,
+/// 2026-12-18).
+#[test]
+fn presets_pin_known_surfaces_once() {
+    use nav::{MAX_PINS, PRESETS, Pins, pinnable};
+    let can: BTreeSet<_> = pinnable().collect();
+    let mut ids = BTreeSet::new();
+    for p in PRESETS {
+        assert!(ids.insert(p.id), "{} twice", p.id);
+        assert!(p.id.bytes().all(|b| b.is_ascii_lowercase()), "{}: a preset's id is a word", p.id);
+        let Some(pins) = p.pins else { continue };
+        assert!(!pins.is_empty() && pins.len() <= MAX_PINS, "{}", p.id);
+        let unique: BTreeSet<_> = pins.iter().collect();
+        assert_eq!(unique.len(), pins.len(), "{} pins a surface twice", p.id);
+        for c in pins {
+            assert!(can.contains(c), "{}: {c} can't be pinned", p.id);
+        }
+        assert_eq!(Pins::own(pins.iter().copied()).and_then(|o| o.list().map(<[_]>::to_vec)), Some(pins.to_vec()));
+    }
+    assert_eq!(Pins::default().list(), Some(&["changes", "milestones", "inbox"][..]));
+    assert!(PRESETS.iter().any(|p| p.pins.is_none()), "one preset keeps every tab");
+}
+
+/// A pin opens at the scope the person is at, else the nearest broader one; at every scope the
+/// list shows each surface once, and what isn't shown is behind More, so every tab of the scope
+/// and of yours stays one press away.
+#[test]
+fn pins_arrange_once_per_scope_and_fold_the_rest() {
+    use nav::{PRESETS, Pins, arrange, resolve};
+    assert_eq!(resolve("changes", Scope::Repo).map(|t| t.route), Some("/{owner}/{repo}/changes"));
+    assert_eq!(resolve("changes", Scope::Change).map(|t| t.route), Some("/{owner}/{repo}/changes"));
+    assert_eq!(resolve("changes", Scope::You).map(|t| t.route), Some("/changes"));
+    assert_eq!(resolve("inbox", Scope::Repo).map(|t| t.route), Some("/"));
+    assert_eq!(resolve("billing", Scope::You).map(|t| t.route), Some("/{owner}/-/billing"), "only an org has billing");
+    for preset in PRESETS {
+        let pins = Pins::Preset(preset);
+        for level in [Scope::You, Scope::Org, Scope::Dir, Scope::Repo, Scope::Change] {
+            let a = arrange(level, &pins);
+            let all: Vec<_> = a.shown.iter().chain(&a.more).collect();
+            if preset.pins.is_some() {
+                let chunks: BTreeSet<_> = all.iter().map(|t| t.chunk).collect();
+                assert_eq!(chunks.len(), all.len(), "{} at {level:?}: a surface twice", preset.id);
+            }
+            for t in tabs(level).chain(tabs(Scope::You)) {
+                assert!(all.iter().any(|s| s.chunk == t.chunk), "{} at {level:?}: {} out of reach", preset.id, t.chunk);
+            }
+            if level == Scope::Change {
+                assert!(tabs(Scope::Change).all(|t| a.shown.contains(&t)), "a change's own tabs lead");
+            }
+        }
+    }
+    let solo = arrange(Scope::Repo, &Pins::default());
+    let shown: Vec<_> = solo.shown.iter().map(|t| (t.scope, t.chunk)).collect();
+    assert_eq!(shown, [(Scope::Repo, "changes"), (Scope::Repo, "milestones"), (Scope::You, "inbox")]);
+}
+
+/// Pinning, unpinning and moving a pin up make the list the person's own; a surface that can't be
+/// pinned, or one already pinned, changes nothing.
+#[test]
+fn a_person_changes_their_pins() {
+    use nav::{Pins, pinnable};
+    let mut p = Pins::default();
+    p.pin("issues");
+    assert_eq!(p.list(), Some(&["changes", "milestones", "inbox", "issues"][..]));
+    assert_eq!(p.preset_id(), None);
+    p.pin("issues");
+    p.pin("review");
+    p.pin("nonsense");
+    assert_eq!(p.list().map(<[_]>::len), Some(4));
+    p.raise("issues");
+    p.raise("changes");
+    assert_eq!(p.list(), Some(&["changes", "milestones", "issues", "inbox"][..]));
+    p.unpin("milestones");
+    assert_eq!(p.list(), Some(&["changes", "issues", "inbox"][..]));
+    assert!(Pins::own(["changes", "changes"]).is_none() && Pins::own(["review"]).is_none());
+    let mut every = Pins::preset("all").expect("all");
+    assert!(every.is_pinned("billing"));
+    every.unpin("billing");
+    assert!(!every.is_pinned("billing") && every.is_pinned("changes"));
+    assert!(!pinnable().any(|c| matches!(c, "org" | "repo" | "dir" | "change" | "review" | "ci" | "files")));
+}

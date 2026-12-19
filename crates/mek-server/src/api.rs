@@ -1,8 +1,12 @@
+use crate::account_pages;
+use crate::accounts;
 use crate::bodies::Unread;
 use crate::checks;
 use crate::daemon;
 use crate::error::ApiError;
 use crate::provenance;
+use crate::requests;
+use crate::sessions;
 use crate::settings;
 use crate::state::AppState;
 use axum::Json;
@@ -25,6 +29,46 @@ use tower_http::trace::TraceLayer;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
+/// People's accounts (`accounts`), only with `MEK_ACCOUNTS=on`.
+fn account_routes(app: Router<AppState>) -> Router<AppState> {
+    app.route("/account", get(account_pages::page))
+        .route("/account/", get(account_pages::page))
+        .route("/account/account.css", get(account_pages::style))
+        .route("/account/account.js", get(account_pages::script))
+        .route("/account/{*page}", get(account_pages::page))
+        .route("/api/account", get(accounts::current))
+        .route("/api/account/2fa/off", post(accounts::two_factor_off))
+        .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
+        .route("/api/account/2fa/totp", post(accounts::totp_start))
+        .route("/api/account/2fa/totp/confirm", post(accounts::totp_confirm))
+        .route("/api/account/delete", post(accounts::delete))
+        .route("/api/account/device/code", post(accounts::device_code))
+        .route("/api/account/device/decide", post(accounts::device_decide))
+        .route("/api/account/device/lookup", post(accounts::device_lookup))
+        .route("/api/account/device/signout", post(accounts::device_sign_out))
+        .route("/api/account/device/token", post(accounts::device_token))
+        .route("/api/account/events", get(accounts::events))
+        .route("/api/account/passkey/challenge", post(accounts::passkey_challenge))
+        .route("/api/account/passkey/signin", post(accounts::passkey_sign_in))
+        .route("/api/account/passkeys", get(accounts::passkeys))
+        .route("/api/account/passkeys/add", post(accounts::passkey_add))
+        .route("/api/account/passkeys/options", post(accounts::passkey_options))
+        .route("/api/account/passkeys/remove", post(accounts::passkey_remove))
+        .route("/api/account/reset", post(accounts::reset))
+        .route("/api/account/reset/start", post(accounts::reset_start))
+        .route("/api/account/sessions", get(accounts::sessions))
+        .route("/api/account/sessions/end", post(accounts::end_session))
+        .route("/api/account/sessions/end-others", post(accounts::end_other_sessions))
+        .route("/api/account/signin", post(accounts::sign_in))
+        .route("/api/account/signin/code", post(accounts::sign_in_code))
+        .route("/api/account/signout", post(accounts::sign_out))
+        .route("/api/account/signup", post(accounts::sign_up))
+        .route("/api/account/sudo", post(accounts::sudo))
+        .route("/api/account/term", post(accounts::set_term))
+        .route("/api/account/verify", post(accounts::verify))
+        .route("/api/account/verify/resend", post(accounts::verify_resend))
+}
+
 /// The public router: everything in it answers anyone on the internet, with no secret.
 ///
 /// - `GET /` is a static page that says what mek is
@@ -35,11 +79,31 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// - `POST /daemon/provenance/records`, `GET /daemon/provenance/checkpoint` and
 ///   `GET /daemon/provenance/receipts/{index}` take a hook's signed edit records and answer with
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
+/// - `POST /api/v1/box/runs` starts a box run over the daemon's change and `GET /api/v1/box/runs/{id}/log` follows
+///   it, only when `MEK_DAEMON_TOKEN` and `MEK_BOXES` are set and mek has machines (`boxes`)
+/// - `POST /daemon/local/{owner}/{repo}/pulls/{number}` takes a job's answer from the owner's machine as a
+///   signed check receipt, only when `MEK_DAEMON_TOKEN` and `MEK_LOCAL_SIGNERS` are set and there is a run store
 /// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
 ///   the settings stored for a tenant and a repository, only when `MEK_API_TOKENS` is set
+/// - `POST /api/repos/{owner}/{repo}/requests` takes a stranger's request with no token, for a tenant
+///   `MEK_API_TOKENS` names; `GET` lists them to its maintainers, never to an agent (`requests`)
+/// - `GET /api/sessions`, `GET` and `PUT /api/sessions/{id}`: the app's sessions of the person holding
+///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
+/// - `POST /api/account/signup`, `/signin`, `/signin/code`, `/signout` and `/sudo`, the two-factor
+///   routes under `/api/account/2fa/`, the mailed links' `/verify`, `/verify/resend`, `/reset/start`
+///   and `/reset`, `/term`, `/delete`, `/events`, the sessions under `/api/account/sessions`, the
+///   passkey routes under `/api/account/passkey/` and `/api/account/passkeys`, and `GET /api/account`:
+///   people's accounts and their session cookie, only with `MEK_ACCOUNTS=on` (`accounts`)
+/// - `GET /account/` and the pages under it: sign-up, sign-in and the security settings, over those
+///   routes, only with `MEK_ACCOUNTS=on` (`account_pages`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
+/// - `GET /admin/` says which admin is signed in, only when Cloudflare Access is configured
+/// - `GET /runs/` lists mek's newest runs with their jobs and times, only with Access and a run store
+///
+/// With Cloudflare Access configured (`MEK_ACCESS_*`), `/`, `/app/`, `/admin/` and `/runs/` answer only a request
+/// carrying an admin's valid Access token, and 403 any other, the Fly address included (`access`).
 ///
 /// A route that needs a secret checks it before anything else, and refuses when the secret isn't
 /// configured. Metrics and probes go on [`internal_router`]. Unserved GitHub API shapes answer
@@ -47,24 +111,56 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub fn router(state: AppState) -> Router {
     let ids = Ids(state.clone());
     let timeout = state.0.request_timeout;
-    let mut app = Router::new().route("/", get(index)).route("/healthz", get(healthz)).fallback(fallback);
+    // The pages a person reads, behind Cloudflare Access when it is configured.
+    let mut pages = Router::new().route("/", get(index));
+    if state.0.app.is_some() {
+        pages = pages.route("/app/", get(crate::app::index)).route("/app/{*path}", get(crate::app::file));
+    }
+    if state.0.access.is_some() {
+        pages = pages.route("/admin/", get(admin));
+        if state.0.runs.is_some() {
+            pages = pages.route("/runs/", get(crate::runs::page));
+        }
+    }
+    let pages = pages.route_layer(middleware::from_fn_with_state(state.clone(), crate::access::gate));
+    let mut app = Router::new().merge(pages).route("/healthz", get(healthz)).fallback(fallback);
     if state.0.github.is_some() {
         app = app.route("/github/webhook", post(github_webhook));
-    }
-    if state.0.app.is_some() {
-        app = app.route("/app/", get(crate::app::index)).route("/app/{*path}", get(crate::app::file));
     }
     if state.0.daemon.is_some() {
         app = app
             .route("/daemon/blobs/missing", post(daemon::missing))
             .route("/daemon/blobs/{hash}", post(daemon::put_blob))
             .route("/daemon/changes", post(daemon::change));
+        if state.0.local.is_some() {
+            app = app.route("/daemon/local/{owner}/{repo}/pulls/{number}", post(crate::local::report));
+        }
         if state.0.provenance.is_some() {
             app = app
                 .route("/daemon/provenance/records", post(provenance::record))
                 .route("/daemon/provenance/checkpoint", get(provenance::checkpoint))
                 .route("/daemon/provenance/receipts/{index}", get(provenance::receipt));
         }
+    }
+    if state.0.machine_jobs.is_some() {
+        app = app
+            .route("/machine/jobs/{id}", get(crate::machine_jobs::spec))
+            .route("/machine/seats/{machine}", get(crate::machine_jobs::seat))
+            .route("/machine/jobs/{id}/log", post(crate::machine_jobs::log))
+            .route("/machine/jobs/{id}/report", post(crate::machine_jobs::report));
+        if state.0.daemon.is_some() {
+            app = app.route("/machine/jobs/{id}/blobs/{hash}", get(crate::machine_jobs::blob));
+        }
+    }
+    if state.0.boxes.is_some() && state.0.daemon.is_some() {
+        app = app
+            .route("/api/v1/box/login", get(crate::boxes::login))
+            .route("/api/v1/box/runs", post(crate::boxes::start))
+            .route("/api/v1/box/runs/{id}/log", get(crate::boxes::log))
+            .route("/api/v1/box/token", post(crate::boxes::token));
+    }
+    if state.0.runners.is_some() {
+        app = app.route("/runner/claim", post(crate::runners::claim));
     }
     if state.0.checks.is_some() {
         app = app
@@ -80,6 +176,15 @@ pub fn router(state: AppState) -> Router {
             .route("/api/repos/{owner}/{repo}/settings", get(repo_list))
             .route("/api/repos/{owner}/{repo}/settings/log", get(repo_log))
             .route("/api/repos/{owner}/{repo}/settings/{key}", get(repo_get).put(repo_put).delete(repo_delete));
+    }
+    if state.0.requests.is_some() {
+        app = app.route("/api/repos/{owner}/{repo}/requests", get(requests::list).post(requests::submit));
+    }
+    if state.0.sessions.is_some() {
+        app = app.route("/api/sessions", get(sessions::list)).route("/api/sessions/{id}", get(sessions::get).put(sessions::put));
+    }
+    if state.0.accounts.is_some() {
+        app = account_routes(app);
     }
     app.layer(
         ServiceBuilder::new()
@@ -147,6 +252,33 @@ async fn index() -> Response {
         (header::CACHE_CONTROL, "no-cache"),
     ];
     (headers, Html(include_str!("index.html"))).into_response()
+}
+
+/// `/admin/`: who is signed in. The gate has checked the token, so the admin is always there.
+async fn admin(admin: Option<axum::Extension<crate::access::Admin>>) -> Response {
+    let Some(axum::Extension(admin)) = admin else {
+        return ApiError::new(StatusCode::FORBIDDEN, "forbidden", "sign in through mek's Cloudflare Access").into_response();
+    };
+    let headers = [
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    let page = include_str!("admin.html").replace("{email}", &escape(&admin.email));
+    (headers, Html(page)).into_response()
+}
+
+/// Text in HTML: what an email may hold can't open a tag.
+fn escape(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_owned(),
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            '"' => "&quot;".to_owned(),
+            '\'' => "&#39;".to_owned(),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -353,6 +485,81 @@ mod tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
+    /// With Cloudflare Access configured, the pages answer only an admin's token; the machines' routes
+    /// keep their own secrets and are never behind it.
+    #[tokio::test]
+    async fn with_access_the_pages_answer_only_an_admin() {
+        use crate::access::tests::{access, token};
+        let send = |app: Router, path: &'static str, token: Option<String>| async move {
+            let mut req = Request::builder().uri(path);
+            if let Some(token) = token {
+                req = req.header(crate::access::HEADER, token);
+            }
+            let resp = app.oneshot(req.body(Body::empty()).expect("request")).await.expect("response");
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let open = router(AppState::new(Config::default()));
+        assert_eq!(send(open.clone(), "/", None).await.0, StatusCode::OK, "without Access, / is as public as it was");
+        assert_eq!(send(open, "/admin/", None).await.0, StatusCode::NOT_FOUND, "without Access, there is no /admin/");
+
+        let (gate, _) = access(mek_core::clock::Fake::at_unix(crate::access::tests::NOW));
+        let app = router(AppState::new(Config { access: Some(Arc::new(gate)), ..Config::default() }));
+        for path in ["/", "/admin/"] {
+            let (code, body) = send(app.clone(), path, None).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{path} without a token");
+            assert!(body.contains("forbidden") && !body.contains("mek admin"), "{path}: {body}");
+            assert_eq!(
+                send(app.clone(), path, Some(token("stranger@example.com"))).await.0,
+                StatusCode::FORBIDDEN,
+                "{path} for a non-admin"
+            );
+            assert_eq!(send(app.clone(), path, Some(token("owner@example.com"))).await.0, StatusCode::OK, "{path} for the admin");
+        }
+        let (_, page) = send(app.clone(), "/admin/", Some(token("owner@example.com"))).await;
+        assert!(page.contains("Signed in as owner@example.com"), "{page}");
+        assert_eq!(send(app.clone(), "/healthz", None).await.0, StatusCode::OK, "Fly's health check needs no sign-in");
+        assert_eq!(send(app, "/nowhere", None).await.0, StatusCode::NOT_FOUND, "an unknown path is still a 404, not a 403");
+    }
+
+    /// `/runs/` is there only with Access and a run store, and only for an admin.
+    #[tokio::test]
+    async fn the_runs_are_listed_only_for_an_admin() {
+        use crate::access::tests::{access, token};
+        let send = |app: Router, path: &'static str, token: Option<String>| async move {
+            let mut req = Request::builder().uri(path);
+            if let Some(token) = token {
+                req = req.header(crate::access::HEADER, token);
+            }
+            let resp = app.oneshot(req.body(Body::empty()).expect("request")).await.expect("response");
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+            (status, String::from_utf8_lossy(&body).into_owned())
+        };
+        let store = || -> Option<Arc<dyn mek_runs::Store>> { Some(Arc::new(mek_runs::MemStore::default())) };
+        let without_access = router(AppState::new(Config { runs: store(), ..Config::default() }));
+        assert_eq!(send(without_access, "/runs/", None).await.0, StatusCode::NOT_FOUND, "never without Access");
+        let clock = mek_core::clock::Fake::at_unix(crate::access::tests::NOW);
+        let (gate, _) = access(clock.clone());
+        let without_store = router(AppState::new(Config { access: Some(Arc::new(gate)), ..Config::default() }));
+        let admin = Some(token("owner@example.com"));
+        assert_eq!(send(without_store, "/runs/", admin.clone()).await.0, StatusCode::NOT_FOUND, "nothing to list");
+
+        let (gate, _) = access(clock);
+        let app = router(AppState::new(Config { access: Some(Arc::new(gate)), runs: store(), ..Config::default() }));
+        assert_eq!(send(app.clone(), "/runs/", None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(app.clone(), "/runs/", Some(token("stranger@example.com"))).await.0, StatusCode::FORBIDDEN);
+        let (code, page) = send(app, "/runs/?repo=tinkworks%2Fmek", admin).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert!(page.contains("No runs yet.") && page.contains("tinkworks/mek"), "{page}");
+    }
+
+    #[test]
+    fn an_email_cant_open_a_tag() {
+        assert_eq!(escape(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&#39;");
+    }
+
     /// The app is served only when its folder is named, and nothing outside that folder ever is.
     #[tokio::test]
     async fn the_app_is_served_from_its_folder_only() {
@@ -365,7 +572,7 @@ mod tests {
         std::fs::write(build.join("index.html"), "<canvas data-rune-canvas></canvas>").expect("page");
         std::fs::write(build.join("review.0123456789ab.wasm"), b"\0asm").expect("chunk");
         std::fs::write(scratch.path().join("secret.html"), "outside").expect("outside");
-        let app = router(AppState::new(Config { app: Some(build), ..Config::default() }));
+        let app = router(AppState::new(Config { app: Some(build.clone()), ..Config::default() }));
 
         let (code, page) = answer(app.clone(), "GET", "/app/").await;
         assert_eq!((code, page.as_str()), (StatusCode::OK, "<canvas data-rune-canvas></canvas>"));
@@ -376,6 +583,36 @@ mod tests {
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/wasm");
         assert_eq!(resp.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
         assert!(resp.headers()[header::CONTENT_SECURITY_POLICY].to_str().is_ok_and(|p| p.contains("'wasm-unsafe-eval'")));
+        assert_eq!(resp.headers()[header::VARY], "accept-encoding");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "no copy, no encoding");
+
+        // The build's Brotli copy goes to a browser that takes it, the file itself to one that doesn't;
+        // the copy is never an address of its own.
+        std::fs::write(build.join("app_bg.wasm"), b"\0asm plain").expect("main");
+        std::fs::write(build.join("app_bg.wasm.br"), b"brotli bytes").expect("copy");
+        let get = |uri: &str, encoding: Option<&str>| {
+            let mut req = Request::builder().uri(uri);
+            if let Some(encoding) = encoding {
+                req = req.header(header::ACCEPT_ENCODING, encoding);
+            }
+            app.clone().oneshot(req.body(Body::empty()).expect("request"))
+        };
+        let resp = get("/app/app_bg.wasm?v=0123456789abcdef", Some("gzip, deflate, br")).await.expect("response");
+        assert_eq!(
+            (resp.headers()[header::CONTENT_ENCODING].to_str().ok(), resp.headers()[header::CONTENT_TYPE].to_str().ok()),
+            (Some("br"), Some("application/wasm"))
+        );
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable", "its address names its hash");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+        assert_eq!(&body[..], b"brotli bytes");
+        let resp = get("/app/app_bg.wasm", Some("gzip")).await.expect("response");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-cache", "a bare address may change");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+        assert_eq!(&body[..], b"\0asm plain");
+        let resp = get("/app/", Some("br")).await.expect("response");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "the page is rewritten, never a copy");
+        assert_eq!(status(app.clone(), "GET", "/app/app_bg.wasm.br").await, StatusCode::NOT_FOUND);
         for outside in ["/app/../secret.html", "/app/%2e%2e/secret.html", "/app/.hidden.html", "/app/missing.wasm", "/app/key.pem"] {
             assert_eq!(status(app.clone(), "GET", outside).await, StatusCode::NOT_FOUND, "{outside}");
         }
