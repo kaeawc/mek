@@ -79,9 +79,21 @@ The verdict a layer lands on is one answer for its files, made from facts mek ca
 The change page's Stack lists each layer with its verdict and what it reused from the layer below, then either the
 Land button (`change.land`, the same as `mek pr land`) or what holds the stack back, and the command.
 
-## Next
+## Main after a landed stack (built)
 
-**Main after a landed stack.** `ci.yml`'s pushes to main share one concurrency group that never cancels, so a
-stack landed at once runs main at most twice (the first squash, then the newest waiting one), not once per
-layer. mek's own machine jobs on main run once per merge today ([design.md](design.md#who-may-write-the-cache));
-whether to run them once for the whole stack, or to take the stack's answers as main's, is the owner's call.
+The owner decided on 2026-12-19 that main checks a landed stack once, on its top layer's commit. It does
+not check each layer, and it does not take the stack's own answers as main's.
+
+- `mek pr land` ends each lower layer's squash message with two trailers: `Mek-Lands-Next: #<next layer>`
+  and GitHub's own `skip-checks: true`, which must come last. The message is the pull request's text, as
+  GitHub's default squash message is; the title stays GitHub's. The top layer's message is left as GitHub
+  makes it.
+- GitHub starts no `push` workflow for a commit with `skip-checks: true`
+  ([docs](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/skipping-workflow-runs)):
+  no run, so nothing green or red and nothing to deploy, in any repository, with no change to its workflows.
+  The top layer's push runs everything on main's newest files, which hold every layer. So a stack of any
+  height costs main one run of each workflow. Before, `ci.yml` ran up to twice, and `bazel.yml` started once
+  per layer and cancelled all but the last.
+- If a landing stops partway, the layers that landed skipped main's CI for a next layer that never came.
+  `pr land`'s note says so; main's next push checks them, and its red-main summary names them among the
+  merges since the last green run.
