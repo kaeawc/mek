@@ -508,9 +508,57 @@ function showCodes(codes) {
   );
 }
 
+// `mek auth login`: the person types the code the command line shows, sees where it asks from, and decides.
+async function device() {
+  const me = await api("GET", "/api/account");
+  if (me.status === 401) {
+    go(`/account/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
+    return;
+  }
+  const given = new URLSearchParams(location.search).get("code") || "";
+  show(
+    el("h1", {}, "Sign in the command line"),
+    el("p", {}, "Enter the code `mek auth login` shows."),
+    form([input("user_code", "Code", "text", { value: given, autocomplete: "off", spellcheck: "false", autocapitalize: "characters", placeholder: "XXXX-XXXX" })], "Continue", async (v, say) => {
+      const r = await api("POST", "/api/account/device/lookup", { user_code: v.user_code });
+      if (r.status === 200) decideDevice(r.body);
+      else say(problem(r));
+    }),
+  );
+}
+
+function decideDevice(ask) {
+  const msg = status();
+  const decide = async (approve) => {
+    const call = () => api("POST", "/api/account/device/decide", { user_code: ask.userCode, approve });
+    const r = approve ? await withSudo(call, (t) => { msg.textContent = t; }) : await call();
+    if (!r) return;
+    if (r.status === 204) {
+      show(el("h1", {}, approve ? "The command line is signed in" : "Sign-in denied"),
+        el("p", {}, approve ? "Go back to your terminal. You can end this session from your account page." : "The command line wasn't signed in."),
+        el("p", {}, link("/account/", "Your account")));
+    } else msg.textContent = problem(r);
+  };
+  show(
+    el("h1", {}, "Sign in the command line?"),
+    el("p", {}, "Something asks to sign in to your account as the command line. Approve only if you just ran `mek auth login` and its code matches."),
+    el("ul", { class: "rows" },
+      el("li", {}, el("div", {}, "Code"), el("div", { class: "mono" }, ask.userCode)),
+      el("li", {}, el("div", {}, "Device"), el("div", {}, ask.device || "Unknown")),
+      el("li", {}, el("div", {}, "Network"), el("div", { class: "mono" }, ask.network)),
+      el("li", {}, el("div", {}, "Asked"), el("div", {}, when(ask.createdAt))),
+    ),
+    el("p", { class: "links" },
+      el("button", { type: "button", class: "primary", onclick: () => decide(true) }, "Approve"),
+      el("button", { type: "button", onclick: () => decide(false) }, "Deny"),
+    ),
+    msg,
+  );
+}
+
 function route() {
   const page = location.pathname.replace(/^\/account\/?/, "").replace(/\/$/, "");
-  const pages = { "": security, signin: signIn, signup: signUp, verify, forgot, reset };
+  const pages = { "": security, signin: signIn, signup: signUp, verify, forgot, reset, device };
   (pages[page] || security)();
 }
 

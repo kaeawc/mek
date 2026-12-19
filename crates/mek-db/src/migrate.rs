@@ -50,6 +50,7 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(19, "passkeys", "000019_passkeys"),
     migration!(20, "account_security", "000020_account_security"),
     migration!(21, "local_answers", "000021_local_answers"),
+    migration!(22, "account_device", "000022_account_device"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

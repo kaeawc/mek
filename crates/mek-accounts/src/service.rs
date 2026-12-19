@@ -61,6 +61,12 @@ pub struct Policy {
     /// How long the security log keeps an entry, and how long a browser stays known: a sign-in from one
     /// not seen in this time mails the owner.
     pub log_keep: Duration,
+    /// How long a command line's sign-in waits for its person (RFC 8628's `expires_in`).
+    pub device_life: Duration,
+    /// How often the command line may ask whether it was approved (`interval`).
+    pub device_interval: Duration,
+    /// Command line sign-ins started per network.
+    pub device_per_network: Rate,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -88,6 +94,9 @@ impl Default for Policy {
             passkey_per_network: Rate { burst: 20, every: Duration::from_secs(30) },
             max_passkeys: 20,
             log_keep: DAY.saturating_mul(90),
+            device_life: Duration::from_mins(15),
+            device_interval: Duration::from_secs(5),
+            device_per_network: Rate { burst: 5, every: Duration::from_mins(2) },
         }
     }
 }
@@ -195,6 +204,8 @@ pub struct Accounts {
     pub(crate) mails: Limits,
     pub(crate) reset_network: Limits,
     pub(crate) passkey_network: Limits,
+    pub(crate) device_network: Limits,
+    pub(crate) device_polls: Limits,
     pub(crate) rp: Option<crate::webauthn::RelyingParty>,
 }
 
@@ -230,6 +241,8 @@ impl Accounts {
             mails: limits(policy.mail_per_address),
             reset_network: limits(policy.reset_per_network),
             passkey_network: limits(policy.passkey_per_network),
+            device_network: limits(policy.device_per_network),
+            device_polls: limits(Rate { burst: 1, every: policy.device_interval }),
             rp: None,
             seal: None,
             post: None,
@@ -382,6 +395,11 @@ impl Accounts {
 
     /// A new session for an account whose person just proved it is them: sudo mode starts with it.
     pub(crate) async fn start(&self, account: Account) -> Result<SignedIn, Refused> {
+        self.start_as(account, false).await
+    }
+
+    /// A new session, a browser's or, with `cli`, the command line's, which never has sudo mode.
+    pub(crate) async fn start_as(&self, account: Account, cli: bool) -> Result<SignedIn, Refused> {
         let token = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
         let now = self.now_ms();
         let session = Session {
@@ -389,9 +407,10 @@ impl Accounts {
             account: account.id.clone(),
             created_ms: now,
             seen_ms: now,
-            sudo_ms: Some(now),
+            sudo_ms: (!cli).then_some(now),
             agent: None,
             network: None,
+            cli,
         };
         self.store.start(&session).await?;
         Ok(SignedIn { token, account, session })
@@ -425,9 +444,15 @@ impl Accounts {
 
     /// The account a token signs in, if its session is current. One that has lapsed is ended.
     pub async fn current(&self, token: &str) -> Result<Option<(Account, Session)>, Refused> {
+        self.current_as(token, false).await
+    }
+
+    /// [`Accounts::current`] for a session of the command line's (`cli`) or a browser's: one of the other
+    /// kind is no session here.
+    pub(crate) async fn current_as(&self, token: &str, cli: bool) -> Result<Option<(Account, Session)>, Refused> {
         let Some(token) = Token::presented(token) else { return Ok(None) };
         let digest = token.digest();
-        let Some(mut session) = self.store.session(&digest).await? else { return Ok(None) };
+        let Some(mut session) = self.store.session(&digest).await?.filter(|s| s.cli == cli) else { return Ok(None) };
         let now = self.now_ms();
         let since = |at: u64| Duration::from_millis(now.saturating_sub(at));
         if since(session.seen_ms) > self.policy.idle || since(session.created_ms) > self.policy.lifetime {

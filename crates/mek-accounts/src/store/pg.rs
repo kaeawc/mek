@@ -2,7 +2,8 @@
 //! the table's: two sign-ups racing for one address make one account.
 
 use super::{
-    Account, Ceremony, Challenge, Event, EventKind, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store, StoreError, TotpState,
+    Account, Ceremony, Challenge, DeviceGrant, Event, EventKind, Grant, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store,
+    StoreError, TotpState,
 };
 use crate::address::Email;
 use crate::password::Hash;
@@ -60,6 +61,36 @@ fn session(row: &Row) -> Result<Session, StoreError> {
         sudo_ms: row.get::<_, Option<i64>>("sudo_ms").map(back).transpose()?,
         agent: row.get("agent"),
         network: row.get("network"),
+        cli: row.get("cli"),
+    })
+}
+
+const DEVICE: &str = "SELECT digest, user_code, created_ms, network, agent, state, account FROM mek_account_device";
+
+fn grant_columns(grant: &Grant) -> (&'static str, Option<&str>) {
+    match grant {
+        Grant::Waiting => ("waiting", None),
+        Grant::Approved(account) => ("approved", Some(account.as_str())),
+        Grant::Denied => ("denied", None),
+    }
+}
+
+fn device(row: &Row) -> Result<DeviceGrant, StoreError> {
+    let state: String = row.get("state");
+    let account: Option<String> = row.get("account");
+    let grant = match (state.as_str(), account) {
+        ("waiting", _) => Grant::Waiting,
+        ("approved", Some(account)) => Grant::Approved(account),
+        ("denied", _) => Grant::Denied,
+        _ => return Err(store("a kept sign-in's state doesn't read")),
+    };
+    Ok(DeviceGrant {
+        digest: Digest::stored(row.get("digest")),
+        user_code: row.get("user_code"),
+        created_ms: back(row.get("created_ms"))?,
+        network: row.get("network"),
+        agent: row.get("agent"),
+        grant,
     })
 }
 
@@ -128,8 +159,8 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             client
                 .execute(
-                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms, sudo_ms, agent, network) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms, sudo_ms, agent, network, cli) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                     &[
                         &s.digest.as_str(),
                         &s.account,
@@ -138,6 +169,7 @@ impl Store for PgStore {
                         &s.sudo_ms.map(ms).transpose()?,
                         &s.agent,
                         &s.network,
+                        &s.cli,
                     ],
                 )
                 .await
@@ -151,7 +183,7 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             let row = client
                 .query_opt(
-                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network FROM mek_account_session WHERE digest = $1",
+                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network, cli FROM mek_account_session WHERE digest = $1",
                     &[&digest.as_str()],
                 )
                 .await
@@ -537,7 +569,7 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             let rows = client
                 .query(
-                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network FROM mek_account_session \
+                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network, cli FROM mek_account_session \
                      WHERE account = $1 ORDER BY created_ms DESC, digest",
                     &[&account],
                 )
@@ -613,6 +645,77 @@ impl Store for PgStore {
                 .await
                 .map_err(store)?;
             Ok(row.get("known"))
+        })
+    }
+
+    fn device_start<'a>(&'a self, g: &'a DeviceGrant, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client.execute("DELETE FROM mek_account_device WHERE created_ms < $1", &[&ms(stale_before_ms)?]).await.map_err(store)?;
+            let (state, account) = grant_columns(&g.grant);
+            let n = client
+                .execute(
+                    "INSERT INTO mek_account_device (digest, user_code, created_ms, network, agent, state, account) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+                    &[&g.digest.as_str(), &g.user_code, &ms(g.created_ms)?, &g.network, &g.agent, &state, &account],
+                )
+                .await
+                .map_err(store)?;
+            if n == 0 { Err(StoreError::Taken) } else { Ok(()) }
+        })
+    }
+
+    fn device_by_code<'a>(&'a self, user_code: &'a str, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_opt(&format!("{DEVICE} WHERE user_code = $1 AND created_ms >= $2"), &[&user_code, &ms(stale_before_ms)?])
+                .await
+                .map_err(store)?;
+            row.as_ref().map(device).transpose()
+        })
+    }
+
+    fn device_decide<'a>(&'a self, user_code: &'a str, grant: &'a Grant, stale_before_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let (state, account) = grant_columns(grant);
+            let n = client
+                .execute(
+                    "UPDATE mek_account_device SET state = $2, account = $3 \
+                     WHERE user_code = $1 AND created_ms >= $4 AND state = 'waiting'",
+                    &[&user_code, &state, &account, &ms(stale_before_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(n > 0)
+        })
+    }
+
+    fn device_poll<'a>(&'a self, digest: &'a Digest, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let since = ms(stale_before_ms)?;
+            // A decided one is taken in the same statement, so two asks can't both have it.
+            let taken = client
+                .query_opt(
+                    "DELETE FROM mek_account_device WHERE digest = $1 AND created_ms >= $2 AND state <> 'waiting' \
+                     RETURNING digest, user_code, created_ms, network, agent, state, account",
+                    &[&digest.as_str(), &since],
+                )
+                .await
+                .map_err(store)?;
+            let row = match taken {
+                Some(row) => Some(row),
+                None => client
+                    .query_opt(
+                        &format!("{DEVICE} WHERE digest = $1 AND created_ms >= $2 AND state = 'waiting'"),
+                        &[&digest.as_str(), &since],
+                    )
+                    .await
+                    .map_err(store)?,
+            };
+            row.as_ref().map(device).transpose()
         })
     }
 

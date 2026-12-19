@@ -138,10 +138,16 @@ fn same_origin(headers: &HeaderMap, uri: &http::Uri) -> bool {
 /// The checks every `POST` passes first: same origin (403), JSON (415), its size (413). Then the body,
 /// as `T` (400); an empty body is `T`'s default.
 async fn form<T: serde::de::DeserializeOwned + Default>(request: HttpRequest) -> Result<(http::request::Parts, T), Response> {
-    let (parts, body) = request.into_parts();
-    if !same_origin(&parts.headers, &parts.uri) {
+    if !same_origin(request.headers(), request.uri()) {
         return Err(refuse(StatusCode::FORBIDDEN, "cross_origin", "send this from mek's own pages"));
     }
+    json_body(request).await
+}
+
+/// [`form`] without the origin: for the command line, which sends no cookie, so no other site can act
+/// for it.
+async fn json_body<T: serde::de::DeserializeOwned + Default>(request: HttpRequest) -> Result<(http::request::Parts, T), Response> {
+    let (parts, body) = request.into_parts();
     let json = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -741,6 +747,135 @@ pub(crate) async fn delete(State(s): State<AppState>, request: HttpRequest) -> R
     }
 }
 
+/// The command line's token, from `Authorization: Bearer`.
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_owned())
+}
+
+/// A user code, as its person typed it.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct UserCode {
+    user_code: String,
+}
+
+/// A decision on a command line's sign-in.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    user_code: String,
+    approve: bool,
+}
+
+/// What the command line asks with.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DeviceCode {
+    device_code: String,
+}
+
+/// RFC 8628's error answer, which the command line reads.
+fn device_error(code: &'static str, status: StatusCode) -> Response {
+    private((status, Json(json!({ "error": code }))).into_response())
+}
+
+/// `POST /api/account/device/code`: starts a command line's sign-in (RFC 8628): a device code to ask
+/// with, and a user code for its person to type at `/account/device`. Rate-limited per network.
+pub(crate) async fn device_code(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match json_body::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    match api.accounts.device_start(&network_of(api, &parts), agent).await {
+        Ok(start) => private(
+            Json(json!({
+                "device_code": start.device_code.reveal(),
+                "user_code": start.user_code,
+                "verification_path": "/account/device",
+                "expires_in": start.expires_in.as_secs(),
+                "interval": start.interval.as_secs(),
+            }))
+            .into_response(),
+        ),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/device/token` with `{"device_code": "..."}`: the command line's session once its
+/// person approved, else RFC 8628's `authorization_pending`, `slow_down`, `access_denied` or `expired_token`.
+pub(crate) async fn device_token(State(s): State<AppState>, request: HttpRequest) -> Response {
+    use mek_accounts::cli_login::Poll;
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (_, sent) = match json_body::<DeviceCode>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    match api.accounts.device_poll(&sent.device_code).await {
+        Ok(Poll::Done(signed)) => {
+            tracing::info!(account = %signed.account.id, "the command line signed in");
+            private(Json(json!({ "access_token": signed.token.reveal(), "token_type": "bearer" })).into_response())
+        }
+        Ok(Poll::Pending) => device_error("authorization_pending", StatusCode::BAD_REQUEST),
+        Ok(Poll::SlowDown) => device_error("slow_down", StatusCode::BAD_REQUEST),
+        Ok(Poll::Denied) => device_error("access_denied", StatusCode::BAD_REQUEST),
+        Ok(Poll::Expired) => device_error("expired_token", StatusCode::BAD_REQUEST),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/device/lookup` with `{"user_code": "..."}`: the waiting sign-in, for the signed-in
+/// person to decide on, or 404.
+pub(crate) async fn device_lookup(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<UserCode>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.device_ask(&token, &sent.user_code).await {
+        Ok(Some(ask)) => private(
+            Json(json!({ "userCode": ask.user_code, "network": ask.network, "device": ask.agent, "createdAt": ask.created_ms }))
+                .into_response(),
+        ),
+        Ok(None) => refuse(StatusCode::NOT_FOUND, "no_code", "no sign-in is waiting with that code; it lasts 15 minutes"),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/device/decide` with `{"user_code": "...", "approve": true}`: approves the sign-in
+/// for this account, in sudo mode, or denies it (204), or 404.
+pub(crate) async fn device_decide(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Decision>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.device_decide(&token, &sent.user_code, sent.approve).await {
+        Ok(true) => private(StatusCode::NO_CONTENT.into_response()),
+        Ok(false) => refuse(StatusCode::NOT_FOUND, "no_code", "no sign-in is waiting with that code; it lasts 15 minutes"),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/device/signout` with the command line's bearer token: its session ends (204).
+pub(crate) async fn device_sign_out(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match json_body::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let Some(token) = bearer(&parts.headers) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "send the token as a bearer") };
+    match api.accounts.cli_sign_out(&token).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
 /// `POST /api/account/term`: what the signed-in person calls a proposed change, from their settings
 /// or the question after sign-up.
 pub(crate) async fn set_term(State(s): State<AppState>, request: HttpRequest) -> Response {
@@ -760,8 +895,15 @@ pub(crate) async fn set_term(State(s): State<AppState>, request: HttpRequest) ->
 /// `GET /api/account`: the account, and its security as its person sees it.
 pub(crate) async fn current(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let Some(token) = presented(&headers, COOKIE) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first") };
-    let (account, session) = match api.accounts.current(&token).await {
+    // The command line's token, if it sent one; else the browser's cookie. Never one for the other.
+    let found = match bearer(&headers) {
+        Some(token) => api.accounts.cli_current(&token).await,
+        None => match presented(&headers, COOKIE) {
+            Some(token) => api.accounts.current(&token).await,
+            None => Ok(None),
+        },
+    };
+    let (account, session) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first"),
         Err(r) => return refused(&r),
@@ -1099,6 +1241,54 @@ mod tests {
         assert_eq!(gone.status, StatusCode::NO_CONTENT, "sudo mode from the sign-in");
         assert_eq!(cookie_of(&gone), "__Host-mek_session=");
         assert_eq!(send(&app, "/api/account/signin", Some(ADA), browser).await.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn the_command_line_signs_in_by_a_code_approved_on_the_pages() {
+        // No wait between asks: the clock here doesn't move.
+        let policy =
+            Policy { cost: Cost { memory_kib: 64, passes: 1, lanes: 1 }, device_interval: std::time::Duration::ZERO, ..Policy::default() };
+        let accounts = Accounts::new(Arc::new(MemStore::new()), Arc::new(Fake::default()), policy).expect("accounts");
+        let app = crate::router(AppState::new(Config { accounts: Some(AccountsApi::new(Arc::new(accounts))), ..Config::default() }));
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let cli =
+            |b: http::request::Builder| b.header(header::CONTENT_TYPE, "application/json").header(header::USER_AGENT, "mek/0.1.0 (Linux)");
+        let start = send(&app, "/api/account/device/code", Some("{}"), cli).await;
+        assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+        assert_eq!(start.body["verification_path"], "/account/device");
+        let (device, code) =
+            (start.body["device_code"].as_str().expect("a device code"), start.body["user_code"].as_str().expect("a user code"));
+        let poll = format!(r#"{{"device_code": "{device}"}}"#);
+        let waiting = send(&app, "/api/account/device/token", Some(&poll), cli).await;
+        assert_eq!((waiting.status, waiting.body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("authorization_pending")));
+
+        let with = |b: http::request::Builder| browser(b).header(header::COOKIE, cookie.clone());
+        let ask = send(&app, "/api/account/device/lookup", Some(&format!(r#"{{"user_code": "{code}"}}"#)), with).await;
+        assert_eq!((ask.status, ask.body["device"].as_str()), (StatusCode::OK, Some("mek on Linux")), "{}", ask.body);
+        let cross = send(&app, "/api/account/device/decide", Some(&format!(r#"{{"user_code": "{code}", "approve": true}}"#)), cli).await;
+        assert_eq!(cross.status, StatusCode::FORBIDDEN, "a decision comes from mek's own pages");
+        let yes = send(&app, "/api/account/device/decide", Some(&format!(r#"{{"user_code": "{code}", "approve": true}}"#)), with).await;
+        assert_eq!(yes.status, StatusCode::NO_CONTENT, "{}", yes.body);
+
+        let done = send(&app, "/api/account/device/token", Some(&poll), cli).await;
+        assert_eq!((done.status, done.body["token_type"].as_str()), (StatusCode::OK, Some("bearer")), "{}", done.body);
+        let token = done.body["access_token"].as_str().expect("a token").to_owned();
+        let bearer = |b: http::request::Builder| cli(b).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let me = send(&app, "/api/account", None, bearer).await;
+        assert_eq!((me.status, me.body["email"].as_str()), (StatusCode::OK, Some("ada@example.com")));
+        let as_cookie = send(&app, "/api/account", None, |b| b.header(header::COOKIE, format!("{COOKIE}={token}"))).await;
+        assert_eq!(as_cookie.status, StatusCode::UNAUTHORIZED, "the command line's token is no browser's session");
+        let change = send(&app, "/api/account/term", Some(r#"{"term": "pull-request"}"#), |b| {
+            browser(b).header(header::COOKIE, format!("{COOKIE}={token}"))
+        })
+        .await;
+        assert_eq!(change.status, StatusCode::UNAUTHORIZED, "nor can it change the account");
+        let again = send(&app, "/api/account/device/token", Some(&poll), cli).await;
+        assert_eq!(again.body["error"], "expired_token", "taken once");
+
+        assert_eq!(send(&app, "/api/account/device/signout", Some("{}"), bearer).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(send(&app, "/api/account", None, bearer).await.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

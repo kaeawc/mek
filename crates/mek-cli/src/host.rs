@@ -83,8 +83,8 @@ pub(crate) enum Kind {
 /// mek's own server when `MEK_URL` names none.
 pub(crate) const MEK_DEFAULT: &str = "https://mek.fly.dev";
 
-/// mek's server: `MEK_URL`, else [`MEK_DEFAULT`], without a final slash.
-pub(crate) fn mek_server(around: &dyn Surroundings) -> Result<String, Error> {
+/// mek's server: `MEK_URL`, else <https://mek.fly.dev>, without a final slash.
+pub fn mek_server(around: &dyn Surroundings) -> Result<String, Error> {
     let url = match around.var("MEK_URL") {
         Some(url) => mek_url(&url, "MEK_URL")?,
         None => MEK_DEFAULT.to_owned(),

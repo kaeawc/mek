@@ -17,6 +17,7 @@
 
 pub mod address;
 pub mod cbor;
+pub mod cli_login;
 pub mod device;
 pub mod limit;
 pub mod links;

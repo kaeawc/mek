@@ -43,6 +43,32 @@ pub struct Session {
     pub agent: Option<String>,
     /// The network it signed in from: an IPv4 address or an IPv6 /64.
     pub network: Option<String>,
+    /// Whether the command line holds it (`mek auth login`), as a bearer token. A browser's cookie never
+    /// carries one, so it can't change the account.
+    pub cli: bool,
+}
+
+/// Where a command line's sign-in stands (RFC 8628).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grant {
+    Waiting,
+    /// The account's person approved it.
+    Approved(String),
+    Denied,
+}
+
+/// A command line waiting for its person to approve it on mek's pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGrant {
+    /// The device code's digest; never the code.
+    pub digest: Digest,
+    /// What the person types: `XXXX-XXXX`.
+    pub user_code: String,
+    pub created_ms: u64,
+    /// Where the command line asked from.
+    pub network: String,
+    pub agent: Option<String>,
+    pub grant: Grant,
 }
 
 /// What the security log records.
@@ -339,6 +365,19 @@ pub trait Store: Send + Sync {
     /// Whether the account signed in from `agent` since `since_ms`.
     fn known_agent<'a>(&'a self, account: &'a str, agent: &'a str, since_ms: u64) -> BoxFut<'a, Result<bool, StoreError>>;
 
+    /// Keeps a command line's new sign-in, and drops those from before `stale_before_ms`. `Taken` if a
+    /// live one has the same user code.
+    fn device_start<'a>(&'a self, grant: &'a DeviceGrant, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// The live sign-in a user code names.
+    fn device_by_code<'a>(&'a self, user_code: &'a str, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>>;
+
+    /// Approves or denies a waiting sign-in. Answers whether one was waiting.
+    fn device_decide<'a>(&'a self, user_code: &'a str, grant: &'a Grant, stale_before_ms: u64) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Where the sign-in a device code names stands. A decided one is taken: the next ask finds nothing.
+    fn device_poll<'a>(&'a self, digest: &'a Digest, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>>;
+
     /// Deletes an account and everything kept for it. Answers whether it was there.
     fn delete_account<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>>;
 }
@@ -361,6 +400,7 @@ struct Mem {
     passkeys: Vec<Passkey>,
     passkey_challenges: HashMap<Digest, PasskeyChallenge>,
     events: Vec<Event>,
+    devices: HashMap<Digest, DeviceGrant>,
 }
 
 impl MemStore {
@@ -683,6 +723,49 @@ impl Store for MemStore {
         })
     }
 
+    fn device_start<'a>(&'a self, grant: &'a DeviceGrant, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            m.devices.retain(|_, d| d.created_ms >= stale_before_ms);
+            if m.devices.values().any(|d| d.user_code == grant.user_code) || m.devices.contains_key(&grant.digest) {
+                return Err(StoreError::Taken);
+            }
+            m.devices.insert(grant.digest.clone(), grant.clone());
+            Ok(())
+        })
+    }
+
+    fn device_by_code<'a>(&'a self, user_code: &'a str, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>> {
+        Box::pin(async move {
+            Ok(lock(&self.inner).devices.values().find(|d| d.user_code == user_code && d.created_ms >= stale_before_ms).cloned())
+        })
+    }
+
+    fn device_decide<'a>(&'a self, user_code: &'a str, grant: &'a Grant, stale_before_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if let Grant::Approved(account) = grant
+                && !m.accounts.contains_key(account)
+            {
+                return Err(StoreError::Store(format!("no account {account}")));
+            }
+            let found =
+                m.devices.values_mut().find(|d| d.user_code == user_code && d.created_ms >= stale_before_ms && d.grant == Grant::Waiting);
+            Ok(found.map(|d| d.grant = grant.clone()).is_some())
+        })
+    }
+
+    fn device_poll<'a>(&'a self, digest: &'a Digest, stale_before_ms: u64) -> BoxFut<'a, Result<Option<DeviceGrant>, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let Some(found) = m.devices.get(digest).filter(|d| d.created_ms >= stale_before_ms).cloned() else { return Ok(None) };
+            if found.grant != Grant::Waiting {
+                m.devices.remove(digest);
+            }
+            Ok(Some(found))
+        })
+    }
+
     fn delete_account<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut m = lock(&self.inner);
@@ -696,6 +779,7 @@ impl Store for MemStore {
             m.passkeys.retain(|p| p.account != id);
             m.passkey_challenges.retain(|_, c| c.account.as_deref() != Some(id));
             m.events.retain(|e| e.account != id);
+            m.devices.retain(|_, d| d.grant != Grant::Approved(id.to_owned()));
             Ok(was)
         })
     }
@@ -733,6 +817,7 @@ pub mod conformance {
             sudo_ms: None,
             agent: None,
             network: None,
+            cli: false,
         }
     }
 
@@ -751,6 +836,7 @@ pub mod conformance {
         sessions_are_listed_and_described(store).await;
         the_security_log_keeps_recent_entries(store).await;
         an_account_is_deleted_with_everything_kept_for_it(store).await;
+        a_command_lines_sign_in_is_decided_once_and_taken_once(store).await;
     }
 
     /// A credential id is kept once across accounts; a counter only goes forward, or stays 0.
@@ -980,6 +1066,43 @@ pub mod conformance {
         assert!(!store.known_agent("l6a1", "Chrome on Windows", 5_001).await.expect("known"), "before the window");
         assert!(!store.known_agent("l6a1", "Safari on iOS", 0).await.expect("known"), "dropped");
         assert!(store.log(&event(7_000, super::EventKind::SignIn, None), 0).await.is_ok());
+    }
+
+    /// A command line's sign-in: one live per user code, decided once while it waits, and taken by the first
+    /// ask after it is decided. Stale ones are neither found nor decided.
+    pub async fn a_command_lines_sign_in_is_decided_once_and_taken_once(store: &dyn Store) {
+        use super::{DeviceGrant, Grant};
+        store.create(&account("v8a1", "rosa@example.com")).await.expect("create");
+        let grant = |d: &str, code: &str, at| DeviceGrant {
+            digest: Digest::stored(d.repeat(64)),
+            user_code: code.into(),
+            created_ms: at,
+            network: "192.0.2.9".into(),
+            agent: Some("mek on macOS".into()),
+            grant: Grant::Waiting,
+        };
+        store.device_start(&grant("p", "BCDF-GHJK", 1_000), 0).await.expect("start");
+        assert_eq!(store.device_start(&grant("q", "BCDF-GHJK", 1_000), 0).await, Err(StoreError::Taken), "a live code is one sign-in's");
+        store.device_start(&grant("r", "LMNP-QRST", 5_000), 0).await.expect("start");
+        assert_eq!(store.device_by_code("BCDF-GHJK", 0).await.expect("read"), Some(grant("p", "BCDF-GHJK", 1_000)));
+        assert_eq!(store.device_by_code("BCDF-GHJK", 2_000).await.expect("read"), None, "stale");
+        assert_eq!(store.device_by_code("ZZZZ-ZZZZ", 0).await.expect("read"), None);
+
+        let p = Digest::stored("p".repeat(64));
+        assert_eq!(store.device_poll(&p, 0).await.expect("poll").map(|g| g.grant), Some(Grant::Waiting), "waiting stays");
+        assert!(!store.device_decide("BCDF-GHJK", &Grant::Denied, 2_000).await.expect("decide"), "stale");
+        let approved = Grant::Approved("v8a1".into());
+        assert!(store.device_decide("BCDF-GHJK", &approved, 0).await.expect("decide"));
+        assert!(!store.device_decide("BCDF-GHJK", &Grant::Denied, 0).await.expect("decide"), "decided once");
+        assert_eq!(store.device_poll(&p, 0).await.expect("poll").map(|g| g.grant), Some(approved), "taken");
+        assert_eq!(store.device_poll(&p, 0).await.expect("poll"), None, "taken once");
+
+        let r = Digest::stored("r".repeat(64));
+        assert!(store.device_decide("LMNP-QRST", &Grant::Denied, 0).await.expect("decide"));
+        assert_eq!(store.device_poll(&r, 0).await.expect("poll").map(|g| g.grant), Some(Grant::Denied));
+        // A new start drops the stale: the old code is free again.
+        store.device_start(&grant("s", "VWXZ-BCDF", 9_000), 0).await.expect("start");
+        store.device_start(&grant("t", "VWXZ-BCDF", 20_000), 10_000).await.expect("the stale one went");
     }
 
     /// Deleting an account takes everything with it.

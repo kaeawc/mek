@@ -57,6 +57,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek issue list\|view\|create\|claim\|close\|import`, `mek milestone list`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, milestones, security alerts, private advisories: designed, not served yet |
 | `mek repo view\|add\|archive\|restore\|export`, `mek code view\|refs`, `mek search code\|repos` | repositories and code: designed, not served yet |
 | `mek billing view\|limit\|request`, `mek access list\|grant\|revoke` | money and who may do what: designed, not served yet. Each is an action in the app too ([crates/mek-ux](crates/mek-ux/README.md)) |
+| `mek auth login\|status\|logout` | sign this command line in to your mek account by approving a code on the account pages, in a browser where you are signed in; the token is kept in a file only you can read (`~/.config/mek/hosts.toml`), and `MEK_TOKEN` wins when set ([docs/accounts.md](docs/accounts.md#command-line)) |
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`, `--app-dir`) |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
@@ -134,6 +135,11 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /api/account/sessions/end-others` | public | ends every session of the account but the asking one: `{"ended": n}` |
 | `GET /api/account/events` | public | the signed-in account's security log, newest first, the latest 100 of 90 days: sign-ins, wrong passwords, sign-outs, ended sessions and security changes, with the network and device |
 | `POST /api/account/delete` | public | `{"confirm": "<the account's address>"}` in sudo mode: deletes the account and everything kept for it, mails the owner and clears the cookie (204); 400 `confirm` if the address differs |
+| `POST /api/account/device/code` | public | `{}`: starts a command line's sign-in (RFC 8628): a `device_code` it keeps, a `user_code` such as `BCDF-GHJK` its person approves at `/account/device`, good for 15 minutes, and the `interval` to poll at. JSON, rate-limited per network |
+| `POST /api/account/device/token` | public | `{"device_code": "..."}`: once approved, the command line's own session (`access_token`), given once; until then 400 `authorization_pending`, `slow_down`, `access_denied` or `expired_token` |
+| `POST /api/account/device/lookup` | public | `{"user_code": "..."}`: the waiting sign-in with that code, its device and network, for the signed-in person to decide on; 404 `no_code` |
+| `POST /api/account/device/decide` | public | `{"user_code": "...", "approve": true}`: approves the sign-in for this account, in sudo mode, or denies it (204); 404 `no_code` |
+| `POST /api/account/device/signout` | public | with the command line's token as `Authorization: Bearer`: ends that session (204). A command line's token works as a bearer token only, and a browser's cookie never as one |
 | `POST /api/account/verify` | public | `{"token": "..."}` from the link mek mailed at sign-up: the address is verified (204), or 400 `bad_link` for a link that is wrong, used or over a day old |
 | `POST /api/account/verify/resend` | public | mails the signed-in account a new verification link (202); 3 mails per address per 20 minutes |
 | `POST /api/account/reset/start` | public | `{"email": "..."}`: 202 whether or not the address has an account; if it has, a reset link good for an hour is mailed to it. Rate-limited per network and per address |
