@@ -46,6 +46,9 @@ pub(crate) enum Command {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// `cargo fmt --check`, one `rustfmt --check` per workspace package at once, the largest first: cargo fmt
+    /// runs them one after another, which on a large workspace is most of the time.
+    Fmt,
     /// Whether `Cargo.lock` is in step with the manifests: `cargo metadata --locked --offline`, its output
     /// dropped.
     Locked,
@@ -75,6 +78,7 @@ pub(crate) fn run(command: Command) -> anyhow::Result<()> {
             let dir = std::env::var_os(&stamp).filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join(".mek-once"));
             once(Path::new("."), dir.as_deref(), &keys, &argv)?
         }
+        Command::Fmt => fmt(Path::new("."))?,
         Command::Locked => {
             let status = process("cargo")
                 .args(["metadata", "--locked", "--offline", "--format-version", "1"])
@@ -214,6 +218,83 @@ fn parallel(root: &Path, commands: Vec<Vec<String>>) -> anyhow::Result<Vec<(bool
         .into_iter()
         .map(|slot| slot.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).context("a command never ran")?)
         .collect()
+}
+
+/// [`Command::Fmt`]: every package's `rustfmt --check` at once, each one's diff printed in the packages' order.
+fn fmt(root: &Path) -> anyhow::Result<i32> {
+    let out = process("cargo")
+        .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running cargo metadata")?;
+    if !out.status.success() {
+        println!("cargo metadata failed: {}", out.status);
+        return Ok(1);
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).context("cargo metadata's output")?;
+    let jobs = fmt_jobs(&metadata, source_bytes)?;
+    let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
+    let mut failed = Vec::new();
+    for ((name, _), (ok, out)) in jobs.iter().zip(&ran) {
+        print!("{out}");
+        if !ok {
+            failed.push(name.as_str());
+        }
+    }
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        failed.sort_unstable();
+        println!("not formatted: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+/// One `rustfmt --check --edition <its edition>` over each package's targets, as cargo fmt runs it, the package
+/// with the most source first so the longest one doesn't start last. `weight` says how much source is under a
+/// package's directory.
+fn fmt_jobs(metadata: &serde_json::Value, weight: impl Fn(&Path) -> u64) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    let packages = metadata.get("packages").and_then(serde_json::Value::as_array).context("cargo metadata has `packages`")?;
+    let mut jobs = Vec::new();
+    for package in packages {
+        let field = |key: &str| package.get(key).and_then(serde_json::Value::as_str).with_context(|| format!("a package has `{key}`"));
+        let (name, edition, manifest) = (field("name")?, field("edition")?, field("manifest_path")?);
+        let targets = package.get("targets").and_then(serde_json::Value::as_array).context("a package has `targets`")?;
+        let mut argv: Vec<String> =
+            ["rustfmt", "--check", "--color", "never", "--edition", edition].iter().map(|s| (*s).to_owned()).collect();
+        for target in targets {
+            let src = target.get("src_path").and_then(serde_json::Value::as_str).context("a target has `src_path`")?;
+            if !argv.iter().any(|a| a == src) {
+                argv.push(src.to_owned());
+            }
+        }
+        let size = Path::new(manifest).parent().map_or(0, &weight);
+        jobs.push((size, name.to_owned(), argv));
+    }
+    jobs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(jobs.into_iter().map(|(_, name, argv)| (name, argv)).collect())
+}
+
+/// The bytes of Rust under `dir`, not counting `target` or hidden directories: a package's size, to order the
+/// work. A file that can't be read counts nothing.
+fn source_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Ok(kind) = entry.file_type() else { continue };
+        let bytes = if kind.is_dir() {
+            if name == "target" || name.to_string_lossy().starts_with('.') { 0 } else { source_bytes(&entry.path()) }
+        } else if Path::new(&name).extension().is_some_and(|e| e == "rs") {
+            entry.metadata().map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        total = total.saturating_add(bytes);
+    }
+    total
 }
 
 /// The shell scripts as shfmt finds them (by extension and shebang), less what `.editorconfig` ignores.
@@ -608,6 +689,41 @@ mod tests {
         let b = feature_sets(&graph(&["i128", "std"])).expect("sets");
         assert_eq!(feature_differences(&a, &b), vec!["  num-traits@0.2.19 (lib): the first has [], this one [i128]".to_owned()]);
         assert!(feature_sets(&serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn fmt_runs_one_rustfmt_per_package_the_largest_first() {
+        let metadata = serde_json::json!({"packages": [
+            {"name": "small", "edition": "2021", "manifest_path": "/w/small/Cargo.toml",
+             "targets": [{"src_path": "/w/small/src/lib.rs"}]},
+            {"name": "big", "edition": "2024", "manifest_path": "/w/big/Cargo.toml",
+             "targets": [{"src_path": "/w/big/src/lib.rs"}, {"src_path": "/w/big/src/main.rs"}, {"src_path": "/w/big/src/lib.rs"}]}
+        ]});
+        let jobs = fmt_jobs(&metadata, |dir| if dir == Path::new("/w/big") { 10 } else { 1 }).expect("jobs");
+        let lines: Vec<String> = jobs.iter().map(|(name, argv)| format!("{name}: {}", argv.join(" "))).collect();
+        assert_eq!(
+            lines,
+            [
+                "big: rustfmt --check --color never --edition 2024 /w/big/src/lib.rs /w/big/src/main.rs",
+                "small: rustfmt --check --color never --edition 2021 /w/small/src/lib.rs",
+            ]
+        );
+        assert!(fmt_jobs(&serde_json::json!({}), |_| 0).is_err());
+    }
+
+    #[test]
+    fn source_bytes_counts_rust_outside_target_and_hidden_directories() {
+        let scratch = mek_testkit::Scratch::new("tool-fmt");
+        let root = scratch.path();
+        for (path, text) in
+            [("src/lib.rs", "abc"), ("src/a/b.rs", "de"), ("target/x.rs", "zzzz"), (".git/y.rs", "zz"), ("README.md", "zzz")]
+        {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, text).expect("write");
+        }
+        assert_eq!(source_bytes(root), 5);
+        assert_eq!(source_bytes(&root.join("missing")), 0);
     }
 
     #[test]
