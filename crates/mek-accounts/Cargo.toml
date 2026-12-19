@@ -32,6 +32,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tear-pbt.workspace = true
+
 [lints]
 workspace = true
 

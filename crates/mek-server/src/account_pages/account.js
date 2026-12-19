@@ -455,13 +455,39 @@ async function security() {
   );
 }
 
+// A QR code from its rows of `0` and `1`, as SVG with a quiet zone of four modules.
+function qrCode(rows) {
+  const NS = "http://www.w3.org/2000/svg";
+  const n = rows.length + 8;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${n} ${n}`);
+  svg.setAttribute("class", "qr");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "QR code of the setup link");
+  const back = document.createElementNS(NS, "rect");
+  back.setAttribute("width", n);
+  back.setAttribute("height", n);
+  back.setAttribute("fill", "#fff");
+  let d = "";
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) if (row[x] === "1") d += `M${x + 4} ${y + 4}h1v1h-1z`;
+  });
+  const dark = document.createElementNS(NS, "path");
+  dark.setAttribute("d", d);
+  dark.setAttribute("fill", "#000");
+  svg.append(back, dark);
+  return svg;
+}
+
 function setUpTotp(setup) {
   const groups = setup.secret.match(/.{1,4}/g).join(" ");
   show(
     el("h1", {}, "Set up an authenticator app"),
-    el("p", {}, "In your authenticator app, add an account with this setup key, or open the link on the device that has the app."),
+    setup.qr ? el("p", {}, "Scan this with your authenticator app.") : null,
+    setup.qr ? qrCode(setup.qr) : null,
+    el("p", {}, setup.qr ? "Or add an account with this setup key:" : "In your authenticator app, add an account with this setup key:"),
     el("p", { class: "mono secret" }, groups),
-    el("p", {}, el("a", { href: setup.uri }, "Open in the authenticator app")),
+    el("p", {}, el("a", { href: setup.uri }, "Open in the authenticator app"), el("span", { class: "muted" }, " on the device that has it")),
     el("p", { class: "muted" }, "Then enter the code it shows to turn two-factor on."),
     form([input("code", "Code from the app", "text", { autocomplete: "one-time-code", inputmode: "numeric", maxlength: 6 })], "Turn on", async (v, say) => {
       const r = await api("POST", "/api/account/2fa/totp/confirm", { code: v.code.trim() });

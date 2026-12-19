@@ -6,6 +6,10 @@ mek_library(
     name = "mek-accounts",
     # The e2e suite runs the Store contract suite; Cargo turns this on for every test build too.
     crate_features = ["conformance"],
+    compile_data = [
+        "src/qr/mek-mask2.txt",
+        "src/qr/x300-mask0.txt",
+    ],
     deps = [
         "//crates/mek-core",
         "//crates/mek-ux",

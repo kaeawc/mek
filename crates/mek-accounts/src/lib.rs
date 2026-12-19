@@ -23,6 +23,7 @@ pub mod links;
 pub mod mail;
 pub mod passkeys;
 pub mod password;
+pub mod qr;
 pub mod recovery;
 pub mod seal;
 pub mod security;
