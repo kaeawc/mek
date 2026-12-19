@@ -278,8 +278,16 @@ impl PgStore {
         if let Some(row) = row {
             return Ok(row.get(0));
         }
-        let known = c.query_one("SELECT id FROM mek_run_local WHERE receipt = $1", &[&receipt]).await.map_err(err)?;
-        Ok(known.get(0))
+        let known = c
+            .query_one(
+                "SELECT id, repository = $2 AND scope = $3 AND inputs = $4 AND signer = $5 AND outcome = $6 AND value = $7
+                     AND summary = $8
+                 FROM mek_run_local WHERE receipt = $1",
+                &[&receipt, &repository, &scope, &inputs, &signer, &outcome, &local.answer.value, &local.answer.summary],
+            )
+            .await
+            .map_err(err)?;
+        if known.get(1) { Ok(known.get(0)) } else { Err(crate::same_receipt_other_answer()) }
     }
 
     async fn take_back_answer(&self, job: JobId) -> Result<Vec<RunId>, Error> {

@@ -592,7 +592,8 @@ pub trait Store: Send + Sync {
     fn call<'a>(&'a self, held: Held, call: &'a Call) -> BoxFut<'a, Result<Job, Error>>;
 
     /// Keeps a local answer for the jobs of its pull request that may use it, and returns its number. The same
-    /// receipt again gets the same number and changes nothing.
+    /// answer again gets the same number and changes nothing; the same receipt with anything else is refused. A job
+    /// already called keeps waiting for its machine: only jobs called after the report take it.
     fn report_local<'a>(&'a self, answer: &'a LocalAnswer) -> BoxFut<'a, Result<LocalId, Error>>;
 
     /// Ends the job and returns it. Two cases change less:
@@ -635,6 +636,10 @@ pub trait Store: Send + Sync {
     /// every repository without one: newest first, at most [`MAX_RECENT`], each with its jobs and times as
     /// [`Store::at_head`] gives them. What mek's runs page shows.
     fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>>;
+}
+
+fn same_receipt_other_answer() -> Error {
+    Error::Refused("this receipt was reported before with another repository, pull request, inputs or answer".to_owned())
 }
 
 fn no_such_job(job: JobId) -> Error {

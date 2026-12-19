@@ -393,6 +393,8 @@ pub async fn local_answers_stay_in_their_pull_request(s: &dyn Store) {
     let trusting = format.clone().trusting_local();
     let id = s.report_local(&local(name, Scope::Pull(1), &format, Outcome::Passed, 1)).await.expect("report");
     assert_eq!(s.report_local(&local(name, Scope::Pull(1), &format, Outcome::Passed, 1)).await, Ok(id), "the same receipt again");
+    let elsewhere = s.report_local(&local(name, Scope::Pull(2), &format, Outcome::Passed, 1)).await;
+    assert!(matches!(elsewhere, Err(Error::Refused(_))), "the same receipt for another pull request: {elsewhere:?}");
     s.report_local(&local(name, Scope::Pull(1), &call("lint", true, Some("local")), Outcome::Failed, 2)).await.expect("report");
     for (scope, outcome) in [(Scope::Main, Outcome::Passed), (Scope::Pull(1), Outcome::NoAnswer), (Scope::Pull(1), Outcome::Skipped)] {
         let refused = s.report_local(&local(name, scope, &format, outcome, 3)).await;

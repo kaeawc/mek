@@ -96,8 +96,8 @@ impl Inner {
 
     fn report_local(&mut self, answer: &LocalAnswer) -> Result<LocalId, Error> {
         answer.check()?;
-        if let Some((id, _)) = self.locals.iter().find(|(_, (known, _))| known.receipt == answer.receipt) {
-            return Ok(*id);
+        if let Some((id, (known, _))) = self.locals.iter().find(|(_, (known, _))| known.receipt == answer.receipt) {
+            return if known == answer { Ok(*id) } else { Err(crate::same_receipt_other_answer()) };
         }
         let id = self.locals.last_key_value().map_or(1, |(id, _)| id + 1);
         self.locals.insert(id, (answer.clone(), false));

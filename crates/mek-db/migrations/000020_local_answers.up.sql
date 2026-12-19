@@ -23,6 +23,8 @@ CREATE TABLE mek_run_local (
 CREATE INDEX mek_run_local_answers ON mek_run_local (inputs) WHERE outcome = 'passed' AND taken_back_at IS NULL;
 
 -- The local answer a job's answer is, when it is one. No foreign key, as with answer_from. A mek from before this
--- column reads such a job as an answer of its own; it is a machine's, so it stays within its pull request.
+-- column reads such a job as an answer of its own: a machine's, so only its pull request's jobs may copy it, also
+-- those that don't trust local answers, and it takes back only that copy. So after a rollback past this migration,
+-- take back every job with local_from set (docs/hosting.md, "Deploys").
 ALTER TABLE mek_run_job ADD COLUMN local_from bigint;
 CREATE INDEX mek_run_job_local_copies ON mek_run_job (local_from) WHERE local_from IS NOT NULL;
