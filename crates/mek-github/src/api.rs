@@ -428,6 +428,20 @@ impl Github {
         Ok(answer.id)
     }
 
+    /// The App's newest deliveries, one page of 100, newest first: one call, with the App's own token.
+    pub(crate) async fn deliveries(&self) -> Result<Vec<crate::missed::Delivery>, Error> {
+        let what = "reading the App's deliveries";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        read(what, &self.call(what, Method::GET, "/app/hook/deliveries?per_page=100", &app, false, None).await?)
+    }
+
+    /// Asks GitHub to send delivery `id` again.
+    pub(crate) async fn redeliver(&self, id: u64) -> Result<(), Error> {
+        let what = "asking for a delivery again";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        success(what, &self.call(what, Method::POST, &format!("/app/hook/deliveries/{id}/attempts"), &app, false, None).await?)
+    }
+
     /// The GitHub login a person's own token (the App's user token from `mek box login`) belongs to: one
     /// `GET /user`, never kept in the answers' cache, so one person's answer is never another's.
     pub(crate) async fn user_login(&self, token: &str) -> Result<String, Error> {
