@@ -8,6 +8,7 @@ pub(crate) mod job;
 pub(crate) mod jobs;
 pub(crate) mod loadgen;
 pub(crate) mod migrate;
+pub(crate) mod runner;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
 

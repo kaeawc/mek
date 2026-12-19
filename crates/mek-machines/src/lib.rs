@@ -10,6 +10,8 @@
 //! - [`decide()`]: a fork never gets a machine; when the booking would pass the limit, the
 //!   repository's `ci.yml` runs on GitHub's runners instead; otherwise a machine.
 //! - [`Machines`]: the three together, for one job.
+//! - [`Runners`] and [`RunnerProvider`]: machines someone keeps themselves, such as the owner's Mac,
+//!   that ask mek for work over an outgoing connection and cost nothing (#231).
 //! - [`sweep()`]: stops each machine mek started that no open intention owns, and never one it
 //!   didn't start.
 //!
@@ -28,6 +30,7 @@ pub mod job;
 pub mod ledger;
 pub mod money;
 pub mod provider;
+pub mod runner;
 pub mod sweep;
 
 pub use bookings::{Ask, Booked, BookingError, Bookings, MemBookings, Spent};
@@ -37,4 +40,5 @@ pub use fly::{FlyProvider, Template};
 pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
 pub use money::{Cents, Month, Size};
 pub use provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
+pub use runner::{RunnerProvider, Runners};
 pub use sweep::{SweepError, Swept, sweep};

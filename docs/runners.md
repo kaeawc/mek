@@ -1,0 +1,66 @@
+# Runners: machines you keep yourself
+
+A runner is a computer you own, such as your Mac, that runs mek's jobs for your repositories (#231).
+Fly has no macOS, no Windows and no nested KVM; a runner fills those gaps at no cost to mek's $25.
+
+## How it works
+
+- **Pull, not push.** `mek runner run` holds one outgoing HTTPS request open, `POST /runner/claim`, and
+  mek answers it with a job when one is queued for the runner's tenant. mek never connects to your
+  network. A claim is held up to 25 s, less than the server's request timeout (8 s on mek's default of
+  10 s), so an idle runner costs mek one small request every 8 s and no database query.
+- **One protocol.** A claimed job is an id and an environment (`MEK_URL`, `MEK_JOB_TOKEN`). The runner
+  runs `mek job` with them, the same program a Fly machine runs: it reads the spec, fetches the source,
+  runs `prepare` with the network, the command without it, sends the log and one report
+  (`mek_machines::job`).
+- **In mek.** `mek_machines::runner::RunnerProvider` is a `Provider` like Fly's. `start` queues the
+  job and is refused when none of the tenant's runners has claimed in the last 90 s, so a sleeping Mac
+  costs a job no time: the dispatcher answers at once. Its cost is always zero (`Size::OWN`).
+
+## What keeps a job in
+
+- **Whose code.** `--repo OWNER/NAME`, repeated. The runner reads the spec before it starts anything
+  and reports a job from any other repository as broken. mek already never gives a fork a machine.
+- **Which user.** With `--user-prefix _mekjob`, slot `n` runs as the user `_mekjob<n>` through
+  `sudo -n`, so a job can't read your files or another slot's.
+- **No network.** On macOS, `mek job` runs the command under `sandbox-exec` with a profile that denies
+  the network except loopback and local sockets. Mach and XPC services, the simulator's included, are
+  not network and stay reachable.
+- **You first.** While the 1-minute load per CPU is above `--max-load` (0.7 by default), the runner asks
+  for nothing new and mek keeps the job queued.
+
+A slot keeps `<root>/<n>/cache` between jobs: `CARGO_HOME` and `CARGO_TARGET_DIR` are there, so the Mac
+builds warm as its self-hosted GitHub runner does. Only your repositories' jobs write it.
+
+## Setting up a Mac
+
+Once, as an administrator. Slot 1 shown; repeat with 2, 3 for more slots.
+
+```bash
+# A hidden user with no login shell, and its directory.
+sudo sysadminctl -addUser _mekjob1 -fullName "mek job 1" -shell /usr/bin/false -home /var/mek/1
+sudo dscl . create /Users/_mekjob1 IsHidden 1
+sudo mkdir -p /var/mek/1 && sudo chown _mekjob1 /var/mek/1 && sudo chmod 700 /var/mek/1
+# Let your user start `mek job` as it, with only the variables mek job reads.
+echo "$(whoami) ALL=(_mekjob1) NOPASSWD:SETENV: /usr/local/bin/mek job *" | sudo tee /etc/sudoers.d/mek-runner
+sudo chmod 440 /etc/sudoers.d/mek-runner && sudo visudo -c
+```
+
+The job user reads the toolchain from your `RUSTUP_HOME` and Xcode from `DEVELOPER_DIR`, so both must
+be readable by it (they are by default).
+
+mek's operator names the runner in `MEK_RUNNERS` (`name=tenant`, comma-separated) and sets
+`MEK_RUNNER_SECRET` (32 characters or more). The runner's token is printed once with
+`mek runner token <name>` where that secret is, and kept in your Keychain:
+
+```bash
+security add-generic-password -s mek-runner -a <name> -w   # paste the token at the prompt
+mek runner run --name <name> --repo <owner>/<repo> --user-prefix _mekjob --root /var/mek
+```
+
+## Not yet
+
+- A job killed by mek (`stop`) gets SIGTERM through `sudo`; a child that ignores it can outlive the job.
+- The source is GitHub's tarball, with no `.git`, until mek serves clones (#185).
+- No launchd plist yet: start it from a terminal or your own agent.
+- Windows and KVM hosts are the same runner once the Mac works (#166).
