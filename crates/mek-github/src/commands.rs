@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub(crate) const MACHINE: &[(&str, &[&str])] = &[
     ("bazel", &["command", "configs", "sdk", "targets", "workspace"]),
     ("check", &["cfg", "env", "features", "locked", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
+    ("clippy", &["packages", "sets"]),
     (
         "coverage",
         &["env", "features", "filter", "floor", "ignored", "noDefaultFeatures", "packages", "profile", "runs", "threads", "workspace"],
@@ -66,6 +67,14 @@ const FORBIDDEN_ENV: &[&str] = &["HOME", "LD_LIBRARY_PATH", "LD_PRELOAD", "PATH"
 /// The most entries any list option takes.
 const MAX_LIST: usize = 64;
 
+/// The most crates `clippy({ packages })` names: the crates a change reaches, which is every crate of a large
+/// workspace when it can't tell.
+const MAX_CRATES: usize = 512;
+
+/// The most sets `clippy({ sets })` takes, and the options of one.
+const MAX_SETS: usize = 8;
+const SET_OPTIONS: &[&str] = &["cfg", "env", "exhaustive", "features", "name", "noDefaultFeatures", "profile", "target", "workspace"];
+
 /// What a machine runs for one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Command {
@@ -81,7 +90,7 @@ pub(crate) struct Command {
 /// the slot's `~/.cache` (also more room than a machine's 8 GB root file system, which an Android build outgrows).
 /// Only these take one. The rest (`format`, the shell and Python checks) run as fast on a clean machine, and would
 /// hold a slot a build could use.
-const WARM: &[&str] = &["bazel", "check", "coverage", "docs", "features", "lint", "test"];
+const WARM: &[&str] = &["bazel", "check", "clippy", "coverage", "docs", "features", "lint", "test"];
 
 /// Whether `function` builds with cargo and so may run on a warm slot.
 pub(crate) fn warms(function: &str) -> bool {
@@ -105,7 +114,7 @@ pub(crate) const WARM_PATIENCE: std::time::Duration = std::time::Duration::from_
 
 /// The options that change what a build compiles; the rest (`packages`, `filter`, `threads`, `ignored`, `when`)
 /// pick what it runs from the same build.
-const KIND_OPTIONS: &[&str] = &["cfg", "env", "features", "noDefaultFeatures", "profile", "target", "workspace"];
+const KIND_OPTIONS: &[&str] = &["cfg", "env", "features", "noDefaultFeatures", "profile", "sets", "target", "workspace"];
 
 /// What kind of build a call is, so it takes the slot whose target directory is warm for it: the function and the
 /// options that change what cargo compiles. Test shards over different packages are one kind.
@@ -173,6 +182,28 @@ fn rustup_show() -> Vec<String> {
     ])
 }
 
+/// The toolchain and the lockfile of another workspace of the repository, as [`rustup_show`] and [`fetch_locked`] do
+/// for the root's: `dir`'s own `rust-toolchain.toml` and `Cargo.lock`.
+fn in_workspace(dir: &str) -> Vec<Vec<String>> {
+    let once = |keys: &[&str], stamp: &str, script: &str| {
+        let mut argv = words(&["mek", "tool", "once"]);
+        for key in keys {
+            argv.extend(["--key".to_owned(), format!("{dir}/{key}")]);
+        }
+        argv.extend(words(&["--stamp", stamp, "--", "sh", "-c", script]));
+        argv.push(dir.to_owned());
+        argv
+    };
+    vec![
+        once(&["rust-toolchain.toml", "rust-toolchain"], "RUSTUP_HOME", r#"cd "$0" && rustup show"#),
+        once(
+            &["Cargo.lock", "rust-toolchain.toml", "rust-toolchain"],
+            "CARGO_HOME",
+            r#"cd "$0" && (cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked)"#,
+        ),
+    ]
+}
+
 /// The command for a call of `function` with `options` (its one object, or none), or why it is refused.
 pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> Result<Command, String> {
     let empty = Map::new();
@@ -196,6 +227,10 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
         "lint" | "check" | "docs" => {
             o.env(&mut env)?;
             o.build_command(&mut env)?
+        }
+        "clippy" => {
+            let (prepare, argv) = o.clippy(&mut env)?;
+            (prepare, argv, LIMIT_SECS)
         }
         "features" => (cargo(), o.features()?, LIMIT_SECS),
         "format" => {
@@ -502,6 +537,100 @@ impl Options<'_> {
         Ok(argv)
     }
 
+    /// `clippy`'s prepare and argv: `mek tool clippy` with each set as one JSON object of what it lints with, and the
+    /// crates `packages` names. A set's options are `lint`'s, with a `name` (what a diagnostic says) and `exhaustive`
+    /// (lint every crate in this set, whether or not an earlier one gave it the same inputs).
+    fn clippy(&self, env: &mut BTreeMap<String, String>) -> Result<(Vec<Vec<String>>, Vec<String>), String> {
+        let sets = self.fields.get("sets").and_then(Value::as_array).filter(|s| (1..=MAX_SETS).contains(&s.len()));
+        let sets =
+            sets.ok_or_else(|| self.refuse(&format!("`sets` is a list of 1 to {MAX_SETS} objects, each a target and feature set")))?;
+        let mut argv = words(&["mek", "tool", "clippy", "--stamp", "CARGO_HOME"]);
+        let mut prepare = vec![rustup_show(), fetch_locked()];
+        let mut seen: Vec<&str> = Vec::new();
+        let mut targets: Vec<&'static str> = Vec::new();
+        let mut workspaces: Vec<String> = Vec::new();
+        for set in sets {
+            let fields = set.as_object().ok_or_else(|| self.refuse("each of `sets` is an object"))?;
+            if let Some(key) = fields.keys().find(|k| !SET_OPTIONS.contains(&k.as_str())) {
+                return Err(self.refuse(&format!("a set has no option `{key:.100}`")));
+            }
+            let inner = Options { function: self.function, fields };
+            let name = match fields.get("name") {
+                Some(Value::String(n)) if plain_name(n) && !seen.contains(&n.as_str()) => n.as_str(),
+                _ => return Err(self.refuse("each set has a `name` of its own, a plain name")),
+            };
+            seen.push(name);
+            let mut one = Map::new();
+            one.insert("name".to_owned(), Value::from(name));
+            let target = inner.target()?;
+            if let Some(target) = target {
+                one.insert("target".to_owned(), Value::from(target));
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+            if target == Some(XWIN) {
+                one.insert("program".to_owned(), Value::from(words(&["cargo", "xwin"])));
+                env.insert("XWIN_ACCEPT_LICENSE".to_owned(), "1".to_owned());
+            }
+            // The tool picks the crates, so cargo is never given `--workspace` here.
+            let args: Vec<String> = inner.build()?.into_iter().filter(|a| a != "--workspace").collect();
+            one.insert("args".to_owned(), Value::from(args));
+            one.insert("cfg".to_owned(), Value::from(inner.names("cfg", cfg_name)?));
+            let mut set_env = BTreeMap::new();
+            inner.env(&mut set_env)?;
+            one.insert("env".to_owned(), serde_json::to_value(set_env).map_err(|e| self.refuse(&e.to_string()))?);
+            let workspace = match fields.get("workspace") {
+                None => String::new(),
+                Some(Value::String(w)) if relative_path(w) && !w.contains('*') => w.clone(),
+                Some(_) => return Err(self.refuse("a set's `workspace` is a directory below the repository's root")),
+            };
+            if !workspace.is_empty() && !workspaces.contains(&workspace) {
+                workspaces.push(workspace.clone());
+            }
+            one.insert("workspace".to_owned(), Value::from(workspace));
+            one.insert("exhaustive".to_owned(), Value::from(inner.flag("exhaustive")?));
+            argv.extend(["--set".to_owned(), Value::Object(one).to_string()]);
+        }
+        let packages = match self.fields.get("packages") {
+            None => Vec::new(),
+            Some(given) => {
+                let items = given
+                    .as_array()
+                    .filter(|a| a.len() <= MAX_CRATES)
+                    .ok_or_else(|| self.refuse(&format!("`packages` is a list of at most {MAX_CRATES} names")))?;
+                items
+                    .iter()
+                    .map(|i| {
+                        i.as_str()
+                            .filter(|n| plain_name(n))
+                            .map(str::to_owned)
+                            .ok_or_else(|| self.refuse(&format!("`packages` can't name {:.100}", i.to_string())))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        // An empty `packages` is a change that reaches no crate: nothing to lint, not the whole workspace.
+        if self.fields.contains_key("packages") && packages.is_empty() {
+            return Err(
+                self.refuse("`packages` names the crates to lint; leave it out for the workspace, skip the call with `when` for none")
+            );
+        }
+        for package in packages {
+            argv.extend(["--package".to_owned(), package]);
+        }
+        for (n, target) in targets.iter().enumerate() {
+            prepare.insert(n.saturating_add(1), words(&["rustup", "target", "add", target]));
+        }
+        if targets.contains(&XWIN) {
+            prepare.push(words(&["cargo", "xwin", "cache", "xwin"]));
+        }
+        for workspace in &workspaces {
+            prepare.extend(in_workspace(workspace));
+        }
+        Ok((prepare, argv))
+    }
+
     /// `lint`, `check` and `docs`: prepare, argv and limit.
     fn build_command(&self, env: &mut BTreeMap<String, String>) -> Result<Steps, String> {
         if self.function == "check" && self.flag("locked")? {
@@ -590,6 +719,7 @@ mod tests {
                 "pythonTest" => assert!(got.expect_err("paths").contains("paths")),
                 "bazel" => assert!(got.expect_err("targets").contains("targets")),
                 "features" => assert!(got.expect_err("runs").contains("runs")),
+                "clippy" => assert!(got.expect_err("sets").contains("sets")),
                 _ => assert!(got.is_ok(), "{function}: {got:?}"),
             }
         }
@@ -732,6 +862,80 @@ mod tests {
         assert!(run("shellLint", json!({"tools": ["bash"]})).is_err());
     }
 
+    fn clippy(options: Value) -> Command {
+        run("clippy", options).expect("clippy")
+    }
+
+    #[test]
+    fn clippy_runs_every_set_in_one_command_and_names_the_crates() {
+        let cmd = clippy(json!({
+            "packages": ["simee-core", "simee"],
+            "sets": [
+                {"name": "linux", "profile": "ci"},
+                {"name": "codecs", "profile": "ci", "features": ["simee/openh264", "simee/hevc"]},
+            ],
+        }));
+        assert_eq!(&cmd.argv[..5], ["mek", "tool", "clippy", "--stamp", "CARGO_HOME"]);
+        let sets: Vec<Value> =
+            cmd.argv.windows(2).filter(|w| w[0] == "--set").map(|w| serde_json::from_str(&w[1]).expect("json")).collect();
+        assert_eq!(
+            sets,
+            [
+                json!({"name": "linux", "args": ["--profile", "ci"], "cfg": [], "env": {}, "workspace": "", "exhaustive": false}),
+                json!({"name": "codecs", "args": ["--features", "simee/openh264,simee/hevc", "--profile", "ci"], "cfg": [], "env": {}, "workspace": "", "exhaustive": false}),
+            ]
+        );
+        assert_eq!(cmd.argv[cmd.argv.len() - 4..], ["--package", "simee-core", "--package", "simee"]);
+        assert_eq!(cmd.prepare.len(), 2, "the toolchain and the lockfile: {:?}", cmd.prepare);
+        assert!(!cmd.argv.iter().any(|a| a == "--workspace"), "the tool picks the crates");
+    }
+
+    #[test]
+    fn clippy_prepares_each_target_workspace_and_the_windows_sdk() {
+        let cmd = clippy(json!({"sets": [
+            {"name": "mac", "target": "aarch64-apple-darwin", "noDefaultFeatures": true, "cfg": ["no_sdk"], "env": {"PKG": "1"}},
+            {"name": "desktop", "target": "aarch64-apple-darwin", "workspace": "desktop"},
+            {"name": "windows", "target": "x86_64-pc-windows-msvc", "exhaustive": true},
+        ]}));
+        let prepare: Vec<String> = cmd.prepare.iter().map(|p| p.join(" ")).collect();
+        assert_eq!(prepare.iter().filter(|p| p.starts_with("rustup target add")).count(), 2, "{prepare:?}");
+        assert!(prepare.contains(&"rustup target add aarch64-apple-darwin".to_owned()));
+        assert!(prepare.contains(&"cargo xwin cache xwin".to_owned()));
+        assert!(prepare.iter().any(|p| p.contains("--key desktop/Cargo.lock") && p.ends_with("desktop")), "{prepare:?}");
+        assert_eq!(cmd.env.get("XWIN_ACCEPT_LICENSE").map(String::as_str), Some("1"));
+        let text = cmd.argv.join(" ");
+        assert!(
+            text.contains(r#""program":["cargo","xwin"]"#)
+                && text.contains(r#""env":{"PKG":"1"}"#)
+                && text.contains(r#""exhaustive":true"#),
+            "{text}"
+        );
+        assert!(!cmd.env.contains_key("PKG"), "a set's environment is the set's, not the job's");
+    }
+
+    #[test]
+    fn clippy_refuses_what_isnt_a_set_or_a_crate() {
+        let refused = [
+            json!({}),
+            json!({"sets": []}),
+            json!({"sets": [{}]}),
+            json!({"sets": [{"name": "a"}, {"name": "a"}]}),
+            json!({"sets": [{"name": "a b"}]}),
+            json!({"sets": [{"name": "a", "version": "1"}]}),
+            json!({"sets": [{"name": "a", "target": "riscv64gc-unknown-linux-gnu"}]}),
+            json!({"sets": [{"name": "a", "workspace": "../x"}]}),
+            json!({"sets": [{"name": "a", "env": {"RUSTFLAGS": "-C x"}}]}),
+            json!({"sets": [{"name": "a", "cfg": ["a=\"b\""]}]}),
+            json!({"sets": [{"name": "a", "exhaustive": "yes"}]}),
+            json!({"sets": [{"name": "a"}], "packages": []}),
+            json!({"sets": [{"name": "a"}], "packages": ["--config=x"]}),
+            json!({"sets": (0..9).map(|n| json!({"name": format!("s{n}")})).collect::<Vec<_>>()}),
+        ];
+        for options in refused {
+            assert!(run("clippy", options.clone()).is_err(), "{options}");
+        }
+    }
+
     #[test]
     fn options_that_could_be_commands_urls_or_escapes_are_refused() {
         let refused = [
@@ -801,6 +1005,7 @@ mod tests {
             ("runs", json!([{"packages": ["p"]}])),
             ("sdk", json!(["platforms;android-37.1"])),
             ("featureRuns", json!([{"function": "lint"}, {"function": "docs"}])),
+            ("clippySets", json!([{"name": "a"}, {"name": "b", "target": "aarch64-apple-darwin"}])),
             ("target", json!("wasm32-unknown-unknown")),
             ("targets", json!(["//b"])),
             ("threads", json!(4)),
@@ -824,10 +1029,15 @@ mod tests {
                 };
                 let sample_name = match (*function, *option) {
                     ("features", "runs") => "featureRuns",
+                    ("clippy", "sets") => "clippySets",
                     ("textLint", "tools") => "textTools",
                     _ => option,
                 };
-                let base = if *function == "features" { json!({"runs": [{"function": "lint"}, {"function": "check"}]}) } else { base };
+                let base = match *function {
+                    "features" => json!({"runs": [{"function": "lint"}, {"function": "check"}]}),
+                    "clippy" => json!({"sets": [{"name": "a"}]}),
+                    _ => base,
+                };
                 let (_, sample) = samples.iter().find(|(name, _)| *name == sample_name).expect("a sample for every option");
                 let mut with = base.clone();
                 with[*option] = sample.clone();
