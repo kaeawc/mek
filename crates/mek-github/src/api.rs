@@ -257,6 +257,14 @@ pub(crate) struct Github {
     pub(crate) answers: Answers,
 }
 
+/// Whether a GET of `path` may be asked with `If-None-Match`. Not a pull request: GitHub computes its test merge
+/// (`mergeable`, `merge_commit_sha`) when the pull request is read, and a read answered 304 left simee's pull
+/// requests without one for minutes after main moved (2026-12-19, 17:04 and 17:25 UTC), so mek gave up on them.
+fn conditional(path: &str) -> bool {
+    let pull = path.rsplit_once("/pulls/").is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !pull
+}
+
 /// Earlier GET answers by URL and `Accept`, each with the `ETag` GitHub gave it. Asked again with
 /// `If-None-Match`, GitHub answers 304 when nothing changed, and a 304 counts nothing against the hour's
 /// budget (docs.github.com, "Rate limits for the REST API", conditional requests). GitHub checks the token
@@ -368,7 +376,7 @@ impl Github {
             (header::USER_AGENT, HeaderValue::from_static("mek")),
             (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
         ];
-        let key = (method == Method::GET).then(|| format!("{accept} {path}"));
+        let key = (method == Method::GET && conditional(path)).then(|| format!("{accept} {path}"));
         let tag = key.as_deref().and_then(|key| self.answers.tag(key));
         if let Some(tag) = &tag {
             headers.push((header::IF_NONE_MATCH, tag.clone()));
@@ -1142,12 +1150,19 @@ mod tests {
         };
         let token = Secret("ghs_t".to_owned());
         for _ in 0..2 {
-            let answer = github.call("reading", Method::GET, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+            let answer = github.call("reading", Method::GET, "/repos/o/r/branches/main", &token, false, None).await.expect("an answer");
             assert_eq!(answer.status, StatusCode::OK);
             assert_eq!(&answer.body[..], b"{\"id\":7}");
         }
         github.call("writing", Method::POST, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
-        assert_eq!(*mek_core::clock::lock(&http.asked), [None, Some("\"t1\"".to_owned()), None]);
+        for _ in 0..2 {
+            github.call("reading", Method::GET, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+        }
+        assert_eq!(
+            *mek_core::clock::lock(&http.asked),
+            [None, Some("\"t1\"".to_owned()), None, None, None],
+            "a pull request is read whole"
+        );
     }
 
     /// Bodies past the cap push out the oldest answers, never the newest.
