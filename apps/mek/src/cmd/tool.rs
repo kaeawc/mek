@@ -19,6 +19,12 @@ pub(crate) enum Command {
         #[arg(long = "tool")]
         tools: Vec<String>,
     },
+    /// Spelling and links: `typos`, and `lychee --offline` (links within the repository; its `lychee.toml`, or
+    /// else the Markdown files). `--tool` picks some.
+    TextLint {
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+    },
     /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`),
     /// except those an `--exclude` glob matches.
     ShellTest {
@@ -74,6 +80,7 @@ pub(crate) enum Command {
 pub(crate) fn run(command: Command) -> anyhow::Result<()> {
     let code = match command {
         Command::ShellLint { tools } => shell_lint(Path::new("."), &tools)?,
+        Command::TextLint { tools } => text_lint(Path::new("."), &tools)?,
         Command::ShellTest { patterns, exclude } => shell_test(Path::new("."), &patterns, &exclude)?,
         Command::PythonTest { dirs } => python_test(&dirs)?,
         Command::Coverage { floor, runs } => coverage(floor, &runs)?,
@@ -108,9 +115,10 @@ fn exit_of(status: ExitStatus) -> i32 {
 }
 
 /// The shell tools, in the order they run, and whether each applies when not named.
-const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint", "typos", "lychee"];
+const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
 
-const TYPOS_CONFIGS: &[&str] = &["typos.toml", "_typos.toml", ".typos.toml"];
+/// The text tools, in the order they run.
+const TEXT_TOOLS: &[&str] = &["typos", "lychee"];
 
 const YAMLLINT_CONFIGS: &[&str] = &[".yamllint", ".yamllint.yml", ".yamllint.yaml"];
 
@@ -123,8 +131,6 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
     }
     let workflows = root.join(".github/workflows").is_dir();
     let yaml_config = YAMLLINT_CONFIGS.iter().any(|c| root.join(c).is_file());
-    let typos_config = TYPOS_CONFIGS.iter().any(|c| root.join(c).is_file());
-    let lychee_config = root.join("lychee.toml").is_file();
     let tools: Vec<&str> = if named.is_empty() {
         SHELL_TOOLS
             .iter()
@@ -132,8 +138,6 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
             .filter(|t| match *t {
                 "actionlint" | "zizmor" => workflows,
                 "yamllint" => yaml_config,
-                "typos" => typos_config,
-                "lychee" => lychee_config,
                 _ => true,
             })
             .collect()
@@ -151,10 +155,6 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
             "shfmt" => owned(&["shfmt", "-d"]),
             "actionlint" => actionlint_argv(root)?,
             "zizmor" => owned(&["zizmor", "--offline", "--no-progress", ".github/workflows"]),
-            "typos" => owned(&["typos"]),
-            // Offline: the job has no network, so only links within the repository are checked (lychee.toml's
-            // other settings still apply).
-            "lychee" => owned(&["lychee", "--offline", "--no-progress", "."]),
             _ => owned(&["yamllint", "--strict", "."]),
         };
         if matches!(*tool, "shellcheck" | "shfmt") {
@@ -209,6 +209,45 @@ fn actionlint_argv(root: &Path) -> anyhow::Result<Vec<String>> {
     files.sort();
     argv.extend(files);
     Ok(argv)
+}
+
+fn text_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
+    if let Some(unknown) = named.iter().find(|t| !TEXT_TOOLS.contains(&t.as_str())) {
+        bail!("mek tool text-lint: no tool {unknown}");
+    }
+    let tools: Vec<&str> = if named.is_empty() { TEXT_TOOLS.to_vec() } else { named.iter().map(String::as_str).collect() };
+    let jobs: Vec<(&str, Vec<String>)> = tools.iter().map(|tool| (*tool, text_argv(root, tool))).collect();
+    let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
+    let mut failed = Vec::new();
+    for ((tool, _), (ok, out)) in jobs.iter().zip(&ran) {
+        println!("== {tool}");
+        print!("{out}");
+        if !ok {
+            failed.push(*tool);
+        }
+    }
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        println!("failed: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+/// One text tool's command. lychee runs offline (the job has no network), so only links within the repository
+/// are checked; the rest of `lychee.toml` applies, and without one it reads the Markdown files.
+fn text_argv(root: &Path, tool: &str) -> Vec<String> {
+    let mut argv: Vec<&str> = match tool {
+        "typos" => vec!["typos"],
+        _ => vec!["lychee", "--offline", "--no-progress"],
+    };
+    if tool == "lychee" && !root.join("lychee.toml").is_file() {
+        argv.extend(["--extensions", "md"]);
+    }
+    if tool == "lychee" {
+        argv.push(".");
+    }
+    argv.into_iter().map(str::to_owned).collect()
 }
 
 /// One command's end: whether it passed, and what it printed.
@@ -654,6 +693,17 @@ mod tests {
         assert!(glob("a/?.sh", "a/x.sh"));
         assert!(!glob("a/?.sh", "a/xy.sh"));
         assert!(glob("**", "any/thing"));
+    }
+
+    #[test]
+    fn text_lint_runs_lychee_offline_on_the_markdown_without_a_config() {
+        let scratch = mek_testkit::Scratch::new("tool-text-lint");
+        let root = scratch.path();
+        assert_eq!(text_argv(root, "typos"), ["typos"]);
+        assert_eq!(text_argv(root, "lychee"), ["lychee", "--offline", "--no-progress", "--extensions", "md", "."]);
+        std::fs::write(root.join("lychee.toml"), "offline = true\n").expect("write");
+        assert_eq!(text_argv(root, "lychee"), ["lychee", "--offline", "--no-progress", "."]);
+        assert!(text_lint(root, &["spell".to_owned()]).is_err());
     }
 
     #[test]

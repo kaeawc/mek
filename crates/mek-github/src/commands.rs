@@ -26,6 +26,7 @@ pub(crate) const MACHINE: &[(&str, &[&str])] = &[
     ("shellLint", &["tools"]),
     ("shellTest", &["exclude", "paths"]),
     ("test", &["env", "features", "filter", "ignored", "noDefaultFeatures", "packages", "partition", "profile", "threads", "workspace"]),
+    ("textLint", &["tools"]),
 ];
 
 /// The options one entry of `coverage({ runs })` takes: a nextest run's own.
@@ -40,7 +41,10 @@ const FEATURE_RUN_OPTIONS: &[&str] = &["features", "function", "noDefaultFeature
 pub(crate) const TARGETS: &[&str] = &["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"];
 
 /// The tools `shellLint` runs, in order; `tools` picks some of them.
-pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint", "typos", "lychee"];
+pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
+
+/// The tools `textLint` runs, in order; `tools` picks some of them.
+pub(crate) const TEXT_TOOLS: &[&str] = &["typos", "lychee"];
 
 /// The longest most commands run.
 const LIMIT_SECS: u64 = 30 * 60;
@@ -188,6 +192,13 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
         "shellLint" => {
             let mut argv = words(&["mek", "tool", "shell-lint"]);
             for tool in o.names("tools", |t| SHELL_TOOLS.contains(&t))? {
+                argv.extend(["--tool".to_owned(), tool]);
+            }
+            (Vec::new(), argv, LIMIT_SECS)
+        }
+        "textLint" => {
+            let mut argv = words(&["mek", "tool", "text-lint"]);
+            for tool in o.names("tools", |t| TEXT_TOOLS.contains(&t))? {
                 argv.extend(["--tool".to_owned(), tool]);
             }
             (Vec::new(), argv, LIMIT_SECS)
@@ -761,6 +772,7 @@ mod tests {
             ("targets", json!(["//b"])),
             ("threads", json!(4)),
             ("tools", json!(["shfmt"])),
+            ("textTools", json!(["typos"])),
             ("workspace", json!("w")),
         ];
         for (function, options) in MACHINE {
@@ -777,7 +789,11 @@ mod tests {
                 } else {
                     json!({})
                 };
-                let sample_name = if *function == "features" && *option == "runs" { "featureRuns" } else { option };
+                let sample_name = match (*function, *option) {
+                    ("features", "runs") => "featureRuns",
+                    ("textLint", "tools") => "textTools",
+                    _ => option,
+                };
                 let base = if *function == "features" { json!({"runs": [{"function": "lint"}, {"function": "check"}]}) } else { base };
                 let (_, sample) = samples.iter().find(|(name, _)| *name == sample_name).expect("a sample for every option");
                 let mut with = base.clone();
