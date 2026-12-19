@@ -65,14 +65,15 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        # Depot's builder hung twice on 2026-12-19 (from 12:55 and 13:06 UTC, no line for 10 and 22 min, where a
-        # warm build takes 70 s). A build past its `timeout` is taken for hung and goes once more on Fly's own builder.
+        # Depot's builder went silent mid-build four times on 2026-12-19 (12:55, 13:06, 13:32 and 13:50 UTC, for 9 to
+        # 22 min, where a warm build takes 70 s): builds go to Fly's own builder (a machine in the org that
+        # `flyctl` can inspect) first, and to Depot only when that fails or runs past its `timeout`.
         run: |
           build() {
             timeout 30m flyctl deploy --app "$FLY_APP" --remote-only --build-only --push \
               --config ci/machine/fly.toml --image-label "machine-$SHA" "$@"
           }
-          build || build --depot=false
+          build --depot=false || build --depot=true
       - name: Deploy
         if: steps.token.outputs.set == 'true'
         env:
@@ -80,13 +81,13 @@ jobs:
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           REPOSITORIES: ${{ vars.MEK_GITHUB_REPOSITORIES || 'tinkworks/mek' }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        # As above; a cold build of the server compiles Rune for wasm twice, so it gets longer.
+        # As above; a cold build of the server compiles Rune natively and for wasm, so it gets longer.
         run: |
           deploy() {
             timeout 45m flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
               -e MEK_MACHINE_IMAGE="registry.fly.io/$FLY_APP:machine-$SHA" "$@"
           }
-          deploy || deploy --depot=false
+          deploy --depot=false || deploy --depot=true
       - name: The public address answers
         if: steps.token.outputs.set == 'true'
         env:
