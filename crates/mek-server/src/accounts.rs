@@ -9,6 +9,9 @@
 //! - `GET /api/account`: the signed-in account, or 401.
 //! - `POST /api/account/verify`, `/verify/resend`, `/reset/start` and `/reset`: the links mek mails, to
 //!   verify the address and to reset the password (docs/accounts.md).
+//! - `GET /api/account/sessions`, `POST /api/account/sessions/end` and `/sessions/end-others`: where the
+//!   account is signed in, and ending those sessions; `GET /api/account/events`: its security log;
+//!   `POST /api/account/delete`: deleting it (docs/accounts.md).
 //! - `GET /api/account/passkeys`, `POST /api/account/passkeys/options`, `/add` and `/remove`, and
 //!   `POST /api/account/passkey/challenge` and `/signin`: passkeys; `/signin/code` and `/sudo` take one's
 //!   answer too.
@@ -78,6 +81,7 @@ fn refused(r: &Refused) -> Response {
         Refused::Address(e) => refuse(StatusCode::BAD_REQUEST, "bad_email", e.to_string()),
         Refused::Weak(e) => refuse(StatusCode::BAD_REQUEST, "weak_password", e.to_string()),
         Refused::Wrong => refuse(StatusCode::UNAUTHORIZED, "wrong", r.to_string()),
+        Refused::Confirm => refuse(StatusCode::BAD_REQUEST, "confirm", r.to_string()),
         Refused::Code => refuse(StatusCode::UNAUTHORIZED, "wrong_code", r.to_string()),
         Refused::Expired => refuse(StatusCode::UNAUTHORIZED, "expired", r.to_string()),
         Refused::SignedOut => refuse(StatusCode::UNAUTHORIZED, "signed_out", r.to_string()),
@@ -312,7 +316,7 @@ pub(crate) async fn sign_in(State(s): State<AppState>, request: HttpRequest) -> 
         Err(r) => return r,
     };
     match api.accounts.sign_in(&sent.email, &sent.password, &network_of(api, &parts)).await {
-        Ok(SignIn::Done(signed)) => signed_in(api, &signed),
+        Ok(SignIn::Done(signed)) => signed_in(api, &parts, &signed).await,
         Ok(SignIn::Code { challenge }) => {
             let mut r = private((StatusCode::ACCEPTED, Json(json!({ "next": "code" }))).into_response());
             set_cookie(&mut r, CHALLENGE, challenge.reveal(), api.accounts.policy().challenge_life.as_secs());
@@ -322,9 +326,14 @@ pub(crate) async fn sign_in(State(s): State<AppState>, request: HttpRequest) -> 
     }
 }
 
-/// A new session: the account and its cookie. A challenge cookie goes.
-fn signed_in(api: &AccountsApi, signed: &SignedIn) -> Response {
+/// A new session: the account and its cookie. A challenge cookie goes. Where it signed in from is noted
+/// and logged, and the owner mailed for a new browser; a failure there doesn't undo the sign-in.
+async fn signed_in(api: &AccountsApi, parts: &http::request::Parts, signed: &SignedIn) -> Response {
     tracing::info!(account = %signed.account.id, "signed in");
+    let agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if let Err(error) = api.accounts.signed_in_from(signed, agent, &network_of(api, parts)).await {
+        tracing::warn!(%error, account = %signed.account.id, "where a session signed in from wasn't noted");
+    }
     let mut r = private(Json(shown(&signed.account)).into_response());
     set_cookie(&mut r, COOKIE, signed.token.reveal(), api.accounts.policy().lifetime.as_secs());
     set_cookie(&mut r, CHALLENGE, "", 0);
@@ -345,7 +354,7 @@ pub(crate) async fn sign_in_code(State(s): State<AppState>, request: HttpRequest
         _ => return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"code\": \"...\"}` or `{\"passkey\": {...}}`"),
     };
     match done {
-        Ok(signed) => signed_in(api, &signed),
+        Ok(signed) => signed_in(api, &parts, &signed).await,
         Err(r) => refused(&r),
     }
 }
@@ -599,12 +608,12 @@ pub(crate) async fn passkey_challenge(State(s): State<AppState>, request: HttpRe
 /// `POST /api/account/passkey/signin` with `{"credential": {...}}`: a session, from a passkey alone.
 pub(crate) async fn passkey_sign_in(State(s): State<AppState>, request: HttpRequest) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let (_, sent) = match form::<Answered>(request).await {
+    let (parts, sent) = match form::<Answered>(request).await {
         Ok(ok) => ok,
         Err(r) => return r,
     };
     match api.accounts.passkey_sign_in(&sent.credential).await {
-        Ok(signed) => signed_in(api, &signed),
+        Ok(signed) => signed_in(api, &parts, &signed).await,
         Err(r) => refused(&r),
     }
 }
@@ -624,6 +633,108 @@ pub(crate) async fn sign_out(State(s): State<AppState>, request: HttpRequest) ->
     let mut r = private(StatusCode::NO_CONTENT.into_response());
     set_cookie(&mut r, COOKIE, "", 0);
     r
+}
+
+/// One of the account's sessions, by the id `/api/account/sessions` shows.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SessionId {
+    id: String,
+}
+
+/// The account's address, typed again to delete it.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Confirm {
+    confirm: String,
+}
+
+/// `GET /api/account/sessions`: the account's sessions, where each signed in from, the asking one marked.
+pub(crate) async fn sessions(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let token = presented(&headers, COOKIE).unwrap_or_default();
+    match api.accounts.devices(&token).await {
+        Ok(list) => {
+            let shown: Vec<_> = list
+                .iter()
+                .map(|d| {
+                    json!({
+                        "id": d.id,
+                        "device": d.agent,
+                        "network": d.network,
+                        "createdAt": d.created_ms,
+                        "seenAt": d.seen_ms,
+                        "current": d.current,
+                    })
+                })
+                .collect();
+            private(Json(json!({ "sessions": shown })).into_response())
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/sessions/end` with `{"id": "..."}`: 204, or 404 for no such session. Ending the
+/// asking one signs it out.
+pub(crate) async fn end_session(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<SessionId>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.end_device(&token, &sent.id).await {
+        Ok(true) => private(StatusCode::NO_CONTENT.into_response()),
+        Ok(false) => refuse(StatusCode::NOT_FOUND, "no_session", "the account has no such session"),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/sessions/end-others`: every session but the asking one ends; how many did.
+pub(crate) async fn end_other_sessions(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.end_other_devices(&token).await {
+        Ok(ended) => private(Json(json!({ "ended": ended })).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `GET /api/account/events`: the account's security log, newest first.
+pub(crate) async fn events(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let token = presented(&headers, COOKIE).unwrap_or_default();
+    match api.accounts.security_log(&token).await {
+        Ok(list) => {
+            let shown: Vec<_> =
+                list.iter().map(|e| json!({ "at": e.at_ms, "kind": e.kind.as_str(), "network": e.network, "device": e.agent })).collect();
+            private(Json(json!({ "events": shown })).into_response())
+        }
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/delete` with `{"confirm": "<the account's address>"}`, in sudo mode: the account
+/// and everything kept for it go, and the cookie is cleared.
+pub(crate) async fn delete(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Confirm>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.delete_account(&token, &sent.confirm).await {
+        Ok(()) => {
+            let mut r = private(StatusCode::NO_CONTENT.into_response());
+            set_cookie(&mut r, COOKIE, "", 0);
+            r
+        }
+        Err(r) => refused(&r),
+    }
 }
 
 /// `POST /api/account/term`: what the signed-in person calls a proposed change, from their settings
@@ -941,6 +1052,49 @@ mod tests {
         assert_eq!(send(&app, "/api/account/signin", Some(new), browser).await.status, StatusCode::OK);
         let resend = send(&app, "/api/account/verify/resend", Some("{}"), browser).await;
         assert_eq!(resend.status, StatusCode::UNAUTHORIZED, "signed out");
+    }
+
+    #[tokio::test]
+    async fn sessions_the_log_and_deletion_through_the_routes() {
+        let app = app();
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let firefox = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.6; rv:133.0) Gecko/20100101 Firefox/133.0";
+        let laptop = cookie_of(&send(&app, "/api/account/signin", Some(ADA), |b| browser(b).header(header::USER_AGENT, firefox)).await);
+        let phone = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let third = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let with = |c: &str| {
+            let c = c.to_owned();
+            move |b: http::request::Builder| browser(b).header(header::COOKIE, c)
+        };
+
+        let list = send(&app, "/api/account/sessions", None, with(&laptop)).await;
+        assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+        let sessions = list.body["sessions"].as_array().expect("a list");
+        assert_eq!(sessions.len(), 3);
+        let mine = sessions.iter().find(|s| s["current"] == true).expect("the asking one");
+        assert_eq!(mine["device"], "Firefox on macOS");
+        let other = sessions.iter().find(|s| s["current"] == false).expect("another")["id"].as_str().expect("an id").to_owned();
+        let none = send(&app, "/api/account/sessions/end", Some(r#"{"id": "0000000000000000"}"#), with(&laptop)).await;
+        assert_eq!(none.status, StatusCode::NOT_FOUND);
+        let body = format!(r#"{{"id": "{other}"}}"#);
+        assert_eq!(send(&app, "/api/account/sessions/end", Some(&body), with(&laptop)).await.status, StatusCode::NO_CONTENT);
+        let ended = send(&app, "/api/account/sessions/end-others", Some("{}"), with(&laptop)).await;
+        assert_eq!(ended.body["ended"], 1, "{}", ended.body);
+        for gone in [&phone, &third] {
+            assert_eq!(send(&app, "/api/account", None, with(gone)).await.status, StatusCode::UNAUTHORIZED);
+        }
+
+        let log = send(&app, "/api/account/events", None, with(&laptop)).await;
+        let kinds: Vec<_> = log.body["events"].as_array().expect("a list").iter().map(|e| e["kind"].as_str().unwrap_or("")).collect();
+        assert_eq!(kinds, ["session_ended", "session_ended", "signin", "signin", "signin"], "{}", log.body);
+        assert_eq!(send(&app, "/api/account/events", None, |b| b).await.status, StatusCode::UNAUTHORIZED);
+
+        let wrong = send(&app, "/api/account/delete", Some(r#"{"confirm": "someone@example.com"}"#), with(&laptop)).await;
+        assert_eq!((wrong.status, wrong.body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("confirm")));
+        let gone = send(&app, "/api/account/delete", Some(r#"{"confirm": "ada@example.com"}"#), with(&laptop)).await;
+        assert_eq!(gone.status, StatusCode::NO_CONTENT, "sudo mode from the sign-in");
+        assert_eq!(cookie_of(&gone), "__Host-mek_session=");
+        assert_eq!(send(&app, "/api/account/signin", Some(ADA), browser).await.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

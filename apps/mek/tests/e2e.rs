@@ -1090,7 +1090,7 @@ fn readme_command_table_matches_the_cli() {
 }
 
 /// README "API" lists every route of each router, with the one it is on, and no other: a new public
-/// route has to be written down as one.
+/// route has to be written down as one. The account routes are the public router's, in their own function.
 #[test]
 fn readme_route_table_matches_the_routers() {
     let src = repo_file("crates/mek-server/src/api.rs");
@@ -1099,7 +1099,9 @@ fn readme_route_table_matches_the_routers() {
         let body = &body[..body.find("\n}\n").expect("the function ends")];
         body.split(".route(\"").skip(1).map(|r| format!("{who} {}", r.split('"').next().unwrap_or_default())).collect::<Vec<_>>()
     };
-    let mut routers = [routes("pub fn router(", "public"), routes("pub fn internal_router(", "internal")].concat();
+    let mut routers =
+        [routes("pub fn router(", "public"), routes("fn account_routes(", "public"), routes("pub fn internal_router(", "internal")]
+            .concat();
     let readme = repo_file("README.md");
     let mut table: Vec<String> = readme
         .lines()

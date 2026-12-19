@@ -136,6 +136,7 @@ impl Accounts {
             Err(e) => return Err(e.into()),
         }
         self.notify(|l| l.passkey_added(&account.email, &passkey.name));
+        self.record(&account.id, crate::store::EventKind::PasskeyAdded, None, None).await;
         Ok(passkey)
     }
 
@@ -152,6 +153,7 @@ impl Accounts {
         let removed = self.store.remove_passkey(&account.id, id).await?;
         if removed {
             self.notify(|l| l.passkey_removed(&account.email, &passkey.name));
+            self.record(&account.id, crate::store::EventKind::PasskeyRemoved, None, None).await;
         }
         Ok(removed)
     }

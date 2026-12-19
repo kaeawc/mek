@@ -28,6 +28,36 @@ use tower_http::trace::TraceLayer;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
+/// People's accounts (`accounts`), only with `MEK_ACCOUNTS=on`.
+fn account_routes(app: Router<AppState>) -> Router<AppState> {
+    app.route("/api/account", get(accounts::current))
+        .route("/api/account/2fa/off", post(accounts::two_factor_off))
+        .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
+        .route("/api/account/2fa/totp", post(accounts::totp_start))
+        .route("/api/account/2fa/totp/confirm", post(accounts::totp_confirm))
+        .route("/api/account/delete", post(accounts::delete))
+        .route("/api/account/events", get(accounts::events))
+        .route("/api/account/passkey/challenge", post(accounts::passkey_challenge))
+        .route("/api/account/passkey/signin", post(accounts::passkey_sign_in))
+        .route("/api/account/passkeys", get(accounts::passkeys))
+        .route("/api/account/passkeys/add", post(accounts::passkey_add))
+        .route("/api/account/passkeys/options", post(accounts::passkey_options))
+        .route("/api/account/passkeys/remove", post(accounts::passkey_remove))
+        .route("/api/account/reset", post(accounts::reset))
+        .route("/api/account/reset/start", post(accounts::reset_start))
+        .route("/api/account/sessions", get(accounts::sessions))
+        .route("/api/account/sessions/end", post(accounts::end_session))
+        .route("/api/account/sessions/end-others", post(accounts::end_other_sessions))
+        .route("/api/account/signin", post(accounts::sign_in))
+        .route("/api/account/signin/code", post(accounts::sign_in_code))
+        .route("/api/account/signout", post(accounts::sign_out))
+        .route("/api/account/signup", post(accounts::sign_up))
+        .route("/api/account/sudo", post(accounts::sudo))
+        .route("/api/account/term", post(accounts::set_term))
+        .route("/api/account/verify", post(accounts::verify))
+        .route("/api/account/verify/resend", post(accounts::verify_resend))
+}
+
 /// The public router: everything in it answers anyone on the internet, with no secret.
 ///
 /// - `GET /` is a static page that says what mek is
@@ -46,9 +76,9 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
 /// - `POST /api/account/signup`, `/signin`, `/signin/code`, `/signout` and `/sudo`, the two-factor
 ///   routes under `/api/account/2fa/`, the mailed links' `/verify`, `/verify/resend`, `/reset/start`
-///   and `/reset`, `/term`, the passkey routes under `/api/account/passkey/` and `/api/account/passkeys`,
-///   and `GET /api/account`: people's accounts and their session cookie, only with
-///   `MEK_ACCOUNTS=on` (`accounts`)
+///   and `/reset`, `/term`, `/delete`, `/events`, the sessions under `/api/account/sessions`, the
+///   passkey routes under `/api/account/passkey/` and `/api/account/passkeys`, and `GET /api/account`:
+///   people's accounts and their session cookie, only with `MEK_ACCOUNTS=on` (`accounts`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`
@@ -124,28 +154,7 @@ pub fn router(state: AppState) -> Router {
         app = app.route("/api/sessions", get(sessions::list)).route("/api/sessions/{id}", get(sessions::get).put(sessions::put));
     }
     if state.0.accounts.is_some() {
-        app = app
-            .route("/api/account", get(accounts::current))
-            .route("/api/account/2fa/off", post(accounts::two_factor_off))
-            .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
-            .route("/api/account/2fa/totp", post(accounts::totp_start))
-            .route("/api/account/2fa/totp/confirm", post(accounts::totp_confirm))
-            .route("/api/account/passkey/challenge", post(accounts::passkey_challenge))
-            .route("/api/account/passkey/signin", post(accounts::passkey_sign_in))
-            .route("/api/account/passkeys", get(accounts::passkeys))
-            .route("/api/account/passkeys/add", post(accounts::passkey_add))
-            .route("/api/account/passkeys/options", post(accounts::passkey_options))
-            .route("/api/account/passkeys/remove", post(accounts::passkey_remove))
-            .route("/api/account/reset", post(accounts::reset))
-            .route("/api/account/reset/start", post(accounts::reset_start))
-            .route("/api/account/signin", post(accounts::sign_in))
-            .route("/api/account/signin/code", post(accounts::sign_in_code))
-            .route("/api/account/signout", post(accounts::sign_out))
-            .route("/api/account/signup", post(accounts::sign_up))
-            .route("/api/account/sudo", post(accounts::sudo))
-            .route("/api/account/term", post(accounts::set_term))
-            .route("/api/account/verify", post(accounts::verify))
-            .route("/api/account/verify/resend", post(accounts::verify_resend));
+        app = account_routes(app);
     }
     app.layer(
         ServiceBuilder::new()

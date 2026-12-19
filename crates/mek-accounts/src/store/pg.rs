@@ -1,7 +1,9 @@
 //! Postgres [`Store`], over `mek-db`'s pool (migration `000014_accounts`). The address's uniqueness is
 //! the table's: two sign-ups racing for one address make one account.
 
-use super::{Account, Ceremony, Challenge, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store, StoreError, TotpState};
+use super::{
+    Account, Ceremony, Challenge, Event, EventKind, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store, StoreError, TotpState,
+};
 use crate::address::Email;
 use crate::password::Hash;
 use crate::token::Digest;
@@ -56,6 +58,8 @@ fn session(row: &Row) -> Result<Session, StoreError> {
         created_ms: back(row.get("created_ms"))?,
         seen_ms: back(row.get("seen_ms"))?,
         sudo_ms: row.get::<_, Option<i64>>("sudo_ms").map(back).transpose()?,
+        agent: row.get("agent"),
+        network: row.get("network"),
     })
 }
 
@@ -124,8 +128,17 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             client
                 .execute(
-                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms, sudo_ms) VALUES ($1, $2, $3, $4, $5)",
-                    &[&s.digest.as_str(), &s.account, &ms(s.created_ms)?, &ms(s.seen_ms)?, &s.sudo_ms.map(ms).transpose()?],
+                    "INSERT INTO mek_account_session (digest, account, created_ms, seen_ms, sudo_ms, agent, network) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    &[
+                        &s.digest.as_str(),
+                        &s.account,
+                        &ms(s.created_ms)?,
+                        &ms(s.seen_ms)?,
+                        &s.sudo_ms.map(ms).transpose()?,
+                        &s.agent,
+                        &s.network,
+                    ],
                 )
                 .await
                 .map_err(store)?;
@@ -138,7 +151,7 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             let row = client
                 .query_opt(
-                    "SELECT digest, account, created_ms, seen_ms, sudo_ms FROM mek_account_session WHERE digest = $1",
+                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network FROM mek_account_session WHERE digest = $1",
                     &[&digest.as_str()],
                 )
                 .await
@@ -516,6 +529,99 @@ impl Store for PgStore {
                 })
             })
             .transpose()
+        })
+    }
+
+    fn sessions<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Session>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let rows = client
+                .query(
+                    "SELECT digest, account, created_ms, seen_ms, sudo_ms, agent, network FROM mek_account_session \
+                     WHERE account = $1 ORDER BY created_ms DESC, digest",
+                    &[&account],
+                )
+                .await
+                .map_err(store)?;
+            rows.iter().map(session).collect()
+        })
+    }
+
+    fn describe<'a>(&'a self, digest: &'a Digest, agent: &'a str, network: &'a str) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("UPDATE mek_account_session SET agent = $2, network = $3 WHERE digest = $1", &[&digest.as_str(), &agent, &network])
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn log<'a>(&'a self, e: &'a Event, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("DELETE FROM mek_account_event WHERE account = $1 AND at_ms < $2", &[&e.account, &ms(stale_before_ms)?])
+                .await
+                .map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_event (account, at_ms, kind, network, agent) VALUES ($1, $2, $3, $4, $5)",
+                    &[&e.account, &ms(e.at_ms)?, &e.kind.as_str(), &e.network, &e.agent],
+                )
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn events<'a>(&'a self, account: &'a str, limit: u32) -> BoxFut<'a, Result<Vec<Event>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let rows = client
+                .query(
+                    "SELECT account, at_ms, kind, network, agent FROM mek_account_event WHERE account = $1 \
+                     ORDER BY at_ms DESC, id DESC LIMIT $2",
+                    &[&account, &i64::from(limit)],
+                )
+                .await
+                .map_err(store)?;
+            rows.iter()
+                .map(|r| {
+                    let kind: String = r.get("kind");
+                    Ok(Event {
+                        account: r.get("account"),
+                        at_ms: back(r.get("at_ms"))?,
+                        kind: EventKind::parse(&kind).ok_or_else(|| store("a kept event kind doesn't read"))?,
+                        network: r.get("network"),
+                        agent: r.get("agent"),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn known_agent<'a>(&'a self, account: &'a str, agent: &'a str, since_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM mek_account_event WHERE account = $1 AND kind = 'signin' AND agent = $2 AND at_ms >= $3) AS known",
+                    &[&account, &agent, &ms(since_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(row.get("known"))
+        })
+    }
+
+    fn delete_account<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            // Every table kept for an account references it ON DELETE CASCADE.
+            let n = client.execute("DELETE FROM mek_account WHERE id = $1", &[&id]).await.map_err(store)?;
+            Ok(n > 0)
         })
     }
 }
