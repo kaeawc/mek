@@ -958,6 +958,24 @@ pub fn untrusted(from: &str, body_text: &str, p: &Pal) -> El {
         .child(para(body_text, p.ink))
 }
 
+/// The saved view the pane being drawn shows (a pin of `mek_ux::nav::VIEWS`), under its surface's
+/// question: its name, the command that lists the same, and "Show all", which drops the filter.
+pub fn saved_line(s: &State, reads: (&str, &str), p: &Pal) -> Option<El> {
+    let v = s.saved()?;
+    Some(
+        row()
+            .key("saved-view")
+            .w_full()
+            .gap(sp::X2)
+            .center_y()
+            .flex_wrap()
+            .child(t(v.title, strong(), p.ink))
+            .child(t(v.cli(reads), mono(), p.fact).shrink())
+            .child(spacer())
+            .child(btn("saved-clear".into(), "Show all", Btn::Secondary, p).label("Show all").on_press(|s: &mut State| s.saved = None)),
+    )
+}
+
 /// A thin meter: `frac` of the width filled. Flat color, no gradient.
 pub fn meter(key: &str, frac: f32, c: Color, p: &Pal) -> El {
     let frac = frac.clamp(0.0, 1.0);

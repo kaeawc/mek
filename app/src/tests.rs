@@ -2950,3 +2950,35 @@ fn a_new_member_starts_on_the_orgs_preset() {
     let text: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
     assert!(text.contains("Solo: Changes, Milestones, Inbox"), "settings name the org's preset");
 }
+
+/// A saved view pins like a surface: pressing it opens the surface with its filter, says which
+/// command lists the same, and "Show all" drops the filter. The surface's own tab stays one press
+/// away, and a plain tab press shows everything again.
+#[test]
+fn a_pinned_saved_view_opens_its_filtered_list() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("nav-customize");
+    settle(&mut rt);
+    rt.click("nav-add-changes-waiting-on-me");
+    rt.click("nav-add-issues-blocked");
+    rt.click("sheet-close");
+    settle(&mut rt);
+    rt.click("tab-changes-waiting-on-me");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.saved.map(|v| v.id)), ("changes", Some("changes-waiting-on-me")));
+    let text: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("mek pr list --waits you"), "the command for the same list");
+    assert!(text.contains("Prorate invoices") && !text.contains("Upgrade fastparse-x"), "only what waits on you");
+    let on: Vec<String> =
+        rt.elements().into_iter().filter(|e| !e.exiting && e.role == "tab" && e.fill == ui::pal(false).sel).filter_map(|e| e.key).collect();
+    assert_eq!(on, ["tab-changes-waiting-on-me"], "the view is the one highlighted, not Changes");
+    rt.click("saved-clear");
+    settle(&mut rt);
+    assert_eq!(rt.state.saved, None);
+    rt.click("tab-issues-blocked");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.saved.map(|v| v.id)), ("issues", Some("issues-blocked")));
+    rt.click("tab-changes");
+    settle(&mut rt);
+    assert_eq!(rt.state.saved, None, "a plain tab shows everything");
+}
