@@ -538,6 +538,8 @@ impl FakeGithub {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let answer = if path == format!("/app/installations/{INSTALLATION}/access_tokens") && *method == Method::POST {
             if self.is_app(&bearer) { state.token(&body) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if path == format!("/repos/{REPOSITORY}/installation") && *method == Method::GET {
+            if self.is_app(&bearer) { ok(&json!({"id": INSTALLATION})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if path == "/app" && *method == Method::GET {
             if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {

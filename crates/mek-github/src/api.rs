@@ -334,6 +334,19 @@ impl Github {
         self.installation_with(id, repository, PERMISSIONS).await
     }
 
+    /// The id of the App's installation on `repository`: what a run resumed after a restart is looked at with.
+    pub(crate) async fn installation_of(&self, repository: &Repository) -> Result<u64, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            id: u64,
+        }
+        let what = "finding the App's installation";
+        let app = self.key.token(self.app_id, self.clock.unix()).ok_or(Error::Key)?;
+        let path = format!("/repos/{repository}/installation");
+        let answer: Answer = read(what, &self.call(what, Method::GET, &path, &app, false, None).await?)?;
+        Ok(answer.id)
+    }
+
     /// The login of the App's bot, `<slug>[bot]`: who GitHub says opened what the App opened.
     pub(crate) async fn bot_login(&self) -> Result<String, Error> {
         #[derive(Deserialize)]
