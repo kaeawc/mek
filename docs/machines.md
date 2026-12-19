@@ -118,6 +118,8 @@ now almost all before the command: the push reaching mek, the machine's start an
 - The tools the machine functions run (docs/design.md, "What a pipeline can call"), each in a layer of its own after
   the toolchains': shellcheck, shfmt, actionlint, zizmor and cargo-llvm-cov at `ci/tools.txt`'s versions, checked
   against `ci/tools.sha256`, and Ubuntu's yamllint.
+- Ubuntu's jq, in a layer of its own after those: shell scripts and their tests read JSON with it (simee's
+  `scripts/ci`, which `shellTest` runs).
 - A `job` user (uid 1001). `mek job` starts as root, hands the source to `job`, and runs every command
   as `job`; the command also gets a network namespace with only loopback (`unshare --net`, then `ip link set lo up`: a new namespace's loopback is down, and Bazel's client reaches its server over it).
 
