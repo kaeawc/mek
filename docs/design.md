@@ -289,12 +289,14 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
 | `format({ files, workspace })` | rustfmt | the repository's toolchain |
 | `lint({ features, target, ... })` | clippy, warnings fail; takes the build options below | the toolchain |
-| `check({ packages, target, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below | the toolchain |
+| `check({ packages, target, locked, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below. `locked: true` checks only that `Cargo.lock` is in step with the manifests (`cargo metadata --locked`, nothing compiled) and takes only `workspace` | the toolchain |
 | `docs({ features, ... })` | rustdoc, broken links fail; takes the build options below | the toolchain |
 | `test({ features, packages, env, profile, threads, ignored, filter, workspace })` | the tests; `ignored` is `"only"` or `"include"`, `filter` a nextest filterset, `threads` 1 to 64 | nextest |
+| `coverage({ floor, runs, ... })` | line coverage of the tests, failing under `floor` percent; takes `test`'s options, or `runs`, a list of up to 8 objects of a run's own (`features`, `packages`, `profile`, `threads`, `ignored`, `filter`, `noDefaultFeatures`) whose coverage is merged into one report | cargo-llvm-cov and nextest, pinned in mek's image |
+| `pythonTest({ paths })` | `python3 -I -m unittest discover -s` each directory `paths` names | Ubuntu's python3 |
 | `textLint()` | spelling and links (typos, relative links in the Markdown) | pinned in mek's image |
-| `shellLint()` | shell scripts and workflows (shellcheck, actionlint, zizmor) | pinned in mek's image |
-| `shellTest({ paths })` | the shell scripts' own tests (`scripts/*.test.sh`, or the `.sh` globs `paths` names); the lint is `shellLint` | pinned in mek's image |
+| `shellLint({ tools })` | shell scripts and workflows: shellcheck and `shfmt -d` over the scripts `shfmt -f` finds (less what `.editorconfig` ignores), actionlint and zizmor over `.github/workflows`, `yamllint --strict` where the repository has a yamllint config; `tools` picks some, in that order | pinned in mek's image |
+| `shellTest({ paths })` | the shell scripts' own tests, each run with `bash` from the root (`scripts/*.test.sh`, or the globs `paths` names, `**` across directories); none matching fails; the lint is `shellLint` | pinned in mek's image |
 | `checkUnsafe()` | `unsafe` only in the crates the repository lists as boundaries | no machine |
 | `verify({ check })` | `check` is `"tla"` (TLC on the specs) or `"loom"` (the `cfg(loom)` tests); nothing else, and no default | Java and the pinned `tla2tools.jar`; the toolchain |
 | `dependencyPolicy()`, `unusedDependencies()`, `publicApi()` | cargo-deny, cargo-shear, cargo-semver-checks | pinned in mek's image |
@@ -314,6 +316,9 @@ pass cargo (#163):
 - `env`: the build's environment, by name, such as `LIBSQLITE3_SYS_USE_PKG_CONFIG`. No `CARGO*`, `RUSTC*`, `RUSTFLAGS`,
   `PATH`, `HOME` or `LD_PRELOAD`, and no value with `://`.
 - `workspace`: the directory of another workspace in the repository, such as `desktop`; the root's by default.
+
+A function that needs more than one command runs `mek tool` on the machine, mek's own code (`apps/mek/src/cmd/tool.rs`),
+never a script of the repository's. Each function's command is built from its options in `crates/mek-github/src/commands.rs`.
 
 Every option is one of the job's inputs, and none is a command, a URL or a version: a name with spaces, quotes or `=`,
 a path with `..` and a target not in the list are refused.

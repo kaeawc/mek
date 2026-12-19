@@ -18,6 +18,7 @@
 
 mod api;
 mod bisect;
+mod commands;
 mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
