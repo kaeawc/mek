@@ -59,6 +59,11 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
 - The $25 covers CI and mek's server, not grotz (#58). Grotz has its own spending alert and sleeps when idle; mek
   reports the grotz time its own jobs caused (from grotz's history, by client) but does not enforce it. Hosting git
   data has a budget of its own, not set yet.
+- A job that needs downloads gets a fetch phase, then runs offline (owner, 2026-12-18,
+  [#230](https://github.com/tinkworks/mek/issues/230)). With the network, mek's code downloads files it pins by
+  SHA-256 and restores a cache kept by the hash of the files that declare it; then the job's `prepare` commands
+  (`bazel fetch`) run; then the command runs with no network. Only main writes main's level of that cache
+  ([machines.md](machines.md#the-fetch-phase)). First user: simee's `ondevice-android`, a Bazel build.
 
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
 Fly for itself, its own server included. And a machine's system packages are mek's: a short list in mek's

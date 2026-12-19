@@ -363,6 +363,7 @@ mod tests {
             source: Source::Tarball { url: url.to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
             workspace: String::new(),
             prepare: vec![],
+            fetch: mek_machines::fetch::Fetch::default(),
             argv: vec!["true".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: 60,

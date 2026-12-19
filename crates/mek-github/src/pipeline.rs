@@ -735,6 +735,7 @@ impl Context<'_> {
             // The network phase (the toolchain `rust-toolchain.toml` pins, the crates `Cargo.lock` names), then
             // the command with none: `commands` builds both from the call's options.
             prepare: command.prepare,
+            fetch: mek_machines::fetch::Fetch::default(),
             argv: command.argv,
             env: command.env,
             time_limit_secs: command.limit_secs,

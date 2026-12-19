@@ -499,6 +499,7 @@ mod tests {
             source: crate::job::Source::Tarball { url: "u".to_owned(), token: "t".to_owned(), commit: "c".to_owned() },
             workspace: String::new(),
             prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
             argv: vec!["true".to_owned()],
             env: std::collections::BTreeMap::new(),
             time_limit_secs: 60,
