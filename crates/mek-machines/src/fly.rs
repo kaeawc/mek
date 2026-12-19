@@ -256,7 +256,11 @@ impl<H: Http> FlyProvider<H> {
             }
             None => None,
         };
-        self.http.send(method, &url, &headers, body).await.map_err(ProviderError::Failed)
+        let what = step_name(&method, path);
+        let began = self.clock.now();
+        let sent = self.http.send(method, &url, &headers, body).await.map_err(ProviderError::Failed);
+        crate::provider::note_step(what, u64::try_from(self.clock.now().saturating_duration_since(began).as_millis()).unwrap_or(u64::MAX));
+        sent
     }
 
     async fn get(&self, id: &MachineId) -> Result<Machine, ProviderError> {
@@ -534,6 +538,23 @@ impl<H: Http> List for FlyProvider<H> {
     }
 }
 
+/// What a call to Fly's API is, by its method and path below the app: a start's steps are named by it.
+fn step_name(method: &Method, path: &str) -> &'static str {
+    let path = path.split('?').next().unwrap_or_default();
+    let mut parts = path.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("volumes"), _, _) => "volume",
+        (Some("machines"), None | Some(""), _) if *method == Method::POST => "create",
+        (Some("machines"), None | Some(""), _) => "list",
+        (Some("machines"), Some(_), None) if *method == Method::POST => "update",
+        (Some("machines"), Some(_), None) => "get",
+        (Some("machines"), Some(_), Some("start")) => "start",
+        (Some("machines"), Some(_), Some("wait")) => "wait",
+        (Some("machines"), Some(_), Some("stop")) => "stop",
+        _ => "other",
+    }
+}
+
 /// The guest Fly gives `size`, or `None` for a size Fly doesn't have.
 pub fn guest(size: Size) -> Option<serde_json::Value> {
     let (cpus, memory_mb) = match size.name {
@@ -687,6 +708,25 @@ fn check_id(id: &MachineId) -> Result<(), ProviderError> {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_start_names_each_call_to_flys_api_by_what_it_does() {
+        let cases = [
+            (Method::GET, "machines/abc", "get"),
+            (Method::POST, "machines/abc", "update"),
+            (Method::POST, "machines/abc/start", "start"),
+            (Method::GET, "machines/abc/wait?state=stopped&timeout=15", "wait"),
+            (Method::POST, "machines/abc/stop", "stop"),
+            (Method::POST, "machines", "create"),
+            (Method::GET, "machines?include_deleted=true", "list"),
+            (Method::POST, "volumes", "volume"),
+        ];
+        for (method, path, name) in cases {
+            assert_eq!(step_name(&method, path), name, "{method} {path}");
+        }
+        let steps = [("get", 120), ("update", 400), ("start", 650), ("start", 55)];
+        assert_eq!(crate::provider::steps_text(&steps), "get 0.12 s, update 0.40 s, start 0.70 s");
+    }
 
     use mek_core::clock::{Fake, lock};
 

@@ -71,10 +71,12 @@ pub struct Done {
 
 /// mek's side of a job's time, in milliseconds: with the machine's phases, every millisecond from dispatch to
 /// answer is attributed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timing {
     /// Booking the job and starting its machine: the provider's calls (for Fly, a slot's update and start).
     pub start_ms: u64,
+    /// Of `start_ms`, the provider's calls by kind ([`crate::provider::steps_text`]); empty when it made none it timed.
+    pub start_steps: String,
     /// From the machine's start to its report: its boot, then the phases it reports, then the report's way back.
     pub report_ms: u64,
     /// Stopping the machine, asking what it cost and settling the booking.
@@ -162,7 +164,13 @@ impl<P: Provider> Dispatcher<P> {
         let posted = self.board.post(spec);
         let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
         let job = Job { id: id.clone(), size: request.size, time_limit: limit, env, pool: request.pool };
-        let machine = match self.provider.start(&job).await {
+        let (started, steps) = crate::provider::START_STEPS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                let started = self.provider.start(&job).await;
+                (started, crate::provider::START_STEPS.with(std::cell::RefCell::take))
+            })
+            .await;
+        let machine = match started {
             Ok(machine) => machine,
             Err(error) => {
                 self.board.forget(&id);
@@ -179,6 +187,7 @@ impl<P: Provider> Dispatcher<P> {
         let start_ms = ms(self.clock.now().saturating_duration_since(starting));
         let mut done = self.finish(id, machine, posted, request.size, limit).await;
         done.timing.start_ms = start_ms;
+        done.timing.start_steps = crate::provider::steps_text(&steps);
         Ok(done)
     }
 
@@ -201,7 +210,7 @@ impl<P: Provider> Dispatcher<P> {
         };
         let _ = self.bookings.settle(&id, cost).await;
         let settle_ms = ms(self.clock.now().saturating_duration_since(settling));
-        Done { id, machine, report, log, dropped, cost, timing: Timing { start_ms: 0, report_ms, settle_ms } }
+        Done { id, machine, report, log, dropped, cost, timing: Timing { report_ms, settle_ms, ..Timing::default() } }
     }
 }
 
