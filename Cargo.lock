@@ -3157,6 +3157,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "syntax-lint"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "proc-macro2",
+ "ring",
+ "serde",
+ "serde_json",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "tear-pbt"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/tear?rev=74fd1de97271b8ad097bddf847905281b6650e6b#74fd1de97271b8ad097bddf847905281b6650e6b"
