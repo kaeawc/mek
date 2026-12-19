@@ -45,6 +45,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         key: settings.key,
         clock: clock.clone(),
         tokens: crate::api::Tokens::default(),
+        answers: crate::api::Answers::default(),
     };
     let runs: Arc<dyn Store> = Arc::new(MemStore::default());
     let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());

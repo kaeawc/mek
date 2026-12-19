@@ -251,6 +251,59 @@ pub(crate) struct Github {
     pub(crate) clock: SharedClock,
     /// Installation tokens still good, so a look doesn't wait ~190 ms for a new one (#211).
     pub(crate) tokens: Tokens,
+    /// GET answers with their `ETag`, so asking again costs nothing of the rate limit when nothing changed.
+    pub(crate) answers: Answers,
+}
+
+/// Earlier GET answers by URL and `Accept`, each with the `ETag` GitHub gave it. Asked again with
+/// `If-None-Match`, GitHub answers 304 when nothing changed, and a 304 counts nothing against the hour's
+/// budget (docs.github.com, "Rate limits for the REST API", conditional requests). GitHub checks the token
+/// before it compares tags, so an answer is only handed back to a caller GitHub let read it. At most
+/// [`Answers::MAX_BYTES`] of bodies are kept; the oldest go first.
+#[derive(Default)]
+pub(crate) struct Answers(std::sync::Mutex<AnswersInner>);
+
+#[derive(Default)]
+pub(crate) struct AnswersInner {
+    by_key: std::collections::HashMap<String, (HeaderValue, Response)>,
+    order: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+impl Answers {
+    /// The bodies kept, at most: simee's largest reads are trees of a few MiB.
+    const MAX_BYTES: usize = 32 << 20;
+
+    fn tag(&self, key: &str) -> Option<HeaderValue> {
+        mek_core::clock::lock(&self.0).by_key.get(key).map(|(tag, _)| tag.clone())
+    }
+
+    /// The answer kept for `key`, as a fresh 200.
+    fn kept(&self, key: &str) -> Option<Response> {
+        let inner = mek_core::clock::lock(&self.0);
+        inner.by_key.get(key).map(|(_, answer)| answer.clone())
+    }
+
+    fn keep(&self, key: String, tag: HeaderValue, answer: &Response) {
+        let size = answer.body.len();
+        if size > Self::MAX_BYTES {
+            return;
+        }
+        let mut inner = mek_core::clock::lock(&self.0);
+        if let Some((_, old)) = inner.by_key.remove(&key) {
+            inner.bytes = inner.bytes.saturating_sub(old.body.len());
+            inner.order.retain(|k| k != &key);
+        }
+        while inner.bytes.saturating_add(size) > Self::MAX_BYTES {
+            let Some(oldest) = inner.order.pop_front() else { break };
+            if let Some((_, old)) = inner.by_key.remove(&oldest) {
+                inner.bytes = inner.bytes.saturating_sub(old.body.len());
+            }
+        }
+        inner.bytes = inner.bytes.saturating_add(size);
+        inner.order.push_back(key.clone());
+        inner.by_key.insert(key, (tag, answer.clone()));
+    }
 }
 
 /// Installation tokens by installation, repository and permissions, each with when it stops being used: 5
@@ -307,15 +360,33 @@ impl Github {
         // Keeps it out of every `Debug`, so out of hyper's and h2's trace logs too.
         authorization.set_sensitive(true);
         let accept = if raw { "application/vnd.github.raw+json" } else { "application/vnd.github+json" };
-        let headers = [
+        let mut headers = vec![
             (header::AUTHORIZATION, authorization),
             (header::ACCEPT, HeaderValue::from_static(accept)),
             (header::USER_AGENT, HeaderValue::from_static("mek")),
             (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
         ];
+        let key = (method == Method::GET).then(|| format!("{accept} {path}"));
+        let tag = key.as_deref().and_then(|key| self.answers.tag(key));
+        if let Some(tag) = &tag {
+            headers.push((header::IF_NONE_MATCH, tag.clone()));
+        }
         let body = body.map(|b| Bytes::from(b.to_string()));
         let answer = self.http.send(method, &format!("{}{path}", self.api), &headers, body).await;
-        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        let mut answer = answer.map_err(|source| Error::Transport { what, source })?;
+        budget(&answer);
+        if let Some(key) = &key {
+            if answer.status == StatusCode::NOT_MODIFIED {
+                match self.answers.kept(key) {
+                    Some(kept) => answer = kept,
+                    None => return Err(Error::Status { what, status: answer.status }),
+                }
+            } else if answer.status == StatusCode::OK
+                && let Some(tag) = answer.headers.get(header::ETAG)
+            {
+                self.answers.keep(key.clone(), tag.clone(), &answer);
+            }
+        }
         if answer.status == StatusCode::UNAUTHORIZED {
             self.tokens.forget(&token.0);
         }
@@ -895,6 +966,18 @@ impl InstallationApi<'_> {
     }
 }
 
+/// Below this many calls left in the hour, each answer logs what is left, so a run that spends the budget shows
+/// in the log before GitHub refuses.
+const LOW_BUDGET: u64 = 500;
+
+/// Logs the hour's budget when it runs low, from GitHub's `x-ratelimit-*` headers.
+fn budget(answer: &Response) {
+    let number = |name: &str| answer.headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
+    if let Some(left) = number("x-ratelimit-remaining").filter(|left| *left < LOW_BUDGET) {
+        tracing::warn!(left, limit = number("x-ratelimit-limit"), reset = number("x-ratelimit-reset"), "GitHub's hourly budget is low");
+    }
+}
+
 /// How long GitHub wants to be left alone, if that is why it refused. It says so with a 429, or with the
 /// 403 that also means "not allowed", and then only its headers tell the two apart.
 fn rate_limit(answer: &Response, now: Duration) -> Option<Duration> {
@@ -954,5 +1037,81 @@ mod tests {
         assert!(tokens.get("other", 0).is_none());
         tokens.forget("ghs_a");
         assert!(tokens.get("k", 0).is_none(), "a 401 forgets it");
+    }
+
+    /// Answers 200 with an `ETag` the first time, then 304 to a request that names it; records each request's
+    /// `If-None-Match`.
+    #[derive(Default)]
+    struct Tagged {
+        asked: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl Http for Tagged {
+        fn send<'a>(
+            &'a self,
+            _method: Method,
+            _url: &'a str,
+            headers: &'a [(HeaderName, HeaderValue)],
+            _body: Option<Bytes>,
+        ) -> BoxFut<'a, Result<Response, mek_client::Error>> {
+            let tag = headers.iter().find(|(k, _)| k == header::IF_NONE_MATCH).map(|(_, v)| v.to_str().expect("ascii").to_owned());
+            mek_core::clock::lock(&self.asked).push(tag.clone());
+            let mut answer = Response {
+                status: StatusCode::OK,
+                version: http::Version::HTTP_2,
+                headers: http::HeaderMap::new(),
+                body: Bytes::from_static(b"{\"id\":7}"),
+            };
+            answer.headers.insert(header::ETAG, HeaderValue::from_static("\"t1\""));
+            if tag.as_deref() == Some("\"t1\"") {
+                answer.status = StatusCode::NOT_MODIFIED;
+                answer.body = Bytes::new();
+            }
+            Box::pin(std::future::ready(Ok(answer)))
+        }
+    }
+
+    /// A GET asked again names the `ETag` it got, and GitHub's 304 (which costs nothing of the hour's budget)
+    /// is answered with the body kept from the first time. A POST is never kept or tagged.
+    #[tokio::test]
+    async fn a_get_asked_again_is_answered_from_its_etag() {
+        let http = Arc::new(Tagged::default());
+        let github = Github {
+            http: http.clone(),
+            api: "https://api.github.test".to_owned(),
+            app_id: 1,
+            key: AppKey::parse(&mek_testkit::rsa_key()).expect("a key"),
+            clock: Arc::new(mek_core::clock::Fake::default()),
+            tokens: Tokens::default(),
+            answers: Answers::default(),
+        };
+        let token = Secret("ghs_t".to_owned());
+        for _ in 0..2 {
+            let answer = github.call("reading", Method::GET, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(&answer.body[..], b"{\"id\":7}");
+        }
+        github.call("writing", Method::POST, "/repos/o/r/pulls/1", &token, false, None).await.expect("an answer");
+        assert_eq!(*mek_core::clock::lock(&http.asked), [None, Some("\"t1\"".to_owned()), None]);
+    }
+
+    /// Bodies past the cap push out the oldest answers, never the newest.
+    #[test]
+    fn the_kept_answers_stay_under_their_cap() {
+        let answers = Answers::default();
+        let big = |n: u8| Response {
+            status: StatusCode::OK,
+            version: http::Version::HTTP_2,
+            headers: http::HeaderMap::new(),
+            body: Bytes::from(vec![n; Answers::MAX_BYTES / 2 + 1]),
+        };
+        let tag = HeaderValue::from_static("\"t\"");
+        answers.keep("a".to_owned(), tag.clone(), &big(1));
+        answers.keep("b".to_owned(), tag.clone(), &big(2));
+        assert!(answers.kept("a").is_none(), "the oldest went");
+        assert_eq!(answers.kept("b").map(|r| r.body[0]), Some(2));
+        answers.keep("huge".to_owned(), tag, &Response { body: Bytes::from(vec![0; Answers::MAX_BYTES + 1]), ..big(3) });
+        assert!(answers.kept("huge").is_none(), "one answer past the cap isn't kept");
+        assert!(answers.kept("b").is_some());
     }
 }
