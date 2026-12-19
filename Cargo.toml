@@ -27,6 +27,7 @@ mek-cli = { path = "crates/mek-cli", version = "=0.1.0" }
 mek-client = { path = "crates/mek-client", version = "=0.1.0" }
 mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
+mek-machines = { path = "crates/mek-machines", version = "=0.1.0" }
 mek-git = { path = "crates/mek-git", version = "=0.1.0" }
 mek-github = { path = "crates/mek-github", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }

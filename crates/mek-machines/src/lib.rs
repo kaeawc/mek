@@ -18,6 +18,7 @@
 //! stopped machines and traffic out (docs/design.md, "What Fly bills"), which mek does not yet
 //! count.
 
+pub mod bookings;
 pub mod decide;
 pub mod fake;
 pub mod fly;
@@ -26,6 +27,7 @@ pub mod money;
 pub mod provider;
 pub mod sweep;
 
+pub use bookings::{Ask, Booked, BookingError, Bookings, MemBookings, Spent};
 pub use decide::{Decision, Machines, Origin, Placement, Started, Unplaced, decide};
 pub use fake::FakeProvider;
 pub use fly::{FlyProvider, Template};

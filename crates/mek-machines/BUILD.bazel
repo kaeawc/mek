@@ -4,6 +4,8 @@ exports_files(["Cargo.toml"])
 
 mek_library(
     name = "mek-machines",
+    # The e2e suite runs the Bookings contract suite; Cargo turns this on for every test build too.
+    crate_features = ["conformance"],
     deps = [
         "//crates/mek-client",
         "//crates/mek-core",
