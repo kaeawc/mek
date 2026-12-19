@@ -2047,6 +2047,25 @@ async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Machines' bookings: the store on both backends.
+// ---------------------------------------------------------------------------------------------
+
+/// The bookings contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_bookings_on_test_backend() {
+    mek_machines::bookings::conformance::run(&mek_machines::MemBookings::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            mek_machines::bookings::conformance::run(&mek_machines::bookings::PgBookings::new(pool)).await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // People's accounts: the store on both backends, and `mek serve` with and without MEK_ACCOUNTS.
 // ---------------------------------------------------------------------------------------------
 

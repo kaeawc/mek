@@ -1533,6 +1533,7 @@ dependencies = [
  "http",
  "mek-client",
  "mek-core",
+ "mek-db",
  "ring",
  "serde",
  "serde_json",
