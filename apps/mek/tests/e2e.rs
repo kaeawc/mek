@@ -2271,6 +2271,63 @@ async fn actions_from_a_newer_mek_are_skipped_on_test_backend() {
     store.append(&Action::confirm(alice, &other)).await.expect("a thread without them is judged as before");
 }
 
+/// Vouches and reports keep one contract on memory and on Postgres. On Postgres, too: the same vouch
+/// recorded eight times at once stands once, the others refused with the one that won; and a row of a
+/// kind a newer mek wrote is skipped by the maintainers' read and unknown to a retraction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vouches_on_test_backend() {
+    use mek_settings::vouch::{MemStore, conformance};
+    let clock = mek_core::clock::Fake::default();
+    conformance::run(&MemStore::new(Arc::new(clock.clone())), &clock).await;
+    #[cfg(feature = "postgres")]
+    {
+        use mek_settings::action::{Name, Principal};
+        use mek_settings::vouch::{MAX_LIST, PgStore, Project, RecordError, Refused, Statement, Store};
+        let Some(db) = test_database().await else { return };
+        test_migrator(Some(&db)).up_all().await.expect("migrations");
+        let pool = mek_db::pg::pool(db.url(), 8).expect("pool");
+        let clock = mek_core::clock::Fake::default();
+        let store = Arc::new(PgStore::new(pool.clone(), Arc::new(clock.clone())));
+        conformance::run(store.as_ref(), &clock).await;
+
+        let project = Project::parse("acme/race").expect("project");
+        let bob = Name::new("bob").expect("name");
+        let vouch = Statement::vouch(project.clone(), &Principal::person(Name::new("alice").expect("name")), &bob, None).expect("ok");
+        let tries: Vec<_> = (0..8)
+            .map(|_| {
+                let (store, vouch) = (Arc::clone(&store), vouch.clone());
+                tokio::spawn(async move { store.record(&vouch).await })
+            })
+            .collect();
+        let mut won = Vec::new();
+        let mut refused = Vec::new();
+        for t in tries {
+            match t.await.expect("task") {
+                Ok(entry) => won.push(entry.id),
+                Err(RecordError::Refused(Refused::Standing(id))) => refused.push(id),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(won.len(), 1, "{won:?}");
+        assert_eq!(refused, vec![won[0]; 7]);
+
+        let c = pool.get().await.expect("conn");
+        let row = c
+            .query_one(
+                "INSERT INTO mek_vouch (at_ms, tenant, repository, kind, author, subject) \
+                 VALUES (0, 'acme', 'race', 'endorse', 'carol', 'bob') RETURNING id",
+                &[],
+            )
+            .await
+            .expect("a newer kind");
+        let newer = u64::try_from(row.get::<_, i64>(0)).expect("id");
+        let about = store.about(&project, &bob, MAX_LIST).await.expect("the read skips rows it doesn't know");
+        assert_eq!(about.iter().map(|e| e.id).collect::<Vec<_>>(), won);
+        let carol = Principal::person(Name::new("carol").expect("name"));
+        assert_eq!(store.retract(&project, newer, &carol).await, Err(RecordError::Refused(Refused::Unknown(newer))));
+    }
+}
+
 const SETTINGS_ADMIN: &str = "e2e-admin-token-aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SETTINGS_READER: &str = "e2e-reader-token-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 

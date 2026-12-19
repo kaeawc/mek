@@ -150,7 +150,7 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
 - Once promoted, a user is trusted to that level, and tot models and evals check their issues and inputs,
   more closely the lower their access and as far as it is affordable across all of mek's users.
 - **Vouching and reporting** in many ways, scoped to one project by default, feeding a platform-wide trust
-  score that grows into human reputation.
+  score that grows into human reputation. What is recorded, and the scoring design: [vouching.md](vouching.md).
 - **Every action is attributable to a user and as reversible as possible.** Agent actions are recorded as
   "agent X, on behalf of user Y, under grant Z". The exceptions, which are irreversible: project ownership
   transfer, secret purges, legal takedowns. Any other exception needs the owner's direct approval. Each
