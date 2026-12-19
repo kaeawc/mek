@@ -37,6 +37,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "85ff08c8e227c109537c6
     "accessibility",
     "cpu-boot",
     "embedded-fonts",
+    # `Tx::snapshot_static_html`: the view a page leaves becomes the next visit's first frame
+    # (src/first_frame.rs).
+    "headless",
     "jspi",
     "split",
     "text-edit",
