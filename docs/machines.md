@@ -101,7 +101,7 @@ now almost all before the command: the push reaching mek, the machine's start an
   the toolchains': shellcheck, shfmt, actionlint, zizmor and cargo-llvm-cov at `ci/tools.txt`'s versions, checked
   against `ci/tools.sha256`, and Ubuntu's yamllint.
 - A `job` user (uid 1001). `mek job` starts as root, hands the source to `job`, and runs every command
-  as `job`; the command also gets a network namespace with only loopback (`unshare --net`).
+  as `job`; the command also gets a network namespace with only loopback (`unshare --net`, then `ip link set lo up`: a new namespace's loopback is down, and Bazel's client reaches its server over it).
 
 Its layout on the machine: the source in `/work/src`, `HOME` and `CARGO_HOME` in `/work/home`, and what
 only `mek job` reads (the fetch phase's signed URLs, a packed cache) in `/var/tmp/mek-job`, root's alone.
