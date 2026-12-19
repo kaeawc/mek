@@ -79,8 +79,14 @@ const MAX_MANIFESTS: usize = 300;
 /// mirror, that is well under a second (#217, #218).
 const MAX_TEXT: usize = 8 << 20;
 const MAX_REPO_TEXT: usize = 128 << 20;
-/// The most files `repoRules()` looks at in one call.
+/// The most files `repoRules()` looks at in one call when it reads them from GitHub's API, one call each.
 const MAX_REPO_FILES: usize = 5_000;
+/// The most it looks at when it reads from mek's mirror: one `git cat-file --batch` for every read, so only
+/// the names grow with this (simee's whole tree is 15,234 entries; its rules scope about 10,000 paths).
+const MAX_MIRROR_FILES: usize = 50_000;
+/// The most files one call reads from GitHub's API when the mirror can't answer: past it the call fails
+/// instead of making thousands of calls (#217).
+const MAX_API_READS: usize = 300;
 
 /// docs/design.md, "Limits". A pipeline that needs no machine has seconds of work; one that waits on a
 /// machine waits up to its limit and grace. The program's own compute stays bounded by its steps and slices.
@@ -1444,8 +1450,9 @@ impl Context<'_> {
         let listed = self.tree_entries(self.merge).await?;
         let paths: Vec<String> =
             listed.into_iter().filter(|entry| entry.kind != Kind::Submodule && scope.has(&entry.path)).map(|entry| entry.path).collect();
-        if paths.len() > MAX_REPO_FILES {
-            return failed("Too many files to check", &[format!("The rules look at over {MAX_REPO_FILES} files, more than mek checks.")]);
+        let most = if self.mirror.is_some() { MAX_MIRROR_FILES } else { MAX_REPO_FILES };
+        if paths.len() > most {
+            return failed("Too many files to check", &[format!("The rules look at over {most} files, more than mek checks.")]);
         }
         let checked = repo_check(self.github, self.mirror.clone(), self.base, self.merge, rules, paths).await;
         let checked = match checked {
@@ -1629,8 +1636,14 @@ async fn repo_check(
         rules.check(&[], &paths, &mut read, Some(base))
     });
     let mut total = 0usize;
+    let mut calls = 0usize;
     while let Some(fetch) = asked.recv().await {
         let at = if fetch.at_merge { merge } else { base };
+        calls = calls.saturating_add(1);
+        if calls > MAX_API_READS {
+            let _ = fetch.reply.send(Err(format!("mek's mirror couldn't answer, and reading over {MAX_API_READS} files from GitHub's API one call each is more than mek does for one check")));
+            continue;
+        }
         let result = match github.file("reading a file for repo-rules", at, &fetch.path, MAX_TEXT).await {
             Ok(File::Bytes(bytes)) => {
                 total = total.saturating_add(bytes.len());
