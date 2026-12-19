@@ -108,6 +108,9 @@ pub struct FlyProvider<H> {
 /// The pool every spare machine is a slot of.
 pub const SPARE_POOL: &str = "mek/spare";
 
+/// How many slots a job that only a slot can run ([`Wait::Slot`]) tries before its start is refused: each try gives a
+/// slot whose machine didn't start back, so the next may be another, or the same one once Fly has settled.
+const SLOT_TRIES: u32 = 3;
 /// How long a job's start waits for an update to its slot or spare machine to be applied: an update to a newer
 /// image pulls its changed layers, about 1 s; a host's first pull, about 20 s.
 const UPDATE_WAIT_SECS: u32 = 30;
@@ -373,6 +376,33 @@ impl<H: Http> FlyProvider<H> {
         }
     }
 
+    /// A slot for `job`'s pool, waiting as its [`Wait`] says; `None` when it gets none and takes another machine.
+    async fn take_slot(&self, job: &Job) -> Option<Taken> {
+        let (slots, pool) = self.slots.as_ref().zip(job.pool.as_ref())?;
+        if let Some(taken) = slots.take_for(&pool.repo, &pool.kind) {
+            slots.acquired(&pool.repo, Duration::ZERO);
+            return Some(taken);
+        }
+        let began = self.clock.now();
+        let taken = match pool.wait {
+            Wait::Never => return None,
+            Wait::For(cap) => {
+                // As long as a slot has usually taken to come, and a second more (`Slots::patience`).
+                let patience = slots.patience(&pool.repo, cap);
+                tracing::info!(job = %job.id, ?patience, "every slot is busy; waiting for one, then a clean machine");
+                tokio::time::timeout(patience, slots.take_waiting_for(&pool.repo, &pool.kind)).await.ok().flatten()
+            }
+            Wait::Always | Wait::Slot => {
+                tracing::info!(job = %job.id, "every slot is busy; waiting for one");
+                slots.take_waiting_for(&pool.repo, &pool.kind).await
+            }
+        };
+        if taken.is_some() {
+            slots.acquired(&pool.repo, self.clock.now().saturating_duration_since(began));
+        }
+        taken
+    }
+
     /// Runs `job` on `taken`'s machine: the one mek knows, else the one named for it, else a new one on the
     /// slot's volume. Refused, and nothing started, when it can't: the job then gets a clean machine.
     async fn start_slot(&self, job: &Job, taken: &Taken) -> Result<MachineId, ProviderError> {
@@ -532,46 +562,25 @@ impl<H: Http> Provider for FlyProvider<H> {
         if !is_job_id(&job.id) {
             return Err(ProviderError::Refused(format!("not a job id: {:?}", job.id)));
         }
-        let taken = match (self.slots.as_ref(), job.pool.as_ref()) {
-            (Some(slots), Some(pool)) => match (slots.take_for(&pool.repo, &pool.kind), pool.wait) {
-                (Some(taken), _) => {
-                    slots.acquired(&pool.repo, Duration::ZERO);
-                    Some(taken)
-                }
-                (None, Wait::Never) => None,
-                (None, Wait::For(cap)) => {
-                    // As long as a slot has usually taken to come, and a second more (`Slots::patience`).
-                    let patience = slots.patience(&pool.repo, cap);
-                    tracing::info!(job = %job.id, ?patience, "every slot is busy; waiting for one, then a clean machine");
-                    let began = self.clock.now();
-                    let taken = tokio::time::timeout(patience, slots.take_waiting_for(&pool.repo, &pool.kind)).await.ok().flatten();
-                    if taken.is_some() {
-                        slots.acquired(&pool.repo, self.clock.now().saturating_duration_since(began));
-                    }
-                    taken
-                }
-                (None, Wait::Always) => {
-                    tracing::info!(job = %job.id, "every slot is busy; waiting for one");
-                    let began = self.clock.now();
-                    let taken = slots.take_waiting_for(&pool.repo, &pool.kind).await;
-                    if taken.is_some() {
-                        slots.acquired(&pool.repo, self.clock.now().saturating_duration_since(began));
-                    }
-                    taken
-                }
-            },
-            _ => None,
-        };
-        if let Some((slots, taken)) = self.slots.as_ref().zip(taken) {
+        let slot_only = job.pool.as_ref().is_some_and(|p| p.wait == Wait::Slot);
+        let mut last = None;
+        for _ in 0..SLOT_TRIES {
+            let Some(taken) = self.take_slot(job).await else { break };
+            let Some(slots) = self.slots.as_ref() else { break };
             match self.start_slot(job, &taken).await {
                 Ok(id) => {
                     slots.placed(&taken, &id.0);
+                    tracing::info!(job = %job.id, slot = %taken.name(), machine = %id, "placed on a slot");
                     return Ok(id);
                 }
-                // Nothing started: a clean machine instead.
+                // Nothing started: another slot for a job that needs one, else a clean machine.
                 Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
-                    tracing::warn!(job = %job.id, slot = %taken.name(), error = %e, "the slot's machine didn't start; a clean machine instead");
+                    tracing::warn!(job = %job.id, slot = %taken.name(), error = %e, "the slot's machine didn't start");
                     slots.release(&taken, true);
+                    last = Some(e);
+                    if !slot_only {
+                        break;
+                    }
                 }
                 Err(e) => {
                     slots.release(&taken, true);
@@ -579,10 +588,19 @@ impl<H: Http> Provider for FlyProvider<H> {
                 }
             }
         }
+        if slot_only {
+            // Only a slot's source has a `.git`: a spare or a clean machine would run the job on a tarball and fail it.
+            let why = match last {
+                Some(e) => format!("no slot's machine started for a job that reads git ({SLOT_TRIES} tries; last: {e})"),
+                None => "this repository has no warm slot, and only a slot's checkout has the git history this job reads".to_owned(),
+            };
+            return Err(ProviderError::Refused(why));
+        }
         if let Some((spares, taken)) = self.spares.as_ref().and_then(|s| Some((s, s.take(SPARE_POOL)?))) {
             match self.start_slot(job, &taken).await {
                 Ok(id) => {
                     spares.placed(&taken, &id.0);
+                    tracing::info!(job = %job.id, spare = %taken.name(), machine = %id, "placed on a spare");
                     return Ok(id);
                 }
                 Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
@@ -595,7 +613,9 @@ impl<H: Http> Provider for FlyProvider<H> {
                 }
             }
         }
-        self.create(self.create_body(job, None)?).await
+        let id = self.create(self.create_body(job, None)?).await?;
+        tracing::info!(job = %job.id, machine = %id, "placed on a clean machine");
+        Ok(id)
     }
 
     async fn stop(&self, id: &MachineId) -> Result<(), ProviderError> {
@@ -1202,6 +1222,46 @@ mod tests {
         p.start(&patient).await.expect("a clean machine");
         assert_eq!(began.elapsed(), Duration::from_secs(1), "9 of 10 came at once: a clean machine after a second");
         slots.release(&held, false);
+    }
+
+    fn reads_git(id: &str, repo: &str) -> Job {
+        Job { pool: Some(crate::provider::Pool { repo: repo.to_owned(), kind: "shellTest".to_owned(), wait: Wait::Slot }), ..pooled(id) }
+    }
+
+    #[test]
+    fn a_job_that_reads_git_is_refused_where_the_repository_has_no_slot_and_takes_no_other_machine() {
+        let (fly, _, p, _) = slotted();
+        let p = p.with_spares(1);
+        let Err(ProviderError::Refused(why)) = ready(p.start(&reads_git("job4", "o/other"))) else { panic!("refused") };
+        assert!(why.contains("no warm slot"), "{why}");
+        assert!(lock(&fly.sent).is_empty(), "no spare, no clean machine");
+    }
+
+    #[test]
+    fn a_job_that_reads_git_tries_its_slot_again_and_never_falls_back_to_a_clean_machine() {
+        let (fly, _, p, slots) = slotted();
+        let p = p.with_spares(1);
+        for _ in 0..SLOT_TRIES {
+            fly.answer(200, json!([slot_machine("started")]));
+            fly.answer(408, json!({}));
+        }
+        let Err(ProviderError::Refused(why)) = ready(p.start(&reads_git("job5", "o/r"))) else { panic!("refused") };
+        assert!(why.contains("3 tries") && why.contains("is busy"), "{why}");
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(sent.len(), 6, "a look and a wait per try, nothing else");
+        assert!(sent.iter().all(|s| s.0 == Method::GET), "no machine made or updated");
+        assert!(slots.take("o/r").is_some(), "the slot was given back");
+    }
+
+    #[test]
+    fn a_job_that_reads_git_takes_its_slot_once_it_starts() {
+        let (fly, _, p, _) = slotted();
+        fly.answer(200, json!([slot_machine("started")]));
+        fly.answer(408, json!({}));
+        fly.answer(200, json!([]));
+        fly.answer(200, json!([{ "id": "vol_slot", "name": slots::volume(&slots::name("o/r", 0)), "state": "created" }]));
+        fly.answer(200, json!({ "id": "5683d920b1e08e", "state": "created" }));
+        assert_eq!(ready(p.start(&reads_git("job6", "o/r"))), Ok(MachineId("5683d920b1e08e".to_owned())));
     }
 
     fn spare(n: u8, state: &str, image: &str) -> serde_json::Value {

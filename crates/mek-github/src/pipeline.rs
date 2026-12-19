@@ -952,12 +952,14 @@ impl Context<'_> {
         let spec = prepared.unwrap_or_else(|| self.spec(&job.function, &job.arguments, command));
         // Only a build gains from a warm slot (`commands::warms`): anything else takes a clean machine and leaves the slots free.
         // A build waits a while for a busy slot (`commands::WARM_PATIENCE`), and one that outgrows a clean machine's disk
-        // (`commands::needs_room`) waits for as long as it takes, as does one that reads git (`commands::needs_git`): only a
-        // slot's source has a `.git`. It takes the slot that last ran its kind (`commands::kind`).
+        // (`commands::needs_room`) waits for as long as it takes. One that reads git (`commands::needs_git`) waits too and never takes anything
+        // but a slot: only a slot's source has a `.git`. It takes the slot that last ran its kind (`commands::kind`).
         let pool = commands::warms(&job.function).then(|| Pool {
             repo: self.repository.clone(),
             kind: commands::kind(&job.function, &job.arguments),
-            wait: if commands::needs_room(&job.function) || commands::needs_git(&job.function) {
+            wait: if commands::needs_git(&job.function) {
+                Wait::Slot
+            } else if commands::needs_room(&job.function) {
                 Wait::Always
             } else {
                 Wait::For(commands::WARM_PATIENCE)
