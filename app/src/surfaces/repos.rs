@@ -2,6 +2,7 @@
 //! unless you chose search only), or one directory's. Opening one goes to its overview.
 
 use mek_ux::Scope;
+use mek_ux::repo::Health;
 use rune::{Cx, El, Tx, col, row};
 
 use crate::activity::Status;
@@ -18,6 +19,20 @@ pub(crate) fn main_of(repo: &str) -> Status {
     if repo == "ledger" { Status::Error } else { Status::Done }
 }
 
+/// A repository's health, from the sample data: who is on a red main, what waits on you there,
+/// its agents at work and what it spent today.
+pub(crate) fn health(repo: &str) -> Health {
+    let red = main_of(repo) != Status::Done;
+    let (on_it, waits_on_you, agents, spend_cents) = match repo {
+        "ledger" => (Some("waaagh-ops"), 2, 2, 210),
+        "gateway" => (None, 0, 1, 140),
+        "site" => (None, 0, 0, 10),
+        "infra" => (None, 0, 1, 30),
+        _ => (None, 0, 0, 0),
+    };
+    Health { red, on_it, waits_on_you, agents, spend_cents }
+}
+
 /// The saved views at your scope.
 const VIEWS: &[&str] = &["Yours", "Needs you", "All"];
 
@@ -26,14 +41,38 @@ fn listed(s: &State) -> Vec<&'static str> {
         Scope::Dir => s.org.repos_in(s.dir()),
         _ => s.org.repos().into_iter().map(|(_, r)| r).collect(),
     };
-    if s.level() != Scope::You {
-        return all;
+    let mut list: Vec<&'static str> = if s.level() != Scope::You {
+        all
+    } else {
+        match s.repo_view() {
+            0 => all.into_iter().filter(|r| s.recent.iter().any(|x| x == r)).collect(),
+            1 => all
+                .into_iter()
+                .filter(|r| {
+                    let h = health(r);
+                    h.red || h.waits_on_you > 0
+                })
+                .collect(),
+            _ => all,
+        }
+    };
+    // What is wrong first, then what waits on you, then where agents work; the quiet ones last.
+    // Grouped by directory, that order holds within each directory, and the directories keep theirs.
+    list.sort_by(|a, b| health(a).rank(&health(b)));
+    if grouped(s) {
+        let order: Vec<&str> = s.org.repos().into_iter().map(|(ds, _)| ds.first().map_or("", |d| d.name)).collect();
+        let at = |r: &str| {
+            let dir = s.org.dirs_of(r).and_then(|ds| ds.first().map(|d| d.name)).unwrap_or("");
+            order.iter().position(|d| *d == dir).unwrap_or(usize::MAX)
+        };
+        list.sort_by_key(|r| at(r));
     }
-    match s.repo_view() {
-        0 => all.into_iter().filter(|r| s.recent.iter().any(|x| x == r)).collect(),
-        1 => all.into_iter().filter(|r| main_of(r) != Status::Done).collect(),
-        _ => all,
-    }
+    list
+}
+
+/// Whether the organization's list is grouped by directory.
+fn grouped(s: &State) -> bool {
+    s.level() == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory
 }
 
 fn detail(s: &State, repo: &'static str, p: &Pal) -> El {
@@ -47,9 +86,12 @@ fn detail(s: &State, repo: &'static str, p: &Pal) -> El {
             ui::sparkline(&ui::sample_trend(repo, 24), if main_of(repo) == Status::Done { p.ok } else { p.bad })
                 .help("main's health, last 24 runs"),
         );
+    let h = health(repo);
+    c = c.child(ui::para(h.line(), p.ink)).child(ui::kv("Spent", h.spend(), p));
+    // Its rules in words; the setting's name and where it is set are on Settings.
     for key in crate::org::KEYS.iter().take(3) {
         if let Some((v, from)) = s.org.resolve(repo, key) {
-            c = c.child(ui::kv(key, format!("{v} · {}", from.label()), p));
+            c = c.child(ui::kv(crate::org::plain(key), format!("{v} · {}", from.label()), p).help(*key));
         }
     }
     c
@@ -67,12 +109,15 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let list = listed(s);
     let red = list.iter().filter(|r| main_of(r) != Status::Done).count();
-    let line = match red {
-        0 => format!("{} repositories, all green.", list.len()),
-        1 => format!("{} repositories; 1 has a red main.", list.len()),
-        n => format!("{} repositories; {n} have a red main.", list.len()),
+    let line = match (red, list.first().map(|r| (*r, health(r)))) {
+        (0, _) => format!("{} repositories, all green.", list.len()),
+        (1, Some((r, h))) => match h.on_it {
+            Some(who) => format!("{r}'s main is red; {who} is on it."),
+            None => format!("{r}'s main is red, and nobody is on it."),
+        },
+        (n, _) => format!("{} repositories; {n} have a red main.", list.len()),
     };
-    let grouped = s.level() == Scope::Org && s.org.has_dirs() && s.repo_nav == RepoNav::ByDirectory;
+    let grouped = grouped(s);
     let items: Vec<El> = list
         .iter()
         .map(|r| {
@@ -82,7 +127,25 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 String::new()
             };
-            ui::cells(&[(24.0, ui::status(main_of(r), &p)), (0.0, t(*r, ui::body(), p.ink)), (100.0, t(where_, ui::small(), p.muted))])
+            let h = health(r);
+            let trend = if ui::phone() {
+                rune::el()
+            } else {
+                ui::sparkline(&ui::sample_trend(r, 16), if h.red { p.bad } else { p.ok }).help("main's last 16 runs")
+            };
+            row()
+                .w_full()
+                .min_h(ui::hit(44.0))
+                .py(ui::sp::X1)
+                .gap(ui::sp::X3)
+                .center_y()
+                .child(row().w(16.0).justify_center().child(ui::status(main_of(r), &p)))
+                .child(col().grow(1.0).shrink().min_w(0.0).child(t(format!("{where_}{r}"), ui::body(), p.ink)).child(t(
+                    h.line(),
+                    ui::small(),
+                    if h.red { p.bad } else { p.muted },
+                )))
+                .child(trend)
         })
         .collect();
     let sel = s.selected().min(list.len().saturating_sub(1));
@@ -118,7 +181,15 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
     }
-    main = main.child(ui::rows_to(s, "repo-list", "fold-repos", items, "Quiet repositories, by name.", Some(open), &p));
+    main = main.child(ui::rows_to(
+        s,
+        "repo-list",
+        "fold-repos",
+        items,
+        "Ranked below the ones above: what is wrong first, the quiet ones last.",
+        Some(open),
+        &p,
+    ));
     let side = list.get(sel).map_or(col(), |r| detail(s, r, &p));
     let context = if s.level() == Scope::Dir { format!("{}/", s.dir()) } else { String::new() };
     col().key("repos").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Repositories", &context, "repos", &p)).child(ui::ask_q(

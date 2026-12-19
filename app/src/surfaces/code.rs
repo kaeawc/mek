@@ -1,7 +1,10 @@
-//! Code: one file at one commit, with overlays on by default: coverage from main's latest run,
-//! blame with provenance, owners and the policy rules that match, and open changes touching it.
-//! Definitions and references come from the index job, exact for the commit on screen.
+//! Code: the tree at main with a mark on each folder and file (coverage, open changes, a check it
+//! fails), to find where to look; the entry you open asks the one thing worth knowing about it
+//! (`mek_ux::code`), and its file shows with overlays on by default: coverage from main's latest
+//! run, blame with provenance, owners and the policy rules that match, and open changes touching
+//! it. Definitions and references come from the index job, exact for the commit on screen.
 
+use mek_ux::code::{Entry, under};
 use rune::{Cx, El, col, memo, row};
 
 use crate::State;
@@ -10,6 +13,52 @@ use crate::ui::{self, Pal, t};
 
 pub(crate) fn module() -> Surface {
     Surface { chunk: "code", render }
+}
+
+/// The tree at main, in order: each folder before what it holds.
+const TREE: &[Entry] = &[
+    Entry { path: "src/billing/", covered: 81, changes: &[], owners: "Sam Rivera, Ana Lima", broke: None },
+    Entry { path: "src/billing/invoice.rs", covered: 87, changes: &[412, 415], owners: "Sam Rivera, Ana Lima", broke: None },
+    Entry { path: "src/billing/period.rs", covered: 64, changes: &[], owners: "Ana Lima", broke: Some((409, 41, "lint")) },
+    Entry { path: "src/billing/refund.rs", covered: 93, changes: &[412], owners: "Sam Rivera", broke: None },
+    Entry { path: "src/export/", covered: 98, changes: &[], owners: "Lee Park", broke: None },
+    Entry { path: "src/export/csv.rs", covered: 98, changes: &[], owners: "Lee Park", broke: None },
+    Entry { path: "migrations/", covered: 100, changes: &[], owners: "Ana Lima", broke: None },
+    Entry { path: "migrations/0041_refund_days.sql", covered: 100, changes: &[], owners: "Ana Lima", broke: None },
+];
+
+/// The entry open, and the file shown for it: a folder shows its first file.
+fn opened(s: &State) -> (usize, &'static Entry, &'static Entry) {
+    let i = s.selected().min(TREE.len() - 1);
+    let e = &TREE[i];
+    let file = if e.is_dir() { under(TREE, i).iter().find(|f| !f.is_dir()).unwrap_or(e) } else { e };
+    (i, e, file)
+}
+
+/// The tree, each entry with its mark; a file in a folder sits one step in.
+fn tree(s: &State, p: &Pal) -> El {
+    let sel = s.selected().min(TREE.len() - 1);
+    let mut c = col().key("code-tree").role("listbox").w_full().gap(2.0).child(ui::section("code-tree-head", "Files at main", p));
+    let open = s.is_open("fold-code-tree");
+    for (i, e) in TREE.iter().enumerate() {
+        if i == ui::budget(TREE.len()) {
+            c = c.child(ui::fold_line("fold-code-tree", crate::fold::more_line(TREE.len() - i), "The rest of the tree.", open, p));
+            if !open {
+                break;
+            }
+        }
+        let tone = if e.alarm(under(TREE, i)) { p.bad } else { p.muted };
+        let name = if e.is_dir() { e.path } else { e.name() };
+        let inner = col()
+            .w_full()
+            .py(ui::sp::X1)
+            .pl(if e.is_dir() { 0.0 } else { ui::sp::X4 })
+            .gap(2.0)
+            .child(t(name, ui::mono(), if e.is_dir() { p.accent } else { p.ink }))
+            .child(t(e.marks_with(under(TREE, i)), ui::small(), tone));
+        c = c.child(ui::select_row(format!("code-tree-{i}"), i, i == sel, p, inner).help(format!("owned by {}", e.owners)));
+    }
+    c
 }
 
 const SOURCE: &[&str] = &[
@@ -101,7 +150,7 @@ fn side(s: &State, p: &Pal) -> El {
     let mut c = col().key("code-side").w_full().gap(ui::sp::X3);
     let ov = s.overlays();
     if ov[2] {
-        c = c.child(ui::section("code-owners", "Owners and rules", p).child(ui::kv("Owners", "Ana Lima, billing team", p)).child(ui::kv(
+        c = c.child(ui::section("code-owners", "Owners and rules", p).child(ui::kv("Owners", opened(s).2.owners, p)).child(ui::kv(
             "billing-paths",
             "1 person approves",
             p,
@@ -162,15 +211,29 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             memo(format!("code-line-{i}"), (ov, dark), move || line_view(ov, i, ui::pal(dark)))
         },
     );
-    col().key("code").w_full().h_full().gap(ui::sp::X3).child(ui::head(s, "Code", "src/billing/invoice.rs", "code", &p)).child(ui::ask(
+    let (i, e, file) = opened(s);
+    let line = e.question(under(TREE, i));
+    let lines = col().w_full().h_full().gap(ui::sp::X2).child(t(file.path, ui::mono(), p.muted).key("code-path")).child(lines);
+    let body = if ui::phone() {
+        col().w_full().h_full().gap(ui::sp::X3).child(tree(s, &p)).child(ui::wide("code-lines", 560.0, lines).h_full())
+    } else {
+        row()
+            .w_full()
+            .h_full()
+            .gap(ui::sp::X4)
+            .child(col().w(240.0).child(tree(s, &p)))
+            .child(ui::wide("code-lines", 560.0, lines).h_full().grow(1.0).shrink())
+    };
+    col().key("code").w_full().h_full().gap(ui::sp::X3).child(ui::head(s, "Code", file.path, "code", &p)).child(ui::ask_q(
         s,
         "code",
+        Some(crate::choices::statement(&line, e.alarm(under(TREE, i)))),
         None,
         || {
             col().w_full().h_full().gap(ui::sp::X3).child(toggles).child(ui::split(
                 s,
                 "code-body",
-                ui::wide("code-lines", 560.0, col().w_full().h_full().child(lines)).h_full(),
+                body,
                 side(s, &p),
                 320.0,
                 560.0,

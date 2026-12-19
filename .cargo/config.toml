@@ -11,8 +11,10 @@ linker = "rust-lld"
 c = "check --all-targets"
 # Lint like CI does.
 lint = "clippy --all-targets -- -D warnings"
-# Tests through nextest (one process per test, parallel across binaries).
-t = "nextest run"
+# Tests through nextest (one process per test, parallel across binaries). With `postgres`, the
+# data-layer tests run on an embedded pgmem server, or on MEK_TEST_DATABASE_URL when it is set.
+# One crate alone: `cargo nextest run -p <crate>` (the feature is the mek app's).
+t = "nextest run --features mek/postgres"
 # Tests in a single crate without touching the rest.
 tc = "nextest run -p mek-core"
 

@@ -263,6 +263,21 @@ pub(crate) fn git_text(worktree: &Path, args: &[&str]) -> Result<String, Error> 
     Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 
+/// The newest commit of `worktree`'s branch that its remote has: the merge base of `HEAD` with the branch's upstream,
+/// else with the remote's default branch (`origin/HEAD`). What a box run's overlay is over, so the machine can fetch
+/// it from GitHub (`mek box run`, #278).
+pub fn pushed_base(worktree: &Path) -> Result<String, Error> {
+    for upstream in ["@{upstream}", "refs/remotes/upstream/HEAD", "refs/remotes/origin/HEAD"] {
+        if git(worktree, &["rev-parse", "--verify", "--quiet", upstream]).is_ok() {
+            let base = git_text(worktree, &["merge-base", "HEAD", upstream])?;
+            if !base.is_empty() {
+                return Ok(base);
+            }
+        }
+    }
+    Err(Error::Usage("no upstream branch and no origin/HEAD to start from: push the branch, or name a commit with --base".into()))
+}
+
 /// Counts the NUL-separated entries in `out`.
 fn count_entries(out: &[u8]) -> usize {
     out.split(|b| *b == 0).filter(|part| !part.is_empty()).count()
@@ -310,7 +325,17 @@ fn repo_from_url(url: &str) -> Option<String> {
 
 /// Scans `worktree`: the tracked changes against `HEAD`, and only the counts of what is left out.
 pub fn scan(worktree: &Path) -> Result<Scan, Error> {
-    let base = git_text(worktree, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    scan_against(worktree, "HEAD")
+}
+
+/// Scans `worktree` against commit `base`: every tracked file that differs from it, committed or not, and only the
+/// counts of what is left out. A box run's overlay is over a commit GitHub has (`mek box run`, #278), which `HEAD`
+/// may not be yet.
+pub fn scan_against(worktree: &Path, base: &str) -> Result<Scan, Error> {
+    if base.starts_with('-') {
+        return Err(Error::Usage(format!("not a commit: {base}")));
+    }
+    let base = git_text(worktree, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])?;
     if base.len() != 40 || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(Error::Usage(format!("HEAD is not a 40-digit commit id: {base}")));
     }
@@ -321,8 +346,8 @@ pub fn scan(worktree: &Path) -> Result<Scan, Error> {
         if branch.is_empty() { "HEAD".to_owned() } else { branch }
     };
 
-    // Only tracked changes against HEAD; renames come as delete(old) + upsert(new).
-    let diff = git(worktree, &["diff", "--name-status", "-z", "--find-renames", "HEAD"])?;
+    // Only tracked changes against the base; renames come as delete(old) + upsert(new).
+    let diff = git(worktree, &["diff", "--name-status", "-z", "--find-renames", &base])?;
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut parts = diff.split(|b| *b == 0);

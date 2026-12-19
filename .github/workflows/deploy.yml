@@ -28,7 +28,8 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The first build of the app (ci/Dockerfile's `web` stage) on a cold builder compiles Rune for wasm twice.
+    timeout-minutes: 150
     environment: production
     steps:
       - name: Is there a Fly token?
@@ -55,13 +56,39 @@ jobs:
       # The Fly app, public URL and repositories are repository variables (docs/hosting.md, Settings),
       # falling back to tinkworks' names; `--app` overrides fly.toml's `app`, and `-e` overrides
       # fly.toml's MEK_GITHUB_REPOSITORIES, so another install sets names and edits nothing.
+      # The machines' image (ci/machine/Dockerfile, docs/machines.md), first: the server about to be deployed
+      # names it, so `mek job` on a machine always speaks the server's protocol. Pushed to the app's own
+      # registry on Fly, labeled with the commit.
+      - name: Machine image
+        if: steps.token.outputs.set == 'true'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ vars.FLY_APP || 'mek' }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        # Depot's builder went silent mid-build four times on 2026-12-19 (12:55, 13:06, 13:32 and 13:50 UTC, for 9 to
+        # 22 min, where a warm build takes 70 s): builds go to Fly's own builder (a machine in the org that
+        # `flyctl` can inspect) first, and to Depot only when that fails or runs past its `timeout`.
+        run: |
+          build() {
+            timeout 30m flyctl deploy --app "$FLY_APP" --remote-only --build-only --push \
+              --config ci/machine/fly.toml --image-label "machine-$SHA" "$@"
+          }
+          build --depot=false || build --depot=true
       - name: Deploy
         if: steps.token.outputs.set == 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           REPOSITORIES: ${{ vars.MEK_GITHUB_REPOSITORIES || 'tinkworks/mek' }}
-        run: flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES"
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        # As above; a cold build of the server compiles Rune natively and for wasm, so it gets longer: on a new
+        # shared-cpu-8x Fly builder (2026-12-19) it was still compiling after 28 min, with most of the web stage left.
+        run: |
+          deploy() {
+            timeout 75m flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
+              -e MEK_MACHINE_IMAGE="registry.fly.io/$FLY_APP:machine-$SHA" "$@"
+          }
+          deploy --depot=false || deploy --depot=true
       - name: The public address answers
         if: steps.token.outputs.set == 'true'
         env:

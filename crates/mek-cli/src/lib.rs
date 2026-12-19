@@ -8,6 +8,7 @@
 //! - [`Target`] is the server and repository a question is about, and [`Token::find`] the token for that
 //!   server. A token goes to its own server only.
 //! - [`Text`] is what strangers wrote, made safe to show.
+//! - [`stack`] is a branch's change requests, one per commit, and how they restack and land.
 //!
 //! This crate knows nothing of mek's server, so a program can have one without the other.
 
@@ -22,10 +23,12 @@ pub mod fake;
 mod github;
 pub mod hook;
 mod host;
+pub mod hosts;
 mod log;
 pub mod mcp;
 mod model;
 mod private;
+pub mod stack;
 mod table;
 mod text;
 mod time;
@@ -38,7 +41,7 @@ pub use budget::Budget;
 pub use change::Writes;
 pub use error::Error;
 pub use github::GitHub;
-pub use host::{Asked, Host, Machine, Repository, Surroundings, Target};
+pub use host::{Asked, Host, Machine, Repository, Surroundings, Target, mek_server};
 pub use log::FirstError;
 pub use model::{Check, Checks, Filter, Job, Quota, Run, Runs, State, Verdict};
 pub use table::{Context, Kind, Limits, Need, OPERATIONS, Operation, Param, Safety};
@@ -225,9 +228,9 @@ fn writes(around: &dyn Surroundings) -> Option<Arc<Writes>> {
 }
 
 async fn ask(question: Question, around: &dyn Surroundings) -> Result<u8, Error> {
-    // Settings live on mek's own server, so asking for them needs no GitHub token.
+    // Settings and sessions live on mek's own server, so asking for them needs no GitHub token.
     let mut asked = question.asked.clone();
-    if question.operation.command.0 == "settings" && asked.host.is_none() {
+    if matches!(question.operation.command.0, "settings" | "session") && asked.host.is_none() {
         asked.host = Some("mek".to_owned());
     }
     let mut ctx = connect(&asked, around, Limits::TERMINAL, None, |doing| eprintln!("{doing}"))?;

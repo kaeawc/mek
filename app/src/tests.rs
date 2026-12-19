@@ -184,14 +184,8 @@ fn going_somewhere_is_a_row_key_or_palette_never_a_button() {
 /// A list row with a destination opens it on one click; pointing at it only previews.
 #[test]
 fn a_row_that_leads_somewhere_opens_on_click() {
-    for (chunk, level) in [
-        ("changes", Scope::You),
-        ("repos", Scope::You),
-        ("dir", Scope::Dir),
-        ("org", Scope::Org),
-        ("files", Scope::Change),
-        ("search", Scope::You),
-    ] {
+    for (chunk, level) in [("changes", Scope::You), ("repos", Scope::You), ("dir", Scope::Dir), ("org", Scope::Org), ("search", Scope::You)]
+    {
         let mut rt = runtime_at((1440.0, 900.0));
         rt.update(move |s, tx| {
             s.dir = "payments".into();
@@ -369,6 +363,12 @@ fn runtime_at(size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+/// The tab list with every tab, nothing pinned or folded: the "Everything" preset.
+fn every_tab(rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.pins = mek_ux::nav::Pins::preset("all").expect("the every-tab preset"));
+    settle(rt);
+}
+
 /// Elements that reach past the window's width, outside any box that scrolls sideways.
 fn overflow(rt: &Runtime<State>, w: f32) -> Vec<String> {
     let els = rt.elements();
@@ -427,6 +427,7 @@ fn every_surface_fits_every_size() {
 #[test]
 fn a_phone_has_one_tab_row_at_the_top_and_sheets() {
     let mut rt = runtime_at((360.0, 740.0));
+    every_tab(&mut rt);
     // One row of tabs under the top bar, scrolling sideways: yours at your scope.
     let nav = rect(&rt, "nav").expect("the tab row");
     let top = rect(&rt, "top").expect("the top bar");
@@ -513,7 +514,8 @@ fn what_fits_has_no_fold() {
         let toggles: Vec<_> = rt
             .elements()
             .into_iter()
-            .filter(|e| on_screen(e) && e.expanded.is_some() && e.key.as_deref() != Some("actions-more"))
+            // The tab list's More is what the person chose not to pin, not a fold for room.
+            .filter(|e| on_screen(e) && e.expanded.is_some() && !matches!(e.key.as_deref(), Some("actions-more" | "nav-more")))
             .map(|e| e.path)
             .collect();
         assert!(toggles.is_empty(), "settings at {size:?} has toggles: {toggles:?}");
@@ -560,6 +562,7 @@ fn every_corner_is_the_one_radius() {
         ("surfaces/change.rs", include_str!("surfaces/change.rs")),
         ("surfaces/ci.rs", include_str!("surfaces/ci.rs")),
         ("surfaces/code.rs", include_str!("surfaces/code.rs")),
+        ("surfaces/files.rs", include_str!("surfaces/files.rs")),
         ("surfaces/inbox.rs", include_str!("surfaces/inbox.rs")),
         ("surfaces/issues.rs", include_str!("surfaces/issues.rs")),
         ("surfaces/pipeline.rs", include_str!("surfaces/pipeline.rs")),
@@ -839,6 +842,98 @@ fn the_feed_flows_into_the_surfaces() {
     assert!(rt.find(&format!("decision-live-{id}")).is_some(), "a new decision shows in place");
 }
 
+/// Coming back on a phone to mek-fake's seeded twin: the red main that waits on you is a decision
+/// whose one detail is its first error; three decisions show and the rest fold into one line.
+#[test]
+fn the_twin_red_main_shows_its_first_error_and_the_rest_fold() {
+    let mut rt = runtime_at((360.0, 740.0));
+    let rs = live::Source::pull(&mut twin::Twin::new(twin::SEED), 0.0);
+    rt.update(move |s, _| {
+        s.feed.apply_all(rs);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let main = rt.state.feed.decisions().into_iter().find(|r| r.id.ends_with("/main")).cloned().expect("a red main waits on you");
+    let first = main.msg.clone().expect("with its first error");
+    let key = format!("decision-live-detail-{}", main.id);
+    let detail =
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect("the red main is one of the first three");
+    assert!(on_screen(&detail));
+    assert_eq!(detail.text.as_deref(), Some(first.as_str()), "its one detail is the first error");
+    let shown = rt
+        .elements()
+        .into_iter()
+        .filter(|e| on_screen(e) && e.key.as_deref().is_some_and(|k| k.starts_with("decision-") && !k.starts_with("decision-live-detail-")))
+        .count();
+    assert_eq!(shown, 3, "a phone shows three decisions");
+    assert!(rt.find("fold-over").is_some(), "the rest fold into one line");
+    rt.click(&format!("decision-live-{}", main.id));
+    settle(&mut rt);
+    let repo = main.id.strip_suffix("/main").expect("a main's path");
+    assert!(!REPOS.contains(&repo), "the twin's repository, not the mock's: {repo}");
+    assert_eq!(rt.state.chunk(), "queue", "a red main opens on its repository's checks");
+    assert_eq!(rt.state.repo, repo);
+    assert_eq!(rt.state.urls.last(), Some(&(true, format!("{BASE}/{TENANT}/{repo}/checks"))), "the route carries the repository");
+}
+
+/// Where a live decision opens: its own repository, and its change when it has one.
+#[test]
+fn a_live_decision_opens_in_its_own_repository() {
+    use surfaces::inbox::live_opens;
+    assert_eq!(live_opens("quill/main"), (Some("quill".into()), None, "queue"));
+    assert_eq!(live_opens("quill/cr/17"), (Some("quill".into()), Some(17), "review"));
+    assert_eq!(live_opens("site/500/review"), (Some("site".into()), Some(500), "review"));
+    assert_eq!(live_opens("agents/a1/s2"), (None, None, "agents"));
+    assert_eq!(live_opens("billing/tenant"), (None, None, "billing"));
+    assert_eq!(live_opens("billing/main"), (Some("billing".into()), None, "queue"), "a repository named like a surface");
+    assert_eq!(live_opens("request/9"), (None, None, "review"));
+}
+
+/// main's moment follows main: on the twin, the app's main is red exactly while one of the
+/// twin's mains is, and when the last red main turns green the main-green moment plays.
+#[test]
+fn the_twins_main_turning_green_plays_main_green() {
+    let mut rt = runtime();
+    rt.update(|s, _| s.awaiting_first_green = false);
+    let mut played = false;
+    // Every 30 seconds for six hours on screen: seed 3's mains are first all green after four and
+    // a half.
+    for n in 0..=720 {
+        let n = n * 30;
+        rt.update(move |s, _| {
+            s.pull(f64::from(n));
+        });
+        let was_red = rt.state.main_red;
+        rt.frame(DT);
+        let any_red = rt.state.feed.records.iter().any(|r| r.id.ends_with("/main") && r.state != activity::Status::Done);
+        if rt.state.feed.series.health.is_empty() {
+            continue;
+        }
+        assert_eq!(rt.state.main_red, any_red, "at {n} s");
+        if was_red && !any_red {
+            assert!(matches!(rt.state.delight, Some((delight::Moment::MainGreen, _))), "at {n} s: {:?}", rt.state.delight);
+            played = true;
+            break;
+        }
+    }
+    assert!(played, "the twin's mains all turn green within six hours on screen");
+}
+
+/// No main heard of, no first green: a first batch of change records leaves the moment waiting.
+#[test]
+fn a_first_batch_without_a_main_record_plays_no_first_green() {
+    let mut rt = runtime();
+    rt.update(|s, _| {
+        s.awaiting_first_green = true;
+        s.main_red = true;
+        s.delight = None;
+        s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1")]);
+    });
+    rt.frame(DT);
+    assert!(rt.state.delight.is_none(), "{:?}", rt.state.delight);
+    assert!(rt.state.awaiting_first_green && rt.state.main_red);
+}
+
 /// The filled button opens two to four cards; a card's evidence highlights what it cites and
 /// goes back; choosing runs its action and says "Done" with Undo.
 #[test]
@@ -1010,11 +1105,93 @@ fn settings_show_where_each_value_comes_from() {
     let label = |rt: &Runtime<State>, k: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
     };
-    assert!(label(&rt, "setting-review.required").contains("from payments/"), "{}", label(&rt, "setting-review.required"));
+    assert!(label(&rt, "differ-review.required").contains("from payments/"), "{}", label(&rt, "differ-review.required"));
     // Every group is a section of the one page: no tabs to press.
     assert!(rt.find("settings-group-3").is_some());
-    assert!(label(&rt, "setting-ci.machine").contains("set here"));
+    assert!(label(&rt, "differ-ci.machine").contains("set on ledger"));
+    assert!(rt.find("setting-ci.machine").is_none(), "a difference shows once, above the groups");
     assert!(label(&rt, "setting-billing.limit").contains("from org"));
+}
+
+/// A repository's Settings open on what differs from the org's defaults: the question counts
+/// them, each row says it in words and where it is set, and the side gives the exact key and what
+/// it replaces.
+#[test]
+fn settings_of_a_repository_open_on_what_differs_from_the_org() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "settings", tx));
+    settle(&mut rt);
+    let label = |rt: &Runtime<State>, k: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(label(&rt, "answer"), "3 settings differ from northwind; 1 is set on ledger.");
+    assert_eq!(label(&rt, "differ-ci.machine"), "checks run on shared-cpu-2x, set on ledger, replaces shared-cpu-1x from org");
+    assert_eq!(label(&rt, "differ-review.required"), "2 people review, from payments/, replaces 1 person from org");
+    assert!(rt.find("differ-billing.limit").is_none(), "the org's own default is not a difference");
+    assert!(rt.find("settings-differ-detail").is_some(), "the side names the first");
+    rt.click("differ-review.required");
+    settle(&mut rt);
+    let side = rt.elements().into_iter().filter(|e| e.path.contains("settings-differ-detail")).filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(side.iter().any(|t| t == "review.required") && side.iter().any(|t| t.contains("Sam Rivera")), "{side:?}");
+    // site gets its stale time from web/: the org's audit entry is not who set it.
+    rt.update(|s, tx| s.go_repo("site", tx));
+    settle(&mut rt);
+    assert_eq!(label(&rt, "answer"), "1 setting differs from northwind, set above site.");
+    let side = rt.elements().into_iter().filter(|e| e.path.contains("settings-differ-detail")).filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(side.iter().any(|t| t == "5 days from org") && !side.iter().any(|t| t.contains("Sam Rivera")), "{side:?}");
+}
+
+/// A change's Checks say first whose failure it is: lint fails the same way on main, so the page
+/// names main's fix and offers to wait for it, and the card under the question says so.
+#[test]
+fn a_changes_checks_say_whose_failure_it_is() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "ci", tx));
+    settle(&mut rt);
+    let label = |rt: &Runtime<State>, k: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(label(&rt, "answer"), "lint fails as it does on main; #417 fixes it.");
+    let why = rt.elements().into_iter().filter(|e| e.path.contains("ci-why")).filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(why.iter().any(|t| t == "not this change") && why.iter().any(|t| t.contains("#409")), "{why:?}");
+}
+
+/// The pipeline is a graph: the whole of it fits at first, a job opens its quick inspect on the
+/// side without leaving it, its steps and log unfold in place, a stage folds to one node, and the
+/// controls zoom and mark the slowest path.
+#[test]
+fn the_pipeline_graph_inspects_folds_and_zooms_in_place() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "pipeline", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "#412: 2 red, 1 running, 5 reused.");
+    let texts = |rt: &Runtime<State>, under: &str| {
+        rt.elements().into_iter().filter(|e| e.path.contains(under)).filter_map(|e| e.text).collect::<Vec<_>>()
+    };
+    assert!(texts(&rt, "pipeline-inspect").iter().any(|t| t == "lint"), "the first red job is inspected");
+    rt.click("node-test-postgres");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "pipeline", "inspecting stays on the graph");
+    assert!(texts(&rt, "pipeline-inspect").iter().any(|t| t == "test-postgres"));
+    rt.click("pipeline-dive");
+    settle(&mut rt);
+    assert!(texts(&rt, "pipeline-log").iter().any(|t| t.contains("retries_backoff")), "the log unfolds in place");
+    rt.click("stage-2");
+    settle(&mut rt);
+    assert!(rt.find("node-stage-2").is_some() && rt.find("node-lint").is_none(), "a folded stage is one node");
+    rt.click("node-stage-2");
+    settle(&mut rt);
+    assert!(rt.find("node-lint").is_some());
+    rt.click("zoom-in");
+    settle(&mut rt);
+    assert!(rt.state.pipe.is_some(), "zooming moves the camera");
+    rt.click("zoom-fit");
+    settle(&mut rt);
+    assert!(rt.state.pipe.is_none(), "Fit shows the whole graph again");
+    rt.click("slowest");
+    settle(&mut rt);
+    assert!(rt.state.pipe_slowest);
 }
 
 /// The breadcrumb names org, directory and repository, each a way to its scope; with
@@ -1022,6 +1199,7 @@ fn settings_show_where_each_value_comes_from() {
 #[test]
 fn the_breadcrumb_switches_with_directories_shown_and_hidden() {
     let mut rt = runtime_at((1440.0, 900.0));
+    every_tab(&mut rt);
     rt.update(|s, tx| s.go_at(Scope::Repo, "repo", tx));
     settle(&mut rt);
     assert!(rt.find("crumb-org").is_some() && rt.find("crumb-dir-payments").is_some() && rt.find("crumb-repo").is_some());
@@ -1170,7 +1348,6 @@ fn delight_is_brief_and_respects_reduced_motion() {
 /// A live update to one row rebuilds that row only.
 #[test]
 fn a_live_update_rebuilds_only_its_row() {
-    use std::sync::atomic::Ordering;
     let mut rt = runtime_at((1440.0, 2000.0));
     let recs: Vec<activity::Record> = (0..3)
         .map(|i| activity::Record::blocked(&format!("ledger/{i}/review"), "mek", activity::Kind::Question).title(&format!("Decide {i}")))
@@ -1181,12 +1358,12 @@ fn a_live_update_rebuilds_only_its_row() {
     settle(&mut rt);
     deeper(&mut rt);
     settle(&mut rt);
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| {
         s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1, again")]);
     });
     rt.frame(DT);
-    let built = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before;
+    let built = surfaces::inbox::live_builds() - before;
     assert_eq!(built, 1, "one record changed, one row rebuilt");
 }
 
@@ -1331,6 +1508,112 @@ fn one_tab_list_at_every_width() {
             assert_eq!(tabs_on, vec![format!("tab-{}", rt.state.chunk())], "{chunk} at {size:?}: one tab highlighted, its own");
         }
     }
+}
+
+/// A person moves the tab list to the top from a tablet up (owner, 2026-12-18): it is then a
+/// row over the panes, the only tab list, every tab in it, and the panes take the window's
+/// width; moving it back makes it the sidebar again. A phone's is a row whatever is chosen.
+#[test]
+fn the_tab_list_sits_where_the_person_chose() {
+    for &size in SIZES {
+        let phone = ui::form_for(size.0) == ui::Form::Phone;
+        let mut rt = runtime_at(size);
+        every_tab(&mut rt);
+        rt.update(|s, _| s.tab_place = TabPlace::Top);
+        for (level, chunk) in [(Scope::You, "inbox"), (Scope::Repo, "queue"), (Scope::Change, "review"), (Scope::Org, "settings")] {
+            rt.update(move |s, tx| s.go_at(level, chunk, tx));
+            settle(&mut rt);
+            let els = rt.elements();
+            assert_eq!(els.iter().filter(|e| !e.exiting && e.role == "tablist").count(), 1, "{chunk} at {size:?}: one tab list");
+            let nav = rect(&rt, "nav").expect("the tab list");
+            let panes = rect(&rt, "panes").expect("the panes");
+            assert!(nav[1] + nav[3] <= panes[1] + 0.5 && (nav[2] - size.0).abs() < 1.0, "{chunk} at {size:?}: a row on top: {nav:?}");
+            assert!(panes[0] < 0.5 && (panes[2] - size.0).abs() < 1.0, "{chunk} at {size:?}: the panes take the width: {panes:?}");
+            let tabs = els.iter().filter(|e| !e.exiting && e.role == "tab").count();
+            if !phone {
+                let groups = tab_groups(level);
+                let all: usize = groups.iter().map(|(_, t)| t.len()).sum();
+                assert!(rt.find("nav-search").is_none(), "the top bar keeps search");
+                if ui::form_for(size.0) == ui::Form::Wide || groups.len() == 1 {
+                    assert_eq!(tabs, all, "{chunk} at {size:?}: every tab, nothing folded");
+                    assert!(rt.find("tabs-more").is_none());
+                } else {
+                    assert_eq!(tabs, groups[0].1.len(), "{chunk} at {size:?}: the scope's tabs, yours folded");
+                    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tabs-more")).expect("Yours");
+                    assert!(more.label.as_deref().is_some_and(|l| l.starts_with("Yours")), "its name is what it shows: {:?}", more.label);
+                    rt.click("tabs-more");
+                    settle(&mut rt);
+                    let open = rt.elements().iter().filter(|e| !e.exiting && e.role == "tab").count();
+                    assert_eq!(open, all, "{chunk} at {size:?}: Yours shows them in place");
+                    assert!(!rt.state.tabs_more, "a phone's More is its own");
+                    rt.click("tabs-more");
+                    settle(&mut rt);
+                }
+            }
+            let over = overflow(&rt, size.0);
+            assert!(over.is_empty(), "{chunk} at {size:?} reaches past the window:\n{}", over.join("\n"));
+        }
+        // Split, the panes share what is under the row.
+        if !phone {
+            rt.update(|s, tx| s.split(Dir::Right, tx));
+            settle(&mut rt);
+            let nav = rect(&rt, "nav").expect("the tab list");
+            for id in rt.state.panes.visible() {
+                let r = pane_rect(&rt, id);
+                assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "pane {id} at {size:?} under the row: {r:?}");
+            }
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
+            settle(&mut rt);
+            let id = rt.state.panes.focus();
+            let r = pane_rect(&rt, id);
+            assert!(r[1] >= nav[1] + nav[3] - 0.5 && r[1] + r[3] <= size.1 + 0.5, "maximized at {size:?} under the row: {r:?}");
+            rt.update(|s, tx| {
+                pane_action(s, "app.pane.maximize", tx);
+            });
+            rt.update(|s, tx| {
+                let id = s.panes.focus();
+                s.close_pane(id, tx);
+            });
+        }
+        rt.update(|s, _| s.tab_place = TabPlace::Side);
+        settle(&mut rt);
+        let nav = rect(&rt, "nav").expect("the tab list");
+        if phone {
+            assert!((nav[2] - size.0).abs() < 1.0, "a phone's stays a row: {nav:?}");
+        } else {
+            assert!(nav[0] < 0.5 && nav[3] > size.1 * 0.5 && nav[2] < size.0 * 0.5, "back on the left at {size:?}: {nav:?}");
+        }
+    }
+}
+
+/// The place is chosen from the You menu and the palette, from a tablet up; a phone offers
+/// neither, since its tabs have one place.
+#[test]
+fn the_tabs_move_from_the_menu_and_the_palette() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("avatar");
+    settle(&mut rt);
+    rt.click("tabs-place");
+    settle(&mut rt);
+    assert_eq!(rt.state.tab_place, TabPlace::Top, "the menu moves them to the top");
+    assert!(palette_rows_at("tabs", false).contains(&PaletteRow::TabsPlace));
+    assert!(!palette_rows_at("tabs", true).contains(&PaletteRow::TabsPlace), "not on a phone");
+    rt.update(|s, tx| {
+        open_palette(s, tx);
+    });
+    settle(&mut rt);
+    assert!(rt.find("palette-tabs-place").is_some());
+    rt.update(|s, _| s.yours_open = true);
+    rt.update(|s, tx| choose(s, PaletteRow::TabsPlace, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.tab_place, TabPlace::Side, "the palette moves them back");
+    assert!(!rt.state.yours_open, "moving folds your tabs again");
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.click("avatar");
+    settle(&mut phone);
+    assert!(phone.find("tabs-place").is_none(), "nothing to move on a phone");
 }
 
 fn pane_rect(rt: &Runtime<State>, id: PaneId) -> [f32; 4] {
@@ -1629,26 +1912,98 @@ fn focusing_a_pane_replaces_the_address() {
     assert!(kept.is_some_and(|c| c == "review" || c == "issues"), "the other pane keeps its view: {kept:?}");
 }
 
-/// Every pane key is the prefix and one plain key: none is a browser's or a desktop's, and
-/// none is one modifier from a destructive one (review finding 4).
+/// The pane keys are the owner's (2026-12-18): Cmd-D, Shift-Cmd-D and Cmd-W, each also a
+/// chord under the prefix for a browser tab, which keeps Cmd-W; the rest are the prefix and one
+/// plain key. None is taken by a surface's action, and the README lists them all.
 #[test]
-fn pane_keys_collide_with_nothing() {
-    // Browser and desktop keys, and the app's own that do something that can't be taken back.
+fn pane_keys_are_the_owners_and_collide_with_nothing() {
+    let key = |id: &str| PANE_ACTIONS.iter().find(|a| a.id == id).expect(id);
+    assert_eq!(key("app.pane.split-right").key, "mod+d");
+    assert_eq!(key("app.pane.split-down").key, "mod+shift+d");
+    assert_eq!(key("app.pane.close").key, "mod+w");
     let taken = ["mod+alt+right", "mod+alt+left", "ctrl+alt+up", "ctrl+alt+down", "mod+alt+w", "f6", "shift+f6", "mod+shift+backslash"];
+    let mut all = Vec::new();
     for a in PANE_ACTIONS {
-        let (prefix, second) = a.key.split_once(' ').unwrap_or_else(|| panic!("{} is a chord", a.id));
-        assert_eq!(prefix, PANE_PREFIX, "{}", a.id);
-        assert!(!second.contains('+'), "{}: the second key is plain", a.id);
-        assert!(!["w", "q", "t", "enter", "r"].contains(&second), "{}: held with Cmd, {second} closes, quits or merges", a.id);
-        assert!(!taken.contains(&a.key), "{}", a.id);
+        for k in std::iter::once(a.key).chain(a.chord) {
+            if let Some((prefix, second)) = k.split_once(' ') {
+                assert_eq!(prefix, PANE_PREFIX, "{}", a.id);
+                assert!(!second.contains('+'), "{}: the second key is plain", a.id);
+                assert!(!["w", "q", "t", "enter", "r"].contains(&second), "{}: held with Cmd, {second} closes, quits or merges", a.id);
+            } else {
+                assert!(a.chord.is_some_and(|c| c.starts_with(PANE_PREFIX)), "{}: a one-stroke key has its chord too", a.id);
+            }
+            assert!(!taken.contains(&k), "{}", a.id);
+            all.push(k);
+        }
     }
+    let unique: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "a pane key twice");
     for a in ACTIONS.iter().filter_map(|a| a.key) {
-        assert!(!rune_keys(a).starts_with(PANE_PREFIX), "{a} shares the pane prefix");
+        let k = rune_keys(a);
+        assert!(!k.starts_with(PANE_PREFIX), "{a} shares the pane prefix");
+        assert!(!all.contains(&k.as_str()), "{a} is a pane key");
     }
     let readme = include_str!("../README.md");
     for a in PANE_ACTIONS {
         assert!(readme.contains(a.label), "app/README.md lists {}", a.label);
     }
+    for k in ["Cmd-D", "Shift-Cmd-D", "Cmd-W"] {
+        assert!(readme.contains(k), "app/README.md names {k}");
+    }
+}
+
+fn cmd(rt: &mut Runtime<State>, c: &str, shift: bool) {
+    rt.key(KeyEvent { key: Key::Text(c.into()), mods: Mods { cmd: true, shift, ..Mods::default() } });
+    settle(rt);
+}
+
+/// Cmd-D splits right and Shift-Cmd-D down; Cmd-W closes the focused pane, and the last one
+/// closes the window. The prefix chords do the same.
+#[test]
+fn cmd_d_splits_and_cmd_w_closes() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    cmd(&mut rt, "d", false);
+    assert_eq!(rt.state.panes.len(), 2, "Cmd-D splits");
+    let right = rt.state.panes.focus();
+    let first = rt.state.panes.visible().into_iter().find(|id| *id != right).expect("the first pane");
+    let (a, b) = (pane_rect(&rt, first), pane_rect(&rt, right));
+    assert!(b[0] > a[0] + 1.0 && (b[1] - a[1]).abs() < 1.0, "beside it: {a:?} {b:?}");
+    cmd(&mut rt, "d", true);
+    assert_eq!(rt.state.panes.len(), 3, "Shift-Cmd-D splits");
+    let down = rt.state.panes.focus();
+    let (b, c) = (pane_rect(&rt, right), pane_rect(&rt, down));
+    assert!(c[1] > b[1] + 1.0 && (c[0] - b[0]).abs() < 1.0, "under it: {b:?} {c:?}");
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 2, "Cmd-W closes the focused pane");
+    assert!(!rt.state.panes.visible().contains(&down));
+    pane_key(&mut rt, Key::Text("x".into()));
+    assert_eq!(rt.state.panes.len(), 1, "the chord closes one too");
+    // The last pane: the chord and the palette close nothing; only Cmd-W closes the window.
+    pane_key(&mut rt, Key::Text("x".into()));
+    rt.update(|s, tx| {
+        pane_action(s, "app.pane.close", tx);
+    });
+    assert!(!rt.state.window_closed, "only Cmd-W closes the window");
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 1);
+    assert!(rt.state.window_closed, "the last pane's Cmd-W closes the window");
+    // A host may send the shifted letter.
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.key(KeyEvent { key: Key::Text("D".into()), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
+    settle(&mut rt);
+    assert_eq!(rt.state.panes.len(), 2, "Shift-Cmd-D as D splits too");
+}
+
+/// A phone shows one pane: Cmd-D and Cmd-W change nothing there.
+#[test]
+fn a_phone_ignores_the_pane_keys() {
+    let mut rt = runtime_at((390.0, 844.0));
+    cmd(&mut rt, "d", false);
+    cmd(&mut rt, "d", true);
+    cmd(&mut rt, "w", false);
+    assert_eq!(rt.state.panes.len(), 1);
+    assert!(!rt.state.window_closed);
 }
 
 /// A phone shows one pane: no split in the palette or the keys; Search is one tap; the tab row
@@ -1677,7 +2032,7 @@ fn a_phone_shows_one_pane_and_folds_its_tabs() {
     assert!(tabs(&rt) > folded, "More shows the rest in place");
     // Settings: the first group open, the rest a tap away.
     deeper(&mut rt);
-    assert!(rt.find("setting-review.required").is_some(), "Policies, the first group, is open");
+    assert!(rt.find("differ-review.required").is_some(), "what differs leads");
     assert!(rt.find("setting-billing.limit").is_none(), "Limits is folded");
     assert!(rt.find("settings-fold-3").is_some());
     // Search is one tap.
@@ -1690,7 +2045,6 @@ fn a_phone_shows_one_pane_and_folds_its_tabs() {
 /// an idle build rebuilds none (review finding 7).
 #[test]
 fn two_inbox_panes_keep_their_own_live_rows() {
-    use std::sync::atomic::Ordering;
     let mut rt = runtime_at((1440.0, 2000.0));
     let recs: Vec<activity::Record> = (0..3)
         .map(|i| activity::Record::blocked(&format!("ledger/{i}/review"), "mek", activity::Kind::Question).title(&format!("Decide {i}")))
@@ -1705,16 +2059,16 @@ fn two_inbox_panes_keep_their_own_live_rows() {
         let key = surfaces::inbox::live_memo_id(Some(id), "ledger/1/review");
         assert_eq!(in_pane(&rt, id, &key).len(), 1, "pane {id} shows the live row");
     }
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| s.toast = Some("idle".into()));
     rt.frame(DT);
-    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 0, "nothing changed, nothing rebuilt");
-    let before = surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed);
+    assert_eq!(surfaces::inbox::live_builds() - before, 0, "nothing changed, nothing rebuilt");
+    let before = surfaces::inbox::live_builds();
     rt.update(|s, _| {
         s.feed.apply_all(vec![activity::Record::blocked("ledger/1/review", "mek", activity::Kind::Question).title("Decide 1, again")]);
     });
     rt.frame(DT);
-    assert_eq!(surfaces::inbox::LIVE_BUILDS.load(Ordering::Relaxed) - before, 2, "one record changed: its row, once per pane");
+    assert_eq!(surfaces::inbox::live_builds() - before, 2, "one record changed: its row, once per pane");
 }
 
 /// Model test of the shell's panes: random splits, closes, focus moves (by press, key and an
@@ -1794,5 +2148,782 @@ fn model_each_pane_keeps_what_it_shows() {
             let v = rt.state.panes.view(id).expect("a view");
             assert_eq!((v.route.surface, v.route.level, v.view.lens), oracle[&id], "pane {id} shows what it showed");
         }
+    }
+}
+
+/// A window kept as a session comes back as it was: its panes, each at its address and showing
+/// what it showed, the focus, the maximized pane, the tab list's place and pins, and the theme.
+#[test]
+fn a_kept_window_comes_back_as_it_was() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    rt.update(|s, tx| {
+        s.sel[s.surface] = 2;
+        s.split(Dir::Right, tx);
+        s.go_change(77, tx);
+        s.lens = 1;
+        s.scope = 2;
+        s.detail_open = true;
+        s.split(Dir::Down, tx);
+        s.go_chunk("queue", tx);
+        s.theme = ThemeMode::Dark;
+        s.tab_place = TabPlace::Top;
+        s.pins.pin("issues");
+    });
+    settle(&mut rt);
+    let kept = session::session_of(&rt.state);
+    assert!(kept.encode().contains("nav pins changes,milestones,inbox,issues\n"), "the pins the person chose");
+    assert_eq!(kept.panes().len(), 3);
+    assert_eq!(kept.focus, 2, "the last pane split off has the focus");
+    let text = kept.encode();
+    let back = mek_ux::session::Session::decode(&text).expect("what the app keeps, the server takes");
+    assert_eq!(back, kept);
+
+    let mut fresh = runtime_at((1440.0, 900.0));
+    fresh.update(move |s, tx| s.restore(&back, tx));
+    settle(&mut fresh);
+    let s = &fresh.state;
+    assert_eq!(s.panes.len(), 3);
+    assert_eq!(s.theme, ThemeMode::Dark);
+    assert_eq!(s.tab_place, TabPlace::Top);
+    assert_eq!(s.pins.list(), Some(&["changes", "milestones", "inbox", "issues"][..]));
+    assert_eq!(s.chunk(), "queue", "the focused pane is the one that had the focus");
+    assert_eq!(session::session_of(s), kept, "keeping it again gives the same session");
+    let leaves = s.panes.leaves();
+    let first = s.panes.view(leaves[0]).expect("first pane");
+    assert_eq!(SURFACES[first.route.surface].chunk, "changes");
+    assert_eq!(first.view.sel[first.route.surface], 2);
+    let second = s.panes.view(leaves[1]).expect("second pane");
+    assert_eq!((second.route.number, second.view.lens, second.view.scope, second.view.detail_open), (77, 1, 2, true));
+    assert_eq!(s.urls.last(), Some(&(false, s.path(s.surface))), "the address is the focused pane's, in place of the one there");
+}
+
+/// A session the command line or another version wrote still opens: one pane at its address, and
+/// a path the app doesn't know opens your inbox.
+#[test]
+fn any_kept_session_opens() {
+    let mut rt = runtime();
+    let one = mek_ux::session::Session::single("/northwind/ledger/changes/9");
+    rt.update(move |s, tx| s.restore(&one, tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 9));
+
+    let mut gone = mek_ux::session::Session::single("/no/such/place/here/at/all");
+    gone.maximized = Some(0);
+    rt.update(move |s, tx| s.restore(&gone, tx));
+    settle(&mut rt);
+    assert_eq!(rt.state.surface, 0, "the inbox");
+    assert_eq!(rt.state.panes.maximized(), Some(rt.state.panes.focus()));
+}
+
+/// At most three choices before a fold, on every surface that asks: the rest open in place.
+#[test]
+fn three_choices_show_before_the_fold() {
+    for chunk in ["review", "inbox"] {
+        let mut rt = runtime_at((1440.0, 900.0));
+        open(&mut rt, chunk);
+        let n = choices::question(chunk).map_or(0, |q| q.choices.len());
+        let shown = |rt: &Runtime<State>| (0..n).filter(|i| rt.find(&format!("choice-{i}")).is_some()).count();
+        assert_eq!(shown(&rt), n.min(ui::FIRST_CHOICES), "{chunk}");
+        if n > ui::FIRST_CHOICES {
+            rt.click(ui::choices_more_key(chunk));
+            settle(&mut rt);
+            assert_eq!(shown(&rt), n, "{chunk}: the fold opens the rest");
+        }
+    }
+    // Opening the fold on one surface leaves another's closed.
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "review");
+    rt.click(ui::choices_more_key("review"));
+    settle(&mut rt);
+    open(&mut rt, "inbox");
+    let n = choices::question("inbox").map_or(0, |q| q.choices.len());
+    if n > ui::FIRST_CHOICES {
+        assert!(rt.find(&format!("choice-{}", ui::FIRST_CHOICES)).is_none(), "the inbox's fold is its own");
+    }
+}
+
+/// A change's files open on the question, the files that need you first; a file opens its diff in
+/// place, with who wrote each line and whether a test ran it; the settled files wait behind a fold.
+#[test]
+fn a_file_opens_its_diff_in_place() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.starts_with("Can #412 merge?"), "{answer}");
+    assert!(rt.find("file-0-diff").is_some(), "the first file that needs you is open");
+    assert!(rt.find("file-3").is_none(), "the settled files are folded");
+    rt.click("file-1");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "files", "a file opens in place, not on another surface");
+    assert!(rt.find("file-1-diff").is_some() && rt.find("file-0-diff").is_none(), "one diff open: the chosen file's");
+    assert!(!rt.state.detail_open, "no sheet over the diff");
+    rt.click("files-settled");
+    settle(&mut rt);
+    rt.click("file-3");
+    settle(&mut rt);
+    assert!(rt.find("file-3-diff").is_some(), "a settled file opens the same way");
+    rt.click("files-settled");
+    settle(&mut rt);
+    assert!(rt.find("file-0-diff").is_some(), "folding the open file's group opens the first that needs you");
+    rt.click("fact-rule");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "review", "the rule leads to where you approve");
+
+    let mut phone = runtime_at((390.0, 844.0));
+    phone.update(|s, tx| s.go_at(Scope::Change, "files", tx));
+    settle(&mut phone);
+    phone.click("answer");
+    settle(&mut phone);
+    assert!(phone.find("file-0-diff").is_some(), "a phone opens the same diff, a tap deeper");
+}
+
+/// A change's Overview tells its story: the latest steps, each concept named where it first
+/// happens, the earlier steps behind one fold, then what waits now.
+#[test]
+fn a_change_tells_its_story() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Change, "change", tx));
+    settle(&mut rt);
+    assert!(rt.find("change-story").is_some() && rt.find("story-now").is_some());
+    let steps = |rt: &Runtime<State>| (0..10).filter(|i| rt.find(&format!("story-{i}")).is_some()).count();
+    assert_eq!(steps(&rt), 3, "the latest three steps, the rest folded");
+    assert!(rt.find("story-4-concept").is_some(), "reuse is named where it happens");
+    rt.click("change-earlier");
+    settle(&mut rt);
+    assert_eq!(steps(&rt), 6, "the fold opens the earlier steps in place");
+    assert!(rt.find("story-0-concept").is_some(), "the grant is named at the ask");
+}
+
+/// Repositories lead with what is wrong: a red main first, saying who is on it, then where
+/// something waits on you or agents work; the side says its rules in words, not setting names.
+#[test]
+fn repositories_lead_with_what_is_wrong() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.repo_view = 2;
+        s.go_at(Scope::You, "repos", tx);
+    });
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger") && answer.contains("on it"), "{answer}");
+    deeper(&mut rt);
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(labels.iter().any(|l| l.contains("Approvals a change needs")), "the rules in words");
+    assert!(!labels.iter().any(|l| l == "review.required"), "no setting names on the list's side");
+    assert!(org::KEYS.iter().all(|k| org::plain(k) != "Setting"), "every setting has its words");
+    let opens = |i: usize| {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| {
+            s.repo_view = 2;
+            s.go_at(Scope::You, "repos", tx);
+        });
+        settle(&mut rt);
+        deeper(&mut rt);
+        rt.click(&format!("repo-list-{i}"));
+        settle(&mut rt);
+        rt.state.repo().to_string()
+    };
+    assert_eq!(opens(0), "ledger", "the red one is first and opens");
+    assert_eq!(opens(2), "infra", "an agent at work ranks above quiet ones listed before it");
+}
+
+/// Changes open on what waits on you, then checks, agents and what is ready; each group past its
+/// first rows, and the landed ones, wait behind a fold; a row opens its change.
+#[test]
+fn changes_group_by_what_they_wait_on() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "changes");
+    deeper(&mut rt);
+    let top = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
+    let you = top(&rt, "changes-you").expect("waiting on you");
+    let checks = top(&rt, "changes-checks").expect("waiting on checks");
+    assert!(you < checks, "you come before checks");
+    assert!(rt.find("changes-list-0").is_some() && rt.find("changes-list-1").is_some(), "what waits on you shows whole");
+    assert!(rt.find("changes-list-5").is_none(), "the landed ones are folded");
+    rt.click("changes-landed");
+    settle(&mut rt);
+    assert!(rt.find("changes-list-5").is_some(), "the fold opens in place");
+    rt.click("changes-list-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a row opens its change");
+}
+
+/// Search answers first: where it is defined and what changed it, then where it is used, then the
+/// changes that touch it, each opening. The palette finds the same things by name beside its
+/// commands, each row naming its `mek` command.
+#[test]
+fn search_answers_first_and_the_palette_finds_things() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "search");
+    deeper(&mut rt);
+    let answer = rect(&rt, "search-answer").expect("the answer");
+    let used = rect(&rt, "search-used").expect("where it is");
+    assert!(answer[1] < used[1], "the answer comes first");
+    rt.click("search-change-412");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number), ("change", 412), "a change that touches it opens");
+
+    assert!(!palette_rows("").iter().any(|r| matches!(r, PaletteRow::Find(_))), "only when asked");
+    let rows = palette_rows("412");
+    let i = rows.iter().find_map(|r| if let PaletteRow::Find(i) = r { Some(*i) } else { None }).expect("#412 is found");
+    assert_eq!(FINDS[i].cli, "mek pr view 412");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(move |s, tx| choose(s, PaletteRow::Find(i), tx));
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("change", "ledger", 412));
+    for f in FINDS {
+        let mut words = f.cli.split_whitespace().skip(1);
+        let (g, v) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let chunk = f.opens.chunk();
+        let reads = SURFACES.iter().any(|s| s.chunk == chunk && s.reads == (g, v));
+        let acts = ACTIONS.iter().any(|a| a.surface() == chunk && a.command == (g, v));
+        assert!(reads || acts, "{}: the command of where it opens ({chunk})", f.cli);
+        if let Opens::Change(_, n) = f.opens {
+            assert!(f.text.starts_with(&format!("#{n} ")), "{}: its title is the change's", f.text);
+        }
+    }
+}
+
+/// Agents open on the ones that wait on you, each saying what it is doing and on what it waits;
+/// the side says its grant in words, and no live bar sits under the question.
+#[test]
+fn agents_say_what_they_are_doing() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    open(&mut rt, "agents");
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("waits on you"), "{answer}");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t.starts_with("waits on you:")), "the first says on what it waits");
+    assert!(texts.iter().any(|t| t.starts_with("May push")), "the grant in words");
+    let q = rect(&rt, "answer").expect("the question");
+    let list = rect(&rt, "agent-list").expect("the list");
+    let between = rt.elements().into_iter().filter(|e| on_screen(e) && e.rect[1] > q[1] + q[3] && e.rect[1] + e.rect[3] < list[1]);
+    assert!(between.into_iter().all(|e| e.help.as_deref() != Some("Agent updates, live")), "no bar under the question");
+    assert!(rt.elements().iter().all(|e| !e.help.as_deref().is_some_and(|h| h.contains("updates, live"))), "nor beside");
+}
+
+/// People lists people and agents together, most able first, each saying what it can do in words;
+/// an agent's detail names the grant and who gave it.
+#[test]
+fn people_say_who_can_do_what() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "people", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "8 members: 4 people, 4 agents; 2 change rules.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "agent · can push and open changes · ledger"), "an agent reads as what its grant allows");
+    assert!(texts.iter().any(|l| l == "can change rules and merge · northwind"), "a role reads as what it allows");
+    assert!(texts.iter().any(|l| l == "agent · can send alerts and ask · 3 repositories"), "a grant that only alerts says so");
+    let names = ["Sam Rivera", "Ana Lima", "Lee Park", "waaagh-impl", "waaagh-fix", "waaagh-ops", "Kim Oduya", "review-bot"];
+    let order: Vec<&str> = texts.iter().map(String::as_str).filter(|l| names.contains(l)).take(names.len()).collect();
+    assert_eq!(order, names, "rules, then push, then ask, then comment; people before agents within each");
+    rt.click("people-list-3");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l.contains("g-17 for Sam Rivera")), "the detail names the grant and whose it is");
+    rt.click("people-agent");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "agents", "an agent's detail opens what it is doing");
+}
+
+/// The org's overview leads with a leaked secret, then the inbox's decisions in its order, then shows the org as a tree:
+/// each level tagged with what it sets, in words, and each row opening one level in.
+#[test]
+fn the_org_overview_ranks_needs_and_shows_the_tree() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_at(Scope::Org, "org", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.contains("ledger's main is red") && answer.contains("waaagh-ops is on it"), "{answer}");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l.contains("unblocks 1 agent and 2 merges")), "the top need says what it unblocks");
+    assert!(texts.iter().any(|l| l.contains("2 people review")), "payments/ is tagged with what it sets, in words");
+    assert!(!texts.iter().any(|l| l.contains("review.required")), "no setting names");
+    assert!(rt.find("org-dir-payments").is_some() && rt.find("org-repo-ledger").is_some() && rt.find("org-repo-infra").is_some());
+    rt.click("org-needs-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("security", "ledger"), "a leaked secret comes first");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-needs-1");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo(), rt.state.number), ("review", "ledger", 412), "then the inbox's top decision");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-root");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "the org's own rules open its settings");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-dir-payments");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("dir", Scope::Dir));
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("org-repo-ledger");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.repo()), ("repo", "ledger"));
+}
+
+/// A new person starts on the solo developer's preset (owner, 2026-12-18): the sidebar pins
+/// Changes, Milestones and Inbox, each at the scope they are at, and the rest waits behind More.
+/// The open tab shows wherever it is.
+#[test]
+fn the_solo_preset_pins_changes_milestones_and_inbox() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    assert_eq!(rt.state.pins.preset_id(), Some("solo"));
+    let tabs = |rt: &Runtime<State>| -> Vec<String> {
+        rt.elements().into_iter().filter(|e| !e.exiting && e.role == "tab").filter_map(|e| e.key).collect::<Vec<_>>()
+    };
+    // At your scope, the inbox open.
+    assert_eq!(tabs(&rt), ["tab-changes", "tab-milestones", "tab-inbox"]);
+    // In a repository, Changes and Milestones are the repository's; the inbox stays yours.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "changes", tx));
+    settle(&mut rt);
+    assert_eq!(tabs(&rt), ["tab-changes", "tab-milestones", "nav-inbox"]);
+    rt.click("tab-milestones");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("milestones", Scope::Repo));
+    // More shows every other tab of the repository and yours, each once.
+    let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("nav-more")).and_then(|e| e.label).unwrap_or_default();
+    assert!(more.contains("more tabs"), "{more}");
+    rt.click("nav-more");
+    settle(&mut rt);
+    let open = tabs(&rt);
+    for tb in mek_ux::tabs(Scope::Repo) {
+        assert!(open.iter().any(|k| k.ends_with(&format!("-{}", tb.chunk))), "{} behind More", tb.chunk);
+    }
+    let unique: std::collections::BTreeSet<_> = open.iter().map(|k| k.split_once('-').map_or(k.as_str(), |(_, c)| c)).collect();
+    assert_eq!(unique.len(), open.len(), "no surface twice: {open:?}");
+    rt.click("nav-more");
+    settle(&mut rt);
+    // A tab opened from elsewhere shows while it is open.
+    rt.update(|s, tx| s.go_at(Scope::Repo, "security", tx));
+    settle(&mut rt);
+    assert!(rt.find("tab-security").is_some(), "the open tab shows");
+    // A change keeps its own tabs first.
+    rt.update(|s, tx| s.go_change(412, tx));
+    settle(&mut rt);
+    let at_change = tabs(&rt);
+    assert_eq!(&at_change[..4], ["tab-change", "tab-review", "tab-ci", "tab-files"]);
+    assert!(at_change.contains(&"nav-changes".to_string()), "the repository's changes, one press away: {at_change:?}");
+}
+
+/// "Customize navigation" opens from the sidebar, the You menu and the palette; a preset replaces
+/// the pins, and pinning, moving up and unpinning make the list the person's own.
+#[test]
+fn a_person_customizes_their_navigation() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.click("nav-customize");
+    settle(&mut rt);
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav));
+    rt.click("nav-preset-team");
+    settle(&mut rt);
+    assert_eq!(rt.state.pins.preset_id(), Some("team"));
+    assert!(rt.find("tab-queue").is_none() && rt.find("tab-insights").is_none(), "only an org or a repository has those");
+    rt.click("nav-add-billing");
+    settle(&mut rt);
+    assert_eq!(rt.state.pins.preset_id(), None, "the list is the person's own now");
+    assert_eq!(rt.state.pins.list().and_then(|l| l.last()).copied(), Some("billing"));
+    rt.click("nav-raise-billing");
+    rt.click("nav-unpin-inbox");
+    settle(&mut rt);
+    let list = rt.state.pins.list().expect("pins").to_vec();
+    assert!(!list.contains(&"inbox"));
+    assert_eq!(list.iter().position(|c| *c == "billing"), Some(list.len() - 2));
+    rt.click("nav-preset-all");
+    settle(&mut rt);
+    assert!(rt.find("nav-more").is_none() && rt.find("tabs-group-0").is_some(), "every tab, as before pins");
+    rt.click("sheet-close");
+    settle(&mut rt);
+    rt.click("avatar");
+    settle(&mut rt);
+    rt.click("nav-customize");
+    settle(&mut rt);
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav), "from the You menu");
+    rt.update(|s, _| s.sheet = None);
+    assert!(palette_rows_at("customize", false).contains(&PaletteRow::Nav));
+    assert!(palette_rows_at("pin", true).contains(&PaletteRow::Nav), "a phone too");
+    rt.update(|s, tx| choose(s, PaletteRow::Nav, tx));
+    assert_eq!(rt.state.sheet, Some(Sheet::Nav), "from the palette");
+}
+
+/// A phone's row shows Search, the pins, then More; More shows the rest in place.
+#[test]
+fn a_phone_row_shows_the_pins_then_more() {
+    let mut rt = runtime_at((390.0, 844.0));
+    assert!(rt.find("nav-search").is_some());
+    for chunk in ["changes", "milestones", "inbox"] {
+        assert!(rt.find(&format!("tab-{chunk}")).is_some(), "{chunk} pinned");
+    }
+    assert!(rt.find("tab-repos").is_none());
+    rt.click("tabs-more");
+    settle(&mut rt);
+    assert!(rt.find("tab-repos").is_some() && rt.find("tab-agents").is_some(), "the rest in place");
+    let over = overflow(&rt, 390.0);
+    assert!(over.is_empty(), "{}", over.join("\n"));
+}
+
+/// A directory says what it sets, against what the org asks for, and what it inherits; each rule
+/// opens the settings where it is set.
+#[test]
+fn a_directory_says_what_it_sets_and_inherits() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_dir("payments", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "ledger's main is red; here 2 people review.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "What payments/ sets"));
+    assert!(texts.iter().any(|l| l == "northwind: 1 person reviews"), "a rule set here says what it replaces");
+    assert!(texts.iter().any(|l| l == "What it inherits from northwind"));
+    assert!(texts.iter().any(|l| l == "$25.00 a month"), "inherited rules read as words");
+    assert!(!texts.iter().any(|l| l == "1 person reviews"), "a rule set here is not listed as inherited");
+    assert!(!texts.iter().any(|l| l.contains("review.required")), "no setting names");
+    rt.click("dir-inherits-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Org), "an inherited rule opens where it is set");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("dir-sets-0");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.level), ("settings", Scope::Dir), "a rule set here opens this directory's settings");
+    assert_eq!(rt.state.dir(), "payments");
+    let label =
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("setting-review.required")).and_then(|e| e.label).unwrap_or_default();
+    assert!(label.contains("2 people"), "the settings show the same value: {label}");
+}
+
+/// Insights say what changed since last week and why: worse first, then better, and the trends
+/// that held last, each a sentence rather than a bare line.
+#[test]
+fn insights_say_what_changed_and_why() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "insights", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "Main's pass rate fell from 98% to 84%.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    let order: Vec<&str> = texts
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.ends_with('.') && (l.contains(" rose from ") || l.contains(" fell from ") || l.contains(" held at ")))
+        .skip(1)
+        .take(6)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "Main's pass rate fell from 98% to 84%.",
+            "Time to merge rose from 2.4 h to 3.1 h.",
+            "Flaky failures fell from 14 to 6.",
+            "Jobs answered by reuse rose from 63% to 71%.",
+            "Main's median run fell from 2m 31s to 1m 48s.",
+            "Cost a day held at $0.51.",
+        ],
+        "worse, then better, then held"
+    );
+    assert!(texts.iter().any(|l| l.contains("wait for a second reviewer")), "a trend that moved says why");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| {
+        s.go_repo("site", tx);
+        s.go_at(Scope::Repo, "insights", tx);
+    });
+    settle(&mut rt);
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|l| l.contains("payments/") || l.contains("ledger's main")),
+        "site's page names no cause about other repositories"
+    );
+}
+
+/// Billing opens on whether the month fits its limit, then the agent's request to raise it as the one decision;
+/// where the money went opens each repository.
+#[test]
+fn billing_says_whether_the_month_fits_its_limit() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "Asks for a $40 limit: two release branches add about $9."), "the request is on the first view");
+    assert!(texts.iter().any(|l| l == "With them, you'll spend about $30.40, over the $25 limit."), "and what it would mean");
+    assert!(rt.find("choice-0").is_some(), "the request is the decision");
+    deeper(&mut rt);
+    rt.click("billing-repos-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.repo(), "ledger", "a repository's spend opens the repository");
+    // A phone asks the same question, and its sheet of choices is titled with it.
+    let mut rt = runtime_at((360.0, 740.0));
+    rt.update(|s, tx| s.go_at(Scope::Org, "billing", tx));
+    settle(&mut rt);
+    let els = rt.elements();
+    let answer = els.iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label.clone()).unwrap_or_default();
+    assert_eq!(answer, "With about $21.40 of $25 forecast, raise the limit to $40?");
+    assert!(els.iter().any(|e| e.text.as_deref() == Some("Asks for a $40 limit: two release branches add about $9.")));
+    rt.click("decide");
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == &answer), "the sheet's title is the question");
+}
+
+/// A path, a sha or a file name on its own.
+/// The owner, 2026-12-18: paths, files, directories, commit messages and shas are always monospaced.
+#[test]
+fn every_path_and_sha_is_monospaced() {
+    let mut bad = std::collections::BTreeSet::new();
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            let Some(text) = e.text.as_deref() else { continue };
+            let mono = e.text_style.as_ref().and_then(|t| t.family.as_deref()).is_some_and(|f| f.to_lowercase().contains("mono"));
+            if text.trim() != "/" && mek_ux::text::is_code(text) && !mono {
+                bad.insert(format!("{chunk}: {text}"));
+            }
+        }
+    });
+    assert!(bad.is_empty(), "shown in the body font: {bad:#?}");
+}
+
+/// The owner, 2026-12-18: a time delta is a small chip; hover or focus shows the whole moment on
+/// the viewer's clock.
+#[test]
+fn every_moment_is_a_chip_with_the_whole_time() {
+    let mut seen = 0;
+    each_screen(|rt, chunk, _| {
+        for e in rt.elements() {
+            if e.test_id.as_deref() != Some(ui::WHEN_ID) {
+                continue;
+            }
+            seen += 1;
+            let help = e.help.as_deref().unwrap_or_default();
+            assert!(help.contains("2026") && help.contains(':'), "{chunk}: the whole moment on hover, not {help:?}");
+            let label = e.label.as_deref().unwrap_or_default();
+            assert!(label.contains(help), "{chunk}: a screen reader hears it too: {label:?}");
+        }
+    });
+    assert!(seen > 10, "moments show as chips across the app: {seen}");
+}
+
+#[test]
+fn a_moment_says_how_long_ago_in_words() {
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(12)), "12 min ago");
+    assert_eq!(mek_ux::when::ago(ui::SAMPLE_NOW, ui::ago_min(-160)), "in 2 h 40 min");
+}
+
+/// Code opens on the tree with marks, asking about the folder first; opening a file asks about it
+/// and shows it (owner, 2026-12-18: browsing files works).
+#[test]
+fn code_finds_in_the_tree_then_reads_the_file() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "code", tx));
+    settle(&mut rt);
+    let answer = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(answer(&rt), "src/billing/ has 2 open changes; period.rs fails lint on main.");
+    deeper(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "64% · fails lint on main"), "each file carries its mark");
+    rt.click("code-tree-2");
+    settle(&mut rt);
+    assert_eq!(answer(&rt), "period.rs is 64% covered; line 41 changed in #409, which broke lint.");
+    let path = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("code-path")).and_then(|e| e.text).unwrap_or_default();
+    assert_eq!(path, "src/billing/period.rs", "the opened file shows");
+}
+
+/// A repository's overview asks about main and who is on it, shows the fixer's finding, then what
+/// needs you there: a leaked secret first, then by what each unblocks; each opens where it is decided.
+#[test]
+fn a_repository_says_who_fixes_main_then_what_needs_you() {
+    let start = || {
+        let mut rt = runtime_at((1440.0, 900.0));
+        rt.update(|s, tx| s.go_repo("ledger", tx));
+        settle(&mut rt);
+        rt
+    };
+    let mut rt = start();
+    let answer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default();
+    assert!(answer.starts_with("ledger's main is red and waaagh-ops is on it;"), "{answer}");
+    deeper(&mut rt);
+    assert!(rt.find("repo-fixing").is_some(), "the fixer's finding shows");
+    rt.click("repo-needs-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.chunk(), "security", "the leaked secret comes first");
+    let mut rt = start();
+    deeper(&mut rt);
+    rt.click("repo-needs-1");
+    settle(&mut rt);
+    assert_eq!((rt.state.chunk(), rt.state.number()), ("review", 412), "the next decision opens where it is decided");
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_repo("site", tx));
+    settle(&mut rt);
+    deeper(&mut rt);
+    assert!(rt.find("repo-fixing").is_none(), "a green main has nobody to show");
+}
+
+/// Issues open on the decision (outside reports, untrusted), then what is ready, each naming who
+/// could take it; claimed and blocked ones fold.
+#[test]
+fn issues_show_the_reports_then_what_is_ready_and_who_could_take_it() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_at(Scope::Repo, "issues", tx));
+    settle(&mut rt);
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("issues")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    let first = texts.iter().position(|l| l == "from an outside account · untrusted").expect("an outside report shows");
+    let ready = texts.iter().position(|l| l.ends_with("waaagh-impl could take it")).expect("ready issues name who could take them");
+    assert!(first < ready, "the reports come before what is ready");
+    assert!(!texts.iter().any(|l| l.contains("claimed by")), "claimed issues fold");
+    rt.update(|s, tx| s.go_in(Some("site"), None, "issues", tx));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(!texts.iter().any(|l| l.contains("could take it")), "no agent may claim issues in site");
+    assert!(texts.iter().any(|l| l.ends_with("ready for a person")));
+}
+
+/// Security groups what waits by the fix, each saying what it clears and whether mek shows it
+/// reachable; reachable fixes show, the rest fold.
+#[test]
+fn security_says_what_each_fix_clears_and_whether_it_is_reachable() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "security", tx));
+    settle(&mut rt);
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("security")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "clears 3 · reachable from src/ingest.rs:88"), "a reachable fix says so");
+    assert!(!texts.iter().any(|l| l.ends_with("not reachable")), "unreachable fixes fold");
+}
+
+/// Checks asks whether main is green, names the merge, the failing check and who fixes it, then
+/// shows the queue in landing order with why; a green main asks only about the queue.
+#[test]
+fn checks_say_who_fixes_main_then_the_queue_in_order() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    rt.update(|s, tx| s.go_in(Some("ledger"), None, "queue", tx));
+    settle(&mut rt);
+    let answer = |rt: &Runtime<State>| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("answer")).and_then(|e| e.label).unwrap_or_default()
+    };
+    assert_eq!(answer(&rt), "Main is red since #409 (lint); waaagh-ops's #417 fixes it.");
+    rt.update(|s, _| s.toggle_open(ui::deeper_key("queue")));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(on_screen).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|l| l == "lands first: it fixes main"), "each entry says why it is where it is");
+    assert!(texts.iter().any(|l| l.contains("src/billing/period.rs:41")), "what fails");
+    rt.update(|s, tx| s.go_in(Some("site"), None, "queue", tx));
+    settle(&mut rt);
+    assert_eq!(answer(&rt), "Main is green; 1 change is in the queue.");
+}
+
+/// The question after sign-up (owner, 2026-12-19): one press picks the word and opens the inbox,
+/// and from then every label that names a change says it.
+#[test]
+fn the_welcome_asks_once_and_the_app_says_the_word() {
+    use mek_ux::term::Term;
+    let mut rt = runtime_at((1440.0, 900.0));
+    let label = |rt: &Runtime<State>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label);
+    assert_eq!(label(&rt, "tab-changes").as_deref(), Some("Change requests"), "mek's own word until a person picks");
+    rt.update(|s, _| s.welcome = true);
+    settle(&mut rt);
+    assert!(rt.find("welcome").is_some() && rt.find("tab-list").is_none(), "the question alone");
+    rt.click("welcome-pull-request");
+    settle(&mut rt);
+    assert_eq!((rt.state.term, rt.state.welcome, rt.state.chunk()), (Some(Term::PullRequest), false, "inbox"));
+    assert_eq!(label(&rt, "tab-changes").as_deref(), Some("Pull requests"));
+    assert!(rt.find("welcome").is_none(), "asked once");
+    rt.update(|s, tx| s.go_at(Scope::You, "changes", tx));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(|e| !e.path.contains("welcome")).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "Pull requests"), "the page's head");
+    assert!(texts.iter().any(|t| t == "2 pull requests wait on you."), "its answer: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "Changes" || t == "Change requests"), "no label left saying change: {texts:?}");
+    ui::set_term(Term::PullRequest);
+    assert!(palette_rows("new pull request").contains(&PaletteRow::Action("change.create")), "the palette finds it in the word");
+    assert!(palette_rows("new change").contains(&PaletteRow::Action("change.create")), "and by the tables' word");
+    ui::set_term(Term::ChangeRequest);
+}
+
+/// The setting is in the You menu and the palette, on every form.
+#[test]
+fn the_word_switches_from_the_menu_and_the_palette() {
+    use mek_ux::term::Term;
+    for size in [(1440.0, 900.0), (390.0, 844.0)] {
+        let mut rt = runtime_at(size);
+        rt.click("avatar");
+        settle(&mut rt);
+        rt.click("term");
+        settle(&mut rt);
+        assert_eq!(rt.state.term(), Term::PullRequest, "the menu switches it at {size:?}");
+        assert!(palette_rows("pull requests").contains(&PaletteRow::Term));
+        rt.update(|s, tx| choose(s, PaletteRow::Term, tx));
+        settle(&mut rt);
+        assert_eq!(rt.state.term(), Term::ChangeRequest, "the palette switches it back");
+    }
+}
+
+#[test]
+fn the_view_left_is_kept_for_the_next_visits_first_frame() {
+    // Off the web, Rune's storage is an in-memory stand-in, off until a test turns it on.
+    rune::web::storage::enable_memory_store(true);
+    let mut rt = runtime();
+    rt.update(first_frame::keep);
+    settle(&mut rt);
+    let kept = rune::web::storage::get(first_frame::KEY).expect("storage").expect("a kept frame");
+    let mut lines = kept.splitn(3, '\n');
+    assert_eq!(lines.next(), Some("/app/"), "the address it opens at");
+    assert_eq!(lines.next(), Some("inbox"), "the chunk the page preloads");
+    let frame = lines.next().expect("the frame");
+    assert!(frame.starts_with("<style data-rune-static>") && frame.contains("data-rune-static"), "{}", &frame[..frame.len().min(200)]);
+    assert!(frame.len() <= first_frame::MAX_BYTES && !frame.contains("<script"), "{} bytes", frame.len());
+
+    // A split isn't what the next visit opens to: the last frame is forgotten, not shown first.
+    rt.update(|s, tx| s.split(Dir::Right, tx));
+    settle(&mut rt);
+    assert!(!first_frame::worth_keeping(&rt.state));
+    rt.update(first_frame::keep);
+    settle(&mut rt);
+    assert_eq!(rune::web::storage::get(first_frame::KEY).expect("storage"), None);
+}
+
+/// The page draws the app's canvas color and its first frame before any wasm runs, from values it
+/// can't read from the app: they are checked here instead.
+#[test]
+fn the_page_agrees_with_the_app() {
+    let page = include_str!("../web/index.html");
+    let finish = include_str!("../web/finish.py");
+    let hex = |at: &str| {
+        let i = page.find(at).unwrap_or_else(|| panic!("{at}")) + at.len();
+        rune::Color::srgb(u32::from_str_radix(&page[i..i + 6], 16).expect("hex"))
+    };
+    assert_eq!(hex("touch-action:pinch-zoom;background:#"), ui::pal(false).bg, "light canvas");
+    assert_eq!(hex("html,body{background:#"), ui::pal(true).bg, "dark canvas");
+    assert!(finish.contains(&format!("KEY = \"{}\"", first_frame::KEY)));
+    assert!(page.contains(&format!("localStorage.setItem('{}.variant'", first_frame::KEY)), "the variant the loader picked");
+    let home = parse_route("/app/").expect("the home route");
+    assert!(finish.contains(&format!("HOME_CHUNK = \"{}\"", SURFACES[home.surface].chunk)));
+    assert!(finish.contains("HOME = \"/app\"") && BASE == "/app");
+    // No surface waits behind a "Loading" line (owner, 2026-12-19).
+    for (name, code) in [("lib.rs", include_str!("lib.rs")), ("index.html", page)] {
+        assert!(!code.contains("Loading"), "{name}");
     }
 }

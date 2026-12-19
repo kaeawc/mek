@@ -42,11 +42,18 @@ pub struct Question {
     pub choices: Vec<Choice>,
     /// Whether the statement reports something wrong (main red): its dot is red.
     pub alarm: bool,
+    /// Whether it waits on someone, you included, with nothing wrong: its dot is amber.
+    pub waits: bool,
 }
 
 /// A screen that only reports: one sentence, no choice.
 pub fn statement(text: &str, alarm: bool) -> Question {
-    Question { text: text.to_string(), verb: "", choices: Vec::new(), alarm }
+    Question { text: text.to_string(), verb: "", choices: Vec::new(), alarm, waits: false }
+}
+
+/// A screen that reports something waiting on a person, with no choice on it.
+pub fn waiting(text: &str) -> Question {
+    Question { waits: true, ..statement(text, false) }
 }
 
 /// The most cards a choice shows, and the fewest that make it a choice.
@@ -77,11 +84,37 @@ const RULE: &[&str] = &["[rule.billing-paths]", "paths = [\"src/billing/**\"]", 
 
 const QUEUE: &[&str] = &["#412 patchset 3   lint, test-e2e   running", "#415 stacked on #412   waits", "batch #416 + #418   running"];
 
+/// What fails on #412: lint, the same way it fails on main since #409, which #417 fixes.
+pub(crate) const CI_FAILING: &[mek_ux::verdict::Failing] =
+    &[mek_ux::verdict::Failing { job: "lint", at: "src/billing/period.rs:41", on_main: Some((409, Some(417))) }];
+
+/// The jobs of #412's run, in stages.
+pub(crate) const PIPELINE_JOBS: &[mek_ux::graph::Job] = &[
+    mek_ux::graph::Job { name: "plan", stage: 0, after: &[], outcome: mek_ux::graph::Outcome::Passed, secs: 1 },
+    mek_ux::graph::Job { name: "lock-rules", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Passed, secs: 2 },
+    mek_ux::graph::Job { name: "repo-rules", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Passed, secs: 1 },
+    mek_ux::graph::Job { name: "build", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Reused, secs: 70 },
+    mek_ux::graph::Job { name: "deny", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Reused, secs: 9 },
+    mek_ux::graph::Job { name: "docs", stage: 1, after: &["plan"], outcome: mek_ux::graph::Outcome::Reused, secs: 20 },
+    mek_ux::graph::Job { name: "lint", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Failed, secs: 38 },
+    mek_ux::graph::Job { name: "test-unit", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Reused, secs: 44 },
+    mek_ux::graph::Job { name: "test-postgres", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Flaky, secs: 112 },
+    mek_ux::graph::Job { name: "test-e2e", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Running, secs: 160 },
+    mek_ux::graph::Job { name: "index", stage: 2, after: &["build"], outcome: mek_ux::graph::Outcome::Reused, secs: 12 },
+];
+
 const LINT: &[&str] = &[
     "error: this expression creates a reference which is immediately dereferenced",
     "  --> src/billing/period.rs:41:23",
     "41 |     let days = used.days_in(&whole.start());",
 ];
+
+/// December so far, in cents, as the server reports it: Billing and its question read it.
+pub(crate) const MONTH: mek_ux::spend::Month = mek_ux::spend::Month { spent: 1482, forecast: 2140, limit: 2500, warn_at: 2000 };
+
+/// The limit the agent asks for, and what its two release branches add at today's pace, in cents.
+pub(crate) const ASKED: u64 = 4000;
+pub(crate) const ASKED_ADDS: u64 = 900;
 
 const SPEND: &[&str] =
     &["Spent so far           $14.82", "Forecast by Dec 31     $21.40", "Two release branches   +$9.00", "Limit                  $25.00"];
@@ -135,7 +168,7 @@ fn approve_412() -> Vec<Choice> {
 /// The question surface `chunk` asks, if it asks one.
 pub fn question(chunk: &str) -> Option<Question> {
     let q = |text: &str, verb: &'static str, choices: Vec<Choice>| {
-        Some(Question { text: text.to_string(), verb, choices: pick(choices), alarm: false })
+        Some(Question { text: text.to_string(), verb, choices: pick(choices), alarm: false, waits: false })
     };
     match chunk {
         "inbox" | "review" => q("Approve 3 billing hunks in #412?", "Decide", approve_412()),
@@ -151,19 +184,19 @@ pub fn question(chunk: &str) -> Option<Question> {
             v
         }),
         "ci" => q(
-            "Let the agent fix lint?",
+            &mek_ux::verdict::question(CI_FAILING, 1),
             "Decide",
             vec![
                 c(
-                    "Let it fix",
-                    "The agent's patchset 3 removes the borrow; checks run again.",
-                    "agent-fix",
+                    "Wait for #417",
+                    "Says when #417's run ends, so #412's lint can run again.",
+                    "wait",
                     Some("ci.wait"),
-                    ev("lint on period.rs", LINT, 1..3, "One clippy error on a changed line. main passes the same job."),
+                    ev("lint on period.rs", LINT, 1..3, "Line 41 changed in #409, not here; main fails the same job."),
                 ),
                 c(
                     "Find the cause",
-                    "Opens the failing line and what changed it.",
+                    "Opens the failing line and the merge that changed it.",
                     "why",
                     Some("ci.why"),
                     ev("lint on period.rs", LINT, 0..1, "The error names the borrow that is dereferenced at once."),
@@ -178,7 +211,7 @@ pub fn question(chunk: &str) -> Option<Question> {
             ],
         ),
         "billing" => q(
-            "Raise the limit for the agent?",
+            &MONTH.raise_question(ASKED),
             "Decide",
             vec![
                 c(
@@ -199,7 +232,7 @@ pub fn question(chunk: &str) -> Option<Question> {
                     "Ask why",
                     "The agent says which branches need it.",
                     "ask",
-                    Some("billing.request"),
+                    None,
                     ev("December spend", SPEND, 2..3, "Its request names two release branches."),
                 ),
             ],
@@ -244,11 +277,11 @@ pub fn question(chunk: &str) -> Option<Question> {
                 ),
             ],
         ),
-        "queue" => Some(statement("main is red since #409.", true)),
+        "queue" => Some(statement("Main is red since #409 (lint); waaagh-ops's #417 fixes it.", true)),
         "repo" => Some(statement("ledger is green.", false)),
-        "code" => Some(statement("invoice.rs is 87% covered.", true)),
+        "code" => Some(statement("src/billing/ has 2 open changes; period.rs fails lint on main.", true)),
         "search" => Some(statement("charge_customer: 1 definition.", false)),
-        "pipeline" => Some(statement("1 job is red on #412.", true)),
+        "pipeline" => Some(statement(&mek_ux::graph::question(412, PIPELINE_JOBS), true)),
         "settings" => Some(statement("4 settings differ from the default.", false)),
         _ => None,
     }

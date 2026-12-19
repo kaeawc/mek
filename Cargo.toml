@@ -27,13 +27,19 @@ mek-cli = { path = "crates/mek-cli", version = "=0.1.0" }
 mek-client = { path = "crates/mek-client", version = "=0.1.0" }
 mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
+mek-machines = { path = "crates/mek-machines", version = "=0.1.0" }
+mek-git = { path = "crates/mek-git", version = "=0.1.0" }
 mek-github = { path = "crates/mek-github", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
 mek-runs = { path = "crates/mek-runs", version = "=0.1.0" }
 mek-provenance = { path = "crates/mek-provenance", version = "=0.1.0" }
 mek-settings = { path = "crates/mek-settings", version = "=0.1.0" }
+mek-accounts = { path = "crates/mek-accounts", version = "=0.1.0" }
 
 anyhow = "1"
+# Password hashes (mek-accounts): Argon2id, as OWASP advises. Only the raw function, with `alloc` for its
+# memory: mek-accounts writes the PHC string itself and draws salts from ring, so no `password-hash` or `getrandom`.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "matched-path"] }
 base64 = "0.23"
 bytes = "1"
@@ -65,21 +71,30 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std", "json", "registry"] }
 prometheus-client = "0.26"
 # Judges a change to Cargo.lock. Without `cli`, which brings clap and anyhow.
-lock-rules = { version = "0.5", default-features = false }
+lock-rules = { version = "0.5.1", default-features = false }
 # Which CI checks a change needs, from ci-verdict.toml (mek-classify). Without `cli`, as lock-rules.
 # Pinned to the binary version in ci/tools.txt: CI and mek-classify must read the config alike.
 ci-verdict = { version = "=0.4.3", default-features = false }
+# Which crates a change reaches (mek-github's `plan({ reach: true })`). Without `cli`: the library is std alone.
+one-unit = { version = "=0.3.4", default-features = false }
 # Checks repo-rules.toml (mek-github's `repoRules()`). Without `cli`, as lock-rules.
-repo-rules = { version = "=0.4.0", default-features = false }
+repo-rules = { version = "=0.5.1", default-features = false }
 # Secret scanning and redaction before content leaves a machine (mek-cli) and after it arrives
 # (mek-server). Pinned exactly: the report shape is the cross-repo contract. No features, so the
 # `default-features = false` is a statement, not a change.
 erk-scan = { version = "=0.1.0", default-features = false }
+# reseetz's check receipts: a local check's signed result that mek verifies before it reuses it (mek#46). From
+# git, at the commit that added them: reseetz publishes no crate yet.
+reseetz-receipt = { git = "https://github.com/tinkworks/reseetz", rev = "88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d", default-features = false }
 # The known-secret store (`mek daemon --erk-state-dir`); keyed hashes only, never a secret in clear.
 erk-store = { version = "=0.1.0", default-features = false }
 # Database backends: only compiled with the `postgres` / `valkey` features.
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime", "with-serde_json-1"] }
 deadpool-postgres = { version = "0.15.0", default-features = false, features = ["rt_tokio_1"] }
+# Embedded Postgres wire server for the data-layer tests (dev-dependency only): with feature
+# `postgres`, `test_database()` runs on pgmem when MEK_TEST_DATABASE_URL is unset. `server` is the
+# wire protocol; jsonb-fidelity stays off so it does not change our serde_json.
+pgmem = { version = "0.2.1", default-features = false, features = ["server"] }
 crc32fast = "1"
 # TLS via rustls with no provider feature: mek-db installs ring as the process default.
 redis = { version = "1.8.2", default-features = false, features = ["tokio-rustls-comp", "connection-manager"] }
@@ -168,6 +183,11 @@ debug = false
 opt-level = 3
 [profile.dev.package.rustls]
 opt-level = 2
+# A password hash is meant to be slow: unoptimized, the tests' few Argon2id hashes take seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.dev.build-override]
 opt-level = 0

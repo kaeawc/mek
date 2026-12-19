@@ -25,8 +25,8 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   mek speaks only the standard remote-execution protocol (REAPI) to it, so other backends (BuildBuddy,
   NativeLink) can be added later to make a customer's migration easier.
 - **Hosted, with tenants.** This replaces "one owner per install, no tenants". The free tier: sign-up with
-  GitHub, 3 repositories by default (the operator can raise it at once for a big user), one CI worker at a
-  time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
+  GitHub or with an email address and a password (owner, 2026-12-18: [accounts.md](accounts.md)), 3
+  repositories by default (the operator can raise it at once for a big user), one CI worker at a time as the pool allows, and no remote cache. The paid tier gets its own grotz. A shared grotz with a cache
   per tenant may come to the free tier if there is income.
 - **Pricing is linear** (owner, 2026-12-16): paid plans scale with the concurrency bought, and with every
   other cost mek incurs for the tenant, at one markup over mek's cost. The markup is lower than GitHub's and
@@ -78,6 +78,10 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   a stack. Stacks land bottom-up, each when ready. Every landing goes through the merge queue. A
   change's page leads with its state and what is left; the author's description is labeled and mek's
   computed facts sit apart from it. Stale changes are surfaced, never closed automatically.
+  Built: a stack as pure types (`crates/mek-cli/src/stack.rs`), with no store yet. Proposed there, the
+  safest reading: a new commit or another change below makes a new patchset, whose verdict and reviews
+  start again; the change above one that lands keeps its patchset; a landed change id can't be pushed
+  changed, and a dropped one can be pushed again.
 - **Issues** (owner, 2026-12-16): work items for operators and their agents, with outside reports
   untrusted until accepted. An issue closes on landing or on its acceptance checks passing on main,
   set per repository and per issue; by default it is verified if it names checks. Sub-issues,
@@ -94,7 +98,9 @@ on 2026-12-13 in one conversation; everything under **Decided** is settled, the 
   ([settings.md](settings.md)). `Mek-*` trailers keep working as they do. Access is fixed roles for
   people and scoped grants for agents, checked by Cedar. A repository starts with the App's install and
   an immediate run on main. Removal archives for 30 days with an export, then purges. Reviewers can split scope, review in pairs and hand a review on.
-- **When mek becomes primary over GitHub** is the owner's call, asked again as features land.
+- **Code moves to mek** (owner, 2026-12-18): start storing code in mek and work toward GitHub being its
+  mirror, one repository at a time ([#183](https://github.com/tinkworks/mek/issues/183)). When mek becomes
+  primary for issues and change requests is still the owner's call, asked again as features land.
 - **License: FSL-1.1-ALv2** (Functional Source License, becoming Apache-2.0 after two years), the same
   for every tinkworks repository (owner, 2026-12-14).
 
@@ -217,3 +223,7 @@ All directions proceed at once; agents organize the work.
 - The waaagh cloud service: where it runs and what it stores.
 - Which off-the-shelf moderation models to start with.
 - The markup, and the price of each unit.
+- Whether a review carries over when a change is only rebased or reordered in its stack, with the same
+  tree (today it doesn't).
+  The model in mek-fake keeps approvals for unchanged hunks across a patchset, while `stack.rs` resets
+  reviews on any new patchset, so the two differ until this is decided.

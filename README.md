@@ -54,9 +54,10 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek pr checks` | a pull request's checks, and whether they are green |
 | `mek pr list\|view\|diff\|create\|merge\|close`, `mek review view\|approve\|comment\|claim\|handoff\|resolve` | changes and review on mek: designed, and not served yet |
 | `mek inbox list\|done\|snooze\|delegate`, `mek queue list`, `mek flaky list`, `mek pipeline view` | what needs you, main and the queue, flaky tests, the pipeline: designed, not served yet |
-| `mek issue list\|view\|create\|claim\|close\|import`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, security alerts, private advisories: designed, not served yet |
+| `mek issue list\|view\|create\|claim\|close\|import`, `mek milestone list`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, milestones, security alerts, private advisories: designed, not served yet |
 | `mek repo view\|add\|archive\|restore\|export`, `mek code view\|refs`, `mek search code\|repos` | repositories and code: designed, not served yet |
 | `mek billing view\|limit\|request`, `mek access list\|grant\|revoke` | money and who may do what: designed, not served yet. Each is an action in the app too ([crates/mek-ux](crates/mek-ux/README.md)) |
+| `mek auth login\|status\|logout` | sign this command line in to your mek account by approving a code on the account pages, in a browser where you are signed in; the token is kept in a file only you can read (`~/.config/mek/hosts.toml`), and `MEK_TOKEN` wins when set ([docs/accounts.md](docs/accounts.md#command-line)) |
 | `mek mcp` | the same as tools for an agent, over stdin and stdout |
 | `mek serve` | the server (`--database-url`, `--migrate`, `--jobs`, `--internal-addr`, `--app-dir`) |
 | `mek migrate status\|up\|up-one\|down\|force\|list` | schema migrations (`--fake` needs no database) |
@@ -65,7 +66,12 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek cert` | self-signed certificates for development |
 | `mek hook keygen\|pre\|post` | the agent harness's hooks: sign a record of each edit and send it to mek's provenance log (`--key`, `--server`) |
 | `mek settings list\|get\|set\|delete\|log` | the settings mek's server stores for a repository (`-R OWNER/NAME`) or a tenant (`--owner OWNER`), and who changed them; the token is `MEK_TOKEN` |
+| `mek session list\|view` | your app sessions on mek's server: where each window was, and the address that opens it, to pick up where you left off; the token is `MEK_TOKEN` |
 | `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`, `--send-redacted`, `--erk-state-dir`) |
+| `mek job` | run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`): fetch its source, run its command with no shell and no network where the host allows, send the log and the report to mek (`--server`, `--dir`) |
+| `mek tool shell-lint\|shell-test\|python-test\|coverage\|features\|fmt\|keep-lock\|locked\|once\|bridge` | on a machine: what a pipeline function runs when one command isn't enough, with only the tools mek's image pins (docs/design.md) |
+| `mek box run\|login\|logout` | run a command on a box, a Fly machine of up to 16 CPUs kept for you with its cache: send the worktree's unpushed files, then follow the log (`--size`, `--limit`, `--base`, `--net`, `--trace`); sign in for boxes with your GitHub account ([docs/boxes.md](docs/boxes.md)) |
+| `mek runner run\|token` | a machine you keep yourself, such as your Mac: ask mek for jobs over an outgoing connection and run each with `mek job`, as each slot's own user, only for the repositories named (`--name`, `--repo`, `--slots`, `--root`, `--user-prefix`, `--max-load`; [docs/runners.md](docs/runners.md)); print a runner's token from `MEK_RUNNER_SECRET` |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
 | `mek scaffold crate\|command <name>` | generate a new crate or subcommand (`--dry-run`; never overwrites) |
 | `mek inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
@@ -78,7 +84,9 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 
 | Route | Listener | |
 | --- | --- | --- |
-| `GET /` | public | a static page that says what this is |
+| `GET /` | public | a static page that says what this is; with Cloudflare Access configured, only for an admin signed in through it ([docs/access.md](docs/access.md)) |
+| `GET /admin/` | public | which admin is signed in through Cloudflare Access; a 404 until `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD` and `MEK_ADMIN_EMAILS` are set |
+| `GET /runs/` | public | mek's newest runs (`?repo=owner/name` for one repository) with their jobs, verdicts and times, for an admin signed in through Cloudflare Access; a 404 without Access or without `DATABASE_URL` |
 | `GET /healthz` | public | the process answers; it never asks the database |
 | `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `POST /daemon/blobs/missing` | public | `{"hashes": ["<64hex>", ...]}`: which of the hashes aren't stored; a 404 until `MEK_DAEMON_TOKEN` is set |
@@ -87,16 +95,66 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /daemon/provenance/records` | public | a hook's signed edit record; answers its index, whether a proof proved it, and its receipt. A 404 until `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set |
 | `GET /daemon/provenance/checkpoint` | public | the provenance log's signed checkpoint and public key; the daemon token, as above |
 | `GET /daemon/provenance/receipts/{index}` | public | an entry's receipt in the current checkpoint; the daemon token, as above |
+| `POST /daemon/local/{owner}/{repo}/pulls/{number}` | public | a job's answer from the owner's machine: a reseetz check receipt signed by a key in `MEK_LOCAL_SIGNERS` (the owner's and their agents'), kept for that pull request; a 404 until `MEK_DAEMON_TOKEN`, `MEK_LOCAL_SIGNERS` and `DATABASE_URL` are set |
+| `GET /machine/jobs/{id}` | public | a machine's job spec (`mek_machines::job`), for the job's own token (an HMAC of its id); a 404 for any other token or an unknown job, and until `MEK_MACHINE_SECRET` is set |
+| `GET /machine/seats/{machine}` | public | which job a reused machine (a warm slot or a spare) was started for, with that job's token and spec, for the machine's own token (an HMAC of its id); a 404 as above |
+| `POST /machine/jobs/{id}/log` | public | the next piece of the job's log, at most 256 KiB; the job's token, as above |
+| `POST /machine/jobs/{id}/report` | public | the job's end: how it ended, its exit code, a summary and each phase's time; the first report counts. The job's token, as above |
+| `GET /machine/jobs/{id}/blobs/{hash}` | public | a box job's overlay file, by its SHA-256, only when the job's spec names it; the job's token, as above |
+| `GET /api/v1/box/login` | public | the GitHub App's client id, for `mek box login`'s device flow with GitHub; a 404 until `MEK_GITHUB_CLIENT_ID` and boxes are set |
+| `POST /api/v1/box/token` | public | `{"github_token": "..."}`, the App's user token from that flow: mek asks GitHub whose it is, keeps it nowhere, and answers a box token for that login, good for 30 days; rate-limited, a 404 as above |
+| `POST /api/v1/box/runs` | public | `{"manifest": ..., "argv": [...], "size": "16x", "limit_secs": 1800, "network": "full"}`: run a command on the repository's box over the manifest's files ([docs/boxes.md](docs/boxes.md)); the daemon token, or a developer's box token whose GitHub role the repository's `boxes` setting allows; a 404 until `MEK_DAEMON_TOKEN`, `MEK_BOXES` and machines are set |
+| `GET /api/v1/box/runs/{id}/log` | public | the run's log from `?from=N`, held up to 8 s for more, and its end when it has one; the daemon token, or the box token of the developer who started it |
+| `POST /runner/claim` | public | a runner asks for work: `{"free": n, "running": [ids]}`, held up to 25 s (less than the request timeout), answered with a job's id and environment and the jobs to stop; the runner's token (`Bearer name:hmac`), and a 404 for any other, and until `MEK_RUNNER_SECRET` and `MEK_RUNNERS` are set |
 | `GET /api/owners/{owner}/settings` | public | every setting of a tenant, its value and the layer that decided it; a bearer token from `MEK_API_TOKENS` with a role in the tenant, a 404 until it is set |
 | `GET /api/owners/{owner}/settings/log` | public | the tenant's audit log, its repositories' included, newest first (`?limit=`, at most 100); the same token |
 | `GET, PUT, DELETE /api/owners/{owner}/settings/{key}` | public | one setting; `PUT {"value": "..."}` stores it for the tenant, `DELETE` removes it. Changing needs `maintain`, `admin` or an agent's `settings:write` |
 | `GET /api/repos/{owner}/{repo}/settings` | public | every setting of a repository, as for a tenant |
 | `GET /api/repos/{owner}/{repo}/settings/log` | public | the repository's audit log, newest first |
 | `GET, PUT, DELETE /api/repos/{owner}/{repo}/settings/{key}` | public | one setting of the repository; set and remove as for a tenant |
+| `GET, POST /api/repos/{owner}/{repo}/requests` | public | strangers' requests ([docs/requests.md](docs/requests.md)): `POST {"title": "...", "body": "..."}` from anyone, no token, kept for a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names; `GET` lists them to a person with `maintain` or `admin`, never to an agent. A 404 until `MEK_API_TOKENS` is set |
+| `GET /api/sessions` | public | your app sessions, newest first ([docs/sessions.md](docs/sessions.md)): what each window showed, to pick up where you left off; a person's token from `MEK_API_TOKENS`, never an agent's, a 404 until it is set |
+| `GET, PUT /api/sessions/{id}` | public | one session; `PUT {"client": "web", "session": "..."}` keeps a window as it is now, checked strictly; the same token |
+| `GET /account` | public | the account pages, as `/account/` |
+| `GET /account/` | public | mek's account pages ([docs/accounts.md](docs/accounts.md#pages)): the security settings when signed in, else sign-in. One page and its own script and style, over `/api/account`; a strict Content Security Policy and no `Referer`. A 404 until `MEK_ACCOUNTS=on` |
+| `GET /account/{*page}` | public | the same page, which draws `signin`, `signup`, `forgot`, and the mailed links' `verify` and `reset` |
+| `GET /account/account.css` | public | the account pages' style sheet |
+| `GET /account/account.js` | public | the account pages' script: no library, nothing from another origin |
+| `GET /api/account` | public | the signed-in account ([docs/accounts.md](docs/accounts.md)): its id, address, whether it is verified, whether two-factor is on, recovery codes left, sudo mode and `term` (`change-request`, `pull-request`, or `null` until picked), from the session cookie; 401 without one. A 404 until `MEK_ACCOUNTS=on` |
+| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}`, and optionally `"term"`, what the person calls a proposed change (`change-request` or `pull-request`), makes an account, unverified, and mails a link that verifies it; 202 whether or not the address had one, whose owner is mailed instead. JSON from mek's own origin only, rate-limited per network |
+| `POST /api/account/signin` | public | the same body: the account and a `__Host-mek_session` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`), or 401 that never says which part was wrong; rate-limited per network and per address |
+| `POST /api/account/signin/code` | public | `{"code": "..."}`: with two-factor on, the second step of a sign-in, from an authenticator app or a recovery code, with the `__Host-mek_challenge` cookie `/signin` set; 5 tries a minute per account |
+| `POST /api/account/signout` | public | ends the cookie's session on the server and clears the cookie |
+| `POST /api/account/sudo` | public | `{"password": "..."}` or `{"code": "..."}`: sudo mode for this session for 2 hours, which the two-factor changes ask for (403 `sudo` without it) |
+| `POST /api/account/term` | public | `{"term": "change-request"}` or `"pull-request"`: what the signed-in person calls a proposed change, which the app's labels say (204); no sudo mode, as it is a preference |
+| `POST /api/account/2fa/totp` | public | a new authenticator app secret, its `otpauth://` URI and that URI as a QR code's rows (`"qr"`), in sudo mode; 501 without `MEK_ACCOUNTS_KEY` |
+| `POST /api/account/2fa/totp/confirm` | public | `{"code": "..."}` from that secret: two-factor on, and ten recovery codes, shown once |
+| `POST /api/account/2fa/recovery` | public | ten new recovery codes in place of the old, in sudo mode |
+| `POST /api/account/2fa/off` | public | two-factor off, in sudo mode |
+| `GET /api/account/passkeys` | public | the signed-in account's passkeys: id, name, when added and last used |
+| `POST /api/account/passkeys/options` | public | in sudo mode, the options for `navigator.credentials.create()` (ES256 or Ed25519, a discoverable credential, user verification, no attestation); 501 without a public address |
+| `POST /api/account/passkeys/add` | public | `{"credential": <the browser's toJSON()>, "name": "..."}` in sudo mode: the new passkey (201); 20 per account |
+| `POST /api/account/passkeys/remove` | public | `{"id": "..."}` in sudo mode: 204, or 404 |
+| `POST /api/account/passkey/challenge` | public | `{"for": "signin" \| "code" \| "sudo"}`: the options for `navigator.credentials.get()`, for a sign-in without a password (rate-limited per network), the second step of one with (its challenge cookie) or sudo mode; good for 5 minutes, once |
+| `POST /api/account/passkey/signin` | public | `{"credential": <the browser's toJSON()>}`: a session from a passkey that verified its person, with no code asked. `/signin/code` and `/sudo` take `{"passkey": ...}` too |
+| `GET /api/account/sessions` | public | the signed-in account's sessions: an id, the device's label (`"Firefox on macOS"`), the network, when it started and was last used, and which is the asking one |
+| `POST /api/account/sessions/end` | public | `{"id": "..."}`: ends that session (204), or 404 |
+| `POST /api/account/sessions/end-others` | public | ends every session of the account but the asking one: `{"ended": n}` |
+| `GET /api/account/events` | public | the signed-in account's security log, newest first, the latest 100 of 90 days: sign-ins, wrong passwords, sign-outs, ended sessions and security changes, with the network and device |
+| `POST /api/account/delete` | public | `{"confirm": "<the account's address>"}` in sudo mode: deletes the account and everything kept for it, mails the owner and clears the cookie (204); 400 `confirm` if the address differs |
+| `POST /api/account/device/code` | public | `{}`: starts a command line's sign-in (RFC 8628): a `device_code` it keeps, a `user_code` such as `BCDF-GHJK` its person approves at `/account/device`, good for 15 minutes, and the `interval` to poll at. JSON, rate-limited per network |
+| `POST /api/account/device/token` | public | `{"device_code": "..."}`: once approved, the command line's own session (`access_token`), given once; until then 400 `authorization_pending`, `slow_down`, `access_denied` or `expired_token` |
+| `POST /api/account/device/lookup` | public | `{"user_code": "..."}`: the waiting sign-in with that code, its device and network, for the signed-in person to decide on; 404 `no_code` |
+| `POST /api/account/device/decide` | public | `{"user_code": "...", "approve": true}`: approves the sign-in for this account, in sudo mode, or denies it (204); 404 `no_code` |
+| `POST /api/account/device/signout` | public | with the command line's token as `Authorization: Bearer`: ends that session (204). A command line's token works as a bearer token only, and a browser's cookie never as one |
+| `POST /api/account/verify` | public | `{"token": "..."}` from the link mek mailed at sign-up: the address is verified (204), or 400 `bad_link` for a link that is wrong, used or over a day old |
+| `POST /api/account/verify/resend` | public | mails the signed-in account a new verification link (202); 3 mails per address per 20 minutes |
+| `POST /api/account/reset/start` | public | `{"email": "..."}`: 202 whether or not the address has an account; if it has, a reset link good for an hour is mailed to it. Rate-limited per network and per address |
+| `POST /api/account/reset` | public | `{"token": "...", "password": "..."}`: the new password, every device signed out and the owner mailed; it signs no one in, so two-factor still asks for its code |
 | `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` | public | a commit's checks from mek's runs, in GitHub's shape ([docs/github-api.md](docs/github-api.md)); a token from `MEK_API_TOKENS` with a role in the tenant. Answers 501 until it and `DATABASE_URL` are set |
 | `GET /repos/{owner}/{repo}/commits/{ref}/status` | public | the same checks as GitHub's combined status; the same token |
 | `GET /app/` | public | the app's web build (Rune, one WebAssembly chunk per surface), with sample data; a 404 unless `mek serve --app-dir` names it |
-| `GET /app/{*path}` | public | a file of that build, or a route of the app, which its page draws; the same |
+| `GET /app/{*path}` | public | a file of that build, or a route of the app, which its page draws; the same. Both only for an admin with Cloudflare Access configured, as `/` |
 
 A blob or manifest erk finds a secret in is quarantined by reference and answered 422 `quarantined`; one it can't scan is answered 503 `scan_failed`. Nothing of either is stored ([docs/hosting.md](docs/hosting.md#the-daemon-intake)).
 | `GET /readyz` | internal | asks the database; 503 once shutdown starts |
@@ -109,7 +167,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "..."}}`.
 
 ```bash
 cargo c        # alias: check --all-targets: no codegen, no link
-cargo t        # alias: nextest run
+cargo t        # alias: nextest run --features mek/postgres (the data layer on pgmem)
 cargo lint     # alias: clippy --all-targets -D warnings
 make tools     # CI's tools as prebuilt binaries
 scripts/prepush.sh  # before pushing: CI's commands for what you changed, fastest first

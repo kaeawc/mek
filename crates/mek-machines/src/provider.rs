@@ -7,6 +7,31 @@ use std::time::Duration;
 
 use crate::money::{Cents, Size};
 
+tokio::task_local! {
+    /// The provider's calls while a machine starts, each with what it was and how long it took in milliseconds: what
+    /// a job's `start` time is made of. Set only around [`Provider::start`] by the dispatcher.
+    pub static START_STEPS: std::cell::RefCell<Vec<(&'static str, u64)>>;
+}
+
+/// Notes a provider call of `ms` milliseconds as one of the start's steps, when a start is being timed.
+pub fn note_step(what: &'static str, ms: u64) {
+    let _ = START_STEPS.try_with(|steps| steps.borrow_mut().push((what, ms)));
+}
+
+/// The steps as one text, e.g. `get 0.12 s, update 0.80 s, start 1.20 s`; calls of the same kind are added up.
+#[must_use]
+pub fn steps_text(steps: &[(&'static str, u64)]) -> String {
+    let mut summed: Vec<(&'static str, u64)> = Vec::new();
+    for (what, ms) in steps {
+        match summed.iter_mut().find(|(w, _)| w == what) {
+            Some((_, total)) => *total = total.saturating_add(*ms),
+            None => summed.push((what, *ms)),
+        }
+    }
+    let text: Vec<String> = summed.iter().map(|(w, ms)| format!("{w} {}.{:02} s", ms / 1000, ms % 1000 / 10)).collect();
+    text.join(", ")
+}
+
 /// A job that needs a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -17,6 +42,36 @@ pub struct Job {
     /// The longest it may run: mek's program on the machine ends it then, and the booking is the
     /// size's price for this long.
     pub time_limit: Duration,
+    /// More of the machine's environment: how `mek job` finds mek and proves which job it is
+    /// (`MEK_URL`, `MEK_JOB_TOKEN`). The token is a secret: a provider passes it on and never logs it.
+    pub env: Vec<(String, String)>,
+    /// The repository's warm slots, when a provider may give it one that keeps that repository's build
+    /// between jobs ([`crate::slots`]); `None` for a clean machine only.
+    pub pool: Option<Pool>,
+}
+
+/// The warm slots a job may run on ([`crate::slots`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pool {
+    /// The repository (`owner/name`) whose code it runs.
+    pub repo: String,
+    /// What kind of job it is, so it takes the slot that last ran the same kind (warm for the same target and
+    /// features): the function and the options that change what cargo builds. Empty: no preference.
+    pub kind: String,
+    /// How long it waits for a slot when every one is busy rather than take a clean machine. A repository with
+    /// no slots still gets a clean machine at once.
+    pub wait: Wait,
+}
+
+/// How long a job waits for a busy repository's slot ([`Pool::wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// A clean machine at once.
+    Never,
+    /// Up to this long, then a clean machine: a warm build answers in seconds, a cold one in minutes.
+    For(std::time::Duration),
+    /// Until one is free: a job that outgrows a clean machine's 8 GB root file system (a Bazel build).
+    Always,
 }
 
 /// The provider's id for a machine.
@@ -84,4 +139,21 @@ pub trait Provider: Send + Sync {
 
     /// Machine `id`'s state and what it has cost so far.
     fn status(&self, id: &MachineId) -> impl Future<Output = Result<Status, ProviderError>> + Send;
+}
+
+/// A machine as a listing of the provider's shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The provider's id for it.
+    pub id: MachineId,
+    /// The job it was started for, from its label; `None` for a machine mek didn't start.
+    pub job: Option<String>,
+    /// Where it is in its life.
+    pub state: State,
+}
+
+/// A provider that can list its machines, for the sweep (docs/design.md, "The $25 limit").
+pub trait List: Provider {
+    /// Every machine that isn't gone, mek's and others'.
+    fn list(&self) -> impl Future<Output = Result<Vec<Listed>, ProviderError>> + Send;
 }

@@ -43,6 +43,8 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::error!(%error, "the GitHub App is off, and /github/webhook is a 404, until this is corrected");
         None
     });
+    // The repositories mek acts on are the ones that take strangers' requests.
+    let served: Vec<String> = github.iter().flat_map(|s| s.repositories().iter().map(ToString::to_string)).collect();
     let tls = a.tls.config(&[mek_tls::ALPN_H2, mek_tls::ALPN_HTTP11])?;
 
     // A hosted service is deployed before its database exists, and has to pass its health check then.
@@ -55,11 +57,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
     // One store for the worker that writes the runs and the routes that read them.
     let runs = crate::backend::run_store(&a.db)?;
+    // One settings store for the worker that reads `trust` and the routes that write it.
+    let settings_store = crate::backend::settings_store(&a.db)?;
     let (github, github_worker) = match github {
         Some(settings) => {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
-            let (receiver, worker) = github_worker(settings, &a.db, runs.clone(), &clock, metrics.clone())?;
+            let (receiver, worker) = github_worker(settings, &a.db, runs.clone(), settings_store.clone(), &clock, metrics.clone())?;
             (Some(receiver), Some(worker))
         }
         None => (None, None),
@@ -80,11 +84,99 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::info!("MEK_DAEMON_TOKEN is not set: the daemon routes are off, and answer 404");
         None
     };
+    let machine_jobs = match std::env::var("MEK_MACHINE_SECRET").ok().map(|v| v.trim().to_owned()) {
+        Some(secret) if secret.len() >= 32 => {
+            tracing::info!("machine job routes on /machine/jobs/*, tokens signed with MEK_MACHINE_SECRET");
+            Some(Arc::new(mek_server::machine_jobs::Board::new(secret.into_bytes())))
+        }
+        Some(_) => {
+            tracing::warn!("MEK_MACHINE_SECRET is shorter than 32 characters: the machine job routes are off, and answer 404");
+            None
+        }
+        None => {
+            tracing::info!("MEK_MACHINE_SECRET is not set: the machine job routes are off, and answer 404");
+            None
+        }
+    };
+    let boxes = boxes_env();
+    let github_worker = match (github_worker, &machine_jobs) {
+        (Some(worker), Some(board)) => match machines(&a.db, board.clone(), &clock, &boxes).await? {
+            Some(machines) => Some(worker.with_machines(machines)),
+            None => Some(worker),
+        },
+        (worker, _) => worker,
+    };
+    let runners = runners(&clock);
+    // `test({ on: "mac" })` on the tenants' own runners, through the same job routes.
+    let github_worker = match (github_worker, &machine_jobs, &runners, machine_url()) {
+        (Some(worker), Some(board), Some(runners), Some(server)) => {
+            let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
+            let dispatcher = mek_machines::RunnerDispatcher::new(runners.clone(), board.clone(), ids, &server);
+            tracing::info!(server, "runners for pipelines' test({{ on: \"mac\" }})");
+            Some(worker.with_machines_on("mac", Arc::new(Arc::new(dispatcher))))
+        }
+        (worker, _, _, _) => worker,
+    };
+    let github_worker = github_worker.map(|worker| match mek_machines::store::Bucket::from_env(|name| std::env::var(name).ok()) {
+        Ok(bucket) => {
+            tracing::info!(?bucket, "bazel()'s fetch phase keeps its cache in this bucket");
+            worker.with_fetch_cache(bucket)
+        }
+        Err(variable) => {
+            tracing::info!(variable, "no fetch cache bucket: bazel() jobs download everything every time");
+            worker
+        }
+    });
+    let github_worker = github_worker.map(|worker| match mek_machines::grotz::Grotz::from_env(|name| std::env::var(name).ok()) {
+        Ok(grotz) => {
+            tracing::info!(?grotz, "bazel() jobs use grotz as their remote cache over Fly's private network");
+            worker.with_grotz(grotz)
+        }
+        Err(variable) => {
+            tracing::info!(variable, "no grotz: bazel() jobs build without a remote cache");
+            worker
+        }
+    });
+    // Box runs (#277): the repositories `MEK_BOXES` names, on the worker's machines, followed on the job board.
+    let boxes = match (&github_worker, &machine_jobs, daemon.is_some(), boxes.is_empty()) {
+        (Some(worker), Some(board), true, false) => {
+            let made = worker.boxes(boxes.clone());
+            if made.is_none() {
+                tracing::info!("MEK_BOXES is set but there are no machines: the box routes are off");
+            } else {
+                tracing::info!(repositories = ?boxes.keys().collect::<Vec<_>>(), "box runs on /api/v1/box/*, authorized by MEK_DAEMON_TOKEN");
+            }
+            made.map(|made| Arc::new(box_api(made, board.clone(), settings_store.clone(), &clock)))
+        }
+        (_, _, _, false) => {
+            tracing::info!("MEK_BOXES is set but the GitHub App, MEK_MACHINE_SECRET or MEK_DAEMON_TOKEN isn't: the box routes are off");
+            None
+        }
+        _ => None,
+    };
     let tokens = api_tokens();
-    let settings = match &tokens {
-        Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
+    let settings = tokens.as_ref().map(|tokens| mek_server::settings::SettingsApi::new(tokens.clone(), settings_store.clone()));
+    let requests = match &tokens {
+        Some(tokens) => {
+            tracing::info!(
+                repositories = ?served,
+                "strangers' requests on /api/repos/*/requests, kept for these repositories of MEK_GITHUB_REPOSITORIES whose tenant MEK_API_TOKENS names"
+            );
+            let api = mek_server::requests::RequestsApi::new(tokens.clone(), crate::backend::requests_store(&a.db)?, clock.clone())
+                .for_repositories(&served);
+            // On Fly, its proxy appends the client's address and then the app's IP to `X-Forwarded-For`;
+            // elsewhere nothing vouches for that header, so the connection's address is the client.
+            Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api })
+        }
         None => None,
     };
+    let sessions = match &tokens {
+        Some(tokens) => Some(mek_server::sessions::SessionsApi::new(tokens.clone(), crate::backend::sessions_store(&a.db)?)),
+        None => None,
+    };
+    let accounts = accounts(&a.db, &clock)?;
+    let local = local_intake(daemon.is_some(), runs.as_ref());
+    let runs_page = runs.clone();
     let checks = match (&tokens, runs) {
         (Some(tokens), Some(runs)) => {
             tracing::info!("GitHub's check-runs and status on /repos/*, authorized by MEK_API_TOKENS");
@@ -96,7 +188,9 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
         (None, _) => None,
     };
+    let access = access(&clock);
     let state = mek_server::AppState::new(mek_server::Config {
+        access,
         clock: clock.clone(),
         probes: crate::backend::probes(&a.db)?,
         // A suspended Neon compute takes a moment to wake.
@@ -105,10 +199,18 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         metrics: metrics.clone(),
         jobs: jobs.as_ref().map(|(client, _)| client.clone()),
         daemon,
+        local,
         provenance,
         settings,
+        requests,
+        sessions,
         checks,
+        runs: runs_page,
+        accounts,
         app: a.app_dir.clone(),
+        machine_jobs,
+        runners,
+        boxes,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -186,6 +288,7 @@ fn github_worker(
     settings: mek_github::Settings,
     db: &DbArgs,
     runs: Option<Arc<dyn mek_runs::Store>>,
+    settings_store: Arc<dyn mek_settings::store::Store>,
     clock: &mek_core::clock::SharedClock,
     metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>,
 ) -> anyhow::Result<(mek_github::Receiver, mek_github::Worker<mek_client::TokioSleeper>)> {
@@ -198,7 +301,107 @@ fn github_worker(
         worker = worker.with_main_runs(main_runs);
     }
     worker = worker.with_metrics(metrics);
+    // The `trust` setting decides whether a change takes answers from the owner's machine (mek#46).
+    worker = worker.with_trust(Arc::new(mek_github::trust::SettingsTrust::new(settings_store)));
+    // The git mirrors (#51): on a Fly volume in production (fly.toml), off without the variable.
+    if let Some(dir) = std::env::var_os("MEK_GIT_DIR").filter(|dir| !dir.is_empty()) {
+        tracing::info!(dir = %std::path::Path::new(&dir).display(), "git mirrors: fetched on each push");
+        worker = worker.with_mirror(mek_git::Store::new(dir.into()));
+    }
     Ok((receiver, worker))
+}
+
+/// Machines on Fly for a pipeline's machine functions, when `MEK_MACHINE_APP`, `MEK_FLY_API_TOKEN`,
+/// `MEK_MACHINE_IMAGE` and `MEK_MACHINE_BUDGETS` are set (docs/machines.md). Each budget is stored for its
+/// tenant on boot, with its warm slots' volumes (`MEK_MACHINE_SLOTS`) booked as a monthly cost. Without one of them, the boot log names it and pipelines' machine functions answer
+/// "no machine".
+async fn machines(
+    db: &DbArgs,
+    board: Arc<mek_machines::board::Board>,
+    clock: &mek_core::clock::SharedClock,
+    boxes: &std::collections::BTreeMap<String, u32>,
+) -> anyhow::Result<Option<Arc<dyn mek_github::Machines>>> {
+    let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let (Some(app), Some(token), Some(image), Some(budgets)) =
+        (var("MEK_MACHINE_APP"), var("MEK_FLY_API_TOKEN"), var("MEK_MACHINE_IMAGE"), var("MEK_MACHINE_BUDGETS"))
+    else {
+        let missing: Vec<&str> = ["MEK_MACHINE_APP", "MEK_FLY_API_TOKEN", "MEK_MACHINE_IMAGE", "MEK_MACHINE_BUDGETS"]
+            .into_iter()
+            .filter(|name| var(name).is_none())
+            .collect();
+        tracing::info!(?missing, "no machines: a pipeline's test() answers \"no machine\"");
+        return Ok(None);
+    };
+    let Some(server) = machine_url() else {
+        tracing::warn!("no machines: none of MEK_MACHINE_URL, FLY_APP_NAME or MEK_PUBLIC_URL says where machines reach mek");
+        return Ok(None);
+    };
+    let bookings = crate::backend::bookings_store(db)?;
+    let plans = match var("MEK_MACHINE_SLOTS").map(|s| mek_machines::slots::parse(&s)) {
+        None => std::collections::BTreeMap::new(),
+        Some(Ok(plans)) => plans,
+        Some(Err(why)) => {
+            tracing::warn!(why, "MEK_MACHINE_SLOTS isn't read: no warm slots");
+            std::collections::BTreeMap::new()
+        }
+    };
+    // Each box is a slot of its own, keyed `box:<owner>/<name>`, and its owner's box budget pays for it (`box:<owner>`).
+    let mut plans = plans;
+    plans.extend(mek_machines::slots::box_plans(boxes));
+    let box_budgets = var("MEK_BOX_BUDGETS").unwrap_or_default();
+    let box_budgets = box_budgets.split(',').map(str::trim).filter(|e| !e.is_empty()).map(|e| format!("box:{e}"));
+    let budgets: Vec<String> = budgets.split(',').map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).chain(box_budgets).collect();
+    for entry in &budgets {
+        let Some((tenant, cents)) = entry.split_once('=').and_then(|(t, c)| Some((t.trim(), c.trim().parse::<u64>().ok()?))) else {
+            tracing::warn!("MEK_MACHINE_BUDGETS or MEK_BOX_BUDGETS has an entry that isn't tenant=cents; it is skipped");
+            continue;
+        };
+        // A tenant's warm slots cost their volumes every month, run or not: booked like a server.
+        let budget = mek_machines::Budget { limit: mek_machines::Cents(cents), server: mek_machines::slots::monthly(&plans, tenant) };
+        if let Err(error) = bookings.set_budget(tenant, budget).await {
+            tracing::error!(tenant, %error, "couldn't store a machine budget");
+        }
+    }
+    // The machine image's own ENTRYPOINT (ci/machine/Dockerfile), named again: a wrong image then fails
+    // at once instead of serving until the job's limit, as the server's image did on 2026-12-19.
+    let entrypoint = ["/usr/local/bin/mek", "job", "--dir", "/work"].map(str::to_owned).to_vec();
+    let region = var("MEK_MACHINE_REGION").unwrap_or_else(|| "iad".to_owned());
+    let template = mek_machines::Template { image, region, entrypoint, cmd: Vec::new() };
+    // Stopped machines with the image on their host, for jobs with no slot: no 20 s pull on a fresh host.
+    let spares = match var("MEK_MACHINE_SPARES").map(|s| s.trim().parse::<u8>()) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => {
+            tracing::warn!("MEK_MACHINE_SPARES isn't a number from 0 to 255: no spare machines");
+            0
+        }
+    };
+    let http = mek_client::HttpClient::new(mek_client::ClientOptions {
+        timeout: std::time::Duration::from_secs(30),
+        max_body: Some(mek_machines::fly::MAX_BODY),
+        ..mek_client::ClientOptions::default()
+    })?;
+    let provider = mek_machines::FlyProvider::new(http, clock.clone(), &app, &token, template)
+        .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?
+        .with_slots(Arc::new(mek_machines::slots::Slots::new(plans.clone())))
+        .with_spares(spares)
+        .with_seats(board.clone(), &server);
+    let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
+    let dispatcher = mek_machines::dispatch::Dispatcher::new(provider, bookings, board, clock.clone(), ids, &server);
+    let slotted: Vec<&String> = plans.keys().collect();
+    tracing::info!(app, server, ?slotted, spares, "machines on Fly for pipelines' test()");
+    let dispatcher = Arc::new(dispatcher);
+    if spares > 0 {
+        let warming = dispatcher.clone();
+        tokio::spawn(async move {
+            let (warmed, failed) = warming.provider().prewarm().await;
+            for (spare, error) in failed {
+                tracing::warn!(spare, %error, "couldn't prewarm a spare machine");
+            }
+            tracing::info!(warmed, "spare machines prewarmed");
+        });
+    }
+    Ok(Some(Arc::new(dispatcher)))
 }
 
 /// The runner, and the client the internal route adds jobs with. They share the store, so a job
@@ -233,6 +436,95 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `MEK_API_TOKENS`, for the settings routes and GitHub's check routes, when it is set and reads. A
 /// malformed one leaves them off and says why, by the entry's place, never its text: a wrong secret
 /// costs the routes, not the server.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Where people reach mek, for mailed links and passkeys: `MEK_PUBLIC_URL`, else the Fly app's own address.
+fn public_url() -> Option<String> {
+    public_url_from(env_var)
+}
+
+fn public_url_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev")))
+}
+
+/// The box API, with developers' sign-in when `MEK_GITHUB_CLIENT_ID` (the App's client id, public) is set: their
+/// tokens are signed under `MEK_MACHINE_SECRET`, which the box routes already need.
+fn box_api(
+    boxes: mek_github::boxes::Boxes,
+    board: Arc<mek_machines::board::Board>,
+    settings: Arc<dyn mek_settings::store::Store>,
+    clock: &mek_core::clock::SharedClock,
+) -> mek_server::boxes::BoxApi {
+    let api = mek_server::boxes::BoxApi::new(boxes, board).with_settings(settings);
+    let secret = std::env::var("MEK_MACHINE_SECRET").ok().map(|v| v.trim().to_owned()).filter(|v| v.len() >= 32);
+    let client_id = std::env::var("MEK_GITHUB_CLIENT_ID").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    if let (Some(secret), Some(client_id)) = (secret, client_id) {
+        tracing::info!("developers sign in for boxes with GitHub's device flow (MEK_GITHUB_CLIENT_ID)");
+        api.with_sign_in(secret.into_bytes(), client_id, clock.clone())
+    } else {
+        tracing::info!("MEK_GITHUB_CLIENT_ID is not set: only MEK_DAEMON_TOKEN runs boxes");
+        api
+    }
+}
+
+/// `MEK_BOXES` (`owner/name=gb`, comma-separated): the repositories with a box. Empty when unset or unread, and the
+/// boot log says why.
+fn boxes_env() -> std::collections::BTreeMap<String, u32> {
+    match env_var("MEK_BOXES").map(|s| mek_machines::slots::parse_boxes(&s)) {
+        None => std::collections::BTreeMap::new(),
+        Some(Ok(boxes)) => boxes,
+        Some(Err(why)) => {
+            tracing::warn!(why, "MEK_BOXES isn't read: no boxes");
+            std::collections::BTreeMap::new()
+        }
+    }
+}
+
+/// Where machines and runners reach mek: `MEK_MACHINE_URL`, else the Fly app's own address, else
+/// `MEK_PUBLIC_URL`. Not the public address first: that one sits behind Cloudflare Access, which answers a
+/// job's spec, log and report with a 302 to its sign-in page (2026-12-19, every runner call from 12:26 UTC).
+fn machine_url() -> Option<String> {
+    machine_url_from(env_var)
+}
+
+fn machine_url_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    var("MEK_MACHINE_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev"))).or_else(|| var("MEK_PUBLIC_URL"))
+}
+
+/// The runners on people's own computers (`/runner/claim`, #231): `MEK_RUNNER_SECRET` signs their tokens,
+/// `MEK_RUNNERS` names each and its tenant (`name=tenant,...`). Off unless both are set and well formed.
+fn runners(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::runners::Runners>> {
+    let secret = std::env::var("MEK_RUNNER_SECRET").ok().map(|v| v.trim().to_owned());
+    let registry = std::env::var("MEK_RUNNERS").ok();
+    match (secret, registry) {
+        (Some(secret), Some(registry)) if secret.len() >= 32 => match mek_machines::runner::parse_registry(&registry) {
+            Ok(registry) if !registry.is_empty() => {
+                let names: Vec<&str> = registry.iter().map(|(n, _)| n.as_str()).collect();
+                tracing::info!(runners = ?names, "runner claims on /runner/claim, tokens signed with MEK_RUNNER_SECRET");
+                Some(Arc::new(mek_server::runners::Runners::new(secret.into_bytes(), registry, clock.clone())))
+            }
+            Ok(_) => {
+                tracing::info!("MEK_RUNNERS names no runner: the runner route is off, and answers 404");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = e, "MEK_RUNNERS is malformed: the runner route is off, and answers 404");
+                None
+            }
+        },
+        (Some(_), Some(_)) => {
+            tracing::warn!("MEK_RUNNER_SECRET is shorter than 32 characters: the runner route is off, and answers 404");
+            None
+        }
+        _ => {
+            tracing::info!("MEK_RUNNER_SECRET or MEK_RUNNERS is not set: the runner route is off, and answers 404");
+            None
+        }
+    }
+}
+
 fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
     let Some(text) = std::env::var("MEK_API_TOKENS").ok().filter(|v| !v.trim().is_empty()) else {
         tracing::info!("MEK_API_TOKENS is not set: the settings routes are off, and answer 404");
@@ -248,6 +540,103 @@ fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
             None
         }
     }
+}
+
+/// People's accounts, with `MEK_ACCOUNTS=on`; off by default (docs/accounts.md): any other value leaves
+/// them off and says so.
+fn accounts(
+    db: &crate::backend::DbArgs,
+    clock: &mek_core::clock::SharedClock,
+) -> anyhow::Result<Option<mek_server::accounts::AccountsApi>> {
+    match std::env::var("MEK_ACCOUNTS").ok().as_deref().map(str::trim) {
+        None | Some("") => {
+            tracing::info!("MEK_ACCOUNTS is not set: sign-up and sign-in are off, and /api/account* answers 404");
+            return Ok(None);
+        }
+        Some("on") => {}
+        Some(_) => {
+            tracing::warn!("MEK_ACCOUNTS is neither `on` nor empty: sign-up and sign-in are off");
+            return Ok(None);
+        }
+    }
+    let mut accounts = mek_accounts::Accounts::new(crate::backend::accounts_store(db)?, clock.clone(), mek_accounts::Policy::default())
+        .map_err(|e| anyhow::anyhow!("accounts: {e}"))?;
+    // Seals authenticator apps' secrets. Without it, or with a malformed one, two-factor can't be turned
+    // on, and an account that has it can't finish signing in, until it is corrected.
+    match std::env::var("MEK_ACCOUNTS_KEY").ok().filter(|v| !v.trim().is_empty()) {
+        None => tracing::warn!("MEK_ACCOUNTS_KEY is not set: two-factor is off"),
+        Some(text) => match mek_accounts::seal::SealKey::from_base64(&text) {
+            Ok(key) => accounts = accounts.with_seal(key),
+            Err(error) => tracing::error!(%error, "MEK_ACCOUNTS_KEY doesn't read: two-factor is off"),
+        },
+    }
+    // Mailed links lead to mek's public address, and passkeys are bound to its host.
+    let public = public_url().map(|u| u.trim_end_matches('/').to_owned()).filter(|u| u.starts_with("https://"));
+    accounts = with_mail(accounts, public.as_deref());
+    // Passkeys are bound to mek's host: without it they are off.
+    if let Some(rp) = public.as_deref().and_then(mek_accounts::webauthn::RelyingParty::from_url) {
+        accounts = accounts.with_relying_party(rp);
+    } else {
+        tracing::warn!("MEK_PUBLIC_URL is not an https:// host: passkeys are off");
+    }
+    tracing::info!("sign-up and sign-in on /api/account*, with MEK_ACCOUNTS=on");
+    let api = mek_server::accounts::AccountsApi::new(Arc::new(accounts));
+    // Fly's proxy names the client in `X-Forwarded-For`, as for strangers' requests.
+    Ok(Some(if std::env::var_os("FLY_APP_NAME").is_some() { api.behind_proxy() } else { api }))
+}
+
+/// Mail to people through Cloudflare Email, with `MEK_MAIL_ACCOUNT_ID`, `MEK_MAIL_TOKEN` and
+/// `MEK_MAIL_FROM`, and links to [`public_url`]. Without them no mail is sent: no address can be
+/// verified and no password reset, and the log says which is missing.
+fn with_mail(accounts: mek_accounts::Accounts, public: Option<&str>) -> mek_accounts::Accounts {
+    let settings = match mek_server::mail::Settings::from_env(|name| std::env::var(name).ok()) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            tracing::warn!("MEK_MAIL_ACCOUNT_ID, MEK_MAIL_TOKEN and MEK_MAIL_FROM are not set: mek mails no one");
+            return accounts;
+        }
+        Err(name) => {
+            tracing::error!("{name} is missing or doesn't read: mek mails no one");
+            return accounts;
+        }
+    };
+    let Some(public) = public else {
+        tracing::error!("MEK_PUBLIC_URL is not an https:// address: mek mails no one, since its links would lead nowhere");
+        return accounts;
+    };
+    match mek_server::mail::Cloudflare::new(&settings) {
+        Ok(cloudflare) => {
+            tracing::info!(links = %public, "mail to people through Cloudflare Email");
+            accounts.with_mail(Arc::new(cloudflare), public)
+        }
+        Err(error) => {
+            tracing::error!(%error, "Cloudflare Email's client: mek mails no one");
+            accounts
+        }
+    }
+}
+
+/// `POST /daemon/local/*`: answers from the owner's machine, as reseetz check receipts signed by a key in
+/// `MEK_LOCAL_SIGNERS` (`name=key` entries, Ed25519 public keys in hex, separated by commas): the owner's and their agents'. It needs the daemon's token and a run store;
+/// without either, or with a malformed list, the route stays off and answers 404.
+fn local_intake(daemon: bool, runs: Option<&Arc<dyn mek_runs::Store>>) -> Option<mek_server::local::LocalIntake> {
+    let text = std::env::var("MEK_LOCAL_SIGNERS").ok().filter(|v| !v.trim().is_empty());
+    let Some(text) = text else {
+        tracing::info!("MEK_LOCAL_SIGNERS is not set: no answer from the owner's machine counts, and /daemon/local/* answers 404");
+        return None;
+    };
+    let Some(signers) = mek_server::local::LocalIntake::parse_signers(&text).filter(|keys| !keys.is_empty()) else {
+        tracing::warn!(
+            "MEK_LOCAL_SIGNERS is not a list of name=key entries with 64-digit hex keys and no name or key twice: /daemon/local/* is off, and answers 404"
+        );
+        return None;
+    };
+    let (true, Some(runs)) = (daemon, runs) else {
+        tracing::warn!("MEK_LOCAL_SIGNERS needs MEK_DAEMON_TOKEN and DATABASE_URL: /daemon/local/* is off, and answers 404");
+        return None;
+    };
+    tracing::info!(signers = signers.len(), "answers from the owner's machine on /daemon/local/*, signed by MEK_LOCAL_SIGNERS");
+    Some(mek_server::local::LocalIntake::new(signers, runs.clone()))
 }
 
 fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::provenance::Provenance>> {
@@ -275,4 +664,58 @@ fn provenance(db: &crate::backend::DbArgs) -> anyhow::Result<Option<mek_server::
     };
     tracing::info!(key = %config.public(), "provenance intake on /daemon/provenance/*");
     Ok(Some(mek_server::provenance::Provenance::new(config, crate::backend::provenance_records(db)?)))
+}
+
+/// Cloudflare Access in front of the pages, when `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD` and
+/// `MEK_ADMIN_EMAILS` are set. Missing or malformed, the pages stay as public as they were and the log
+/// names the variable: a refusal to start would take mek down (docs/access.md).
+fn access(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::access::Access>> {
+    let settings = match mek_server::access::Settings::from_env(|name| std::env::var(name).ok()) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            tracing::info!("MEK_ACCESS_TEAM is not set: /, /app/ are public and /admin/ is off");
+            return None;
+        }
+        Err(variable) => {
+            tracing::warn!(
+                variable,
+                "Cloudflare Access is off: a variable is missing or malformed; /, /app/ are public and /admin/ is off"
+            );
+            return None;
+        }
+    };
+    let source = match mek_server::access::CertsUrl::new(&settings.team) {
+        Ok(source) => source,
+        Err(error) => {
+            tracing::warn!(%error, "Cloudflare Access is off: no HTTP client for its keys");
+            return None;
+        }
+    };
+    tracing::info!(team = %settings.team, admins = settings.admins.len(), "/, /app/ and /admin/ only for an admin signed in through Cloudflare Access");
+    Some(Arc::new(mek_server::access::Access::new(settings, Box::new(source), clock.clone())))
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::{machine_url_from, public_url_from};
+
+    fn vars(set: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())
+    }
+
+    #[test]
+    fn machines_reach_the_fly_address_not_the_public_one_behind_access() {
+        let on_fly = vars(&[("MEK_PUBLIC_URL", "https://mekkee.com"), ("FLY_APP_NAME", "mek")]);
+        assert_eq!(machine_url_from(&on_fly).as_deref(), Some("https://mek.fly.dev"));
+        assert_eq!(public_url_from(&on_fly).as_deref(), Some("https://mekkee.com"));
+    }
+
+    #[test]
+    fn the_machine_address_can_be_named_and_falls_back_to_the_public_one() {
+        let named = vars(&[("MEK_MACHINE_URL", "https://m.example"), ("FLY_APP_NAME", "mek")]);
+        assert_eq!(machine_url_from(&named).as_deref(), Some("https://m.example"));
+        let off_fly = vars(&[("MEK_PUBLIC_URL", "https://mek.example")]);
+        assert_eq!(machine_url_from(&off_fly).as_deref(), Some("https://mek.example"));
+        assert_eq!(machine_url_from(vars(&[])), None);
+    }
 }

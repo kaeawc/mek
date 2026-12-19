@@ -1,0 +1,8 @@
+# Only for building the machine image (deploy.yml's "Machine image" step). flyctl takes the Dockerfile
+# from a config's [build] over its own --dockerfile flag, so with the root fly.toml it built the
+# server's image under the machine tag (2026-12-19). This config's Dockerfile is the one beside it;
+# the build context is still the repository root, where deploy.yml runs.
+app = "mek"
+
+[build]
+dockerfile = "Dockerfile"

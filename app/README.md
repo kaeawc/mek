@@ -3,15 +3,25 @@
 The app in [Rune](https://github.com/anomalyco/rune), for the web and the desktop. It is a Cargo
 workspace of its own, pinned to one Rune revision. Every surface of `mek_ux::SURFACES` is its own
 split chunk (`src/surfaces.rs`). Every button, key and palette row dispatches an action id of
-`mek_ux::ACTIONS`, except those that only arrange the window (opening the palette, the panes).
+`mek_ux::ACTIONS`, except those that only arrange the window (opening the palette, the panes) and
+those that go somewhere: a surface, a concept, or a thing found by name (`FINDS`), each naming the
+`mek` command that reads what it opens.
 Until the backend is served, an action only says which `mek` command would run.
 
 - `src/lib.rs`: the shell. Navigation follows four scopes (`mek_ux::TABS`): you, the
   organization, a directory and a repository, plus a change. There is one tab list (`tab_list`): a
-  sidebar from a tablet up, one row under the top bar on a phone, with the focused pane's scope's
-  tabs, then yours. A breadcrumb ("northwind / payments / ledger ▾") is the switcher. It also draws
+  sidebar from a tablet up, one row under the top bar on a phone. It shows the person's pins
+  (`mek_ux::nav`, `State::pins`; the Solo preset to start), each at the focused pane's scope or the
+  nearest broader one, the open tab wherever it is, then "More" over the rest; the Everything preset
+  shows the focused pane's scope's tabs, then yours. "Customize navigation" (`Sheet::Nav`, the
+  palette's `app.nav.customize`) picks a preset and pins, unpins and reorders. From a tablet up a person can put it in the row on top instead (`TabPlace`,
+  the You menu or the palette's `app.tabs.place`, the app's own action like the panes'); it is
+  never both. A breadcrumb ("northwind / payments / ledger ▾") is the switcher. It also draws
   the panes, and holds the command palette (Cmd-K or Ctrl-K), the keymap, routes under `/app`, the
   toast and the sheets.
+- `src/welcome.rs`: the question after sign-up at `/app/welcome`, change request or pull request
+  (`mek_ux::term`), and its switch in the You menu and the palette (`app.term.switch`). Every label of
+  mek-ux's tables that names a change is drawn through `ui::say`, which says the person's word.
 - `src/panes.rs`: split panes, as a tree of splits. Split right or down, close (the sibling takes
   the parent's place), maximize, move the focus, set a split's share. Each pane has its own view:
   its route and its view state (`ViewState`: the rows selected, the lens, the overlays, the folds
@@ -22,16 +32,21 @@ Until the backend is served, an action only says which `mek` command would run.
   address; only opening something pushes one, so Back walks navigation. In a split, a tablet's
   detail stays inside its pane: the window has at most one modal side sheet. A phone shows the
   focused pane alone, and offers no split. Pane actions (`PANE_ACTIONS`) are the app's own, in
-  the palette and the keymap, never in `mek_ux::ACTIONS`. Their keys are one prefix, Cmd-\
-  (Ctrl-\ off macOS), then a plain key, so none is a browser's or a desktop's and none held with
-  Cmd closes or merges anything:
+  the palette and the keymap, never in `mek_ux::ACTIONS`. Cmd-D, Shift-Cmd-D and Cmd-W split
+  and close as in a terminal (owner, 2026-12-18; Ctrl off macOS), and Cmd-W on the last pane
+  closes the window. The rest are one prefix, Cmd-\ (Ctrl-\ off macOS), then a plain key, so
+  none is a browser's or a desktop's. A browser tab keeps Cmd-W and doesn't pass it to the page
+  (outside an installed app window), so the three also have a chord under the prefix. The
+  chord, the palette and the pane's header close a pane but never the window, and on the web
+  Cmd-W on the last pane does nothing, since the window is the page. Off macOS, Ctrl-D and
+  Ctrl-W reach the keymap even while a text field has focus:
 
   | Keys | Action |
   | --- | --- |
-  | Cmd-\ then → | Split right |
-  | Cmd-\ then ↓ | Split down |
+  | Cmd-D, or Cmd-\ then → | Split right |
+  | Shift-Cmd-D, or Cmd-\ then ↓ | Split down |
   | Cmd-\ then F | Maximize or restore the pane |
-  | Cmd-\ then X | Close the pane |
+  | Cmd-W, or Cmd-\ then X | Close the pane (the window, if it is the last) |
   | Cmd-\ then N | Next pane |
   | Cmd-\ then P | Previous pane |
 - `src/org.rs`: organization > directory > repository. Directories are optional and nest; a
@@ -46,9 +61,17 @@ Until the backend is served, an action only says which `mek` command would run.
   targets on a phone).
 - `src/activity.rs`: one model of activity. These are Program Status Protocol records: a path id,
   an app, five states, a kind when blocked, and plain-text title and message. The path is the fold.
-- `src/live.rs`: the one live model. A `Source` (today a seeded generator, later the server's
-  push) streams activity records into a `Feed`; every surface renders from it. Pulled a few times
-  a second while the page is visible, never while it is hidden.
+- `src/live.rs`: the one live model. A `Source` (today mek-fake's twin, later the server's push)
+  streams activity records and clears into a `Feed`; every surface renders from it. Pulled a few
+  times a second while the page is visible, never while it is hidden.
+- `src/twin.rs`: the source until the server pushes. mek-fake's seeded digital twin of the forge,
+  one solo developer's tenant, as the status records the server will send, each under its
+  repository. The first pull brings the three hours you were away; then the twin moves 30 times
+  faster than the screen, at most 2,000 events a pull, so a long hidden tab catches up over a few
+  pulls. A red main that waits on you is a `blocked` record, found through the repository the
+  inbox item names, whose message is the first line that fails on main; a red run's message is its
+  first error. Merged changes leave with their runs after an hour of the twin's time. main's health
+  is the share of repositories whose main is green.
 - `src/fold.rs`: attention is the budget. Each list starts folded to what needs action, and the
   rest goes into "N more" lines, which open in place. These are pure functions; they stand in for tot.
 - `src/delight.rs`: the only motion. Everything else changes in the next frame, with no tween or
@@ -59,6 +82,7 @@ Until the backend is served, an action only says which `mek` command would run.
 - First visits cost what second ones do. Once the inbox is up, every other chunk loads, and idle
   turns lay out one surface's text ahead (`Tx::prepare_text`).
 - `src/surfaces/<chunk>.rs`: one surface per chunk, with fictional sample data.
+- `src/first_frame.rs`, `web/`: the first paint ("First load" below).
 
 ## Build
 
@@ -86,7 +110,45 @@ RUNE_CLI=<rune>/target/release/rune <rune>/scripts/web-build.sh mek-app --split 
 Rune revision the WebGL2 backend is retired, so a browser without WebGPU draws on the CPU canvas
 (`CpuFirst::Auto`). It still draws.
 
-`mek serve --app-dir app/target/web` serves the build under `/app/`.
+Then finish it for the first load (next section): export the first frame, light and dark, from a
+debug desktop build, and fill the page and the compressed copies (`web/finish.py` needs Python's
+`brotli`, Debian's `python3-brotli`):
+
+```bash
+for theme in light dark; do
+  cargo run -- --html target/first-$theme.html --theme $theme --html-widths 360,768,1024,1440 --html-template web/first-frame.html
+done
+python3 web/finish.py target/web --first-light target/first-light.html --first-dark target/first-dark.html
+```
+
+`mek serve --app-dir app/target/web` serves the build under `/app/`. `ci/Dockerfile` does all of this
+for the deployed image.
+
+## First load
+
+The page never says "Loading" (owner, 2026-12-19): its first paint is the app.
+
+- `web/index.html` is mek's page, which `web/finish.py` fills. Before any wasm arrives it draws a
+  frame of the app as plain HTML and CSS. At `/app/` that is the Inbox, laid out by the desktop
+  build without a GPU (Rune's `--html`) at 360, 768, 1024 and 1440 points, in the theme the browser
+  asks for. Elsewhere it is the view this browser last left at that address, if any
+  (`src/first_frame.rs`: kept in `localStorage` when the page is hidden or left, one view, at most
+  384 KiB, never a split, a sheet or the palette). Rune swaps it for the live app at its first frame.
+- The same script starts every download the app needs at once: main's wasm of the variant
+  `loader.js` will pick (WebGPU when `navigator.gpu` is there), its JS, the chunk loader, the
+  manifest, `shared` and the opened surface's chunk. Without it they waited on the loader's GPU
+  probe and then on each other.
+- `mek serve` sends a Brotli copy (quality 11) of every wasm, script, manifest and font to a
+  browser that takes it, and gzip (level 9) to one that only takes gzip. Before, it gzipped each
+  response itself at the default level. An address that carries its hash (`?v=`, or a chunk's
+  name) is cached for good.
+- A surface whose chunk is still on its way shows its title and the shape of its rows.
+
+Tried and not taken, measured on 2026-12-19 in a 4-vCPU cloud container (shared, so its times are
+rough): binaryen's `wasm-opt` (version 126) at `-Oz` makes `main` smaller raw (11.8 MB) and larger
+in Brotli (3.93 MB against 3.78 MB), and `--opt-by brotli` keeps `main` as it is; Rune's nightly
+`--build-std` saves 3% of Brotli (3.67 MB) at the cost of a nightly toolchain and every panic's
+message. `main` is Rune's runtime: a smaller first download needs a smaller Rune.
 
 ## Measured
 
@@ -102,6 +164,21 @@ All of these were measured on 2026-12-17 on an Apple M3 Max, with no `wasm-opt` 
 | Smallest surface chunk (settings) | same | 8,179 B raw, 3,018 Brotli |
 | Rune's own `examples/web-split`, `main` | `web-build.sh web-split --split` in the Rune checkout | 18,787,505 B raw, 5,132,278 Brotli |
 | Desktop release build | `cargo build --release` (warm dependencies) | 109 s; binary 44,626,496 B |
+
+Measured on 2026-12-19 in a 4-vCPU cloud container (a shared machine), with headless Chromium
+(Playwright) on `mek serve` (release) at `127.0.0.1`, the network emulated by Chrome at a 40 ms round
+trip, caches off, `?renderer=webgl` so both pages take the same variant; median of 3 runs each.
+"Before" is main at 6eac31b; "after" is this page, the compressed copies and the snapshot feature
+(`headless`, which adds 118 KB of Brotli to `main`).
+
+| What | Before | After |
+| --- | --- | --- |
+| First paint | 64 ms, "Loading…" | 100 ms, the Inbox |
+| Rune's first frame, 40 Mbit/s | 1,708 ms | 1,515 ms |
+| Rune's first frame, 10 Mbit/s | 4,929 ms | 4,154 ms |
+| Bytes sent by then (first frame + 1.5 s) | 6,126,422 B | 4,694,848 B |
+| `main`, WebGPU | 13,276,924 B raw, 5,144,672 gzip, 3,777,744 Brotli | 13,650,044 B raw, 3,896,528 Brotli |
+| Frames that show the Inbox's placeholder after Rune's first frame, 40 and 10 Mbit/s | not measured | 4 and 4 |
 
 Rune's `scripts/check-web-split.mjs` (`verifySplitBuild`) passes on the folder's structure, with
 all 13 chunks, `shared`, the manifest and the hashes. It fails the size ceilings of 4 MiB raw and

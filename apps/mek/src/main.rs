@@ -28,6 +28,9 @@ enum Command {
     /// Ask about CI: runs, jobs, logs, a pull request's checks.
     #[command(flatten)]
     Ci(mek_cli::Command),
+    /// Sign this command line in to your mek account, see who it is signed in as, or sign it out.
+    #[command(subcommand)]
+    Auth(cmd::auth::Command),
     /// Run the server (HTTP/1.1 + HTTP/2, optional TLS).
     Serve(cmd::serve::Args),
     /// Make an HTTP request and print the response.
@@ -41,8 +44,19 @@ enum Command {
     /// Background jobs: enqueue, counts, run workers.
     #[command(subcommand)]
     Jobs(cmd::jobs::Command),
+    /// Run a command on the repository's box, a warm machine of its own, over this working tree.
+    #[command(subcommand, name = "box")]
+    Box(cmd::boxes::Command),
     /// Watch a worktree and send each tracked change to mek, before the push.
     Daemon(cmd::daemon::Args),
+    /// Run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`), and report it to mek.
+    Job(cmd::job::Args),
+    /// On a machine: what a function runs when one command isn't enough (shell lint, coverage, ...).
+    #[command(subcommand)]
+    Tool(cmd::tool::Command),
+    /// A machine you keep yourself, such as your Mac: ask mek for jobs and run each with `mek job`.
+    #[command(subcommand)]
+    Runner(cmd::runner::RunnerCommand),
     /// Record an agent's edits for mek's provenance log: the harness's pre and post hooks.
     #[command(subcommand)]
     Hook(cmd::hook::Command),
@@ -82,12 +96,17 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         let _guard = mek_telemetry::init(&telemetry)?;
         match cli.command {
             Command::Ci(c) => return Ok(mek_cli::run(c).await.into()),
+            Command::Auth(c) => cmd::auth::run(c).await?,
             Command::Serve(a) => cmd::serve::run(a).await?,
             Command::Get(a) => cmd::get::run(a).await?,
             Command::Loadgen(a) => cmd::loadgen::run(a).await?,
             Command::Migrate(a) => cmd::migrate::run(a).await?,
             Command::Jobs(c) => cmd::jobs::run(c).await?,
+            Command::Box(c) => return cmd::boxes::run(c).await,
             Command::Daemon(a) => cmd::daemon::run(a).await?,
+            Command::Job(a) => cmd::job::run(a).await?,
+            Command::Tool(c) => cmd::tool::run(c)?,
+            Command::Runner(c) => cmd::runner::run(c).await?,
             Command::Hook(c) => cmd::hook::run(c).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
             Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {

@@ -1,7 +1,8 @@
 //! Machines for the jobs that need one (docs/design.md, "The $25 limit").
 //!
 //! - [`Provider`]: start a machine for a job, stop it, report its state and what it cost. Fly is
-//!   the first; another provider implements the same three calls. [`FakeProvider`] is for tests.
+//!   the first; another provider implements the same three calls. [`FlyProvider`] is Fly's, one
+//!   request per call; [`FakeProvider`] is for tests.
 //! - [`Ledger`]: the month's spending in integer cents, with mek's own server booked from the
 //!   month's start. A machine's most possible cost is booked before it starts, and the booking
 //!   becomes what it did cost when it is gone; one running when the month turns is booked in the
@@ -9,20 +10,42 @@
 //! - [`decide()`]: a fork never gets a machine; when the booking would pass the limit, the
 //!   repository's `ci.yml` runs on GitHub's runners instead; otherwise a machine.
 //! - [`Machines`]: the three together, for one job.
+//! - [`Runners`] and [`RunnerProvider`]: machines someone keeps themselves, such as the owner's Mac,
+//!   that ask mek for work over an outgoing connection and cost nothing (#231).
+//! - [`sweep()`]: stops each machine mek started that no open intention owns, and never one it
+//!   didn't start.
+//! - [`fetch`]: a job's fetch phase (#230): pinned downloads and a cache, before an offline command;
+//!   [`store`] signs the cache's URLs for an S3-compatible bucket.
 //!
 //! What a month can bill past the limit: a machine that ran over its booking, a machine carried
 //! into the month for more than the limit leaves, and what is not booked at all, the disks of
 //! stopped machines and traffic out (docs/design.md, "What Fly bills"), which mek does not yet
 //! count.
 
+pub mod board;
+pub mod bookings;
 pub mod decide;
+pub mod dispatch;
 pub mod fake;
+pub mod fetch;
+pub mod fly;
+pub mod grotz;
+pub mod job;
 pub mod ledger;
 pub mod money;
+pub mod net;
 pub mod provider;
+pub mod runner;
+pub mod slots;
+pub mod store;
+pub mod sweep;
 
+pub use bookings::{Ask, Booked, BookingError, Bookings, MemBookings, Spent};
 pub use decide::{Decision, Machines, Origin, Placement, Started, Unplaced, decide};
 pub use fake::FakeProvider;
+pub use fly::{FlyProvider, Template};
 pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
 pub use money::{Cents, Month, Size};
-pub use provider::{Job, MachineId, Provider, ProviderError, State, Status};
+pub use provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
+pub use runner::{RunnerDispatcher, RunnerProvider, Runners};
+pub use sweep::{SweepError, Swept, sweep};

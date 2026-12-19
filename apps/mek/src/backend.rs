@@ -84,6 +84,16 @@ pub(crate) fn main_run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_ru
     Ok(None)
 }
 
+/// Where machine bookings are kept: Postgres when `DATABASE_URL` is set, otherwise in memory.
+pub(crate) fn bookings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_machines::Bookings>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_machines::bookings::PgBookings::new(p)));
+    }
+    Ok(Arc::new(mek_machines::MemBookings::new()))
+}
+
 /// Where the daemon's content-addressed blobs and change manifests are kept: Postgres when
 /// `DATABASE_URL` is set, otherwise in memory. It connects only when a daemon request arrives.
 pub(crate) fn unpushed_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::unpushed::Unpushed>> {
@@ -115,6 +125,39 @@ pub(crate) fn settings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_settings:
         return Ok(Arc::new(mek_settings::store::PgStore::new(p)));
     }
     Ok(Arc::new(mek_settings::store::MemStore::new()))
+}
+
+/// Where the app's sessions are kept: Postgres when `DATABASE_URL` is set, otherwise in memory (lost on
+/// a restart). It connects only when a session is kept or read.
+pub(crate) fn sessions_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::sessions::Sessions>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_server::sessions::PgSessions::new(p)));
+    }
+    Ok(Arc::new(mek_server::sessions::MemSessions::new()))
+}
+
+/// Where people's accounts are kept: Postgres when `DATABASE_URL` is set, otherwise in memory (lost on a
+/// restart). It connects only when an account is asked for.
+pub(crate) fn accounts_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_accounts::Store>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_accounts::store::PgStore::new(p)));
+    }
+    Ok(Arc::new(mek_accounts::MemStore::new()))
+}
+
+/// Where strangers' requests are kept: Postgres when `DATABASE_URL` is set, otherwise in memory (lost on a
+/// restart). It connects only when a request is sent or read.
+pub(crate) fn requests_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::requests::Requests>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_server::requests::PgRequests::new(p)));
+    }
+    Ok(Arc::new(mek_server::requests::MemRequests::new()))
 }
 
 pub(crate) fn migrator(a: &DbArgs, fake: bool) -> anyhow::Result<Box<dyn Migrator>> {

@@ -14,12 +14,15 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
+        "//crates/mek-accounts",
         "//crates/mek-cli",
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-db",
+        "//crates/mek-git",
         "//crates/mek-github",
         "//crates/mek-jobs",
+        "//crates/mek-machines",
         "//crates/mek-provenance",
         "//crates/mek-runs",
         "//crates/mek-server",
@@ -32,6 +35,8 @@ rust_binary(
 rust_test(
     name = "unit",
     size = "small",
+    # The streamed tarball's test runs curl, which a remote machine doesn't have. `cargo t` runs it.
+    args = ["--skip=cmd::job::tests::a_tarball_streams_from_curl_into_tar"],
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     crate = ":mek",
     data = ["//:Cargo.toml"],
@@ -43,8 +48,13 @@ rust_test(
 rust_test(
     name = "e2e",
     size = "medium",
-    # The license test reads git's file list, which a remote machine doesn't have. `cargo t` runs it.
-    args = ["--skip=license_is_one_choice_"],
+    # The license test reads git's file list, and the fetch phase's tests run curl and zstd, which a remote
+    # machine doesn't have. `cargo t` runs them.
+    args = [
+        "--skip=license_is_one_choice_",
+        "--skip=mek_job_fetches_",
+        "--skip=mek_job_refuses_a_download_",
+    ],
     srcs = glob(["tests/**/*.rs"]),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     crate_root = "tests/e2e.rs",
@@ -60,12 +70,14 @@ rust_test(
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//crates/mek-accounts",
         "//crates/mek-cli",
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-db",
         "//crates/mek-github",
         "//crates/mek-jobs",
+        "//crates/mek-machines",
         "//crates/mek-provenance",
         "//crates/mek-runs",
         "//crates/mek-server",

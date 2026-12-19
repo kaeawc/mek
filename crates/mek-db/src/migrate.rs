@@ -40,7 +40,17 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(9, "settings", "000009_settings"),
     migration!(10, "run_head", "000010_run_head"),
     migration!(11, "actions", "000011_actions"),
-    migration!(14, "vouches", "000014_vouches"),
+    migration!(12, "stranger_requests", "000012_stranger_requests"),
+    migration!(13, "app_sessions", "000013_app_sessions"),
+    migration!(14, "accounts", "000014_accounts"),
+    migration!(15, "two_factor", "000015_two_factor"),
+    migration!(16, "account_mail", "000016_account_mail"),
+    migration!(17, "machine_bookings", "000017_machine_bookings"),
+    migration!(18, "account_term", "000018_account_term"),
+    migration!(19, "passkeys", "000019_passkeys"),
+    migration!(20, "account_security", "000020_account_security"),
+    migration!(21, "local_answers", "000021_local_answers"),
+    migration!(22, "account_device", "000022_account_device"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
-//! The token of one host: from the environment, else from `gh`. mek has no flag for one and stores
-//! none. [`Token`] is made for a host of GitHub's and only `github.rs` can read it; [`MekToken`] is
-//! `MEK_TOKEN`, for mek's own server only. Neither type is ever the other, so neither token reaches the
-//! other's host.
+//! The token of one host: from the environment, else from `gh`. mek has no flag for one; the only one
+//! it stores is its own server's, that `mek auth login` got ([`hosts`](crate::hosts)). [`Token`] is made
+//! for a host of GitHub's and only `github.rs` can read it; [`MekToken`] is mek's, for mek's own server
+//! only. Neither type is ever the other, so neither token reaches the other's host.
 
 use crate::error::Error;
 use crate::host::{Host, Kind, Surroundings};
@@ -30,6 +30,16 @@ impl fmt::Debug for MekToken {
 }
 
 impl MekToken {
+    /// A token mek's server gave, such as the one `mek auth login` keeps.
+    pub fn new(token: String) -> MekToken {
+        MekToken(token)
+    }
+
+    /// The token itself, for the `Authorization` header of a request to mek's server and nowhere else.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
     /// `MEK_TOKEN`, if it is set. Never a GitHub variable, and never `gh`'s.
     pub(crate) fn find(around: &dyn Surroundings) -> Option<MekToken> {
         around.var("MEK_TOKEN").map(MekToken)

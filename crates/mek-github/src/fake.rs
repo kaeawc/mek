@@ -1,7 +1,7 @@
 //! A GitHub in memory, as strict as the real one about who asks and for what.
 
 use crate::PERMISSIONS;
-use crate::api::{Http, MAX_ANSWER};
+use crate::api::{Http, MAX_TREE};
 use crate::credentials::AppKey;
 #[cfg(test)]
 use crate::settings::Repository;
@@ -85,6 +85,23 @@ pub fn run_delivery(action: &str, run: u64, head_branch: &str, head_sha: &str, c
     .into_bytes()
 }
 
+/// The body of a `merge_group` event.
+pub fn group_delivery(action: &str, head_sha: &str, base_sha: &str, base_ref: &str) -> Vec<u8> {
+    json!({
+        "action": action,
+        "merge_group": {
+            "head_sha": head_sha,
+            "head_ref": format!("refs/heads/gh-readonly-queue/{DEFAULT_BRANCH}/pr-1-{base_sha}"),
+            "base_sha": base_sha,
+            "base_ref": base_ref,
+        },
+        "repository": {"full_name": REPOSITORY},
+        "installation": {"id": INSTALLATION},
+    })
+    .to_string()
+    .into_bytes()
+}
+
 /// The `X-Hub-Signature-256` header GitHub sends with `body`.
 pub fn sign(body: &[u8]) -> String {
     let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, SECRET.as_bytes()), body);
@@ -157,6 +174,10 @@ struct State {
     jobs: BTreeMap<u64, Vec<(String, String)>>,
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
     dispatches: Vec<Value>,
+    /// The conclusion each run started with `return_run_details` ends with (`success` unless a test says), and
+    /// how many reads it is in progress for first.
+    dispatched_conclusion: String,
+    dispatched_reads: BTreeMap<u64, u32>,
     /// The tokens that may write to Issues.
     issues_tokens: Vec<String>,
     /// The pull request each merge commit came from.
@@ -165,6 +186,8 @@ struct State {
     issues: Vec<Issue>,
     /// The repository's labels.
     labels: Vec<String>,
+    /// The files a compare of two commits on a line lists, by `base...head`: a merge group's change.
+    compared: BTreeMap<String, Vec<String>>,
 }
 
 /// Who wrote an issue or a comment.
@@ -198,6 +221,9 @@ struct Issue {
 
 /// The first issue's number.
 const FIRST_ISSUE: u64 = 1000;
+
+/// The first id of a run a dispatch started with `return_run_details`.
+const DISPATCHED_RUNS: u64 = 70_000;
 
 /// The App's slug, and so its bot's login.
 const APP_SLUG: &str = "mek-fake";
@@ -392,6 +418,11 @@ impl FakeGithub {
         }
     }
 
+    /// What a compare of `base...head`, two commits on one line, lists as changed: for a merge group.
+    pub fn changed_between(&self, base: &str, head: &str, files: &[&str]) {
+        lock(&self.state).compared.insert(format!("{base}...{head}"), files.iter().map(|f| (*f).to_owned()).collect());
+    }
+
     /// Main's line of commits, oldest first: each is the first parent of the one after it.
     pub fn main_line(&self, commits: &[String]) {
         let mut state = lock(&self.state);
@@ -409,6 +440,11 @@ impl FakeGithub {
     }
 
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
+    /// How the runs workflows start from now on end, as GitHub's conclusion.
+    pub fn conclude_dispatched(&self, conclusion: &str) {
+        conclusion.clone_into(&mut lock(&self.state).dispatched_conclusion);
+    }
+
     pub fn dispatches(&self) -> Vec<Value> {
         lock(&self.state).dispatches.clone()
     }
@@ -464,6 +500,11 @@ impl FakeGithub {
         lock(&self.state).reads.clone()
     }
 
+    /// How many installation tokens the fake gave out.
+    pub fn tokens_issued(&self) -> usize {
+        lock(&self.state).tokens.len()
+    }
+
     /// Every token the fake gave out or was shown: what must not be in a log.
     pub fn credentials(&self) -> Vec<String> {
         let state = lock(&self.state);
@@ -484,6 +525,12 @@ impl FakeGithub {
             && time("iat") <= now
             && now < time("exp")
             && time("exp").saturating_sub(time("iat")) <= 600
+    }
+
+    /// A check that would start after GitHub's now, which GitHub refuses.
+    fn starts_after_now(&self, check: &Value) -> bool {
+        let now = i64::try_from(self.clock.unix().as_millis()).unwrap_or(i64::MAX);
+        check["started_at"].as_str().is_some_and(|at| crate::time::rfc3339_ms(at).is_none_or(|ms| ms > now))
     }
 
     /// Answers a request, or doesn't. `path` has the query.
@@ -509,10 +556,14 @@ impl FakeGithub {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let answer = if path == format!("/app/installations/{INSTALLATION}/access_tokens") && *method == Method::POST {
             if self.is_app(&bearer) { state.token(&body) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if path == format!("/repos/{REPOSITORY}/installation") && *method == Method::GET {
+            if self.is_app(&bearer) { ok(&json!({"id": INSTALLATION})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if path == "/app" && *method == Method::GET {
             if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {
             refused(StatusCode::UNAUTHORIZED)
+        } else if *method == Method::POST && path == format!("/repos/{REPOSITORY}/check-runs") && self.starts_after_now(&body) {
+            refused(StatusCode::UNPROCESSABLE_ENTITY)
         } else if let Some(rest) = path.strip_prefix(&format!("/repos/{REPOSITORY}")) {
             state.repository(method, rest, headers, body)
         } else {
@@ -706,6 +757,15 @@ impl State {
                 },
             );
         }
+        if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok())
+            && let Some(reads) = self.dispatched_reads.get_mut(&run)
+        {
+            // In progress for one read, then ended.
+            *reads = reads.saturating_add(1);
+            let ended = if self.dispatched_conclusion.is_empty() { "success" } else { self.dispatched_conclusion.as_str() };
+            let (status, conclusion) = if *reads < 2 { ("in_progress", Value::Null) } else { ("completed", json!(ended)) };
+            return ok(&json!({"id": run, "status": status, "conclusion": conclusion}));
+        }
         if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()).filter(|run| self.jobs.contains_key(run)) {
             return ok(&json!({"id": run, "html_url": format!("https://github.com/{REPOSITORY}/actions/runs/{run}")}));
         }
@@ -719,6 +779,14 @@ impl State {
             return refused(StatusCode::FORBIDDEN);
         }
         self.dispatches.push(json!({"workflow": decoded(workflow), "ref": body["ref"], "inputs": body["inputs"]}));
+        if body["return_run_details"] == json!(true) {
+            let run = DISPATCHED_RUNS.saturating_add(u64::try_from(self.dispatched_reads.len()).unwrap_or(u64::MAX));
+            self.dispatched_reads.insert(run, 0);
+            let page = format!("https://github.com/{REPOSITORY}/actions/runs/{run}");
+            return ok(
+                &json!({"workflow_run_id": run, "run_url": format!("https://api.github.com/repos/{REPOSITORY}/actions/runs/{run}"), "html_url": page}),
+            );
+        }
         (StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
     }
 
@@ -832,7 +900,16 @@ impl State {
         commits.reverse();
         let total = commits.len();
         let commits: Vec<Value> = commits.into_iter().skip(page.saturating_sub(1).saturating_mul(100)).take(100).collect();
-        Some(json!({"total_commits": total, "commits": commits}))
+        let files: Vec<Value> = self
+            .compared
+            .get(range)
+            .into_iter()
+            .flatten()
+            .skip(page.saturating_sub(1).saturating_mul(100))
+            .take(100)
+            .map(|name| json!({"filename": name, "status": "modified"}))
+            .collect();
+        Some(json!({"total_commits": total, "commits": commits, "files": files}))
     }
 }
 
@@ -849,7 +926,7 @@ impl Http for FakeGithub {
         let answer = self.answer(&method, path, &headers, &body.unwrap_or_default());
         Box::pin(std::future::ready(match answer {
             None => Err(mek_client::Error::Timeout(std::time::Duration::from_secs(20))),
-            Some((_, _, body)) if body.len() > MAX_ANSWER => Err(mek_client::Error::TooLarge(MAX_ANSWER)),
+            Some((_, _, body)) if body.len() > MAX_TREE => Err(mek_client::Error::TooLarge(MAX_TREE)),
             Some((status, headers, body)) => Ok(Response { status, version: http::Version::HTTP_11, headers, body: Bytes::from(body) }),
         }))
     }

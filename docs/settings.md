@@ -162,11 +162,14 @@ outside its setting's scope. It never fails the read.
 
 | Name | Trailer | Choices | Server default | Set by | Meaning |
 | --- | --- | --- | --- | --- | --- |
+| `boxes` | `Mek-Boxes` | `off`, `maintain`, `write` | `off` | server, tenant, repository | Who may run a command on the repository's box with their own sign-in, by their GitHub role at the run ([boxes.md](boxes.md#who-may)). A CR never sets it. |
 | `trust` | `Mek-Trust` | `remote`, `local` | `remote` | server, tenant, repository, CR | Whether a result from the owner's own machine counts. |
 
 Choices are listed most restrictive first; the first is the server's default and what a read falls back to.
 
-Only this one exists: it is the example the tests use, and nothing reads it yet. The agent engine and how
+The box routes read `boxes` at each run. The worker reads `trust` for each pull request from the repository itself, without the CR's
+trailer yet: with `local`, a neutral machine function takes an answer from the owner's machine (design.md,
+"Answers from the owner's machine"). The agent engine and how
 a CR lands ([design.md](design.md)) are settings to add the same way: a `Key` variant, its name, trailer,
 choices and scope. No key may be named `log`: the routes use that word.
 

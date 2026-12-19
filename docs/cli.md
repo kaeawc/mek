@@ -191,8 +191,9 @@ it stays an error that says so.
 
 ## Sign-in
 
-mek takes no token on the command line, where `ps` and the shell's history show it, and stores none. It
-takes the host's from the environment, else from `gh auth token --hostname HOST`.
+mek takes no token on the command line, where `ps` and the shell's history show it. It takes the host's
+from the environment, else from `gh auth token --hostname HOST`. The one token it stores is its own
+server's, that `mek auth login` got, in a file only its user can read ([accounts.md](accounts.md#command-line)).
 
 **A token goes only to the host it belongs to.** A git remote can choose the host, and somebody else may
 have prepared that checkout. So:

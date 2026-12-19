@@ -4,15 +4,26 @@
 //! [`serve`] runs either on any listener over HTTP/1.1 and HTTP/2 (negotiated by ALPN under TLS, or
 //! detected from the h2c preface in plaintext), with bounded graceful shutdown.
 
+pub mod access;
+pub mod account_pages;
+pub mod accounts;
 mod api;
 mod app;
 mod bodies;
+pub mod boxes;
 pub mod checks;
 mod daemon;
 mod error;
 mod health;
+pub mod local;
+pub mod machine_jobs;
+pub mod mail;
 pub mod provenance;
+pub mod requests;
+pub mod runners;
+mod runs;
 mod serve;
+pub mod sessions;
 pub mod settings;
 mod state;
 pub mod unpushed;

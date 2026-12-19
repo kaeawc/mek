@@ -3,7 +3,7 @@
 //! 2). A repository without a pipeline gets one check, about its `Cargo.lock`.
 //!
 //! - [`Receiver`] takes a delivery. It checks the signature before it parses anything, ignores all but
-//!   pull requests of the allowed repositories, and queues the rest.
+//!   pull requests, main's runs and merge-queue groups of the allowed repositories, and queues the rest.
 //! - [`Worker`] takes them from the queue, one at a time.
 //! - `pipeline.rs` runs a pipeline: each call of a function is a job in `mek_runs`.
 //! - `lock.rs` decides, with lock-rules, within limits of size and time, on what Cargo could have written.
@@ -16,27 +16,35 @@
 //! that carry them have no readable `Debug`, and no error quotes what GitHub answered.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod actions;
 mod api;
 mod bisect;
+pub mod boxes;
+mod commands;
 mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod lock;
+mod machines;
+mod mirrored;
 mod pipeline;
 mod provenance;
 mod queue;
 mod red_main;
 mod scrub;
 mod settings;
+mod sources;
 mod stages;
 mod time;
+pub mod trust;
 mod webhook;
 mod worker;
 
-pub use api::{Error, Http, http_client};
+pub use api::{Error, Http, http_client, is_login};
 pub use bisect::{Bisected, Progress};
 pub use lock::{Conclusion, Verdict};
-pub use pipeline::{VERDICT, check_name, external_id, job_verdict, run_verdict};
+pub use machines::{Machines, Running, booking_id};
+pub use pipeline::{PLACES, VERDICT, check_name, external_id, job_verdict, run_verdict};
 pub use provenance::{Logged, ProvenanceLog};
 pub use red_main::{Cause, RedMain, Reported};
 pub use settings::{Repository, Settings, SettingsError};
@@ -52,4 +60,4 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 /// The events the App subscribes to.
-pub const EVENTS: &[&str] = &["pull_request"];
+pub const EVENTS: &[&str] = &["pull_request", "push"];

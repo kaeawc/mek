@@ -1,0 +1,104 @@
+# Boxes
+
+A box is a Fly machine of up to 16 CPUs that mek keeps for a developer's repository: build and test
+compute-heavy Rust there instead of on a laptop, with `target/` and the cargo home kept between runs.
+The design, with Fly's prices and simee's size, is epic
+[#282](https://github.com/tinkworks/mek/issues/282); what is built here is #277, #278 and #279.
+
+```bash
+mek box login                 # once: approve a code on GitHub
+mek box run -- cargo test --workspace
+mek box run --size 16x-64gb --limit 45m -- cargo build --release
+```
+
+## What a run does
+
+1. `mek box run` scans the worktree the way `mek daemon` does, against the merge-base of `HEAD` with
+   its upstream (else `origin/HEAD`): only the files that differ from what GitHub already has are
+   named, and only the blobs mek's server doesn't hold are sent. erk scans them first and a finding
+   holds the run.
+2. `POST /api/v1/box/runs` records that manifest, then books the repository's box: a warm slot
+   (`box:<owner>/<name>`) with its own volume, in the tenant's box budget (`box:<owner>`), apart from
+   CI's.
+3. On the machine, `mek job` fetches the base commit's tarball from GitHub, writes the overlay over
+   it (`GET /machine/jobs/{id}/blobs/{hash}`, 16 at a time, every blob's SHA-256 checked before
+   anything is written; never through a symlink, never under `.git`), and runs the command.
+4. The command runs as the `job` user with the network on (the owner's decision on #279; CI jobs stay
+   offline), but never Fly's private network, where mek, grotz and other tenants' machines are: before the switch
+   to `job`, `mek job` adds policy routing rules for that user's uid alone (`ip -6 rule ... uidrange`) that make
+   every `fdaa::/16` address unreachable but Fly's resolver on port 53. `mek job` itself, as root, still reaches
+   mek. A Linux host where `mek job` is root but can't run the command as `job` refuses the run. `--net` asks for
+   less ([Network tiers](#network-tiers)).
+5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
+   8 s for more, and exits with the command's code (125 when the end is unknown).
+
+## Network tiers
+
+`mek box run --net <tier>` (#288), `full` by default (the owner's decision on #279):
+
+| Tier | The command reaches |
+| --- | --- |
+| `offline` | loopback only, as a CI job |
+| `registries` | HTTPS (443) to the package hosts in `mek_machines::net::REGISTRIES`: crates.io and its index and static hosts, static.rust-lang.org, PyPI, npm, Maven Central, Google Maven and dl.google.com, the Go proxy and sum database |
+| `source` | `registries` plus `SOURCE`: github.com, codeload, objects and raw.githubusercontent.com, gitlab.com |
+| `full` | the internet, never Fly's private network |
+
+Under `registries` and `source` the command has a network namespace with only loopback, where `mek tool bridge`
+listens on `127.0.0.1:3128` and relays to a unix socket that `mek job` serves from outside: an HTTPS proxy that
+answers only `CONNECT host:443` for a listed host (no case, one trailing dot, never a subdomain), resolves the name
+itself, and connects only to a public address, so a listed name that resolves inward is refused too. `HTTPS_PROXY`,
+`HTTP_PROXY` and `ALL_PROXY` point there (cargo, git, curl, pip and npm read them); the command has no resolver of
+its own, so a name off the list is never even looked up for it. When the command ends, the log gets one line a host:
+connections, KB in and out, and time open, and how many were refused.
+
+Not yet: `services` (hosts and ports a tenant lists in its settings), a tenant's default tier, and the shaping knobs
+(bandwidth, egress bytes, connections a second).
+
+## Where the time goes
+
+`mek box run --trace` prints the run as a tree whose root is its wall time (#280): the command line's `diff`, `scan`,
+`upload` and `ask`, then `wait`, which holds mek's `start` (booking and the provider's calls, by kind), the `machine`
+(its report's `spec`, `fetch` with `source` and its `overlay`, `ready`, `restore`, `download`, `save`, and the
+`command`) and `settle`. Every span with children ends with an `unattributed` line, what its children don't cover:
+the machine's boot and its report's way back under `machine`, the log's way back under `wait`. So the tree always
+sums to the wall time, and a slow step shows up by name.
+
+## Who may
+
+A developer signs in with `mek box login` (#284): GitHub's device flow for mek's App, approved on GitHub's own page.
+The App's user token goes to mek once, in `POST /api/v1/box/token`; mek asks GitHub whose it is (one `GET /user`),
+keeps it nowhere, and answers a box token for that login, good for 30 days, signed with an HMAC under
+`MEK_MACHINE_SECRET` with a prefix of its own, so it is never a job's or a machine's token. The command line keeps it
+in `box-hosts.toml` beside `mek auth`'s `hosts.toml`, a file only its user can read. `MEK_DAEMON_TOKEN`, when set, wins:
+the operator runs every box and follows every run.
+
+At every run mek asks two things before it books anything:
+
+1. The repository's `boxes` setting ([settings.md](settings.md)): `off` (the server's default), `maintain` or `write`,
+   set for a tenant or one repository, audit-logged, never by a commit's trailer. A tenant turns boxes on with
+   `mek settings set boxes write --owner <owner>`.
+2. The login's role in the repository, from GitHub now (one call with the App's installation token): `admin` and
+   `maintain` pass `maintain`; those and `write` pass `write`. A custom role, `triage`, `read` or a stranger never
+   does. Someone who loses write access can't start another run.
+
+A developer follows only their own runs; another's is answered as one that doesn't exist. A token's blob uploads go
+through the daemon's blob routes, scanned with erk as the daemon's are; a box token opens nothing else of the daemon's.
+
+## Limits
+
+| | |
+| --- | --- |
+| Sizes | `8x` (performance, 16 GB), `16x` (32 GB), `16x-64gb`, `16x-128gb` (`mek_machines::money::BOXES`) |
+| Time | 30 minutes by default, at most 60 (`--limit`) |
+| Overlay | at most 1000 files, 4 MiB each (`mek_machines::job::MAX_OVERLAY`, `MAX_BLOB`) |
+| Command | at most 256 arguments, 64 KiB |
+
+## Setting up
+
+`MEK_BOXES=owner/name=gb` names the repositories with a box and the size of each volume;
+`MEK_BOX_BUDGETS=owner=cents` is each tenant's monthly box limit ([hosting.md](hosting.md)). A
+volume is booked every month whether or not it is used: 100 GB is $15.
+
+Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
+own cap (today `MEK_BOX_BUDGETS`), Bazel on a box (#281), and stopping a run with Ctrl-C.
+No time in this page has been measured yet: #276 measures simee on a box.

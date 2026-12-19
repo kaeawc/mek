@@ -4,3 +4,4 @@ certs
 .env
 .env.*
 user.bazelrc
+app/target

@@ -146,6 +146,7 @@ pub(crate) const GROUPS: &[(&str, &str)] = &[
     ("flaky", "Tests that fail by chance, with the evidence"),
     ("inbox", "What needs you"),
     ("issue", "Issues"),
+    ("milestone", "Milestones and how far along their issues are"),
     ("pipeline", "A repository's pipeline"),
     ("pr", "Changes and their checks"),
     ("queue", "Main's health, the queue and machines"),
@@ -153,6 +154,7 @@ pub(crate) const GROUPS: &[(&str, &str)] = &[
     ("review", "Reviewing a change"),
     ("run", "Runs of a repository's CI"),
     ("search", "Code and repositories"),
+    ("session", "Your app sessions, to pick up where you left off"),
     ("settings", "Settings mek's server stores for a repository or a tenant, and who changed them"),
 ];
 
@@ -319,6 +321,7 @@ pub static OPERATIONS: &[Operation] = &[
     forge::ISSUE_IMPORT,
     forge::ISSUE_LIST,
     forge::ISSUE_VIEW,
+    forge::MILESTONE_LIST,
     forge::PIPELINE_VIEW,
     forge::PR_CLOSE,
     forge::PR_CREATE,
@@ -343,6 +346,8 @@ pub static OPERATIONS: &[Operation] = &[
     forge::REVIEW_VIEW,
     forge::SEARCH_CODE,
     forge::SEARCH_REPOS,
+    session::SESSION_LIST,
+    session::SESSION_VIEW,
     settings::SETTINGS_DELETE,
     settings::SETTINGS_GET,
     settings::SETTINGS_LIST,
@@ -636,7 +641,9 @@ fn pr_checks(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
 }
 
 mod forge;
+mod session;
 mod settings;
+pub(crate) use session::SessionView;
 pub(crate) use settings::SettingsView;
 
 #[cfg(test)]

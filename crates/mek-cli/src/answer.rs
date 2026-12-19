@@ -23,6 +23,7 @@ pub enum Answer {
     Checks(ChecksView),
     Changed(ChangeView),
     Settings(crate::table::SettingsView),
+    Session(crate::table::SessionView),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -131,9 +132,13 @@ impl Answer {
         let verdict = match self {
             Answer::Run { view, judged: true } => view.run.state.verdict(),
             Answer::Checks(checks) => checks.verdict,
-            Answer::Run { .. } | Answer::Runs(_) | Answer::Why(_) | Answer::Log(_) | Answer::Changed(_) | Answer::Settings(_) => {
-                Verdict::Green
-            }
+            Answer::Run { .. }
+            | Answer::Runs(_)
+            | Answer::Why(_)
+            | Answer::Log(_)
+            | Answer::Changed(_)
+            | Answer::Settings(_)
+            | Answer::Session(_) => Verdict::Green,
         };
         match verdict {
             Verdict::Green => 0,
@@ -166,6 +171,7 @@ impl Answer {
             Answer::Checks(view) => view.text(),
             Answer::Changed(view) => view.text(),
             Answer::Settings(view) => view.text(),
+            Answer::Session(view) => view.text(),
         }
     }
 }
