@@ -1887,6 +1887,7 @@ mod tests {
             attempt: 1,
             answer: None,
             answer_from: None,
+            local_from: None,
             taken_back: false,
         };
         let small = job(json!([{"check": {"rust": {"paths": ["crates/**"]}}}]));
