@@ -14,7 +14,8 @@ use mek_machines::{RunnerDispatcher, Size};
 pub type Running = Pin<Box<dyn Future<Output = Result<Done, String>> + Send + 'static>>;
 
 /// Runs a spec on a machine paid for by `tenant`, for job `job` of mek-runs. `pool` is the repository when the
-/// machine may be a warm slot that keeps its build between jobs (`MEK_MACHINE_SLOTS`).
+/// machine may be a warm slot that keeps its build between jobs (`MEK_MACHINE_SLOTS`). `job` is also the
+/// dispatch key: a mek that starts again while the job runs takes its machine's report rather than start another.
 pub trait Machines: Send + Sync + 'static {
     fn run(&self, tenant: String, pool: Option<String>, job: String, size: Size, spec: Spec) -> Running;
 }
@@ -30,6 +31,8 @@ impl Machines for Arc<RunnerDispatcher> {
 impl<P: Provider + 'static> Machines for Arc<Dispatcher<P>> {
     fn run(&self, tenant: String, pool: Option<String>, job: String, size: Size, spec: Spec) -> Running {
         let dispatcher = self.clone();
-        Box::pin(async move { Dispatcher::run(&dispatcher, Request { tenant, job, size, spec, pool }).await.map_err(|e| e.to_string()) })
+        Box::pin(async move {
+            Dispatcher::run(&dispatcher, Request { key: Some(job.clone()), tenant, job, size, spec, pool }).await.map_err(|e| e.to_string())
+        })
     }
 }
