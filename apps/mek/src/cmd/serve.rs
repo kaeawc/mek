@@ -98,8 +98,9 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             None
         }
     };
+    let boxes = boxes_env();
     let github_worker = match (github_worker, &machine_jobs) {
-        (Some(worker), Some(board)) => match machines(&a.db, board.clone(), &clock).await? {
+        (Some(worker), Some(board)) => match machines(&a.db, board.clone(), &clock, &boxes).await? {
             Some(machines) => Some(worker.with_machines(machines)),
             None => Some(worker),
         },
@@ -136,6 +137,23 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             worker
         }
     });
+    // Box runs (#277): the repositories `MEK_BOXES` names, on the worker's machines, followed on the job board.
+    let boxes = match (&github_worker, &machine_jobs, daemon.is_some(), boxes.is_empty()) {
+        (Some(worker), Some(board), true, false) => {
+            let made = worker.boxes(boxes.clone());
+            if made.is_none() {
+                tracing::info!("MEK_BOXES is set but there are no machines: the box routes are off");
+            } else {
+                tracing::info!(repositories = ?boxes.keys().collect::<Vec<_>>(), "box runs on /api/v1/box/*, authorized by MEK_DAEMON_TOKEN");
+            }
+            made.map(|made| Arc::new(mek_server::boxes::BoxApi::new(made, board.clone())))
+        }
+        (_, _, _, false) => {
+            tracing::info!("MEK_BOXES is set but the GitHub App, MEK_MACHINE_SECRET or MEK_DAEMON_TOKEN isn't: the box routes are off");
+            None
+        }
+        _ => None,
+    };
     let tokens = api_tokens();
     let settings = tokens.as_ref().map(|tokens| mek_server::settings::SettingsApi::new(tokens.clone(), settings_store.clone()));
     let requests = match &tokens {
@@ -192,6 +210,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         app: a.app_dir.clone(),
         machine_jobs,
         runners,
+        boxes,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -300,6 +319,7 @@ async fn machines(
     db: &DbArgs,
     board: Arc<mek_machines::board::Board>,
     clock: &mek_core::clock::SharedClock,
+    boxes: &std::collections::BTreeMap<String, u32>,
 ) -> anyhow::Result<Option<Arc<dyn mek_github::Machines>>> {
     let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let (Some(app), Some(token), Some(image), Some(budgets)) =
@@ -325,9 +345,15 @@ async fn machines(
             std::collections::BTreeMap::new()
         }
     };
-    for entry in budgets.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+    // Each box is a slot of its own, keyed `box:<owner>/<name>`, and its owner's box budget pays for it (`box:<owner>`).
+    let mut plans = plans;
+    plans.extend(mek_machines::slots::box_plans(boxes));
+    let box_budgets = var("MEK_BOX_BUDGETS").unwrap_or_default();
+    let box_budgets = box_budgets.split(',').map(str::trim).filter(|e| !e.is_empty()).map(|e| format!("box:{e}"));
+    let budgets: Vec<String> = budgets.split(',').map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).chain(box_budgets).collect();
+    for entry in &budgets {
         let Some((tenant, cents)) = entry.split_once('=').and_then(|(t, c)| Some((t.trim(), c.trim().parse::<u64>().ok()?))) else {
-            tracing::warn!("MEK_MACHINE_BUDGETS has an entry that isn't tenant=cents; it is skipped");
+            tracing::warn!("MEK_MACHINE_BUDGETS or MEK_BOX_BUDGETS has an entry that isn't tenant=cents; it is skipped");
             continue;
         };
         // A tenant's warm slots cost their volumes every month, run or not: booked like a server.
@@ -421,6 +447,19 @@ fn public_url() -> Option<String> {
 
 fn public_url_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev")))
+}
+
+/// `MEK_BOXES` (`owner/name=gb`, comma-separated): the repositories with a box. Empty when unset or unread, and the
+/// boot log says why.
+fn boxes_env() -> std::collections::BTreeMap<String, u32> {
+    match env_var("MEK_BOXES").map(|s| mek_machines::slots::parse_boxes(&s)) {
+        None => std::collections::BTreeMap::new(),
+        Some(Ok(boxes)) => boxes,
+        Some(Err(why)) => {
+            tracing::warn!(why, "MEK_BOXES isn't read: no boxes");
+            std::collections::BTreeMap::new()
+        }
+    }
 }
 
 /// Where machines and runners reach mek: `MEK_MACHINE_URL`, else the Fly app's own address, else

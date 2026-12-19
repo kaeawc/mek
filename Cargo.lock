@@ -1336,6 +1336,7 @@ dependencies = [
  "bytes",
  "clap",
  "erk-store",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",

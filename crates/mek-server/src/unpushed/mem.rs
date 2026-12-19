@@ -23,6 +23,7 @@ struct Inner {
 
 struct Blob {
     size: u64,
+    bytes: Vec<u8>,
     created_at: Duration,
 }
 
@@ -137,8 +138,12 @@ impl Unpushed for MemUnpushed {
         if total.saturating_add(size) > self.limits.max_blob_bytes_total {
             return ready(Err(Error::Quota(format!("the stored blobs are capped at {} bytes", self.limits.max_blob_bytes_total))));
         }
-        inner.blobs.insert(hash.to_owned(), Blob { size, created_at: now });
+        inner.blobs.insert(hash.to_owned(), Blob { size, bytes: bytes.to_vec(), created_at: now });
         ready(Ok(()))
+    }
+
+    fn blob<'a>(&'a self, hash: &'a str) -> BoxFut<'a, Result<Option<Vec<u8>>, Error>> {
+        ready(Ok(lock(&self.inner).blobs.get(hash).map(|blob| blob.bytes.clone())))
     }
 
     fn record<'a>(&'a self, manifest: &'a Manifest, now: Duration) -> BoxFut<'a, Result<ChangeId, Error>> {

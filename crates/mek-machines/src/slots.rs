@@ -62,6 +62,29 @@ pub fn parse(s: &str) -> Result<BTreeMap<String, Plan>, String> {
     Ok(plans)
 }
 
+/// `MEK_BOXES`: `owner/name=gb`, comma-separated, such as `auto-mobile-oss/simee=100`: the repositories with a box
+/// (#277), one slot each with a volume of `gb` GB.
+///
+/// # Errors
+/// The entry that isn't one, or a size out of range.
+pub fn parse_boxes(s: &str) -> Result<BTreeMap<String, u32>, String> {
+    let mut boxes = BTreeMap::new();
+    for entry in s.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (repo, gb) = entry.split_once('=').ok_or_else(|| format!("{entry:?} isn't owner/name=gb"))?;
+        let plans =
+            parse(&format!("{}=1:{}", repo.trim(), gb.trim())).map_err(|_| format!("{entry:?} isn't owner/name=gb, 1 to {MAX_GB} GB"))?;
+        boxes.extend(plans.into_iter().map(|(repo, plan)| (repo, plan.gb)));
+    }
+    Ok(boxes)
+}
+
+/// The slot plans of `boxes` ([`parse_boxes`]): one slot each, keyed `box:<owner>/<name>`, so a box's slot is never a
+/// CI job's, and [`monthly`] of `box:<owner>` is what the owner's boxes' volumes cost.
+#[must_use]
+pub fn box_plans(boxes: &BTreeMap<String, u32>) -> BTreeMap<String, Plan> {
+    boxes.iter().map(|(repo, gb)| (format!("box:{repo}"), Plan { count: 1, gb: *gb })).collect()
+}
+
 /// What `tenant`'s slots cost in 30 days, whether they run or not: their volumes.
 pub fn monthly(plans: &BTreeMap<String, Plan>, tenant: &str) -> Cents {
     let gb: u64 = plans
@@ -254,6 +277,18 @@ impl Slots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_parse_into_their_own_slots_and_cost_their_owners_box_budget() {
+        let boxes = parse_boxes("Auto-Mobile-OSS/simee=100, tinkworks/mek=20").expect("parse");
+        assert_eq!(boxes.get("auto-mobile-oss/simee"), Some(&100));
+        let plans = box_plans(&boxes);
+        assert_eq!(plans.get("box:auto-mobile-oss/simee"), Some(&Plan { count: 1, gb: 100 }));
+        assert_eq!(monthly(&plans, "box:auto-mobile-oss"), Cents(1500), "$0.15 a GB of the box's volume");
+        assert_eq!(monthly(&plans, "auto-mobile-oss"), Cents(0), "the CI budget pays nothing of it");
+        assert!(parse_boxes("simee=100").is_err());
+        assert!(parse_boxes("o/r=0").is_err());
+    }
 
     #[test]
     fn plans_parse_and_cost_their_volumes() {

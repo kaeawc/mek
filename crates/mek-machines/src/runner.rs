@@ -507,6 +507,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: std::collections::BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         }
     }
 

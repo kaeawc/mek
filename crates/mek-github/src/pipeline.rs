@@ -913,6 +913,8 @@ impl Context<'_> {
             argv: command.argv,
             env: command.env,
             time_limit_secs: command.limit_secs,
+            overlay: Vec::new(),
+            network: mek_machines::job::Network::None,
         }
     }
 

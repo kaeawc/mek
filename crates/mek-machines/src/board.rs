@@ -20,6 +20,8 @@ pub struct Board {
     jobs: Mutex<HashMap<String, Entry>>,
     /// Which job each reused machine was started for, by machine id ([`Board::seat`]).
     seats: Mutex<HashMap<String, String>>,
+    /// Told whenever a job's log grows or its report comes, for a reader that follows a log (a box run, #279).
+    changed: tokio::sync::Notify,
 }
 
 struct Entry {
@@ -56,7 +58,7 @@ impl Posted {
 impl Board {
     /// A board whose tokens are HMACs under `secret`.
     pub fn new(secret: Vec<u8>) -> Self {
-        Board { secret, jobs: Mutex::default(), seats: Mutex::default() }
+        Board { secret, jobs: Mutex::default(), seats: Mutex::default(), changed: tokio::sync::Notify::new() }
     }
 
     /// Posts `spec` for a machine to take, replacing a job with the same id.
@@ -85,7 +87,28 @@ impl Board {
         let take = MAX_LOG.saturating_sub(e.log.len()).min(piece.len());
         e.log.extend_from_slice(&piece[..take]);
         e.dropped = e.dropped.saturating_add(piece.len().saturating_sub(take));
+        drop(jobs);
+        self.changed.notify_waiters();
         true
+    }
+
+    /// What tells a follower that some job's log grew or its report came: make the [`Notify::notified`] future
+    /// before looking, so a change between the look and the wait still wakes it.
+    ///
+    /// [`Notify::notified`]: tokio::sync::Notify::notified
+    #[must_use]
+    pub fn changes(&self) -> &tokio::sync::Notify {
+        &self.changed
+    }
+
+    /// Job `id`'s log from byte `from` on, at most `max` bytes, and whether its report has come; `None` for a job
+    /// not here.
+    pub fn log_from(&self, id: &str, from: usize, max: usize) -> Option<(Vec<u8>, bool)> {
+        let jobs = lock(&self.jobs);
+        let e = jobs.get(id)?;
+        let end = e.log.len().min(from.saturating_add(max));
+        let piece = e.log.get(from..end).map_or_default(<[u8]>::to_vec);
+        Some((piece, e.report.borrow().is_some()))
     }
 
     /// Job `id`'s report. The first counts: a second changes nothing. `false` for an unknown job.
@@ -99,6 +122,8 @@ impl Board {
             *r = Some(report);
             true
         });
+        drop(jobs);
+        self.changed.notify_waiters();
         true
     }
 
@@ -156,6 +181,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         }
     }
 
@@ -173,5 +200,26 @@ mod tests {
         assert!(!board.known("machine:m1", &token) || board.spec("machine:m1").is_none(), "a machine token opens no job");
         board.forget("job1");
         assert_eq!(board.seated("m1", &token), None, "the job is gone, and its seat with it");
+    }
+
+    #[tokio::test]
+    async fn a_follower_reads_the_log_from_where_it_was_and_is_woken_by_more() {
+        let board = std::sync::Arc::new(Board::new(b"a secret of thirty-two characters".to_vec()));
+        let _posted = board.post(spec("job1"));
+        assert_eq!(board.log_from("job1", 0, 10), Some((Vec::new(), false)));
+        let woken = board.changes().notified();
+        assert!(board.append("job1", b"hello "));
+        woken.await;
+        assert!(board.append("job1", b"world"));
+        assert_eq!(board.log_from("job1", 6, 3), Some((b"wor".to_vec(), false)));
+        assert_eq!(board.log_from("job1", 99, 3), Some((Vec::new(), false)), "past the end is nothing yet");
+        let woken = board.changes().notified();
+        assert!(board.finish(
+            "job1",
+            Report { ending: crate::job::Ending::Passed, exit: Some(0), summary: String::new(), phases: crate::job::Phases::default() }
+        ));
+        woken.await;
+        assert_eq!(board.log_from("job1", 11, 3), Some((Vec::new(), true)), "the report has come");
+        assert_eq!(board.log_from("nope", 0, 3), None);
     }
 }

@@ -373,6 +373,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: mek_machines::job::Network::None,
         }
     }
 

@@ -59,6 +59,8 @@ pub struct Config {
     /// The route a runner on someone's own computer claims jobs on (`/runner/claim`, `MEK_RUNNER_SECRET`
     /// and `MEK_RUNNERS`). `None`: off.
     pub runners: Option<Arc<crate::runners::Runners>>,
+    /// Box runs (`/api/v1/box/*`, `MEK_BOXES`, the daemon's token and machines). `None`: off.
+    pub boxes: Option<Arc<crate::boxes::BoxApi>>,
 }
 
 impl Default for Config {
@@ -85,6 +87,7 @@ impl Default for Config {
             app: None,
             machine_jobs: None,
             runners: None,
+            boxes: None,
         }
     }
 }
@@ -114,6 +117,7 @@ pub(crate) struct Inner {
     pub app: Option<std::path::PathBuf>,
     pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
     pub runners: Option<Arc<crate::runners::Runners>>,
+    pub boxes: Option<Arc<crate::boxes::BoxApi>>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -142,6 +146,7 @@ impl AppState {
             app: cfg.app,
             machine_jobs: cfg.machine_jobs,
             runners: cfg.runners,
+            boxes: cfg.boxes,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,
