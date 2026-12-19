@@ -161,6 +161,12 @@ impl<H: Http> FlyProvider<H> {
 
     fn create_body(&self, job: &Job) -> Result<serde_json::Value, ProviderError> {
         let guest = guest(job.size).ok_or_else(|| ProviderError::Refused(format!("no Fly size {}", job.size.name)))?;
+        let mut env = serde_json::Map::new();
+        for (name, value) in &job.env {
+            env.insert(name.clone(), json!(value));
+        }
+        env.insert("MEK_JOB".to_owned(), json!(job.id));
+        env.insert("MEK_TIME_LIMIT".to_owned(), json!(job.time_limit.as_secs().to_string()));
         Ok(json!({
             "region": self.template.region,
             "config": {
@@ -169,7 +175,7 @@ impl<H: Http> FlyProvider<H> {
                 "auto_destroy": true,
                 "restart": { "policy": "no" },
                 "metadata": { JOB_KEY: job.id },
-                "env": { "MEK_JOB": job.id, "MEK_TIME_LIMIT": job.time_limit.as_secs().to_string() },
+                "env": env,
                 "init": { "cmd": self.template.cmd },
             },
         }))
@@ -406,7 +412,9 @@ mod tests {
     }
 
     fn job() -> Job {
-        Job { id: "run1-linux".to_owned(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_mins(30) }
+        let env = [("MEK_URL", "https://mek.example"), ("MEK_JOB_TOKEN", "t0ken"), ("MEK_JOB", "another")];
+        let env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        Job { id: "run1-linux".to_owned(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_mins(30), env }
     }
 
     fn machine(state: &str, events: serde_json::Value) -> serde_json::Value {
@@ -433,7 +441,9 @@ mod tests {
         assert_eq!(body["config"]["auto_destroy"], true);
         assert_eq!(body["config"]["restart"]["policy"], "no");
         assert_eq!(body["config"]["metadata"][JOB_KEY], "run1-linux");
-        assert_eq!(body["config"]["env"]["MEK_JOB"], "run1-linux");
+        assert_eq!(body["config"]["env"]["MEK_JOB"], "run1-linux", "the job's own id, whatever its env says");
+        assert_eq!(body["config"]["env"]["MEK_URL"], "https://mek.example");
+        assert_eq!(body["config"]["env"]["MEK_JOB_TOKEN"], "t0ken");
         assert_eq!(body["config"]["env"]["MEK_TIME_LIMIT"], "1800");
         assert_eq!(body["config"]["guest"], json!({ "cpu_kind": "performance", "cpus": 8, "memory_mb": 16384 }));
         assert_eq!(sent.len(), 1, "one request");
