@@ -2955,7 +2955,7 @@ fn mek_rustdoc(root: &std::path::Path, packages: &[&str], path: Option<&std::ffi
     let run = serde_json::json!({"label": "host", "argv": argv, "env": {}});
     #[expect(clippy::disallowed_methods, reason = "runs the built `mek tool rustdoc`, which runs cargo, as a machine would")]
     let mut mek = std::process::Command::new(mek_bin());
-    mek.args(["tool", "rustdoc", "--run"]).arg(run.to_string()).current_dir(root);
+    mek.args(["tool", "rustdoc", "--run"]).arg(run.to_string()).current_dir(root).env("CARGO_TERM_COLOR", "never");
     // Not the outer cargo's: its target directory, flags and jobserver are not the fixture's.
     for name in [
         "CARGO_TARGET_DIR",
