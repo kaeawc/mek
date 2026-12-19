@@ -150,6 +150,25 @@ impl Letters {
         Self::letter(to, "Two-factor is off for your mek account", &["Two-factor was turned off for your mek account.", NOT_YOU], None)
     }
 
+    /// A sign-in from a browser the account hasn't signed in from lately.
+    pub fn new_sign_in(&self, to: &Email, agent: &str, network: &str) -> Mail {
+        let line = format!("Your mek account was signed in from {agent}, on the network {network}.");
+        Self::letter(to, "A new sign-in to your mek account", &[&line, "If this was you, there is nothing to do.", NOT_YOU], None)
+    }
+
+    /// The account is gone.
+    pub fn account_deleted(&self, to: &Email) -> Mail {
+        Self::letter(
+            to,
+            "Your mek account was deleted",
+            &[
+                "Your mek account and everything kept for it were deleted. You can sign up again with this address.",
+                "If this wasn't you, write to mek's owner: the account can't be brought back.",
+            ],
+            None,
+        )
+    }
+
     pub fn passkey_added(&self, to: &Email, name: &str) -> Mail {
         let line = format!("A passkey named \"{name}\" was added to your mek account. It can sign in without a password.");
         Self::letter(to, "A passkey was added to your mek account", &[&line, NOT_YOU], None)

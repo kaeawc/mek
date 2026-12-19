@@ -9,6 +9,7 @@
 //! - [`service`]: sign-up, sign-in, the signed-in account and sign-out, over a store and a clock.
 //! - [`two_factor`]: an authenticator app, recovery codes and sudo mode.
 //! - [`webauthn`], [`cbor`] and [`passkeys`]: passkeys, checked on `ring`.
+//! - [`security`] and [`device`]: devices and their sign-out, the security log, account deletion.
 //! - [`mail`] and [`links`]: the letters mek mails, and the links in them that verify an address and
 //!   reset a password.
 //!
@@ -16,6 +17,7 @@
 
 pub mod address;
 pub mod cbor;
+pub mod device;
 pub mod limit;
 pub mod links;
 pub mod mail;
@@ -23,6 +25,7 @@ pub mod passkeys;
 pub mod password;
 pub mod recovery;
 pub mod seal;
+pub mod security;
 pub mod service;
 pub mod store;
 pub mod token;

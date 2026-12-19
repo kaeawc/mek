@@ -16,7 +16,7 @@ use crate::limit::{Limits, Rate};
 use crate::mail::{Letters, Mail, Mailer};
 use crate::password::{self, Cost, Hash, PARAMS, Weak};
 use crate::seal::SealKey;
-use crate::store::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError};
+use crate::store::{Account, Challenge, EventKind, MailToken, Purpose, Session, Store, StoreError};
 use crate::token::{self, Token};
 use mek_core::clock::SharedClock;
 use mek_ux::term::Term;
@@ -58,6 +58,9 @@ pub struct Policy {
     pub passkey_per_network: Rate,
     /// Passkeys one account may have.
     pub max_passkeys: usize,
+    /// How long the security log keeps an entry, and how long a browser stays known: a sign-in from one
+    /// not seen in this time mails the owner.
+    pub log_keep: Duration,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -84,6 +87,7 @@ impl Default for Policy {
             passkey_life: Duration::from_mins(5),
             passkey_per_network: Rate { burst: 20, every: Duration::from_secs(30) },
             max_passkeys: 20,
+            log_keep: DAY.saturating_mul(90),
         }
     }
 }
@@ -125,6 +129,9 @@ pub enum Refused {
     /// The account has as many passkeys as it may.
     #[error("remove a passkey first: an account has at most {0}")]
     TooManyPasskeys(usize),
+    /// What was typed to confirm a change isn't what it asked for.
+    #[error("type the account's email address to confirm")]
+    Confirm,
     /// The server has no `MEK_ACCOUNTS_KEY`, so it can't keep an authenticator app's secret.
     #[error("two-factor isn't available on this server")]
     NoKey,
@@ -141,6 +148,7 @@ impl From<StoreError> for Refused {
 
 /// What a right password leads to.
 #[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "one per sign-in, moved once, never stored")]
 pub enum SignIn {
     /// A session.
     Done(SignedIn),
@@ -352,7 +360,14 @@ impl Accounts {
         let hash = account.as_ref().map_or_else(|| self.dummy.clone(), |a| a.password.clone());
         let typed = password.to_owned();
         let right = self.off_workers(move || password::verify(&hash, &typed)).await?;
-        let Some(account) = account.filter(|_| right) else { return Err(Refused::Wrong) };
+        let owner = account.as_ref().map(|a| a.id.clone());
+        let Some(account) = account.filter(|_| right) else {
+            if let Some(owner) = owner {
+                // After the answer, so its timing doesn't say the account exists.
+                self.record_later(&owner, EventKind::SignInFailed, Some(network));
+            }
+            return Err(Refused::Wrong);
+        };
         self.sign_in_network.give_back(network);
         self.sign_in_address.give_back(email.as_str());
         let account = self.upgrade(account, password).await;
@@ -369,7 +384,15 @@ impl Accounts {
     pub(crate) async fn start(&self, account: Account) -> Result<SignedIn, Refused> {
         let token = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
         let now = self.now_ms();
-        let session = Session { digest: token.digest(), account: account.id.clone(), created_ms: now, seen_ms: now, sudo_ms: Some(now) };
+        let session = Session {
+            digest: token.digest(),
+            account: account.id.clone(),
+            created_ms: now,
+            seen_ms: now,
+            sudo_ms: Some(now),
+            agent: None,
+            network: None,
+        };
         self.store.start(&session).await?;
         Ok(SignedIn { token, account, session })
     }
@@ -436,10 +459,12 @@ impl Accounts {
 
     /// Ends the session a token holds, if any.
     pub async fn sign_out(&self, token: &str) -> Result<(), Refused> {
-        match Token::presented(token) {
-            Some(token) => Ok(self.store.end(&token.digest()).await?),
-            None => Ok(()),
+        let Some(token) = Token::presented(token) else { return Ok(()) };
+        if let Some(session) = self.store.session(&token.digest()).await? {
+            self.store.end(&session.digest).await?;
+            self.record(&session.account, EventKind::SignOut, session.network.as_deref(), session.agent.as_deref()).await;
         }
+        Ok(())
     }
 }
 

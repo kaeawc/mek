@@ -13,14 +13,15 @@ mail is set up ([Mail](#mail)).
 1. **Accounts and password sign-in** (`crates/mek-accounts`, migration `000014_accounts`). Built.
 2. **Email** through Cloudflare Email (the owner's choice): the verification link, password reset, and
    emails for a changed password, changed two-factor and new recovery codes (migration
-   `000016_account_mail`). Built. The email for a new sign-in comes with step 5's devices.
+   `000016_account_mail`). Built.
 3. **Authenticator app (TOTP) and recovery codes**, and sudo mode: a fresh password or second factor before
    anything sensitive, kept for 2 hours (migration `000015_two_factor`). Built.
 4. **Passkeys and security keys** (WebAuthn), for sign-in without a password, as the second step after
    one, and for sudo mode (migration `000019_passkeys`). Built. `webauthn-rs` needs OpenSSL, which mek
    doesn't build with, so mek verifies ES256 and Ed25519 itself on `ring` (`webauthn.rs`, `cbor.rs`).
 5. **Devices and the security log**: every signed-in device with sign-out of one or all, every sign-in,
-   failure and security change, and account deletion.
+   failure and security change, an email for a sign-in from a new browser, and account deletion
+   (migration `000020_account_security`). Built.
 6. **The app and the command line**: the sign-up, sign-in and security screens, and `mek auth login` by a
    device code the person approves in the app (RFC 8628).
 
@@ -65,7 +66,8 @@ mail is set up ([Mail](#mail)).
 - **A reset** sets the password, signs every device out, verifies the address (the link came to it), and
   mails the owner. It signs no one in: with two-factor on, the next sign-in still asks for a code, so a
   mailbox alone never opens such an account. A password the rule refuses keeps the link for another try.
-- **The owner is mailed** of a changed password, two-factor turned on or off, and new recovery codes.
+- **The owner is mailed** of a changed password, two-factor turned on or off, new recovery codes, a
+  sign-in from a new browser and a deleted account.
   Every such mail says what to do if it wasn't them.
 - **Passkeys** are added in sudo mode, at most 20 per account, and the owner is mailed when one is added
   or removed. mek asks for a discoverable credential, user verification and no attestation, and checks
@@ -78,6 +80,20 @@ mail is set up ([Mail](#mail)).
   after 5 minutes. A passkey alone signs in only if it verified its person (PIN or biometric), so it is
   two factors in one and no code is asked; as the second step or for sudo mode, presence is enough.
   Passkeys are bound to mek's host (`MEK_PUBLIC_URL`): without one they are off.
+- **Devices**: each session notes a short label for its browser and system ("Firefox on macOS", from
+  `User-Agent`; never the whole header) and its network, the /64 for IPv6. Its person sees every session
+  and ends one, or all but the one they use, with no sudo mode: ending a session only takes access away.
+  A session's id there is the first 16 hex digits of its token's SHA-256: it names it, it can't be used.
+- **The security log** keeps, for 90 days, sign-ins, wrong passwords for the account, sign-outs, ended
+  sessions, a verified address, a changed password, two-factor on or off, new recovery codes and passkeys
+  added or removed, with the network and the device's label; `GET /api/account/events` shows the latest
+  100. A wrong password is written in the background after the answer, so the time it takes doesn't say
+  whether the address has an account.
+- **A new browser**: a sign-in from a browser and system the account hasn't signed in from within 90 days
+  mails the owner its label and network, but not the account's first sign-in.
+- **Deleting the account** takes sudo mode and the address typed again (`{"confirm": "..."}`, 400 `confirm`
+  if it differs). Everything kept for the account goes with it, in one statement (every table refers to
+  the account `ON DELETE CASCADE`); the owner is mailed, and the address can sign up again.
 - **Hashing** runs off the async workers, at most 4 at a time, so a burst of sign-ins slows sign-ins only.
 - **Logs** never hold a password, a token, a hash or an address: a sign-in logs the account's id.
 
@@ -85,9 +101,10 @@ mail is set up ([Mail](#mail)).
 
 `GET /api/account`, and `POST` to `/api/account/` `signup`, `signin`, `signin/code`, `signout`, `sudo`,
 `2fa/totp`, `2fa/totp/confirm`, `2fa/recovery`, `2fa/off`, `verify`, `verify/resend`, `reset/start`,
-`reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge` and
-`passkey/signin`, and `GET /api/account/passkeys`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
-and `/app/account/reset#<token>`, the app's pages of step 6.
+`reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge`,
+`passkey/signin`, `sessions/end`, `sessions/end-others` and `delete`, and `GET /api/account/passkeys`,
+`/api/account/sessions` and `/api/account/events`; the README's API table says what each answers. The
+links lead to `/app/account/verify#<token>` and `/app/account/reset#<token>`, the app's pages of step 6.
 
 ## Change request or pull request
 
