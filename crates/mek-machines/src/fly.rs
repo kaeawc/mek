@@ -447,7 +447,10 @@ impl<H: Http> Provider for FlyProvider<H> {
                     return Ok(id);
                 }
                 // Nothing started: a clean machine instead.
-                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => slots.release(&taken, true),
+                Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
+                    tracing::warn!(job = %job.id, slot = %taken.name(), error = %e, "the slot's machine didn't start; a clean machine instead");
+                    slots.release(&taken, true);
+                }
                 Err(e) => {
                     slots.release(&taken, true);
                     return Err(e);
@@ -460,7 +463,10 @@ impl<H: Http> Provider for FlyProvider<H> {
                     spares.placed(&taken, &id.0);
                     return Ok(id);
                 }
-                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => spares.release(&taken, true),
+                Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
+                    tracing::warn!(job = %job.id, spare = %taken.name(), error = %e, "the spare didn't start; a clean machine instead");
+                    spares.release(&taken, true);
+                }
                 Err(e) => {
                     spares.release(&taken, true);
                     return Err(e);
