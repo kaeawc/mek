@@ -19,6 +19,7 @@ pub(crate) const MACHINE: &[(&str, &[&str])] = &[
         &["env", "features", "filter", "floor", "ignored", "noDefaultFeatures", "packages", "profile", "runs", "threads", "workspace"],
     ),
     ("docs", &["cfg", "env", "features", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
+    ("features", &["runs", "workspace"]),
     ("format", &["files", "workspace"]),
     ("lint", &["cfg", "env", "features", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
     ("pythonTest", &["paths"]),
@@ -29,6 +30,10 @@ pub(crate) const MACHINE: &[(&str, &[&str])] = &[
 
 /// The options one entry of `coverage({ runs })` takes: a nextest run's own.
 const RUN_OPTIONS: &[&str] = &["features", "filter", "ignored", "noDefaultFeatures", "packages", "profile", "threads"];
+
+/// The functions `features({ runs })` compares, and the options each of its runs takes besides `function`.
+const FEATURE_FUNCTIONS: &[&str] = &["check", "docs", "lint", "test"];
+const FEATURE_RUN_OPTIONS: &[&str] = &["features", "function", "noDefaultFeatures", "packages", "profile"];
 
 /// The targets `lint`, `check` and `docs` take. A target other than the machine's is checked, never linked or
 /// run. `x86_64-pc-windows-msvc` waits for cargo-xwin's SDK in the image.
@@ -88,6 +93,7 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
             o.env(&mut env)?;
             o.build_command(&mut env)?
         }
+        "features" => (cargo(), o.features()?, LIMIT_SECS),
         "format" => {
             let mut argv = words(&["cargo", "fmt", "--check"]);
             let files = o.paths("files")?;
@@ -356,6 +362,32 @@ impl Options<'_> {
         Ok(argv)
     }
 
+    /// `features`' argv: for each run, the cargo command whose unit graph says what that function would build.
+    fn features(&self) -> Result<Vec<String>, String> {
+        let runs = self.fields.get("runs").and_then(Value::as_array).filter(|r| (2..=8).contains(&r.len()));
+        let runs = runs.ok_or_else(|| self.refuse("`runs` is a list of 2 to 8 objects, each a call of lint, check, docs or test"))?;
+        let mut argv = words(&["mek", "tool", "features"]);
+        for run in runs {
+            let fields = run.as_object().ok_or_else(|| self.refuse("each of `runs` is an object"))?;
+            if let Some(key) = fields.keys().find(|k| !FEATURE_RUN_OPTIONS.contains(&k.as_str())) {
+                return Err(self.refuse(&format!("a run has no option `{key:.100}`")));
+            }
+            let function = fields.get("function").and_then(Value::as_str).filter(|f| FEATURE_FUNCTIONS.contains(f));
+            let function = function.ok_or_else(|| self.refuse("each run's `function` is \"lint\", \"check\", \"docs\" or \"test\""))?;
+            // What each function builds: clippy builds as `check --all-targets` does, nextest as `test --no-run`.
+            let mut cargo = match function {
+                "lint" => words(&["check", "--all-targets"]),
+                "check" => words(&["check"]),
+                "docs" => words(&["doc", "--no-deps"]),
+                _ => words(&["test", "--no-run"]),
+            };
+            cargo.extend(self.cargo_options(fields, "--profile")?);
+            argv.push("--run".to_owned());
+            argv.push(Value::from(cargo).to_string());
+        }
+        Ok(argv)
+    }
+
     /// `lint`, `check` and `docs`: prepare, argv and limit.
     fn build_command(&self, env: &mut BTreeMap<String, String>) -> Result<Steps, String> {
         if self.function == "check" && self.flag("locked")? {
@@ -425,6 +457,7 @@ mod tests {
                 "coverage" => assert!(got.expect_err("floor").contains("floor")),
                 "pythonTest" => assert!(got.expect_err("paths").contains("paths")),
                 "bazel" => assert!(got.expect_err("targets").contains("targets")),
+                "features" => assert!(got.expect_err("runs").contains("runs")),
                 _ => assert!(got.is_ok(), "{function}: {got:?}"),
             }
         }
@@ -495,6 +528,34 @@ mod tests {
     }
 
     #[test]
+    fn features_compares_what_each_named_function_builds() {
+        let got = run(
+            "features",
+            json!({"runs": [{"function": "lint"}, {"function": "lint", "features": ["simee/hevc"]}, {"function": "docs"}, {"function": "test", "packages": ["a"]}]}),
+        )
+        .expect("features");
+        assert_eq!(
+            got.argv,
+            vec![
+                "mek",
+                "tool",
+                "features",
+                "--run",
+                r#"["check","--all-targets","--workspace"]"#,
+                "--run",
+                r#"["check","--all-targets","--workspace","--features","simee/hevc"]"#,
+                "--run",
+                r#"["doc","--no-deps","--workspace"]"#,
+                "--run",
+                r#"["test","--no-run","-p","a"]"#
+            ]
+        );
+        assert!(run("features", json!({"runs": [{"function": "lint"}]})).is_err());
+        assert!(run("features", json!({"runs": [{"function": "lint"}, {"function": "fmt"}]})).is_err());
+        assert!(run("features", json!({"runs": [{"function": "lint"}, {"function": "lint", "target": "x"}]})).is_err());
+    }
+
+    #[test]
     fn docs_deny_warnings_through_rustdoc() {
         let cmd = run("docs", json!({"features": "all"})).expect("docs");
         assert_eq!(cmd.argv.join(" "), "cargo doc --locked --offline --no-deps --workspace --all-features");
@@ -560,6 +621,7 @@ mod tests {
             ("profile", json!("ci")),
             ("runs", json!([{"packages": ["p"]}])),
             ("sdk", json!(["platforms;android-37.1"])),
+            ("featureRuns", json!([{"function": "lint"}, {"function": "docs"}])),
             ("target", json!("wasm32-unknown-unknown")),
             ("targets", json!(["//b"])),
             ("threads", json!(4)),
@@ -580,7 +642,9 @@ mod tests {
                 } else {
                     json!({})
                 };
-                let (_, sample) = samples.iter().find(|(name, _)| name == option).expect("a sample for every option");
+                let sample_name = if *function == "features" && *option == "runs" { "featureRuns" } else { option };
+                let base = if *function == "features" { json!({"runs": [{"function": "lint"}, {"function": "check"}]}) } else { base };
+                let (_, sample) = samples.iter().find(|(name, _)| *name == sample_name).expect("a sample for every option");
                 let mut with = base.clone();
                 with[*option] = sample.clone();
                 let (a, b) =
