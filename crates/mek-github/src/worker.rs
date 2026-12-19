@@ -350,8 +350,8 @@ impl<S: Sleeper> Worker<S> {
         github.merges(&base, &head).await?;
         let file = github.file("reading the pipeline", &base, pipeline::FILE, pipeline::MAX_SOURCE).await?;
         let conclusion = match pipeline::source(file) {
-            None => self.legacy_at(&github, &base, &head).await?,
-            Some(Err(verdict)) => post_once(&github, &head, VERDICT, &format!("{JUDGE} unread {head}"), &verdict).await?,
+            None => self.legacy_at(&github, &base, &head, receipt(job)).await?,
+            Some(Err(verdict)) => post_once(&github, &head, VERDICT, &format!("{JUDGE} unread {head}"), &verdict, receipt(job)).await?,
             Some(Ok(source)) => {
                 let files = Pipeline { source, base, merge: head.clone() };
                 let subject = Subject {
@@ -376,7 +376,7 @@ impl<S: Sleeper> Worker<S> {
         if github.newest_check(&head, name).await?.is_some() {
             return Ok(false);
         }
-        github.post_check(&head, name, &format!("{JUDGE} gave up"), &verdict).await?;
+        github.post_check(&head, name, &format!("{JUDGE} gave up"), &verdict, Some(group.receipt)).await?;
         Ok(true)
     }
 
@@ -577,7 +577,7 @@ impl<S: Sleeper> Worker<S> {
         }
         // No commit in the id: the next event for this pull request is judged as if this weren't here.
         let id = format!("{JUDGE} gave up");
-        github.post_check(&pull.head, name, &id, &verdict).await?;
+        github.post_check(&pull.head, name, &id, &verdict, receipt(job)).await?;
         if github.all_checks(&pull.head, name).await?.iter().any(|other| *other != id) {
             self.attempts(job, number).await?;
         }
@@ -600,8 +600,8 @@ impl<S: Sleeper> Worker<S> {
                 return Ok(posted.unwrap_or(Outcome::OtherTarget));
             }
             let conclusion = match files(&github, &pull).await? {
-                Files::Legacy => self.legacy(&github, &pull).await?,
-                Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict).await?,
+                Files::Legacy => self.legacy(&github, &pull, receipt(job)).await?,
+                Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict, receipt(job)).await?,
                 Files::Pipeline(files) => {
                     let subject = Subject {
                         head: &pull.head,
@@ -621,20 +621,26 @@ impl<S: Sleeper> Worker<S> {
     }
 
     /// The check on `Cargo.lock`, against where the branch left its target. `None` if it is there.
-    async fn legacy(&self, github: &InstallationApi<'_>, pull: &Pull) -> Result<Option<Conclusion>, Error> {
+    async fn legacy(&self, github: &InstallationApi<'_>, pull: &Pull, began: Option<i64>) -> Result<Option<Conclusion>, Error> {
         let base = github.merge_base(&pull.base, &pull.head).await?;
-        self.legacy_at(github, &base, &pull.head).await
+        self.legacy_at(github, &base, &pull.head, began).await
     }
 
     /// The check on `Cargo.lock` at `head`, against `base`. `None` if it is there.
-    async fn legacy_at(&self, github: &InstallationApi<'_>, base: &Sha, head: &Sha) -> Result<Option<Conclusion>, Error> {
+    async fn legacy_at(
+        &self,
+        github: &InstallationApi<'_>,
+        base: &Sha,
+        head: &Sha,
+        began: Option<i64>,
+    ) -> Result<Option<Conclusion>, Error> {
         // Everything the verdict depends on, besides the commit the check is on.
         let id = format!("{JUDGE} {base}");
         if github.newest_check(head, CHECK).await?.as_deref() == Some(&id) {
             return Ok(None);
         }
         let verdict = self.judge.judge(github.lockfile(base).await?, github.lockfile(head).await?).await?;
-        github.post_check(head, CHECK, &id, &verdict).await?;
+        github.post_check(head, CHECK, &id, &verdict, began).await?;
         Ok(Some(verdict.conclusion))
     }
 
@@ -655,20 +661,21 @@ impl<S: Sleeper> Worker<S> {
         if posted(VERDICT) {
             return Ok(None);
         }
-        let (run_id, timing, early) = self.open_and_run(github, job, subject, files, stages).await?;
+        let (run_id, timing, early, began) = self.open_and_run(github, job, subject, files, stages).await?;
         let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run_id} is gone")));
         let (run, jobs) = self.runs.look(run_id).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
             return Ok(None);
         }
-        for job in &jobs {
-            let name = pipeline::check_name(job);
+        for ran in &jobs {
+            let name = pipeline::check_name(ran);
             if !posted(&name) && !early.contains(&name) {
-                github.post_check(subject.head, &name, &id, &pipeline::job_verdict(job)).await?;
+                // A job that did no work here (reused, or run by an earlier mek) gets no time.
+                github.post_check(subject.head, &name, &id, &pipeline::job_verdict(ran), began.get(&ran.id).copied()).await?;
             }
         }
         let verdict = pipeline::run_verdict(&run);
-        github.post_check(subject.head, VERDICT, &id, &verdict).await?;
+        github.post_check(subject.head, VERDICT, &id, &verdict, receipt(job)).await?;
         if let Some(timing) = timing {
             self.record_verdict(job, run_id, timing, stages).await;
         }
@@ -707,7 +714,7 @@ impl<S: Sleeper> Worker<S> {
         subject: &Subject<'_>,
         files: &Pipeline,
         stages: &Stages,
-    ) -> Result<(RunId, Option<Timing>, std::collections::BTreeSet<String>), Error> {
+    ) -> Result<(RunId, Option<Timing>, std::collections::BTreeSet<String>, std::collections::BTreeMap<mek_runs::JobId, i64>), Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
         let repository = mek_runs::Repository { id: subject.repository_id, name: job.repository.to_string() };
@@ -718,7 +725,7 @@ impl<S: Sleeper> Worker<S> {
             Opened::Known(run) => {
                 match self.runs.take_over(boot).await.map_err(Error::Runs)?.runs.into_iter().find(|(held, _)| held.run() == run) {
                     Some((held, _)) => held,
-                    None => return Ok((run, None, std::collections::BTreeSet::new())),
+                    None => return Ok((run, None, std::collections::BTreeSet::new(), std::collections::BTreeMap::new())),
                 }
             }
         };
@@ -752,21 +759,39 @@ impl<S: Sleeper> Worker<S> {
             grotz: self.grotz.clone(),
             head: Some(subject.head),
             posted: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            began: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
         stages.answered(&*self.clock);
         let early = std::mem::take(&mut *context.posted.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        ran.map(|(run, timing)| (run.id, Some(timing), early))
+        let began = std::mem::take(&mut *context.began.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        ran.map(|(run, timing)| (run.id, Some(timing), early, began))
+    }
+}
+
+/// When mek accepted the delivery behind `job`: where its checks' time starts. `None` for a kind that has none.
+fn receipt(job: &Job) -> Option<i64> {
+    match &job.kind {
+        Kind::Pull(pull) => Some(pull.receipt),
+        Kind::Group(group) => Some(group.receipt),
+        Kind::Run(_) | Kind::Mirror => None,
     }
 }
 
 /// Posts the check unless the newest of its name has this id. `None` if it is there.
-async fn post_once(github: &InstallationApi<'_>, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<Option<Conclusion>, Error> {
+async fn post_once(
+    github: &InstallationApi<'_>,
+    at: &Sha,
+    name: &str,
+    id: &str,
+    verdict: &Verdict,
+    began: Option<i64>,
+) -> Result<Option<Conclusion>, Error> {
     if github.newest_check(at, name).await?.as_deref() == Some(id) {
         return Ok(None);
     }
-    github.post_check(at, name, id, verdict).await?;
+    github.post_check(at, name, id, verdict, began).await?;
     Ok(Some(verdict.conclusion))
 }
 
@@ -1401,6 +1426,51 @@ mod tests {
         }
     }
 
+    /// Every check carries when its work began, so GitHub shows how long it took: the verdict from the
+    /// delivery, a job from when its work began.
+    #[tokio::test]
+    async fn checks_carry_when_they_began_and_ended() {
+        let pem = mek_testkit::rsa_key();
+        let fake = Fake::default();
+        let clock: SharedClock = Arc::new(fake.clone());
+        let github = Arc::new(FakeGithub::new(&pem, clock.clone()));
+        github.lock_at(&sha(1), &lockfile("one"));
+        github.lock_at(&sha(2), &lockfile("two"));
+        github.lock_at(&sha(3), &lockfile("three"));
+        github.pull(5, &sha(2), &sha(3), &sha(1));
+        let app = app_at(github, pem, clock);
+        app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(9), &lockfile("three"));
+        app.github.merge(5, &sha(9));
+        app.deliver("opened");
+        fake.advance(Duration::from_secs(90));
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        let times = |check: &serde_json::Value| (check["started_at"].clone(), check["completed_at"].clone());
+        let checks = app.github.checks();
+        let (received, now) = ("2023-11-14T22:13:20.000Z", "2023-11-14T22:14:50.000Z");
+        // GitHub stamps `completed_at` itself: `filter=latest` orders by it.
+        assert_eq!(times(&checks[0]), (json!(now), json!(null)), "the job began when its work did");
+        assert_eq!(times(&checks[1]), (json!(received), json!(null)), "the verdict began with the delivery");
+    }
+
+    /// A mek whose clock runs ahead of GitHub's would send a start GitHub refuses: the check goes up without it.
+    #[tokio::test]
+    async fn a_check_github_wont_time_is_posted_without_a_time() {
+        let pem = mek_testkit::rsa_key();
+        let ahead = Fake::default();
+        ahead.advance(Duration::from_secs(30));
+        let github = Arc::new(FakeGithub::new(&pem, Arc::new(Fake::default())));
+        github.lock_at(&sha(1), &lockfile("one"));
+        github.lock_at(&sha(2), &lockfile("two"));
+        github.pull(5, &sha(2), &sha(3), &sha(1));
+        let app = app_at(github, pem, Arc::new(ahead));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.checks(), [expected(2, "failure", 1)], "posted once");
+        assert_eq!(app.github.checks()[0]["started_at"], json!(null));
+    }
+
     /// A quick job's check goes up while a machine job the program waited on first is still running.
     #[tokio::test]
     async fn a_quick_jobs_check_does_not_wait_for_a_machine() {
@@ -1599,13 +1669,15 @@ mod tests {
         app.worker = app.worker.with_runs(store.clone());
         app.deliver("opened");
         app.work().await;
-        let first = app.github.checks();
+        let mut first = app.github.checks();
         app.github.forget_checks();
 
         let mut later = app.another();
         later.worker = later.worker.with_runs(store);
         later.deliver("opened");
         later.work().await;
+        // The later mek did no job's work, so the job's check carries no time of its own.
+        first[0].as_object_mut().expect("a check").remove("started_at");
         assert_eq!(later.github.checks(), first);
         assert_eq!(later.github.files_read().len(), 2, "no job ran again");
     }

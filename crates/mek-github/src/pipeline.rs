@@ -694,6 +694,9 @@ pub(crate) struct Context<'a> {
     pub(crate) head: Option<&'a Sha>,
     /// The checks posted during the run, by name: the caller doesn't post them again.
     pub(crate) posted: Mutex<std::collections::BTreeSet<String>>,
+    /// When each job's work began in this run, milliseconds since the Unix epoch: its check's `started_at`. A job
+    /// skipped or reused here did no work, and its check carries no time.
+    pub(crate) began: Mutex<BTreeMap<JobId, i64>>,
 }
 
 /// `path` below the workspace `dir`, or at the root when `dir` is empty.
@@ -775,7 +778,8 @@ impl Context<'_> {
     async fn post_now(&self, job: &Job) {
         let Some(head) = self.head else { return };
         let name = check_name(job);
-        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job)).await {
+        let began = lock(&self.began).get(&job.id).copied();
+        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job), began).await {
             Ok(()) => {
                 lock(&self.posted).insert(name);
             }
@@ -932,6 +936,11 @@ impl Context<'_> {
         self.conclude(Some(id), &job, answer, ran).await
     }
 
+    /// Notes that `id`'s work begins now, unless it already began: its check's `started_at`.
+    fn begin(&self, id: JobId) {
+        lock(&self.began).entry(id).or_insert_with(|| time::unix_ms(self.clock));
+    }
+
     /// Counts one computed job that took from `started` until now.
     fn count(&self, started: Instant, ran: &mut Ran) {
         let elapsed = self.clock.now().saturating_duration_since(started);
@@ -977,6 +986,7 @@ impl Context<'_> {
                     if let Some(spec) = &prepared {
                         ran.prepared.insert(id, spec.clone());
                     }
+                    self.begin(id);
                     let running = self.dispatch(&job, prepared);
                     ran.machines.insert(id, running);
                 }
@@ -1009,6 +1019,8 @@ impl Context<'_> {
             Answer::new(Outcome::Skipped, value, "`when` is false, so mek did no work for this call.").map_err(Error::Runs)
         } else {
             let started = self.clock.now();
+            // A machine job began at its dispatch; this one's work begins now, not at its call.
+            self.begin(job.id);
             let answer = match job.function.as_str() {
                 "lockRules" => self.lock_rules(&job).await,
                 "plan" => self.plan(&job).await,

@@ -832,7 +832,10 @@ impl InstallationApi<'_> {
         Ok(answer.check_runs.into_iter().map(|run| (run.name, run.external_id.unwrap_or_default())).collect())
     }
 
-    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<(), Error> {
+    /// Posts a finished check. With `started_ms`, when its work began (milliseconds since the Unix epoch), it
+    /// carries `started_at`, and GitHub shows how long it took. `completed_at` is left to GitHub: it orders
+    /// `filter=latest` by it, and the newest check must be the last posted by GitHub's clock, not mek's.
+    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict, started_ms: Option<i64>) -> Result<(), Error> {
         let what = "posting the check";
         let body = json!({
             "name": name,
@@ -843,6 +846,18 @@ impl InstallationApi<'_> {
             "output": {"title": verdict.title, "summary": verdict.summary},
         });
         let path = format!("/repos/{}/check-runs", self.repository);
+        let now = crate::time::unix_ms(&*self.github.clock);
+        // 0 is a delivery restored without its time; a start after now is mek's clock running ahead.
+        let started = started_ms.filter(|ms| *ms > 0).map(|ms| ms.min(now)).and_then(crate::time::rfc3339);
+        if let Some(started) = started {
+            let mut timed = body.clone();
+            timed["started_at"] = json!(started);
+            let answer = self.github.call(what, Method::POST, &path, &self.token, false, Some(timed)).await?;
+            // GitHub refuses a start after its own now. The check matters more than its time: post it without.
+            if answer.status != StatusCode::UNPROCESSABLE_ENTITY {
+                return success(what, &answer);
+            }
+        }
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
 }
