@@ -29,6 +29,7 @@ use mek_client::{ClientOptions, HttpClient};
 use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
 mod checkout;
+mod egress;
 mod fetching;
 mod overlay;
 mod proxy;
@@ -650,6 +651,23 @@ impl Host {
         Ok((out, "mek job: the command runs as `job` with the network but not Fly's private network (a box run)\n"))
     }
 
+    /// `argv` with loopback only and one way out, `mek job`'s proxy at `socket`, through `mek tool bridge` on
+    /// `127.0.0.1:`[`PROXY_PORT`] (#288): in a namespace of its own, as root, loopback comes up and the bridge starts
+    /// in the background with no output; once it listens (`ready`), the command runs as `job`.
+    fn proxied(&self, argv: &[String], mek: &Path, socket: &Path, ready: &Path) -> Result<(Vec<String>, &'static str), &'static str> {
+        if !cfg!(target_os = "linux") || !self.linux_root {
+            return Err("a box run's listed network tier needs Linux and root, to give the command a namespace of its own");
+        }
+        if !self.unshare || !self.ip || !self.switches_user() {
+            return Err("a box run's listed network tier needs unshare, iproute2's `ip`, setpriv and the `job` user");
+        }
+        let mut out: Vec<String> = ["unshare", "--net", "--", "sh", "-c", BRIDGE_UP].iter().map(|s| (*s).to_owned()).collect();
+        out.extend([mek, socket, ready].iter().map(|p| p.display().to_string()));
+        out.push(PROXY_PORT.to_string());
+        out.extend(self.as_job(argv));
+        Ok((out, "mek job: the command runs as `job` with only loopback and mek's HTTPS proxy for its tier's hosts\n"))
+    }
+
     /// Gives `dir` to the `job` user again, after the fetch phase put files in it as root.
     #[expect(clippy::disallowed_methods, reason = "once per fetch phase: chown hands what it fetched to the job's user")]
     fn give(&self, dir: &Path) -> anyhow::Result<()> {
@@ -894,6 +912,13 @@ for r in \"pref 100 uidrange $u-$u to fdaa::3/128 ipproto udp dport 53 lookup ma
 \"pref 102 uidrange $u-$u to fdaa::/16 prohibit\"; do \
 while ip -6 rule del $r 2>/dev/null; do :; done; ip -6 rule add $r || exit 1; done; exec \"$@\"";
 
+/// In the namespace, as root: loopback up, the bridge in the background with no output, a wait of at most 5 s for it
+/// to listen, then the command in its place. `sh -c BRIDGE_UP <mek> <socket> <ready> <port> <argv>`.
+const BRIDGE_UP: &str = "ip link set lo up || exit 1; \
+\"$0\" tool bridge --socket \"$1\" --port \"$3\" --ready \"$2\" </dev/null >/dev/null 2>&1 & \
+i=0; while [ ! -e \"$2\" ]; do i=$((i+1)); if [ $i -gt 500 ]; then echo 'mek job: the bridge to the proxy did not start' >&2; exit 1; fi; sleep 0.01; done; \
+shift 3; exec \"$@\"";
+
 /// Brings the namespace's loopback up, then runs its arguments in its place (`sh -c LOOPBACK_UP sh <argv>`).
 const LOOPBACK_UP: &str = "ip link set lo up && exec \"$@\"";
 
@@ -905,13 +930,48 @@ fn job_cache() -> Option<PathBuf> {
 /// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
 /// output to mek as it comes.
 async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
-    let (argv, note) = match spec.network {
-        mek_machines::job::Network::None => host.jailed(&spec.argv),
+    use mek_machines::job::Network;
+    use mek_machines::net::Tier;
+    let limit = Duration::from_secs(spec.time_limit_secs);
+    let tier = match spec.network {
+        Network::None => {
+            let (argv, note) = host.jailed(&spec.argv);
+            return run_logged(&argv, &spec.argv, dir, &spec.env, home, note, limit, mek, Flush::Now).await;
+        }
         // A box run's command has the network (the owner's decision, 2026-12-19), as `job`, without Fly's private one.
-        mek_machines::job::Network::Full => host.open(&spec.argv).map_err(|why| anyhow::anyhow!(why))?,
+        Network::Full => {
+            let (argv, note) = host.open(&spec.argv).map_err(|why| anyhow::anyhow!(why))?;
+            return run_logged(&argv, &spec.argv, dir, &spec.env, home, note, limit, mek, Flush::Now).await;
+        }
+        Network::Registries => Tier::Registries,
+        Network::Source => Tier::Source,
     };
-    run_logged(&argv, &spec.argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek, Flush::Now).await
+    // A listed tier (#288): loopback only, and mek's proxy outside as the one way out.
+    let net = home.join(".mek-net");
+    std::fs::create_dir_all(&net).with_context(|| format!("making {}", net.display()))?;
+    let socket = net.join("egress.sock");
+    let ready = net.join("bridge.ready");
+    let _ = std::fs::remove_file(&ready);
+    let egress = egress::serve(tier, &socket)?;
+    let mek_exe = std::env::current_exe().context("finding mek's own path")?;
+    let (argv, note) = host.proxied(&spec.argv, &mek_exe, &socket, &ready).map_err(|why| anyhow::anyhow!(why))?;
+    let mut env = spec.env.clone();
+    let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
+        env.insert(name.to_owned(), proxy.clone());
+    }
+    env.insert("NO_PROXY".to_owned(), "localhost,127.0.0.1,::1".to_owned());
+    let ran = run_logged(&argv, &spec.argv, dir, &env, home, note, limit, mek, Flush::Now).await;
+    let summary = egress.summary();
+    drop(egress);
+    if !summary.is_empty() {
+        let _ = mek.log(Bytes::from(summary)).await;
+    }
+    ran
 }
+
+/// The port a listed tier's bridge listens on, inside the command's namespace.
+const PROXY_PORT: u16 = 3128;
 
 /// Runs `argv` in `dir` with [`environment`], sending `note` and then its output
 /// to mek as it comes, and kills it after `limit`.
@@ -1159,6 +1219,45 @@ mod tests {
         }
         let not_root = Host { linux_root: false, ..all };
         assert_eq!(not_root.open(&cmd).expect("runs").0, cmd, "not root: a developer's own host, as it is");
+    }
+
+    #[test]
+    fn a_listed_tier_runs_as_job_with_loopback_and_the_bridge_or_not_at_all() {
+        let cmd = argv(&["cargo", "fetch"]);
+        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: true, setpriv: true, job_user: true };
+        let (mek, socket, ready) =
+            (Path::new("/usr/local/bin/mek"), Path::new("/h/.mek-net/egress.sock"), Path::new("/h/.mek-net/bridge.ready"));
+        if cfg!(target_os = "linux") {
+            let (out, note) = all.proxied(&cmd, mek, socket, ready).expect("runs");
+            assert_eq!(
+                out,
+                argv(&[
+                    "unshare",
+                    "--net",
+                    "--",
+                    "sh",
+                    "-c",
+                    BRIDGE_UP,
+                    "/usr/local/bin/mek",
+                    "/h/.mek-net/egress.sock",
+                    "/h/.mek-net/bridge.ready",
+                    "3128",
+                    "setpriv",
+                    "--reuid=job",
+                    "--regid=job",
+                    "--init-groups",
+                    "--",
+                    "cargo",
+                    "fetch"
+                ])
+            );
+            assert!(note.contains("only loopback"));
+            assert!(BRIDGE_UP.contains("shift 3; exec \"$@\""), "the command replaces the shell");
+            for missing in [Host { unshare: false, ..all }, Host { ip: false, ..all }, Host { job_user: false, ..all }] {
+                assert!(missing.proxied(&cmd, mek, socket, ready).is_err());
+            }
+        }
+        assert!(Host { linux_root: false, ..all }.proxied(&cmd, mek, socket, ready).is_err(), "never open in place of a tier");
     }
 
     #[test]

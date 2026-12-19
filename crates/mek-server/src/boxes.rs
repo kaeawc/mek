@@ -253,6 +253,9 @@ struct Start {
     size: Option<String>,
     #[serde(default)]
     limit_secs: Option<u64>,
+    /// A network tier's name ([`mek_machines::net::Tier::ALL`]); `full` when left out.
+    #[serde(default)]
+    network: Option<String>,
 }
 
 fn api(state: &AppState) -> Option<&Arc<BoxApi>> {
@@ -279,6 +282,11 @@ pub(crate) async fn start(State(state): State<AppState>, headers: HeaderMap, bod
     let size = match box_size(start.size.as_deref()) {
         Ok(size) => size,
         Err(response) => return response,
+    };
+    let name = start.network.as_deref().unwrap_or("full");
+    let Some(tier) = mek_machines::net::Tier::named(name) else {
+        let names: Vec<&str> = mek_machines::net::Tier::ALL.iter().map(|(n, _)| *n).collect();
+        return malformed(format!("no network tier {name:?}: one of {}", names.join(", ")));
     };
     let Ok(manifest_bytes) = serde_json::to_vec(&start.manifest) else { return malformed("the manifest isn't JSON") };
     // Before the store is asked anything: a repository with no box records nothing.
@@ -315,6 +323,7 @@ pub(crate) async fn start(State(state): State<AppState>, headers: HeaderMap, bod
         size,
         limit_secs: start.limit_secs.unwrap_or(mek_github::boxes::DEFAULT_LIMIT_SECS),
         run: run.clone(),
+        tier,
     };
     let started = match api.boxes.start(request).await {
         Ok(started) => started,

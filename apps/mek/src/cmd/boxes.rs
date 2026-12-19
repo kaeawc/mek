@@ -61,6 +61,10 @@ pub(crate) struct RunArgs {
     /// The longest the command may run, at most 1h.
     #[arg(long, value_parser = super::duration, default_value = "30m")]
     limit: Duration,
+    /// What the command may reach: offline (loopback only), registries (HTTPS to package registries), source
+    /// (registries and git hosts) or full (the internet, never Fly's private network).
+    #[arg(long, default_value = "full")]
+    net: String,
     /// Print where the time went when the run ends.
     #[arg(long)]
     trace: bool,
@@ -266,6 +270,7 @@ async fn run_box(a: RunArgs) -> anyhow::Result<ExitCode> {
         "argv": a.argv,
         "size": a.size,
         "limit_secs": a.limit.as_secs(),
+        "network": a.net,
     });
     let headers = [(header::AUTHORIZATION, auth.clone()), (header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
     let r = http.send(Method::POST, &format!("{server}/api/v1/box/runs"), &headers, Some(serde_json::to_vec(&body)?.into())).await?;
