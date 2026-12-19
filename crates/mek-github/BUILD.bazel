@@ -19,6 +19,7 @@ mek_library(
         "//crates/mek-client",
         "//crates/mek-core",
         "//crates/mek-git",
+        "//crates/mek-machines",
         "//crates/mek-provenance",
         "//crates/mek-runs",
         "//crates/mek-telemetry",

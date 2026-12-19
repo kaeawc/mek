@@ -961,6 +961,12 @@ fn hosting_files_agree() {
     assert_eq!((fly.matches("internal_port").count(), fly.matches("[[services").count()), (1, 0), "one public port");
     let dockerfile = fly.lines().find_map(|l| l.trim().strip_prefix("dockerfile = \"")?.strip_suffix('"')).expect("a dockerfile");
     assert!(repo_root().join(dockerfile).is_file(), "fly.toml builds {dockerfile}");
+    // The image builds the app's web build and serves it under /app/, from the Rune that app/ pins.
+    let image = repo_file(dockerfile);
+    assert!(image.contains("COPY --from=web /web /app\n") && image.contains("ENV MEK_APP_DIR=/app\n"), "the image serves the app");
+    let rune_rev = |text: &str, prefix: &str| text.lines().find_map(|l| Some(l.split_once(prefix)?.1.get(..40)?.to_owned()));
+    let pinned = rune_rev(&repo_file("app/Cargo.toml"), "rev = \"").expect("app/Cargo.toml pins Rune");
+    assert_eq!(rune_rev(&image, "ARG RUNE_REV=").as_deref(), Some(pinned.as_str()), "{dockerfile} builds the app with the Rune it pins");
     for name in ["DATABASE_URL", "DATABASE_URL_DIRECT"] {
         assert!(hosting.contains(&format!("s/^/{name}=/")), "docs/hosting.md has no command that sets {name}");
         assert!(!fly.contains(&format!("{name} =")), "{name} is a secret, not a fly.toml setting");
@@ -1228,6 +1234,269 @@ fn leak_check_fails_a_run_that_leaves_a_dir_or_a_process() {
 fn mek_bin() -> std::path::PathBuf {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_mek"));
     if bin.is_absolute() { bin.to_path_buf() } else { std::env::current_dir().expect("cwd").join(bin) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// `mek job` against a live server: the spec, the source, the log and the report.
+// ---------------------------------------------------------------------------------------------
+
+/// What the test server's `/bucket/{key}` holds: an object store as a fetch phase's signed URLs reach one.
+type Objects = Arc<std::sync::Mutex<std::collections::BTreeMap<String, bytes::Bytes>>>;
+
+/// The program `/tool` serves, a pinned download in the fetch phase's tests.
+const TOOL: &str = "#!/bin/sh\necho the tool ran\n";
+
+/// A server with the machine job routes, a tarball of one file at `/tarball`, a program at `/tool` and an
+/// object store at `/bucket/{key}`; the board and the store.
+async fn job_server(scratch: &mek_testkit::Scratch) -> (Server, Arc<mek_server::machine_jobs::Board>) {
+    let (server, board, _) = job_server_with_bucket(scratch).await;
+    (server, board)
+}
+
+#[expect(clippy::disallowed_methods, reason = "tar makes the tarball the job fetches")]
+async fn job_server_with_bucket(scratch: &mek_testkit::Scratch) -> (Server, Arc<mek_server::machine_jobs::Board>, Objects) {
+    let src = scratch.join("src/repo-abc");
+    std::fs::create_dir_all(&src).expect("dirs");
+    std::fs::write(src.join("hello.txt"), "hello from the source").expect("file");
+    let tar = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(scratch.join("src")).arg("repo-abc").output().expect("tar");
+    assert!(tar.status.success());
+    let tarball = bytes::Bytes::from(tar.stdout);
+    let board = Arc::new(mek_server::machine_jobs::Board::new(b"a secret of thirty-two characters".to_vec()));
+    let state = AppState::new(Config { machine_jobs: Some(board.clone()), ..Config::default() });
+    let objects = Objects::default();
+    let (reads, writes) = (objects.clone(), objects.clone());
+    let bucket = axum::routing::get(move |axum::extract::Path(key): axum::extract::Path<String>| {
+        let got = mek_core::clock::lock(&reads).get(&key).cloned();
+        std::future::ready(got.ok_or(http::StatusCode::NOT_FOUND))
+    })
+    .put(move |axum::extract::Path(key): axum::extract::Path<String>, body: bytes::Bytes| {
+        mek_core::clock::lock(&writes).insert(key, body);
+        std::future::ready(http::StatusCode::OK)
+    });
+    let app = mek_server::router(state.clone()).merge(
+        axum::Router::new()
+            .route("/tarball", axum::routing::get(move || std::future::ready(tarball.clone())))
+            .route("/tool", axum::routing::get(|| std::future::ready(TOOL)))
+            .route("/bucket/{key}", bucket),
+    );
+    (Server::start_app(app, state, None).await, board, objects)
+}
+
+fn job_spec(server: &Server, id: &str, argv: &[&str], limit: u64) -> mek_machines::job::Spec {
+    mek_machines::job::Spec {
+        id: id.to_owned(),
+        function: "test".to_owned(),
+        source: mek_machines::job::Source::Tarball { url: server.url("http", "/tarball"), token: "t".to_owned(), commit: "abc".to_owned() },
+        workspace: String::new(),
+        prepare: vec![vec!["touch".to_owned(), "prepared".to_owned()]],
+        fetch: mek_machines::fetch::Fetch::default(),
+        argv: argv.iter().map(|s| (*s).to_owned()).collect(),
+        env: std::collections::BTreeMap::from([("GREETING".to_owned(), "hi".to_owned())]),
+        time_limit_secs: limit,
+    }
+}
+
+/// Runs the built `mek job` as a machine would, off the runtime's threads.
+async fn run_job(server: &Server, scratch: &mek_testkit::Scratch, id: &str, token: &str) -> std::process::Output {
+    let (url, dir, id, token) = (server.url("http", ""), scratch.join(format!("work-{id}")), id.to_owned(), token.to_owned());
+    #[expect(clippy::disallowed_methods, reason = "runs the built `mek job` as a machine would")]
+    let run = move || {
+        std::process::Command::new(mek_bin())
+            .args(["job", "--server", &url, "--dir"])
+            .arg(&dir)
+            .arg("--scratch")
+            .arg(dir.with_extension("scratch"))
+            .env("MEK_JOB", &id)
+            .env("MEK_JOB_TOKEN", &token)
+            .env("MEK_NOT_FOR_THE_JOB", "secret")
+            .output()
+            .expect("mek job")
+    };
+    tokio::task::spawn_blocking(run).await.expect("join")
+}
+
+/// `mek job` reads its spec, unpacks the source, runs the command with only the spec's environment,
+/// sends its output and reports how it ended, with each phase's time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_runs_its_command_on_the_source_and_reports() {
+    let scratch = mek_testkit::Scratch::new("mek-job");
+    let (server, board) = job_server(&scratch).await;
+    let script = "test -f prepared && cat hello.txt; echo \" $GREETING ${MEK_NOT_FOR_THE_JOB:-unset} ${MEK_JOB_TOKEN:-unset}\"; exit 3";
+    let posted = board.post(job_spec(&server, "aaaaaaa1", &["sh", "-c", script], 60));
+    let token = posted.token.clone();
+    let out = run_job(&server, &scratch, "aaaaaaa1", &token).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!((report.ending, report.exit), (mek_machines::job::Ending::Failed, Some(3)), "{report:?}");
+    let (log, dropped) = board.log("aaaaaaa1").expect("log");
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("hello from the source hi unset unset"), "{log}");
+    assert_eq!(dropped, 0);
+    server.shutdown().await;
+}
+
+/// The fetch phase: a pinned download lands in `~/bin`, on the command's `PATH`; a cache no level has is
+/// saved to the job's own level after `prepare`; the next job restores it and downloads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_fetches_saves_its_cache_and_restores_it_next_time() {
+    use mek_machines::fetch::{Cache, Download, Fetch, Object, Unpack};
+    let scratch = mek_testkit::Scratch::new("mek-job-fetch");
+    let (server, board, objects) = job_server_with_bucket(&scratch).await;
+    let sha = ring::digest::digest(&ring::digest::SHA256, TOOL.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let level = |name: &str| Object {
+        manifest: server.url("http", &format!("/bucket/{name}.manifest")),
+        parts: (0..mek_machines::fetch::MAX_PARTS).map(|n| server.url("http", &format!("/bucket/{name}.{n}"))).collect(),
+    };
+    let fetch = Fetch {
+        downloads: vec![Download {
+            url: server.url("http", "/tool"),
+            sha256: sha.clone(),
+            to: "bin/tool".to_owned(),
+            unpack: Unpack::Executable,
+        }],
+        cache: Some(Cache {
+            key: "k".to_owned(),
+            levels: vec![level("pr-7"), level("main")],
+            put: Some(level("pr-7")),
+            // Small parts, so even this cache is cut into several.
+            part_bytes: 64,
+            paths: vec!["bin".to_owned()],
+        }),
+        remote_cache: None,
+    };
+    let spec = |id: &str| mek_machines::job::Spec {
+        fetch: fetch.clone(),
+        prepare: vec![vec!["sh".to_owned(), "-c".to_owned(), "echo fetched > \"$HOME/bin/from-prepare\"".to_owned()]],
+        ..job_spec(&server, id, &["sh", "-c", "tool && cat ~/bin/from-prepare && echo $ANDROID_HOME"], 60)
+    };
+    let mut first = spec("aaaaaaa3");
+    first.env.insert("ANDROID_HOME".to_owned(), "~/android-sdk".to_owned());
+    let posted = board.post(first);
+    let out = run_job(&server, &scratch, "aaaaaaa3", &posted.token.clone()).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    let (log, _) = board.log("aaaaaaa3").expect("log");
+    let log = String::from_utf8_lossy(&log).into_owned();
+    assert_eq!(report.ending, mek_machines::job::Ending::Passed, "{report:?}\n{log}");
+    assert!(log.contains("cache level 0: not there") && log.contains("cache level 1: not there"), "{log}");
+    assert!(log.contains("downloaded bin/tool") && log.contains("cache saved"), "{log}");
+    assert!(log.contains("the tool ran\nfetched\n"), "{log}");
+    assert!(log.contains("work-aaaaaaa3/home/android-sdk"), "`~/` in the environment is the job's home: {log}");
+    {
+        let objects = mek_core::clock::lock(&objects);
+        assert!(objects.contains_key("pr-7.manifest") && objects.contains_key("pr-7.1"), "saved in parts to the job's own level only");
+        assert!(!objects.keys().any(|k| k.starts_with("main")));
+        let manifest = String::from_utf8_lossy(&objects["pr-7.manifest"]).into_owned();
+        let lengths = mek_machines::fetch::parse_manifest(&manifest, 64).expect("a manifest");
+        assert!(
+            lengths.len() > 1 && lengths.iter().enumerate().all(|(n, len)| objects[&format!("pr-7.{n}")].len() as u64 == *len),
+            "{manifest}"
+        );
+    }
+
+    let posted = board.post(spec("aaaaaaa4"));
+    let out = run_job(&server, &scratch, "aaaaaaa4", &posted.token.clone()).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    let (log, _) = board.log("aaaaaaa4").expect("log");
+    let log = String::from_utf8_lossy(&log).into_owned();
+    assert_eq!(report.ending, mek_machines::job::Ending::Passed, "{report:?}\n{log}");
+    assert!(log.contains("cache restored from level 0") && log.contains("bin/tool is already there"), "{log}");
+    assert!(!log.contains("cache saved"), "a restored cache isn't saved again: {log}");
+    server.shutdown().await;
+}
+
+/// A download whose SHA-256 isn't the pinned one breaks the job before any of its commands run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_refuses_a_download_that_isnt_the_pinned_file() {
+    use mek_machines::fetch::{Download, Fetch, Unpack};
+    let scratch = mek_testkit::Scratch::new("mek-job-pin");
+    let (server, board, _) = job_server_with_bucket(&scratch).await;
+    let mut spec = job_spec(&server, "aaaaaaa5", &["sh", "-c", "echo the command ran"], 60);
+    spec.fetch = Fetch {
+        downloads: vec![Download {
+            url: server.url("http", "/tool"),
+            sha256: "0".repeat(64),
+            to: "bin/tool".to_owned(),
+            unpack: Unpack::Executable,
+        }],
+        cache: None,
+        remote_cache: None,
+    };
+    let posted = board.post(spec);
+    let out = run_job(&server, &scratch, "aaaaaaa5", &posted.token.clone()).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!(report.ending, mek_machines::job::Ending::Broken, "{report:?}");
+    assert!(report.summary.contains("not the pinned"), "{report:?}");
+    let (log, _) = board.log("aaaaaaa5").unwrap_or_default();
+    assert!(!String::from_utf8_lossy(&log).contains("the command ran"));
+    server.shutdown().await;
+}
+
+/// A command past its time limit is killed, and the report says it timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_kills_a_command_past_its_limit() {
+    let scratch = mek_testkit::Scratch::new("mek-job-limit");
+    let (server, board) = job_server(&scratch).await;
+    let posted = board.post(job_spec(&server, "aaaaaaa2", &["sleep", "600"], 1));
+    let out = run_job(&server, &scratch, "aaaaaaa2", &posted.token.clone()).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!(report.ending, mek_machines::job::Ending::TimedOut, "{report:?}");
+    server.shutdown().await;
+}
+
+/// `mek runner` claims a job over its outgoing connection, reads the spec with the job's token, and
+/// refuses one from a repository it wasn't given: the report says so and nothing runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_runner_claims_a_job_and_refuses_a_strangers_repository() {
+    use mek_machines::provider::Provider as _;
+    let scratch = mek_testkit::Scratch::new("mek-runner");
+    let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+    let board = Arc::new(mek_server::machine_jobs::Board::new(b"a secret of thirty-two characters".to_vec()));
+    let secret = b"a runner secret of 32 characters".to_vec();
+    let registry = vec![("test-mac".to_owned(), "acme".to_owned())];
+    let runners = Arc::new(mek_server::runners::Runners::new(secret.clone(), registry, clock.clone()));
+    let state = AppState::new(Config { machine_jobs: Some(board.clone()), runners: Some(runners.clone()), ..Config::default() });
+    let server = Server::start_app(mek_server::router(state.clone()), state, None).await;
+
+    let mut cmd = std::process::Command::new(mek_bin());
+    cmd.args(["runner", "run", "--name", "test-mac", "--repo", "acme/app", "--max-load", "1000", "--root"])
+        .arg(scratch.join("slots"))
+        .args(["--server", &server.url("http", "")])
+        .env("MEK_RUNNER_TOKEN", mek_machines::runner::token(&secret, "test-mac"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _runner = mek_testkit::spawn_group(&mut cmd).expect("mek runner");
+    mek_core::wait::until(&*clock, &mek_client::TokioSleeper, "the runner's first claim", mek_core::wait::Budget::TEST, || {
+        runners.online("acme").then_some(())
+    })
+    .await
+    .expect("online");
+
+    let mut spec = job_spec(&server, "aaaaaaa9", &["touch", "ran"], 60);
+    spec.source = mek_machines::job::Source::Tarball {
+        url: "https://api.github.com/repos/stranger/app/tarball/abc".to_owned(),
+        token: "t".to_owned(),
+        commit: "abc".to_owned(),
+    };
+    let posted = board.post(spec);
+    let env = vec![("MEK_URL".to_owned(), server.url("http", "")), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
+    let job = mek_machines::Job {
+        id: "aaaaaaa9".to_owned(),
+        size: mek_machines::Size::OWN,
+        time_limit: Duration::from_secs(60),
+        env,
+        pool: None,
+    };
+    let provider = mek_machines::RunnerProvider::new(runners, "acme");
+    provider.start(&job).await.expect("queued");
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!(report.ending, mek_machines::job::Ending::Broken, "{report:?}");
+    assert!(report.summary.contains("stranger/app"), "{report:?}");
+    assert!(!scratch.join("slots/1/job/src/ran").exists());
+    server.shutdown().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1962,6 +2231,25 @@ async fn a_malformed_api_tokens_variable_leaves_the_routes_off() {
         .expect("an answer");
     assert_eq!(r.status, 404);
     drop(child);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Machines' bookings: the store on both backends.
+// ---------------------------------------------------------------------------------------------
+
+/// The bookings contract runs in memory always, and on Postgres when a test database is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_bookings_on_test_backend() {
+    mek_machines::bookings::conformance::run(&mek_machines::MemBookings::new()).await;
+    #[cfg(feature = "postgres")]
+    {
+        let db = test_database().await;
+        if let Some(db) = &db {
+            test_migrator(Some(db)).up_all().await.expect("migrations");
+            let pool = mek_db::pg::pool(db.url(), 4).expect("pool");
+            mek_machines::bookings::conformance::run(&mek_machines::bookings::PgBookings::new(pool)).await;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

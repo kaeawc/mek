@@ -19,6 +19,7 @@ use crate::seal::SealKey;
 use crate::store::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError};
 use crate::token::{self, Token};
 use mek_core::clock::SharedClock;
+use mek_ux::term::Term;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -280,6 +281,12 @@ impl Accounts {
     /// Makes an account, unverified, and mails the link that verifies it. If the address has one, answers
     /// the same and changes nothing, and its owner hears of it by mail.
     pub async fn sign_up(&self, email: &str, password: &str, network: &str) -> Result<(), Refused> {
+        self.sign_up_with(email, password, network, None).await
+    }
+
+    /// [`Accounts::sign_up`], with the answer to the sign-up's question: what the person calls a
+    /// proposed change. It is kept only on an account this makes; a taken address changes nothing.
+    pub async fn sign_up_with(&self, email: &str, password: &str, network: &str, term: Option<Term>) -> Result<(), Refused> {
         self.sign_up_network.take(network).map_err(Refused::Slow)?;
         let checked =
             Email::parse(email).map_err(Refused::from).and_then(|e| password::check(password, &e).map(|()| e).map_err(Refused::from));
@@ -302,7 +309,16 @@ impl Accounts {
         };
         // Both answers mail the address once, under the same limit, so neither says which it was.
         let mail = self.mails.take(account.email.as_str()).is_ok();
-        match self.store.create(&account).await {
+        let made = self.store.create(&account).await;
+        // A preference: if it isn't kept, the app asks again after sign-in, and the account still
+        // gets its verification mail.
+        if made.is_ok()
+            && let Some(term) = term
+            && let Err(e) = self.store.set_term(&account.id, term).await
+        {
+            tracing::warn!(account = %account.id, error = %e, "the sign-up's term wasn't kept");
+        }
+        match made {
             Ok(()) if mail => self.mail_verify(&account).await,
             Err(StoreError::Taken) if mail => {
                 self.notify(|l| l.sign_up_again(&account.email));
@@ -406,6 +422,18 @@ impl Accounts {
         Ok(Some((account, session)))
     }
 
+    /// What the account calls a proposed change; `None` until its person picks.
+    pub async fn term(&self, account: &Account) -> Result<Option<Term>, Refused> {
+        Ok(self.store.term(&account.id).await?)
+    }
+
+    /// Keeps what the signed-in person calls a proposed change. A preference, not a security
+    /// change: no sudo mode, no mail.
+    pub async fn set_term(&self, token: &str, term: Term) -> Result<(), Refused> {
+        let (account, _) = self.current(token).await?.ok_or(Refused::SignedOut)?;
+        Ok(self.store.set_term(&account.id, term).await?)
+    }
+
     /// Ends the session a token holds, if any.
     pub async fn sign_out(&self, token: &str) -> Result<(), Refused> {
         match Token::presented(token) {
@@ -456,6 +484,24 @@ mod tests {
         assert_eq!(who.email.as_str(), "ada@example.com");
         a.sign_out(signed.token.reveal()).await.expect("sign out");
         assert!(a.current(signed.token.reveal()).await.expect("current").is_none());
+    }
+
+    /// The sign-up's question: the answer is kept on the account it made, changes after, and a
+    /// sign-up for a taken address changes no one's.
+    #[tokio::test]
+    async fn the_term_picked_at_sign_up_is_kept_and_changed() {
+        let (a, _, _) = accounts(cheap());
+        a.sign_up_with("ada@example.com", PASSWORD, NET, Some(Term::PullRequest)).await.expect("sign up");
+        let ada = signed(&a, "ada@example.com", PASSWORD, NET).await.expect("sign in");
+        assert_eq!(a.term(&ada.account).await, Ok(Some(Term::PullRequest)));
+        a.sign_up_with("ada@example.com", "another long passphrase", NET, Some(Term::ChangeRequest)).await.expect("answers the same");
+        assert_eq!(a.term(&ada.account).await, Ok(Some(Term::PullRequest)), "a taken address changes nothing");
+        a.set_term(ada.token.reveal(), Term::ChangeRequest).await.expect("settings");
+        assert_eq!(a.term(&ada.account).await, Ok(Some(Term::ChangeRequest)));
+        assert_eq!(a.set_term("not a session", Term::PullRequest).await, Err(Refused::SignedOut));
+        a.sign_up("grace@example.com", PASSWORD, NET).await.expect("sign up");
+        let grace = signed(&a, "grace@example.com", PASSWORD, NET).await.expect("sign in");
+        assert_eq!(a.term(&grace.account).await, Ok(None), "not asked yet: the app asks");
     }
 
     #[tokio::test]

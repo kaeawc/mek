@@ -67,6 +67,9 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek settings list\|get\|set\|delete\|log` | the settings mek's server stores for a repository (`-R OWNER/NAME`) or a tenant (`--owner OWNER`), and who changed them; the token is `MEK_TOKEN` |
 | `mek session list\|view` | your app sessions on mek's server: where each window was, and the address that opens it, to pick up where you left off; the token is `MEK_TOKEN` |
 | `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`, `--send-redacted`, `--erk-state-dir`) |
+| `mek job` | run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`): fetch its source, run its command with no shell and no network where the host allows, send the log and the report to mek (`--server`, `--dir`) |
+| `mek tool shell-lint\|shell-test\|python-test\|coverage\|features\|fmt\|keep-lock\|locked\|once` | on a machine: what a pipeline function runs when one command isn't enough, with only the tools mek's image pins (docs/design.md) |
+| `mek runner run\|token` | a machine you keep yourself, such as your Mac: ask mek for jobs over an outgoing connection and run each with `mek job`, as each slot's own user, only for the repositories named (`--name`, `--repo`, `--slots`, `--root`, `--user-prefix`, `--max-load`; [docs/runners.md](docs/runners.md)); print a runner's token from `MEK_RUNNER_SECRET` |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
 | `mek scaffold crate\|command <name>` | generate a new crate or subcommand (`--dry-run`; never overwrites) |
 | `mek inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
@@ -81,6 +84,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | --- | --- | --- |
 | `GET /` | public | a static page that says what this is; with Cloudflare Access configured, only for an admin signed in through it ([docs/access.md](docs/access.md)) |
 | `GET /admin/` | public | which admin is signed in through Cloudflare Access; a 404 until `MEK_ACCESS_TEAM`, `MEK_ACCESS_AUD` and `MEK_ADMIN_EMAILS` are set |
+| `GET /runs/` | public | mek's newest runs (`?repo=owner/name` for one repository) with their jobs, verdicts and times, for an admin signed in through Cloudflare Access; a 404 without Access or without `DATABASE_URL` |
 | `GET /healthz` | public | the process answers; it never asks the database |
 | `POST /github/webhook` | public | pull requests of the allowed repositories, signed by GitHub; a 404 until the GitHub App is set up |
 | `POST /daemon/blobs/missing` | public | `{"hashes": ["<64hex>", ...]}`: which of the hashes aren't stored; a 404 until `MEK_DAEMON_TOKEN` is set |
@@ -89,6 +93,11 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /daemon/provenance/records` | public | a hook's signed edit record; answers its index, whether a proof proved it, and its receipt. A 404 until `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set |
 | `GET /daemon/provenance/checkpoint` | public | the provenance log's signed checkpoint and public key; the daemon token, as above |
 | `GET /daemon/provenance/receipts/{index}` | public | an entry's receipt in the current checkpoint; the daemon token, as above |
+| `GET /machine/jobs/{id}` | public | a machine's job spec (`mek_machines::job`), for the job's own token (an HMAC of its id); a 404 for any other token or an unknown job, and until `MEK_MACHINE_SECRET` is set |
+| `GET /machine/seats/{machine}` | public | which job a reused machine (a warm slot or a spare) was started for, with that job's token and spec, for the machine's own token (an HMAC of its id); a 404 as above |
+| `POST /machine/jobs/{id}/log` | public | the next piece of the job's log, at most 256 KiB; the job's token, as above |
+| `POST /machine/jobs/{id}/report` | public | the job's end: how it ended, its exit code, a summary and each phase's time; the first report counts. The job's token, as above |
+| `POST /runner/claim` | public | a runner asks for work: `{"free": n, "running": [ids]}`, held up to 25 s (less than the request timeout), answered with a job's id and environment and the jobs to stop; the runner's token (`Bearer name:hmac`), and a 404 for any other, and until `MEK_RUNNER_SECRET` and `MEK_RUNNERS` are set |
 | `GET /api/owners/{owner}/settings` | public | every setting of a tenant, its value and the layer that decided it; a bearer token from `MEK_API_TOKENS` with a role in the tenant, a 404 until it is set |
 | `GET /api/owners/{owner}/settings/log` | public | the tenant's audit log, its repositories' included, newest first (`?limit=`, at most 100); the same token |
 | `GET, PUT, DELETE /api/owners/{owner}/settings/{key}` | public | one setting; `PUT {"value": "..."}` stores it for the tenant, `DELETE` removes it. Changing needs `maintain`, `admin` or an agent's `settings:write` |
@@ -98,12 +107,13 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET, POST /api/repos/{owner}/{repo}/requests` | public | strangers' requests ([docs/requests.md](docs/requests.md)): `POST {"title": "...", "body": "..."}` from anyone, no token, kept for a repository of `MEK_GITHUB_REPOSITORIES` whose tenant `MEK_API_TOKENS` names; `GET` lists them to a person with `maintain` or `admin`, never to an agent. A 404 until `MEK_API_TOKENS` is set |
 | `GET /api/sessions` | public | your app sessions, newest first ([docs/sessions.md](docs/sessions.md)): what each window showed, to pick up where you left off; a person's token from `MEK_API_TOKENS`, never an agent's, a 404 until it is set |
 | `GET, PUT /api/sessions/{id}` | public | one session; `PUT {"client": "web", "session": "..."}` keeps a window as it is now, checked strictly; the same token |
-| `GET /api/account` | public | the signed-in account ([docs/accounts.md](docs/accounts.md)): its id, address, whether it is verified, whether two-factor is on, recovery codes left and sudo mode, from the session cookie; 401 without one. A 404 until `MEK_ACCOUNTS=on` |
-| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}` makes an account, unverified, and mails a link that verifies it; 202 whether or not the address had one, whose owner is mailed instead. JSON from mek's own origin only, rate-limited per network |
+| `GET /api/account` | public | the signed-in account ([docs/accounts.md](docs/accounts.md)): its id, address, whether it is verified, whether two-factor is on, recovery codes left, sudo mode and `term` (`change-request`, `pull-request`, or `null` until picked), from the session cookie; 401 without one. A 404 until `MEK_ACCOUNTS=on` |
+| `POST /api/account/signup` | public | `{"email": "...", "password": "..."}`, and optionally `"term"`, what the person calls a proposed change (`change-request` or `pull-request`), makes an account, unverified, and mails a link that verifies it; 202 whether or not the address had one, whose owner is mailed instead. JSON from mek's own origin only, rate-limited per network |
 | `POST /api/account/signin` | public | the same body: the account and a `__Host-mek_session` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`), or 401 that never says which part was wrong; rate-limited per network and per address |
 | `POST /api/account/signin/code` | public | `{"code": "..."}`: with two-factor on, the second step of a sign-in, from an authenticator app or a recovery code, with the `__Host-mek_challenge` cookie `/signin` set; 5 tries a minute per account |
 | `POST /api/account/signout` | public | ends the cookie's session on the server and clears the cookie |
 | `POST /api/account/sudo` | public | `{"password": "..."}` or `{"code": "..."}`: sudo mode for this session for 2 hours, which the two-factor changes ask for (403 `sudo` without it) |
+| `POST /api/account/term` | public | `{"term": "change-request"}` or `"pull-request"`: what the signed-in person calls a proposed change, which the app's labels say (204); no sudo mode, as it is a preference |
 | `POST /api/account/2fa/totp` | public | a new authenticator app secret and its `otpauth://` URI, in sudo mode; 501 without `MEK_ACCOUNTS_KEY` |
 | `POST /api/account/2fa/totp/confirm` | public | `{"code": "..."}` from that secret: two-factor on, and ten recovery codes, shown once |
 | `POST /api/account/2fa/recovery` | public | ten new recovery codes in place of the old, in sudo mode |

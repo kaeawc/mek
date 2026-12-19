@@ -84,6 +84,16 @@ pub(crate) fn main_run_store(a: &DbArgs) -> anyhow::Result<Option<Arc<dyn mek_ru
     Ok(None)
 }
 
+/// Where machine bookings are kept: Postgres when `DATABASE_URL` is set, otherwise in memory.
+pub(crate) fn bookings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_machines::Bookings>> {
+    require_postgres(a)?;
+    #[cfg(feature = "postgres")]
+    if let Some(p) = pool(a)? {
+        return Ok(Arc::new(mek_machines::bookings::PgBookings::new(p)));
+    }
+    Ok(Arc::new(mek_machines::MemBookings::new()))
+}
+
 /// Where the daemon's content-addressed blobs and change manifests are kept: Postgres when
 /// `DATABASE_URL` is set, otherwise in memory. It connects only when a daemon request arrives.
 pub(crate) fn unpushed_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_server::unpushed::Unpushed>> {

@@ -2,8 +2,8 @@
 //! another mek has it.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, NewRun,
-    Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Inputs, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, MAX_RECENT,
+    NewRun, Opened, Outcome, Repository, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_db::pg::tokio_postgres::types::ToSql;
@@ -254,16 +254,29 @@ impl PgStore {
     }
 
     async fn runs_at_head(&self, name: &str, head: &Commit) -> Result<Vec<Listed>, Error> {
-        let mut c = self.client().await?;
-        // One moment for both tables, as `look`.
-        let tx = c.build_transaction().isolation_level(mek_db::pg::tokio_postgres::IsolationLevel::RepeatableRead);
-        let tx = tx.read_only(true).start().await.map_err(err)?;
         let limit = i64::try_from(MAX_AT_HEAD).map_err(err)?;
         let runs = format!(
             "SELECT {RUN}, {} FROM mek_run r WHERE r.head = $1 AND lower(r.name) = lower($2) ORDER BY r.id DESC LIMIT $3",
             times_of("r")
         );
-        let runs = tx.query(&runs, &[&head.as_str(), &name, &limit]).await.map_err(err)?;
+        self.listed(&runs, &[&head.as_str(), &name, &limit]).await
+    }
+
+    async fn recent_runs(&self, name: Option<&str>) -> Result<Vec<Listed>, Error> {
+        let limit = i64::try_from(MAX_RECENT).map_err(err)?;
+        let runs = format!(
+            "SELECT {RUN}, {} FROM mek_run r WHERE $1::text IS NULL OR lower(r.name) = lower($1) ORDER BY r.id DESC LIMIT $2",
+            times_of("r")
+        );
+        self.listed(&runs, &[&name, &limit]).await
+    }
+
+    /// The runs `runs` selects, with their jobs, read at one moment for both tables, as `look`.
+    async fn listed(&self, runs: &str, params: &[&(dyn mek_db::pg::tokio_postgres::types::ToSql + Sync)]) -> Result<Vec<Listed>, Error> {
+        let mut c = self.client().await?;
+        let tx = c.build_transaction().isolation_level(mek_db::pg::tokio_postgres::IsolationLevel::RepeatableRead);
+        let tx = tx.read_only(true).start().await.map_err(err)?;
+        let runs = tx.query(runs, params).await.map_err(err)?;
         let jobs = format!("SELECT j.run_id, {JOB}, {} FROM mek_run_job j WHERE j.run_id = ANY($1) ORDER BY j.id", times_of("j"));
         let ids: Vec<RunId> = runs.iter().map(|row| row.get("id")).collect();
         let jobs = tx.query(&jobs, &[&ids]).await.map_err(err)?;
@@ -352,5 +365,9 @@ impl Store for PgStore {
 
     fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
         Box::pin(self.runs_at_head(name, head))
+    }
+
+    fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>> {
+        Box::pin(self.recent_runs(name))
     }
 }

@@ -1,0 +1,780 @@
+//! What a machine function runs: a call's options, checked, turned into the [`Command`] a machine's
+//! [`Spec`](mek_machines::job::Spec) carries (docs/design.md, "What a pipeline can call").
+//!
+//! A pipeline is data a stranger wrote, so every option is refused unless it is one of the shapes below: no
+//! option is a command, a URL or a version, a name has no spaces, quotes or `=`, and a path has no `..`. Each
+//! command is one argv with no shell. Where a function runs several tools or needs more than one command, the
+//! argv is `mek tool …`, mek's own code in the machine's image (`apps/mek/src/cmd/tool.rs`), never a script of
+//! the repository's.
+
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// The functions that need a machine, and the options each takes besides `when` and `on`.
+pub(crate) const MACHINE: &[(&str, &[&str])] = &[
+    ("bazel", &["command", "configs", "sdk", "targets", "workspace"]),
+    ("check", &["cfg", "env", "features", "locked", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
+    (
+        "coverage",
+        &["env", "features", "filter", "floor", "ignored", "noDefaultFeatures", "packages", "profile", "runs", "threads", "workspace"],
+    ),
+    ("docs", &["cfg", "env", "features", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
+    ("features", &["runs", "workspace"]),
+    ("format", &["files", "workspace"]),
+    ("lint", &["cfg", "env", "features", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
+    ("pythonTest", &["paths"]),
+    ("shellLint", &["tools"]),
+    ("shellTest", &["paths"]),
+    ("test", &["env", "features", "filter", "ignored", "noDefaultFeatures", "packages", "partition", "profile", "threads", "workspace"]),
+];
+
+/// The options one entry of `coverage({ runs })` takes: a nextest run's own.
+const RUN_OPTIONS: &[&str] = &["features", "filter", "ignored", "noDefaultFeatures", "packages", "profile", "threads"];
+
+/// The functions `features({ runs })` compares, and the options each of its runs takes besides `function`.
+const FEATURE_FUNCTIONS: &[&str] = &["check", "docs", "lint", "test"];
+const FEATURE_RUN_OPTIONS: &[&str] = &["features", "function", "noDefaultFeatures", "packages", "profile"];
+
+/// The targets `lint`, `check` and `docs` take. A target other than the machine's is checked, never linked or
+/// run. `x86_64-pc-windows-msvc` waits for cargo-xwin's SDK in the image.
+pub(crate) const TARGETS: &[&str] = &["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"];
+
+/// The tools `shellLint` runs, in order; `tools` picks some of them.
+pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
+
+/// The longest most commands run.
+const LIMIT_SECS: u64 = 30 * 60;
+
+/// Coverage builds everything instrumented and runs every test: longer.
+const COVERAGE_LIMIT_SECS: u64 = 60 * 60;
+
+/// Environment names a pipeline may not set: they would change the tools rather than the build.
+const FORBIDDEN_ENV: &[&str] = &["HOME", "LD_LIBRARY_PATH", "LD_PRELOAD", "PATH", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTUP_TOOLCHAIN", "SHELL"];
+
+/// The most entries any list option takes.
+const MAX_LIST: usize = 64;
+
+/// What a machine runs for one call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Command {
+    /// Run first, with the network: the toolchain and what `Cargo.lock` names.
+    pub prepare: Vec<Vec<String>>,
+    /// The command, with no network.
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub limit_secs: u64,
+}
+
+/// The functions that build, so a warm slot saves them time: cargo's `target/`, and for `bazel` its output base in
+/// the slot's `~/.cache` (also more room than a machine's 8 GB root file system, which an Android build outgrows).
+/// Only these take one. The rest (`format`, the shell and Python checks) run as fast on a clean machine, and would
+/// hold a slot a build could use.
+const WARM: &[&str] = &["bazel", "check", "coverage", "docs", "features", "lint", "test"];
+
+/// Whether `function` builds with cargo and so may run on a warm slot.
+pub(crate) fn warms(function: &str) -> bool {
+    WARM.contains(&function)
+}
+
+/// The functions that outgrow a clean machine's 8 GB root file system: Bazel's output base for an Android build
+/// (its JDK, SDK and Maven jars) filled one twice on simee. When every slot is busy they wait for one.
+const ROOMY: &[&str] = &["bazel"];
+
+/// Whether `function` needs a slot's volume, and so waits for a slot rather than take a clean machine.
+pub(crate) fn needs_room(function: &str) -> bool {
+    ROOMY.contains(&function)
+}
+
+/// The longest a build waits for a busy slot before it takes a clean machine, and how long before mek has seen any
+/// slot come (`Slots::patience` adjusts it to the fleet's load). On simee a warm slot's clippy answers in
+/// 1.4 s and a clean one's in about 2 minutes (2026-12-19, docs/machines.md), so a build is better off waiting for a
+/// slot than starting cold, unless the slots are held by long jobs.
+pub(crate) const WARM_PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The options that change what a build compiles; the rest (`packages`, `filter`, `threads`, `ignored`, `when`)
+/// pick what it runs from the same build.
+const KIND_OPTIONS: &[&str] = &["cfg", "env", "features", "noDefaultFeatures", "profile", "target", "workspace"];
+
+/// What kind of build a call is, so it takes the slot whose target directory is warm for it: the function and the
+/// options that change what cargo compiles. Test shards over different packages are one kind.
+pub(crate) fn kind(function: &str, arguments: &Value) -> String {
+    let options: Map<String, Value> = arguments
+        .as_object()
+        .map_or_default(|o| o.iter().filter(|(k, _)| KIND_OPTIONS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect());
+    if options.is_empty() { function.to_owned() } else { format!("{function} {}", Value::Object(options)) }
+}
+
+/// Whether `function` needs a machine.
+pub(crate) fn is_machine(function: &str) -> bool {
+    MACHINE.iter().any(|(name, _)| *name == function)
+}
+
+/// `cargo fetch --locked`, once per lockfile on a warm slot (`mek tool once`, its stamp in `CARGO_HOME`): with the
+/// same `Cargo.lock` and toolchain, everything it names is in the slot's cargo home already. Even offline, the fetch
+/// took 0.89 s of simee's warm lint (2026-12-19). Otherwise offline first, then with the network for what is missing.
+fn fetch_locked() -> Vec<String> {
+    words(&[
+        "mek",
+        "tool",
+        "once",
+        "--key",
+        "Cargo.lock",
+        "--key",
+        "rust-toolchain.toml",
+        "--key",
+        "rust-toolchain",
+        "--stamp",
+        "CARGO_HOME",
+        "--",
+        "sh",
+        "-c",
+        "cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked",
+    ])
+}
+
+/// `rustup show`, which installs the toolchain the repository pins, once per pin on a warm slot (its stamp in
+/// `RUSTUP_HOME`): 0.25 s of simee's warm lint (2026-12-19).
+fn rustup_show() -> Vec<String> {
+    words(&[
+        "mek",
+        "tool",
+        "once",
+        "--key",
+        "rust-toolchain.toml",
+        "--key",
+        "rust-toolchain",
+        "--stamp",
+        "RUSTUP_HOME",
+        "--",
+        "rustup",
+        "show",
+    ])
+}
+
+/// The command for a call of `function` with `options` (its one object, or none), or why it is refused.
+pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> Result<Command, String> {
+    let empty = Map::new();
+    let o = Options { function, fields: options.unwrap_or(&empty) };
+    let mut env = BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]);
+    let cargo = || vec![rustup_show(), fetch_locked()];
+    let (prepare, argv, limit_secs) = match function {
+        "test" => {
+            o.env(&mut env)?;
+            let mut argv = words(&["cargo", "nextest", "run", "--locked", "--offline", "--no-fail-fast"]);
+            argv.extend(o.nextest(o.fields)?);
+            argv.extend(o.partition()?);
+            (cargo(), argv, LIMIT_SECS)
+        }
+        "coverage" => {
+            o.env(&mut env)?;
+            let mut prepare = cargo();
+            prepare.insert(1, words(&["rustup", "component", "add", "llvm-tools-preview"]));
+            (prepare, o.coverage()?, COVERAGE_LIMIT_SECS)
+        }
+        "lint" | "check" | "docs" => {
+            o.env(&mut env)?;
+            o.build_command(&mut env)?
+        }
+        "features" => (cargo(), o.features()?, LIMIT_SECS),
+        "format" => {
+            let mut argv = words(&["mek", "tool", "fmt"]);
+            let files = o.paths("files")?;
+            if !files.is_empty() {
+                argv = words(&["rustfmt", "--check", "--edition", "2024"]);
+                argv.extend(files);
+            }
+            (vec![rustup_show()], argv, LIMIT_SECS)
+        }
+        "shellLint" => {
+            let mut argv = words(&["mek", "tool", "shell-lint"]);
+            for tool in o.names("tools", |t| SHELL_TOOLS.contains(&t))? {
+                argv.extend(["--tool".to_owned(), tool]);
+            }
+            (Vec::new(), argv, LIMIT_SECS)
+        }
+        "shellTest" => {
+            let mut argv = words(&["mek", "tool", "shell-test"]);
+            argv.extend(o.paths("paths")?);
+            (Vec::new(), argv, LIMIT_SECS)
+        }
+        "bazel" => {
+            let steps = mek_machines::fetch::steps(&bazel_ask(options)?).map_err(|refused| o.refuse(&refused.to_string()))?;
+            env.extend(steps.env);
+            (steps.prepare, steps.argv, LIMIT_SECS)
+        }
+        "pythonTest" => {
+            let paths = o.paths("paths")?;
+            if paths.is_empty() {
+                return Err(o.refuse("`paths` names the directories whose `test*.py` unittest discovers"));
+            }
+            let mut argv = words(&["mek", "tool", "python-test"]);
+            argv.extend(paths);
+            (Vec::new(), argv, LIMIT_SECS)
+        }
+        _ => return Err(format!("mek has no machine function {function:.100}")),
+    };
+    Ok(Command { prepare, argv, env, limit_secs })
+}
+
+/// `bazel()`'s options as `mek_machines::fetch` takes them: `command` (`build`, the default, or `test`),
+/// `targets`, `configs` and `sdk`. The Bazel version is the repository's `.bazelversion`, which the
+/// pipeline reads; [`mek_machines::fetch::steps`] checks the rest.
+pub(crate) fn bazel_ask(options: Option<&Map<String, Value>>) -> Result<mek_machines::fetch::BazelAsk, String> {
+    let empty = Map::new();
+    let o = Options { function: "bazel", fields: options.unwrap_or(&empty) };
+    let command = match o.fields.get("command") {
+        None => "build".to_owned(),
+        Some(Value::String(c)) if c.len() <= 16 => c.clone(),
+        Some(_) => return Err(o.refuse("`command` is `build` or `test`")),
+    };
+    let text = |s: &str| !s.is_empty() && s.len() <= 200 && !s.contains(char::is_control);
+    Ok(mek_machines::fetch::BazelAsk {
+        command,
+        targets: o.names("targets", text)?,
+        configs: o.names("configs", text)?,
+        sdk: o.names("sdk", |s| text(s) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b';' | b'.' | b'_' | b'-')))?,
+        version: String::new(),
+    })
+}
+
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|w| (*w).to_owned()).collect()
+}
+
+/// A crate, feature or profile name: what cargo accepts, no more.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn feature_name(s: &str) -> bool {
+    match s.split_once('/') {
+        Some((package, feature)) => plain_name(package) && plain_name(feature),
+        None => plain_name(s),
+    }
+}
+
+fn cfg_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !s.as_bytes()[0].is_ascii_digit()
+}
+
+fn env_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !s.as_bytes()[0].is_ascii_digit()
+        && !s.starts_with("CARGO")
+        && !s.starts_with("RUSTC")
+        && !s.starts_with("MEK")
+        && !FORBIDDEN_ENV.contains(&s)
+}
+
+/// A path or glob below the workspace: relative, no `.` or `..` part, and only characters a path needs.
+fn relative_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && !s.starts_with('/')
+        && !s.starts_with('-')
+        && s.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'*'))
+}
+
+/// A command's `prepare`, `argv` and time limit.
+type Steps = (Vec<Vec<String>>, Vec<String>, u64);
+
+struct Options<'a> {
+    function: &'a str,
+    fields: &'a Map<String, Value>,
+}
+
+impl Options<'_> {
+    fn refuse(&self, why: &str) -> String {
+        format!("{}: {why}", self.function)
+    }
+
+    fn flag(&self, key: &str) -> Result<bool, String> {
+        match self.fields.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(self.refuse(&format!("`{key}` is true or false"))),
+        }
+    }
+
+    /// A list of names, each one `ok` accepts.
+    fn names(&self, key: &str, ok: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+        let Some(given) = self.fields.get(key) else { return Ok(Vec::new()) };
+        let items = given
+            .as_array()
+            .filter(|a| a.len() <= MAX_LIST)
+            .ok_or_else(|| self.refuse(&format!("`{key}` is a list of at most {MAX_LIST} names")))?;
+        items
+            .iter()
+            .map(|item| match item.as_str() {
+                Some(s) if ok(s) => Ok(s.to_owned()),
+                _ => Err(self.refuse(&format!("`{key}` can't name {:.100}", item.to_string()))),
+            })
+            .collect()
+    }
+
+    fn paths(&self, key: &str) -> Result<Vec<String>, String> {
+        self.names(key, relative_path)
+    }
+
+    /// `features`, `noDefaultFeatures`, `packages` and `profile` of `fields`, as cargo's arguments. `profile_flag`
+    /// is cargo's `--profile` or nextest's `--cargo-profile`.
+    fn cargo_options(&self, fields: &Map<String, Value>, profile_flag: &str) -> Result<Vec<String>, String> {
+        let inner = Options { function: self.function, fields };
+        let mut argv = Vec::new();
+        let packages = inner.names("packages", plain_name)?;
+        if packages.is_empty() {
+            argv.push("--workspace".to_owned());
+        }
+        for package in packages {
+            argv.extend(["-p".to_owned(), package]);
+        }
+        match fields.get("features") {
+            None => {}
+            Some(Value::String(all)) if all == "all" => argv.push("--all-features".to_owned()),
+            Some(_) => {
+                let features = inner
+                    .names("features", feature_name)
+                    .map_err(|_| self.refuse("`features` is \"all\" or a list of features, each `name` or `package/name`"))?;
+                if !features.is_empty() {
+                    argv.extend(["--features".to_owned(), features.join(",")]);
+                }
+            }
+        }
+        if inner.flag("noDefaultFeatures")? {
+            argv.push("--no-default-features".to_owned());
+        }
+        match fields.get("profile") {
+            None => {}
+            Some(Value::String(p)) if plain_name(p) => argv.extend([profile_flag.to_owned(), p.clone()]),
+            Some(_) => return Err(self.refuse("`profile` is a cargo profile's name")),
+        }
+        Ok(argv)
+    }
+
+    fn build(&self) -> Result<Vec<String>, String> {
+        self.cargo_options(self.fields, "--profile")
+    }
+
+    /// A nextest run's arguments from `fields`: the build options, `threads`, `ignored` and `filter`.
+    fn nextest(&self, fields: &Map<String, Value>) -> Result<Vec<String>, String> {
+        let mut argv = self.cargo_options(fields, "--cargo-profile")?;
+        match fields.get("threads") {
+            None => {}
+            Some(t) => match t.as_u64().filter(|t| (1..=64).contains(t)) {
+                Some(t) => argv.extend(["--test-threads".to_owned(), t.to_string()]),
+                None => return Err(self.refuse("`threads` is a number from 1 to 64")),
+            },
+        }
+        match fields.get("ignored").map(|v| v.as_str()) {
+            None => {}
+            Some(Some("only")) => argv.extend(words(&["--run-ignored", "only"])),
+            Some(Some("include")) => argv.extend(words(&["--run-ignored", "all"])),
+            Some(_) => return Err(self.refuse("`ignored` is \"only\" or \"include\"")),
+        }
+        match fields.get("filter") {
+            None => {}
+            Some(Value::String(f)) if !f.is_empty() && f.len() <= 500 && !f.contains(char::is_control) => {
+                argv.extend(["-E".to_owned(), f.clone()]);
+            }
+            Some(_) => return Err(self.refuse("`filter` is a nextest filterset, as one line")),
+        }
+        Ok(argv)
+    }
+
+    fn target(&self) -> Result<Option<&'static str>, String> {
+        match self.fields.get("target") {
+            None => Ok(None),
+            Some(Value::String(t)) => match TARGETS.iter().find(|known| *known == t) {
+                Some(known) => Ok(Some(known)),
+                None if t == "x86_64-pc-windows-msvc" => {
+                    Err(self.refuse("`x86_64-pc-windows-msvc` needs cargo-xwin's SDK, which mek's machines don't have yet"))
+                }
+                None => Err(self.refuse(&format!("`target` is one of {}", TARGETS.join(", ")))),
+            },
+            Some(_) => Err(self.refuse("`target` is a target's name")),
+        }
+    }
+
+    /// `env`: an object of names to values, added to the command's environment.
+    fn env(&self, env: &mut BTreeMap<String, String>) -> Result<(), String> {
+        let Some(given) = self.fields.get("env") else { return Ok(()) };
+        let fields =
+            given.as_object().filter(|f| f.len() <= MAX_LIST).ok_or_else(|| self.refuse("`env` is an object of names and values"))?;
+        for (name, value) in fields {
+            if !env_name(name) {
+                return Err(self.refuse(&format!(
+                    "`env` can't set {name:.100}: a name is upper case, and not CARGO*, RUSTC*, MEK*, PATH, HOME, RUSTFLAGS or LD_PRELOAD"
+                )));
+            }
+            match value.as_str() {
+                Some(v) if v.len() <= 200 && !v.contains("://") && !v.contains(char::is_control) => {
+                    env.insert(name.clone(), v.to_owned());
+                }
+                _ => return Err(self.refuse(&format!("`env.{name}` is a short string with no URL"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// `coverage`'s argv: each run without a report, then one report held to `floor`.
+    fn coverage(&self) -> Result<Vec<String>, String> {
+        let mut argv = words(&["mek", "tool", "coverage", "--floor"]);
+        argv.push(self.floor()?.to_string());
+        let Some(runs) = self.fields.get("runs") else {
+            argv.push("--run".to_owned());
+            argv.push(Value::from(self.nextest(self.fields)?).to_string());
+            return Ok(argv);
+        };
+        if let Some(key) = RUN_OPTIONS.iter().find(|key| self.fields.contains_key(**key)) {
+            return Err(self.refuse(&format!("takes `{key}` in each of `runs`, or `runs` not at all")));
+        }
+        let runs =
+            runs.as_array().filter(|r| !r.is_empty() && r.len() <= 8).ok_or_else(|| self.refuse("`runs` is a list of 1 to 8 objects"))?;
+        for run in runs {
+            let fields = run.as_object().ok_or_else(|| self.refuse("each of `runs` is an object"))?;
+            if let Some(key) = fields.keys().find(|k| !RUN_OPTIONS.contains(&k.as_str())) {
+                return Err(self.refuse(&format!("a run has no option `{key:.100}`")));
+            }
+            argv.push("--run".to_owned());
+            argv.push(Value::from(self.nextest(fields)?).to_string());
+        }
+        Ok(argv)
+    }
+
+    /// `features`' argv: for each run, the cargo command whose unit graph says what that function would build.
+    fn features(&self) -> Result<Vec<String>, String> {
+        let runs = self.fields.get("runs").and_then(Value::as_array).filter(|r| (2..=8).contains(&r.len()));
+        let runs = runs.ok_or_else(|| self.refuse("`runs` is a list of 2 to 8 objects, each a call of lint, check, docs or test"))?;
+        let mut argv = words(&["mek", "tool", "features"]);
+        for run in runs {
+            let fields = run.as_object().ok_or_else(|| self.refuse("each of `runs` is an object"))?;
+            if let Some(key) = fields.keys().find(|k| !FEATURE_RUN_OPTIONS.contains(&k.as_str())) {
+                return Err(self.refuse(&format!("a run has no option `{key:.100}`")));
+            }
+            let function = fields.get("function").and_then(Value::as_str).filter(|f| FEATURE_FUNCTIONS.contains(f));
+            let function = function.ok_or_else(|| self.refuse("each run's `function` is \"lint\", \"check\", \"docs\" or \"test\""))?;
+            // What each function builds: clippy builds as `check --all-targets` does, nextest as `test --no-run`.
+            let mut cargo = match function {
+                "lint" => words(&["check", "--all-targets"]),
+                "check" => words(&["check"]),
+                "docs" => words(&["doc", "--no-deps"]),
+                _ => words(&["test", "--no-run"]),
+            };
+            cargo.extend(self.cargo_options(fields, "--profile")?);
+            argv.push("--run".to_owned());
+            argv.push(Value::from(cargo).to_string());
+        }
+        Ok(argv)
+    }
+
+    /// `lint`, `check` and `docs`: prepare, argv and limit.
+    fn build_command(&self, env: &mut BTreeMap<String, String>) -> Result<Steps, String> {
+        if self.function == "check" && self.flag("locked")? {
+            if let Some(key) = self.fields.keys().find(|k| !matches!(k.as_str(), "locked" | "workspace" | "when" | "on")) {
+                return Err(self.refuse(&format!("`locked: true` checks only the lockfile, so it takes no `{key}`")));
+            }
+            // The fetch may rewrite `Cargo.lock` to download what a stale one lacks; `keep-lock` puts the
+            // committed one back, so the offline `cargo metadata --locked` judges the lockfile as committed.
+            let prepare = vec![rustup_show(), words(&["mek", "tool", "keep-lock", "--", "cargo", "fetch"])];
+            return Ok((prepare, words(&["mek", "tool", "locked"]), LIMIT_SECS));
+        }
+        let mut prepare = vec![rustup_show(), fetch_locked()];
+        let mut argv = match self.function {
+            "lint" => words(&["cargo", "clippy", "--locked", "--offline", "--all-targets"]),
+            "check" => words(&["cargo", "check", "--locked", "--offline"]),
+            _ => words(&["cargo", "doc", "--locked", "--offline", "--no-deps"]),
+        };
+        argv.extend(self.build()?);
+        let target = self.target()?;
+        if let Some(target) = target {
+            prepare.insert(1, words(&["rustup", "target", "add", target]));
+            argv.extend(words(&["--target", target]));
+        }
+        let cfg = self.names("cfg", cfg_name)?;
+        if !cfg.is_empty() {
+            let flags: Vec<String> = cfg.iter().flat_map(|c| ["--cfg".to_owned(), c.clone()]).collect();
+            let flags = Value::from(flags).to_string();
+            let key = target.map_or_else(|| "build.rustflags".to_owned(), |target| format!("target.{target}.rustflags"));
+            argv.extend(["--config".to_owned(), format!("{key}={flags}")]);
+        }
+        match self.function {
+            "lint" => argv.extend(words(&["--", "-D", "warnings"])),
+            "docs" => {
+                env.insert("RUSTDOCFLAGS".to_owned(), "-D warnings".to_owned());
+            }
+            _ => {}
+        }
+        Ok((prepare, argv, LIMIT_SECS))
+    }
+
+    /// `partition: "m/n"`: the m-th of n shares of the tests, every n-th test from the m-th (nextest's `count:`), so
+    /// n machines run one build's tests at once, each building the same and running a share.
+    fn partition(&self) -> Result<Vec<String>, String> {
+        let Some(given) = self.fields.get("partition") else { return Ok(Vec::new()) };
+        let refuse = || self.refuse("`partition` is \"m/n\": the m-th of n shares, 1 ≤ m ≤ n ≤ 64");
+        let (m, n) = given.as_str().and_then(|p| p.split_once('/')).ok_or_else(refuse)?;
+        let (m, n): (u8, u8) = (m.parse().map_err(|_| refuse())?, n.parse().map_err(|_| refuse())?);
+        if m == 0 || m > n || n > 64 {
+            return Err(refuse());
+        }
+        Ok(vec!["--partition".to_owned(), format!("count:{m}/{n}")])
+    }
+
+    fn floor(&self) -> Result<u32, String> {
+        match self.fields.get("floor").and_then(Value::as_u64) {
+            Some(f) if f <= 100 => Ok(u32::try_from(f).unwrap_or(100)),
+            _ => Err(self.refuse("`floor` is the line coverage it must reach, a number from 0 to 100")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn run(function: &str, options: Value) -> Result<Command, String> {
+        command(function, options.as_object())
+    }
+
+    fn argv(function: &str, options: Value) -> String {
+        run(function, options).expect("a command").argv.join(" ")
+    }
+
+    #[test]
+    fn every_machine_function_has_a_command_with_no_options() {
+        for (function, _) in MACHINE {
+            let got = run(function, json!({}));
+            match *function {
+                "coverage" => assert!(got.expect_err("floor").contains("floor")),
+                "pythonTest" => assert!(got.expect_err("paths").contains("paths")),
+                "bazel" => assert!(got.expect_err("targets").contains("targets")),
+                "features" => assert!(got.expect_err("runs").contains("runs")),
+                _ => assert!(got.is_ok(), "{function}: {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_takes_simees_linux_options() {
+        let got = argv(
+            "test",
+            json!({"features": ["simee/openh264", "simee/hevc"], "profile": "ci", "threads": 8, "packages": ["simee-emu-kvm"], "ignored": "only", "filter": "not test(notify_cost)"}),
+        );
+        assert_eq!(
+            got,
+            "cargo nextest run --locked --offline --no-fail-fast -p simee-emu-kvm --features simee/openh264,simee/hevc --cargo-profile ci --test-threads 8 --run-ignored only -E not test(notify_cost)"
+        );
+        assert_eq!(
+            argv("test", json!({"partition": "2/3"})),
+            "cargo nextest run --locked --offline --no-fail-fast --workspace --partition count:2/3"
+        );
+        for bad in [json!("0/2"), json!("3/2"), json!("1/65"), json!("1"), json!("a/b"), json!(2)] {
+            assert!(run("test", json!({"partition": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(kind("test", &json!({"partition": "1/2"})), kind("test", &json!({"partition": "2/2"})), "shares are one kind");
+    }
+
+    #[test]
+    fn lint_for_another_target_adds_it_and_its_cfgs() {
+        let cmd = run(
+            "lint",
+            json!({"target": "aarch64-apple-darwin", "noDefaultFeatures": true, "cfg": ["simee_no_apple_sdk"], "env": {"LIBSQLITE3_SYS_USE_PKG_CONFIG": "1"}}),
+        )
+        .expect("lint");
+        assert_eq!(
+            cmd.argv.join(" "),
+            r#"cargo clippy --locked --offline --all-targets --workspace --no-default-features --target aarch64-apple-darwin --config target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"] -- -D warnings"#
+        );
+        assert_eq!(cmd.prepare[1], words(&["rustup", "target", "add", "aarch64-apple-darwin"]));
+        assert_eq!(cmd.env.get("LIBSQLITE3_SYS_USE_PKG_CONFIG").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn check_locked_checks_only_the_lockfile() {
+        let cmd = run("check", json!({"locked": true, "workspace": "desktop"})).expect("check");
+        assert_eq!(cmd.argv, words(&["mek", "tool", "locked"]));
+        assert_eq!(cmd.prepare[1], words(&["mek", "tool", "keep-lock", "--", "cargo", "fetch"]));
+        assert!(run("check", json!({"locked": true, "packages": ["a"]})).expect_err("refused").contains("packages"));
+        assert_eq!(
+            argv("check", json!({"target": "wasm32-unknown-unknown", "packages": ["simee-core"]})),
+            "cargo check --locked --offline -p simee-core --target wasm32-unknown-unknown"
+        );
+    }
+
+    #[test]
+    fn coverage_runs_each_entry_and_judges_one_report() {
+        let got =
+            run("coverage", json!({"floor": 72, "runs": [{"features": ["a/b"], "profile": "ci"}, {"packages": ["k"], "ignored": "only"}]}))
+                .expect("coverage");
+        assert_eq!(
+            got.argv,
+            vec![
+                "mek",
+                "tool",
+                "coverage",
+                "--floor",
+                "72",
+                "--run",
+                r#"["--workspace","--features","a/b","--cargo-profile","ci"]"#,
+                "--run",
+                r#"["-p","k","--run-ignored","only"]"#
+            ]
+        );
+        assert_eq!(got.limit_secs, COVERAGE_LIMIT_SECS);
+        assert!(run("coverage", json!({"floor": 72, "packages": ["a"], "runs": [{}]})).is_err());
+        assert!(run("coverage", json!({"floor": 101})).is_err());
+        assert!(run("coverage", json!({"floor": 50, "runs": [{"env": {}}]})).is_err());
+    }
+
+    #[test]
+    fn features_compares_what_each_named_function_builds() {
+        let got = run(
+            "features",
+            json!({"runs": [{"function": "lint"}, {"function": "lint", "features": ["simee/hevc"]}, {"function": "docs"}, {"function": "test", "packages": ["a"]}]}),
+        )
+        .expect("features");
+        assert_eq!(
+            got.argv,
+            vec![
+                "mek",
+                "tool",
+                "features",
+                "--run",
+                r#"["check","--all-targets","--workspace"]"#,
+                "--run",
+                r#"["check","--all-targets","--workspace","--features","simee/hevc"]"#,
+                "--run",
+                r#"["doc","--no-deps","--workspace"]"#,
+                "--run",
+                r#"["test","--no-run","-p","a"]"#
+            ]
+        );
+        assert!(run("features", json!({"runs": [{"function": "lint"}]})).is_err());
+        assert!(run("features", json!({"runs": [{"function": "lint"}, {"function": "fmt"}]})).is_err());
+        assert!(run("features", json!({"runs": [{"function": "lint"}, {"function": "lint", "target": "x"}]})).is_err());
+    }
+
+    #[test]
+    fn docs_deny_warnings_through_rustdoc() {
+        let cmd = run("docs", json!({"features": "all"})).expect("docs");
+        assert_eq!(cmd.argv.join(" "), "cargo doc --locked --offline --no-deps --workspace --all-features");
+        assert_eq!(cmd.env.get("RUSTDOCFLAGS").map(String::as_str), Some("-D warnings"));
+    }
+
+    #[test]
+    fn shell_and_python_functions_run_mek_tools() {
+        assert_eq!(argv("shellLint", json!({"tools": ["shfmt", "yamllint"]})), "mek tool shell-lint --tool shfmt --tool yamllint");
+        assert_eq!(argv("shellTest", json!({"paths": ["scripts/**/test-*.sh"]})), "mek tool shell-test scripts/**/test-*.sh");
+        assert_eq!(argv("pythonTest", json!({"paths": ["clients/python/tests"]})), "mek tool python-test clients/python/tests");
+        assert_eq!(argv("format", json!({})), "mek tool fmt");
+        assert_eq!(kind("test", &json!({"packages": ["a"], "filter": "x"})), "test");
+        assert_eq!(kind("test", &json!({"packages": ["b"]})), kind("test", &json!({"packages": ["a"]})), "shards are one kind");
+        assert_eq!(kind("lint", &json!({"target": "wasm32-unknown-unknown", "when": true})), r#"lint {"target":"wasm32-unknown-unknown"}"#);
+        assert_ne!(kind("lint", &json!({"features": ["tls"]})), kind("lint", &json!({})));
+        assert_eq!(argv("format", json!({"files": ["desktop/src/main.rs"]})), "rustfmt --check --edition 2024 desktop/src/main.rs");
+        assert!(run("shellLint", json!({"tools": ["bash"]})).is_err());
+    }
+
+    #[test]
+    fn options_that_could_be_commands_urls_or_escapes_are_refused() {
+        let refused = [
+            ("test", json!({"features": ["a b"]})),
+            ("test", json!({"features": "some"})),
+            ("test", json!({"packages": ["--config=x"]})),
+            ("test", json!({"profile": "ci --config x"})),
+            ("test", json!({"threads": 0})),
+            ("test", json!({"threads": 65})),
+            ("test", json!({"ignored": "yes"})),
+            ("test", json!({"filter": "a\nb"})),
+            ("test", json!({"env": {"PATH": "/x"}})),
+            ("test", json!({"env": {"RUSTFLAGS": "-C x"}})),
+            ("test", json!({"env": {"CARGO_HOME": "/x"}})),
+            ("test", json!({"env": {"lower": "x"}})),
+            ("test", json!({"env": {"PROXY": "http://x"}})),
+            ("lint", json!({"target": "riscv64gc-unknown-linux-gnu"})),
+            ("lint", json!({"target": "x86_64-pc-windows-msvc"})),
+            ("lint", json!({"cfg": ["a=\"b\""]})),
+            ("shellTest", json!({"paths": ["../x.sh"]})),
+            ("shellTest", json!({"paths": ["/etc/x"]})),
+            ("shellTest", json!({"paths": ["a/./b"]})),
+            ("pythonTest", json!({"paths": ["-c"]})),
+            ("format", json!({"files": ["a b.rs"]})),
+            ("nope", json!({})),
+        ];
+        for (function, options) in refused {
+            assert!(run(function, options.clone()).is_err(), "{function} {options}");
+        }
+    }
+
+    #[test]
+    fn only_builds_take_a_warm_slot() {
+        for f in WARM {
+            assert!(is_machine(f), "{f}");
+        }
+        for f in ["format", "shellLint", "shellTest", "pythonTest", "plan"] {
+            assert!(!warms(f), "{f}");
+        }
+        assert!(warms("lint") && warms("test") && warms("bazel"));
+        for f in ROOMY {
+            assert!(warms(f), "{f} waits for a slot, so it must be able to take one");
+        }
+        assert!(needs_room("bazel") && !needs_room("test"), "cargo fits a clean machine; it doesn't wait");
+    }
+
+    #[test]
+    fn every_option_a_function_names_is_one_it_reads() {
+        // Each option in MACHINE changes the command for some value, so none is listed and then ignored.
+        let samples: &[(&str, Value)] = &[
+            ("cfg", json!(["x"])),
+            ("command", json!("test")),
+            ("configs", json!(["ci"])),
+            ("env", json!({"X": "1"})),
+            ("features", json!(["f"])),
+            ("files", json!(["a.rs"])),
+            ("filter", json!("test(a)")),
+            ("ignored", json!("only")),
+            ("locked", json!(true)),
+            ("noDefaultFeatures", json!(true)),
+            ("packages", json!(["p"])),
+            ("partition", json!("1/2")),
+            ("paths", json!(["t"])),
+            ("profile", json!("ci")),
+            ("runs", json!([{"packages": ["p"]}])),
+            ("sdk", json!(["platforms;android-37.1"])),
+            ("featureRuns", json!([{"function": "lint"}, {"function": "docs"}])),
+            ("target", json!("wasm32-unknown-unknown")),
+            ("targets", json!(["//b"])),
+            ("threads", json!(4)),
+            ("tools", json!(["shfmt"])),
+            ("workspace", json!("w")),
+        ];
+        for (function, options) in MACHINE {
+            for option in *options {
+                if *option == "workspace" || *option == "floor" {
+                    continue; // the spec's directory, and coverage's one required option
+                }
+                let base = if *function == "coverage" {
+                    json!({"floor": 1})
+                } else if *function == "pythonTest" {
+                    json!({"paths": ["u"]})
+                } else if *function == "bazel" {
+                    json!({"targets": ["//a"]})
+                } else {
+                    json!({})
+                };
+                let sample_name = if *function == "features" && *option == "runs" { "featureRuns" } else { option };
+                let base = if *function == "features" { json!({"runs": [{"function": "lint"}, {"function": "check"}]}) } else { base };
+                let (_, sample) = samples.iter().find(|(name, _)| *name == sample_name).expect("a sample for every option");
+                let mut with = base.clone();
+                with[*option] = sample.clone();
+                let (a, b) =
+                    (run(function, base).expect("base"), run(function, with.clone()).unwrap_or_else(|e| panic!("{function} {with}: {e}")));
+                assert_ne!(a, b, "{function}: `{option}` changes nothing");
+            }
+        }
+    }
+}

@@ -45,10 +45,17 @@ pub struct Config {
     /// GitHub's check-runs and status routes over mek's runs (`MEK_API_TOKENS` and a run store).
     /// `None`: their paths answer 501, as every unserved GitHub API shape.
     pub checks: Option<ChecksApi>,
+    /// mek's runs, listed at `/runs/` for an admin (a run store and Cloudflare Access). `None`: no `/runs/`.
+    pub runs: Option<Arc<dyn mek_runs::Store>>,
     /// People's accounts and their sessions (`MEK_ACCOUNTS=on`). `None`: their routes are a 404.
     pub accounts: Option<AccountsApi>,
     /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
     pub app: Option<std::path::PathBuf>,
+    /// The routes a machine's `mek job` calls (`/machine/jobs/*`, `MEK_MACHINE_SECRET`). `None`: off.
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
+    /// The route a runner on someone's own computer claims jobs on (`/runner/claim`, `MEK_RUNNER_SECRET`
+    /// and `MEK_RUNNERS`). `None`: off.
+    pub runners: Option<Arc<crate::runners::Runners>>,
 }
 
 impl Default for Config {
@@ -69,8 +76,11 @@ impl Default for Config {
             requests: None,
             sessions: None,
             checks: None,
+            runs: None,
             accounts: None,
             app: None,
+            machine_jobs: None,
+            runners: None,
         }
     }
 }
@@ -94,8 +104,11 @@ pub(crate) struct Inner {
     pub requests: Option<RequestsApi>,
     pub sessions: Option<SessionsApi>,
     pub checks: Option<ChecksApi>,
+    pub runs: Option<Arc<dyn mek_runs::Store>>,
     pub accounts: Option<AccountsApi>,
     pub app: Option<std::path::PathBuf>,
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
+    pub runners: Option<Arc<crate::runners::Runners>>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -118,8 +131,11 @@ impl AppState {
             requests: cfg.requests,
             sessions: cfg.sessions,
             checks: cfg.checks,
+            runs: cfg.runs,
             accounts: cfg.accounts,
             app: cfg.app,
+            machine_jobs: cfg.machine_jobs,
+            runners: cfg.runners,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

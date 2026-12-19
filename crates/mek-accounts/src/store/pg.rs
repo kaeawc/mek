@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use mek_core::cache::BoxFut;
 use mek_db::pg::Pool;
 use mek_db::pg::tokio_postgres::Row;
+use mek_ux::term::Term;
 
 pub struct PgStore {
     pool: Pool,
@@ -389,6 +390,32 @@ impl Store for PgStore {
             let client = self.pool.get().await.map_err(store)?;
             client
                 .execute("DELETE FROM mek_account_mail_token WHERE account = $1 AND purpose = $2", &[&account, &purpose.as_str()])
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn term<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Option<Term>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client.query_opt("SELECT term FROM mek_account_term WHERE account = $1", &[&account]).await.map_err(store)?;
+            row.map(|r| {
+                let id: String = r.get("term");
+                Term::parse(&id).ok_or_else(|| store("a kept term doesn't read"))
+            })
+            .transpose()
+        })
+    }
+
+    fn set_term<'a>(&'a self, account: &'a str, term: Term) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_term (account, term) VALUES ($1, $2) ON CONFLICT (account) DO UPDATE SET term = EXCLUDED.term",
+                    &[&account, &term.id()],
+                )
                 .await
                 .map_err(store)?;
             Ok(())

@@ -1,0 +1,208 @@
+//! What passes between mek and the program on a machine (`mek job`), whoever provides the machine:
+//! Fly, or a runner on someone's own computer (#231).
+//!
+//! The machine is started with its booking's id and a token, `MEK_JOB` and `MEK_JOB_TOKEN`. With them
+//! it asks mek for its [`Spec`], fetches the source the spec names, runs the spec's `argv` with no
+//! shell, sends its log in pieces and ends with one [`Report`]. The token is an HMAC of the id under a
+//! secret only mek holds, so it opens that job's routes and no other, and mek keeps no list of tokens.
+//! Every route checks it in constant time before it reads a byte of the body.
+#![deny(clippy::arithmetic_side_effects)]
+
+use std::collections::BTreeMap;
+
+use ring::hmac;
+use serde::{Deserialize, Serialize};
+
+use crate::fetch::Fetch;
+
+/// The most a job's log may hold; past it, later pieces are dropped and the report says so.
+pub const MAX_LOG: usize = 8 << 20;
+
+/// The most one log piece may be.
+pub const MAX_PIECE: usize = 256 << 10;
+
+/// Where the job's files come from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Source {
+    /// A gzipped tarball of one commit, fetched with a bearer token that can read only that
+    /// repository and expires within the hour (GitHub's `/tarball/{sha}`). The first directory in it
+    /// is dropped. mek's own git service (#185) replaces this.
+    Tarball {
+        /// The URL.
+        url: String,
+        /// The token, sent as `Authorization: Bearer`. Never written to the log.
+        token: String,
+        /// The commit, to check the tarball's directory name against.
+        commit: String,
+    },
+}
+
+/// What the machine is to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spec {
+    /// The booking's id: the job, as the machine knows it.
+    pub id: String,
+    /// The function that asked for it, such as `test`: for the log.
+    pub function: String,
+    /// The files.
+    pub source: Source,
+    /// The directory to run in, relative to the source's root; empty for the root.
+    pub workspace: String,
+    /// Commands run first, with the network, to fetch what the command needs: `cargo fetch --locked`,
+    /// `bazel fetch` (#230). Each with no shell; mek's functions build them, never a pipeline.
+    #[serde(default)]
+    pub prepare: Vec<Vec<String>>,
+    /// What mek's own code does with the network before `prepare`: pinned downloads, and the cache
+    /// restored before and saved after `prepare` (#230, [`crate::fetch`]).
+    #[serde(default, skip_serializing_if = "Fetch::is_empty")]
+    pub fetch: Fetch,
+    /// The command and its arguments, run with no shell and no network. In `prepare`, `argv` and `env`'s
+    /// values, a leading `~/` is the job's home ([`crate::fetch::HOME`]). mek's functions build it; no
+    /// pipeline writes it.
+    pub argv: Vec<String>,
+    /// The command's environment, besides `PATH`, `HOME` and the toolchain's: names and values mek's
+    /// functions allow.
+    pub env: BTreeMap<String, String>,
+    /// The longest the command may run, in seconds; then it is killed and the report says so.
+    pub time_limit_secs: u64,
+}
+
+/// How a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    /// The command exited 0.
+    Passed,
+    /// The command exited otherwise.
+    Failed,
+    /// The command ran past its time limit and was killed.
+    TimedOut,
+    /// The machine couldn't run it: the source didn't fetch, the command didn't start. Says nothing
+    /// about the code.
+    Broken,
+}
+
+/// The time each phase took, in milliseconds: every millisecond on the machine is attributed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Phases {
+    /// From the program's start to its spec in hand.
+    pub spec_ms: u64,
+    /// Fetching and unpacking the source, the fetch phase, then the `prepare` commands.
+    pub fetch_ms: u64,
+    /// Of `fetch_ms`, the source: a slot's checkout, or the tarball's download and unpacking.
+    #[serde(default)]
+    pub source_ms: u64,
+    /// Of `fetch_ms`, handing the files to the job's user and readying a slot's cache.
+    #[serde(default)]
+    pub ready_ms: u64,
+    /// Of `fetch_ms`, restoring the cache, whether it was there or not.
+    #[serde(default)]
+    pub restore_ms: u64,
+    /// Of `fetch_ms`, the pinned downloads.
+    #[serde(default)]
+    pub download_ms: u64,
+    /// Of `fetch_ms`, saving the cache.
+    #[serde(default)]
+    pub save_ms: u64,
+    /// The command.
+    pub run_ms: u64,
+}
+
+/// The machine's last word on a job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub ending: Ending,
+    /// The command's exit code, when it exited.
+    pub exit: Option<i32>,
+    /// One line on what happened, for the check's title.
+    pub summary: String,
+    pub phases: Phases,
+}
+
+/// The token for job `id` under `secret`, as lowercase hex.
+pub fn token(secret: &[u8], id: &str) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let tag = hmac::sign(&key, id.as_bytes());
+    tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A machine's token: what a reused machine (a warm slot or a spare) keeps in its config, so that it can ask mek
+/// which job it was started for ([`Seat`]) without a config update before each job. It opens only that question,
+/// for that machine. The `machine:` prefix keeps it from ever being a job's token.
+#[must_use]
+pub fn machine_token(secret: &[u8], machine: &str) -> String {
+    token(secret, &format!("machine:{machine}"))
+}
+
+/// Whether `presented` is machine `machine`'s token under `secret`, compared in constant time.
+#[must_use]
+pub fn verify_machine(secret: &[u8], machine: &str, presented: &str) -> bool {
+    verify(secret, &format!("machine:{machine}"), presented)
+}
+
+/// What mek answers a reused machine that asks for its job: the job, its token and its spec, in one round trip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    pub job: String,
+    pub token: String,
+    pub spec: Spec,
+}
+
+/// Whether `presented` is job `id`'s token under `secret`, compared in constant time.
+pub fn verify(secret: &[u8], id: &str, presented: &str) -> bool {
+    let Some(tag) = unhex(presented) else { return false };
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    hmac::verify(&key, id.as_bytes(), &tag).is_ok()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() != 64 {
+        return None;
+    }
+    let digit = |b: u8| char::from(b).to_digit(16).and_then(|d| u8::try_from(d).ok());
+    s.as_bytes().chunks(2).map(|p| digit(p[0])?.checked_mul(16)?.checked_add(digit(p[1])?)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_opens_its_own_job_only() {
+        let t = token(b"secret", "aaaaaaa1");
+        assert_eq!(t.len(), 64);
+        assert!(verify(b"secret", "aaaaaaa1", &t));
+        assert!(!verify(b"secret", "aaaaaaa2", &t));
+        assert!(!verify(b"other", "aaaaaaa1", &t));
+        assert!(!verify(b"secret", "aaaaaaa1", &t[..62]));
+        assert!(!verify(b"secret", "aaaaaaa1", &"z".repeat(64)));
+    }
+
+    #[test]
+    fn a_spec_and_a_report_read_back_as_written() {
+        let spec = Spec {
+            id: "aaaaaaa1".to_owned(),
+            function: "test".to_owned(),
+            source: Source::Tarball {
+                url: "https://api.github.com/repos/o/r/tarball/abc".to_owned(),
+                token: "t".to_owned(),
+                commit: "abc".to_owned(),
+            },
+            workspace: String::new(),
+            prepare: vec![vec!["cargo".to_owned(), "fetch".to_owned(), "--locked".to_owned()]],
+            fetch: Fetch::default(),
+            argv: vec!["cargo".to_owned(), "nextest".to_owned(), "run".to_owned()],
+            env: BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]),
+            time_limit_secs: 1800,
+        };
+        let json = serde_json::to_string(&spec).expect("json");
+        assert!(json.contains(r#""kind":"tarball""#));
+        assert!(!json.contains(r#""fetch":"#), "a spec with no fetch phase reads as before: {json}");
+        assert_eq!(serde_json::from_str::<Spec>(&json).expect("back"), spec);
+        let report = Report { ending: Ending::TimedOut, exit: None, summary: "killed at 30 min".to_owned(), phases: Phases::default() };
+        let json = serde_json::to_string(&report).expect("json");
+        assert!(json.contains(r#""ending":"timed_out""#));
+        assert_eq!(serde_json::from_str::<Report>(&json).expect("back"), report);
+    }
+}

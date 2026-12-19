@@ -45,7 +45,9 @@ pub static MIGRATIONS: &[Migration] = &[
     migration!(14, "accounts", "000014_accounts"),
     migration!(15, "two_factor", "000015_two_factor"),
     migration!(16, "account_mail", "000016_account_mail"),
-    migration!(17, "passkeys", "000017_passkeys"),
+    migration!(17, "machine_bookings", "000017_machine_bookings"),
+    migration!(18, "account_term", "000018_account_term"),
+    migration!(19, "passkeys", "000019_passkeys"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

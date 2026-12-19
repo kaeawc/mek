@@ -7,9 +7,9 @@ a6ecf6ba095275c13bf859566a541e820c699346250c57ea8d17b222050aaef7  cargo-binstall
 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644  actionlint_1.7.12_darwin_amd64.tar.gz
 aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7.12_darwin_arm64.tar.gz
 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools-1.7.4.jar
-f93a8a5fde6be32ed47d503aafeb5038a031a5727ec5cb8b711dd9b17d9d0fd7  repo-rules-x86_64-unknown-linux-musl-v0.4.0.tar.gz
-ca625a60bb13587eda9ee9b7006db4dbb3493160f436c73d65a30a5e0cc1e477  repo-rules-aarch64-unknown-linux-musl-v0.4.0.tar.gz
-ba51132afa110ab8d93781e504226084cae80b2954ec4d4f3a7e56c64e0b780a  repo-rules-aarch64-apple-darwin-v0.4.0.tar.gz
+eaaaac62b469f3a46f3ceaaac3c157759e1b890a04fffde8d20faee6f6a9714f  repo-rules-x86_64-unknown-linux-musl-v0.5.1.tar.gz
+55395a065a59995d03c0ea567f6e77796bdbace8f2ae8a2860bd7a660bdff223  repo-rules-aarch64-unknown-linux-musl-v0.5.1.tar.gz
+58cbff1e9f3a01da8d3511c49c5f882206f1a9ec32a0c623ce4f3c954caca6b3  repo-rules-aarch64-apple-darwin-v0.5.1.tar.gz
 2e0c785d12cff11d150193c29d9baa69861f9a5922c7b51f4b003fe1ea442ee4  lock-rules-x86_64-unknown-linux-musl-v0.5.0.tar.gz
 9dacd02edd8cdfd3b94599f859cbaf798820231fa2c37273b02cd77f45c204fe  lock-rules-aarch64-unknown-linux-musl-v0.5.0.tar.gz
 afc92da1f62479bb223b54066f1267ed454916890a52a9e36dd4f33c4d16f615  lock-rules-aarch64-apple-darwin-v0.5.0.tar.gz
@@ -22,3 +22,7 @@ d3b2ca5a6bb4f261983a006d3fd3d432f9b61ed42c0fae0f3986c4322cb77458  ci-setup-aarch
 643622835e542cfd364f5d5f193a425bcbf84a297e7fee606f671ae28e678066  aeneas-nightly-2026.12.17-ab0f217-linux-aarch64.tar.gz
 1fdbe34716043b274498bd8d565b42394826fbc1f18450156039f16214e1b2e0  aeneas-nightly-2026.12.17-ab0f217-linux-x86_64.tar.gz
 1326fcfc6b70751d48bbf33d32c55db142fe7d79d37078d4197ad674852ecd45  aeneas-nightly-2026.12.17-ab0f217-macos-aarch64.tar.gz
+d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  zizmor-1.33.1-x86_64-unknown-linux-gnu.tar.gz
+76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf  shfmt_v3.14.1_linux_amd64
+1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff  cargo-llvm-cov-0.9.2-x86_64-unknown-linux-gnu.tar.gz

@@ -113,9 +113,9 @@ pub(super) const ALERT_DISMISS: Operation = op(
 pub(super) const ALERT_LIST: Operation = op(
     ("alert", "list"),
     Safety::ReadOnly,
-    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them.",
+    "Security alerts: vulnerable dependencies, secrets found, policy drift. Grouped by the fix that clears them, reachable first.",
     &[LIMIT],
-    &["fix", "id", "kind", "reachable", "severity", "title"],
+    &["clears", "fix", "id", "kind", "reachable", "severity", "title"],
 );
 pub(super) const ALERT_VIEW: Operation = op(
     ("alert", "view"),
@@ -161,12 +161,12 @@ pub(super) const CODE_REFS: Operation = op(
 pub(super) const CODE_VIEW: Operation = op(
     ("code", "view"),
     Safety::ReadOnly,
-    "A file, with coverage, provenance blame, owners, matching policy rules and open changes.",
+    "A file or folder, with the one thing worth knowing about it, coverage, provenance blame, owners, matching policy rules and open changes.",
     &[
-        param("path", Kind::Text, Need::Always, "The file's path."),
+        param("path", Kind::Text, Need::Always, "The file's or folder's path."),
         param("ref", Kind::Text, Need::Never, "A branch or commit. Default: main."),
     ],
-    &["blame", "changes", "content", "coverage", "owners", "path", "policy"],
+    &["blame", "changes", "content", "coverage", "owners", "path", "policy", "summary"],
 );
 pub(super) const FLAKY_LIST: Operation = op(
     ("flaky", "list"),
@@ -243,9 +243,9 @@ pub(super) const MILESTONE_LIST: Operation = op(
 pub(super) const PIPELINE_VIEW: Operation = op(
     ("pipeline", "view"),
     Safety::ReadOnly,
-    "The repository's pipeline: its jobs, what each depends on and its inputs; for a change, which were skipped and why.",
+    "The repository's pipeline: its jobs in stages, what each depends on and its inputs; for a change, what each job did, the slowest path and which were skipped and why.",
     &[param("change", Kind::Number, Need::Never, "A change, to say what it skipped.")],
-    &["inputs", "jobs", "skipped"],
+    &["inputs", "jobs", "skipped", "slowest", "stages"],
 );
 pub(super) const PR_CLOSE: Operation = op(("pr", "close"), SETTLES, "Close a change.", &[NUMBER], &["closedAt", "number", "state"]);
 pub(super) const PR_CREATE: Operation = op(
@@ -289,9 +289,9 @@ pub(super) const PR_VIEW: Operation = op(
 pub(super) const QUEUE_LIST: Operation = op(
     ("queue", "list"),
     Safety::ReadOnly,
-    "Whether main is green, which merge broke it, then running and waiting jobs, machines against the limit, and spend.",
+    "Whether main is green, which merge broke it and who is fixing it, then the queue in landing order with why, machines against the limit, and spend.",
     &[],
-    &["jobs", "machines", "main", "spend"],
+    &["jobs", "machines", "main", "queue", "spend"],
 );
 pub(super) const QUEUE_TRENDS: Operation = op(
     ("queue", "trends"),

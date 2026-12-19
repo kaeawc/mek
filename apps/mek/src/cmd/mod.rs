@@ -4,11 +4,14 @@ pub(crate) mod devup;
 pub(crate) mod get;
 pub(crate) mod hook;
 pub(crate) mod inspect;
+pub(crate) mod job;
 pub(crate) mod jobs;
 pub(crate) mod loadgen;
 pub(crate) mod migrate;
+pub(crate) mod runner;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
+pub(crate) mod tool;
 
 use std::path::Path;
 

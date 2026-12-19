@@ -9,10 +9,11 @@ use std::time::Duration;
 use mek_core::clock::{SharedClock, lock};
 
 use crate::money::{Cents, Size};
-use crate::provider::{Job, MachineId, Provider, ProviderError, State, Status};
+use crate::provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
 
 #[derive(Debug)]
 struct Machine {
+    job: String,
     size: Size,
     started: Duration,
     stopping: bool,
@@ -97,6 +98,8 @@ impl FakeProvider {
 
 impl Provider for FakeProvider {
     fn start(&self, job: &Job) -> impl Future<Output = Result<MachineId, ProviderError>> + Send {
+        // As Fly's provider does for each call, so a dispatch's timing names it.
+        crate::provider::note_step("create", 0);
         std::future::ready(self.start_now(job))
     }
 
@@ -109,7 +112,31 @@ impl Provider for FakeProvider {
     }
 }
 
+impl List for FakeProvider {
+    fn list(&self) -> impl Future<Output = Result<Vec<Listed>, ProviderError>> + Send {
+        let inner = lock(&self.inner);
+        let listed = inner.machines.iter().map(|(id, m)| {
+            let state = match (m.stopped, m.stopping) {
+                (Some(_), _) => State::Stopped,
+                (None, true) => State::Stopping,
+                (None, false) => State::Running,
+            };
+            Listed { id: id.clone(), job: Some(m.job.clone()), state }
+        });
+        std::future::ready(Ok(listed.collect()))
+    }
+}
+
 impl FakeProvider {
+    /// A machine that mek didn't start, such as another runner in the same app: it has no job.
+    pub fn foreign(&self, name: &str) -> MachineId {
+        let id = MachineId(name.to_owned());
+        let machine =
+            Machine { job: String::new(), size: Size::PERFORMANCE_2X, started: self.clock.unix(), stopping: false, stopped: None };
+        lock(&self.inner).machines.insert(id.clone(), machine);
+        id
+    }
+
     fn start_now(&self, job: &Job) -> Result<MachineId, ProviderError> {
         let mut inner = lock(&self.inner);
         if let Some(left) = inner.fail_starts.checked_sub(1) {
@@ -118,7 +145,7 @@ impl FakeProvider {
         }
         let id = MachineId(format!("fake-{}", inner.next));
         inner.next = inner.next.checked_add(1).ok_or_else(|| ProviderError::Refused("out of ids".into()))?;
-        let machine = Machine { size: job.size, started: self.clock.unix(), stopping: false, stopped: None };
+        let machine = Machine { job: job.id.clone(), size: job.size, started: self.clock.unix(), stopping: false, stopped: None };
         inner.machines.insert(id.clone(), machine);
         if let Some(left) = inner.lose_starts.checked_sub(1) {
             inner.lose_starts = left;
@@ -168,7 +195,7 @@ mod tests {
     use super::*;
 
     fn job() -> Job {
-        Job { id: "j1".into(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_hours(1) }
+        Job { id: "j1".into(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_hours(1), env: Vec::new(), pool: None }
     }
 
     #[test]

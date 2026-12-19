@@ -18,16 +18,20 @@
 
 mod api;
 mod bisect;
+mod commands;
 mod credentials;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 mod lock;
+mod machines;
+mod mirrored;
 mod pipeline;
 mod provenance;
 mod queue;
 mod red_main;
 mod scrub;
 mod settings;
+mod sources;
 mod stages;
 mod time;
 mod webhook;
@@ -36,7 +40,8 @@ mod worker;
 pub use api::{Error, Http, http_client};
 pub use bisect::{Bisected, Progress};
 pub use lock::{Conclusion, Verdict};
-pub use pipeline::{VERDICT, check_name, external_id, job_verdict, run_verdict};
+pub use machines::{Machines, Running};
+pub use pipeline::{PLACES, VERDICT, check_name, external_id, job_verdict, run_verdict};
 pub use provenance::{Logged, ProvenanceLog};
 pub use red_main::{Cause, RedMain, Reported};
 pub use settings::{Repository, Settings, SettingsError};

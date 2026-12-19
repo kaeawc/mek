@@ -27,6 +27,7 @@ mek-cli = { path = "crates/mek-cli", version = "=0.1.0" }
 mek-client = { path = "crates/mek-client", version = "=0.1.0" }
 mek-telemetry = { path = "crates/mek-telemetry", version = "=0.1.0" }
 mek-db = { path = "crates/mek-db", version = "=0.1.0" }
+mek-machines = { path = "crates/mek-machines", version = "=0.1.0" }
 mek-git = { path = "crates/mek-git", version = "=0.1.0" }
 mek-github = { path = "crates/mek-github", version = "=0.1.0" }
 mek-jobs = { path = "crates/mek-jobs", version = "=0.1.0" }
@@ -70,14 +71,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std", "json", "registry"] }
 prometheus-client = "0.26"
 # Judges a change to Cargo.lock. Without `cli`, which brings clap and anyhow.
-lock-rules = { version = "0.5", default-features = false }
+lock-rules = { version = "0.5.1", default-features = false }
 # Which CI checks a change needs, from ci-verdict.toml (mek-classify). Without `cli`, as lock-rules.
 # Pinned to the binary version in ci/tools.txt: CI and mek-classify must read the config alike.
 ci-verdict = { version = "=0.4.3", default-features = false }
 # Which crates a change reaches (mek-github's `plan({ reach: true })`). Without `cli`: the library is std alone.
-one-unit = { version = "=0.3.3", default-features = false }
+one-unit = { version = "=0.3.4", default-features = false }
 # Checks repo-rules.toml (mek-github's `repoRules()`). Without `cli`, as lock-rules.
-repo-rules = { version = "=0.4.0", default-features = false }
+repo-rules = { version = "=0.5.1", default-features = false }
 # Secret scanning and redaction before content leaves a machine (mek-cli) and after it arrives
 # (mek-server). Pinned exactly: the report shape is the cross-repo contract. No features, so the
 # `default-features = false` is a statement, not a change.

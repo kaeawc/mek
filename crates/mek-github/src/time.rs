@@ -1,4 +1,4 @@
-//! Timestamps GitHub sends, and wall-clock milliseconds from mek's clock.
+//! Timestamps GitHub sends and takes, and wall-clock milliseconds from mek's clock.
 
 use mek_core::clock::Clock;
 
@@ -100,6 +100,35 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     era.checked_mul(146_097)?.checked_add(doe)?.checked_sub(719_468)
 }
 
+/// `ms` since the Unix epoch as RFC 3339 in UTC with milliseconds, like `2026-12-15T18:20:00.000Z`: what GitHub
+/// takes for a check's `started_at` and `completed_at`. `None` before 1970 or after the year 9999.
+pub(crate) fn rfc3339(ms: i64) -> Option<String> {
+    if ms < 0 {
+        return None;
+    }
+    let (days, in_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    let (year, month, day) = civil_from_days(days)?;
+    if year > 9999 {
+        return None;
+    }
+    let (hour, minute, second, millis) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
+    Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"))
+}
+
+/// The civil date of a day since 1970-01-01 (Howard Hinnant's algorithm), with checked math.
+fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {
+    let z = days.checked_add(719_468)?;
+    let era = z.div_euclid(146_097);
+    let doe = z.checked_sub(era.checked_mul(146_097)?)?;
+    let yoe = doe.checked_sub(doe / 1_460)?.checked_add(doe / 36_524)?.checked_sub(doe / 146_096)? / 365;
+    let doy = doe.checked_sub(yoe.checked_mul(365)?.checked_add(yoe / 4)?.checked_sub(yoe / 100)?)?;
+    let mp = doy.checked_mul(5)?.checked_add(2)? / 153;
+    let day = doy.checked_sub(mp.checked_mul(153)?.checked_add(2)? / 5)?.checked_add(1)?;
+    let month = if mp < 10 { mp.checked_add(3)? } else { mp.checked_sub(9)? };
+    let year = yoe.checked_add(era.checked_mul(400)?)?.checked_add(i64::from(month <= 2))?;
+    Some((year, month, day))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +142,22 @@ mod tests {
         assert_eq!(rfc3339_ms("2023-11-14T22:13:20.123Z"), Some(1_700_000_000_123));
         assert_eq!(rfc3339_ms("2023-11-14T23:13:20+01:00"), Some(1_700_000_000_000));
         assert_eq!(rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+    }
+
+    /// What mek sends reads back as the same moment, on days around leap years and month ends too.
+    #[test]
+    fn writes_what_github_takes() {
+        assert_eq!(rfc3339(1_700_000_000_123).as_deref(), Some("2023-11-14T22:13:20.123Z"));
+        assert_eq!(rfc3339(0).as_deref(), Some("1970-01-01T00:00:00.000Z"));
+        assert_eq!(rfc3339(-1), None);
+        assert_eq!(rfc3339(253_402_300_800_000), None, "the year 10000");
+        for text in ["2024-02-29T23:59:59.999Z", "2000-03-01T00:00:00.000Z", "2100-12-31T12:00:00.000Z", "2026-12-19T05:05:33.000Z"] {
+            let ms = rfc3339_ms(text).expect("a time");
+            assert_eq!(rfc3339(ms).as_deref(), Some(text));
+        }
+        for ms in (0..400 * 366).map(|day| day * 86_400_000 + 3_723_004) {
+            assert_eq!(rfc3339(ms).and_then(|text| rfc3339_ms(&text)), Some(ms), "{ms}");
+        }
     }
 
     #[test]

@@ -1264,12 +1264,13 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock-rules"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97896a9c88b6d443acd11eef234ea4ac54fb14e413589e9fc9729cf8d495c406"
+checksum = "399f4ac02337264ef8d8acf13d1afa43979a50e380ff09b2235531abc553ced2"
 dependencies = [
  "serde",
  "toml",
+ "toml_parser",
 ]
 
 [[package]]
@@ -1336,6 +1337,9 @@ dependencies = [
  "clap",
  "erk-store",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "mek-accounts",
  "mek-cli",
  "mek-client",
@@ -1344,6 +1348,7 @@ dependencies = [
  "mek-git",
  "mek-github",
  "mek-jobs",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-server",
@@ -1353,6 +1358,7 @@ dependencies = [
  "mek-tls",
  "pgmem",
  "psychoscript",
+ "ring",
  "serde_json",
  "tokio",
  "tracing",
@@ -1366,6 +1372,7 @@ dependencies = [
  "base64",
  "mek-core",
  "mek-db",
+ "mek-ux",
  "ring",
  "serde",
  "serde_json",
@@ -1485,11 +1492,13 @@ dependencies = [
  "base64",
  "bytes",
  "ci-verdict",
+ "futures-util",
  "http",
  "lock-rules",
  "mek-client",
  "mek-core",
  "mek-git",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-telemetry",
@@ -1529,9 +1538,18 @@ dependencies = [
 name = "mek-machines"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http",
+ "mek-client",
  "mek-core",
+ "mek-db",
+ "ring",
+ "serde",
+ "serde_json",
  "tear-pbt",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1578,6 +1596,7 @@ dependencies = [
  "mek-db",
  "mek-github",
  "mek-jobs",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-settings",
@@ -1794,9 +1813,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "one-unit"
-version = "0.3.3"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69db0936af57dfb01cd992922b19429ab953c18dcebaa0f9d0f64fb0d92227e2"
+checksum = "61219681b7b838477847e701f79a3e7d1f127712370b70d937e18e5b7365e0fc"
 
 [[package]]
 name = "openssl-probe"
@@ -2675,9 +2694,9 @@ dependencies = [
 
 [[package]]
 name = "repo-rules"
-version = "0.4.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e60b8bd0688baa890578b073702afad303998260928f5a6e2fcc743a603b87"
+checksum = "edd1a0e58a2a4d4237d489b6de3159260062fe0b407679d2d66e72ade64d3bbf"
 dependencies = [
  "anyhow",
  "globset",

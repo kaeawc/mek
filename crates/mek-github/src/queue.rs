@@ -117,16 +117,28 @@ impl Queue {
     }
 
     /// The next job. With `closing`, an empty queue closes, and takes no more.
+    #[cfg(test)]
     pub(crate) fn take(&self, closing: bool) -> Option<Job> {
+        self.take_except(closing, &[])
+    }
+
+    /// The first job that isn't the same as one in `busy`, which stays waiting: the worker looks at a pull
+    /// request once at a time, and at different ones at once. With `closing`, an empty queue closes.
+    pub(crate) fn take_except(&self, closing: bool, busy: &[Job]) -> Option<Job> {
         let mut waiting = lock(&self.waiting);
-        let job = waiting.jobs.pop_front();
-        waiting.closed |= closing && job.is_none();
+        let job = waiting.jobs.iter().position(|job| !busy.contains(job)).and_then(|at| waiting.jobs.remove(at));
+        waiting.closed |= closing && waiting.jobs.is_empty() && busy.is_empty();
         job
     }
 
     /// Resolves when a job was added since the last call.
     pub(crate) async fn added(&self) {
         self.wake.notified().await;
+    }
+
+    /// Whether a job the same as `job` waits.
+    pub(crate) fn has(&self, job: &Job) -> bool {
+        lock(&self.waiting).jobs.contains(job)
     }
 
     pub(crate) fn len(&self) -> usize {

@@ -16,6 +16,13 @@ database faked in its tests. [Reference](#reference), the second half, is for lo
 - A fork never gets a machine. mek answers what needs none, and GitHub's runners do the rest.
 - mek spends at most $25 a month and enforces it. At the limit it starts the repository's `ci.yml`
   on GitHub's runners instead, so its GitHub App may write to Actions.
+- Jobs that need macOS run on the owner's own Mac through a runner that asks mek for work over an
+  outgoing connection, only for the owner's repositories, each slot as its own macOS user with no
+  network (2026-12-18, #231; [runners.md](runners.md)). Windows and KVM hosts follow the same way.
+- A cargo job starts warm on a slot: for a repository the operator names, a few Fly machines that stop
+  between jobs, each with its own volume holding that repository's build, read by its later jobs only. A
+  job with every slot busy waits a second over how long slots have usually taken to come (at most 90 s), then gets a clean machine (2026-12-19, #162, over forking main's volume
+  for each job, which Fly does in about 18 s and then reads over the network; [machines.md](machines.md#warm-slots)).
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account. People's own
   accounts, with an email address, a password and two-factor, are coming ([accounts.md](accounts.md)).
 
@@ -56,9 +63,15 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
 - The $25 covers CI and mek's server, not grotz (#58). Grotz has its own spending alert and sleeps when idle; mek
   reports the grotz time its own jobs caused (from grotz's history, by client) but does not enforce it. Hosting git
   data has a budget of its own, not set yet.
+- A job that needs downloads gets a fetch phase, then runs offline (owner, 2026-12-18,
+  [#230](https://github.com/tinkworks/mek/issues/230)). With the network, mek's code downloads files it pins by
+  SHA-256 and restores a cache kept by the hash of the files that declare it; then the job's `prepare` commands
+  (`bazel fetch`) run; then the command runs with no network. Only main writes main's level of that cache
+  ([machines.md](machines.md#the-fetch-phase)). First user: simee's `ondevice-android`, a Bazel build.
 
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
-Fly for itself, its own server included.
+Fly for itself, its own server included. And a machine's system packages are mek's: a short list in mek's
+image ([machines.md](machines.md)), which a repository asks to grow; adding one is a mek release ([#164](https://github.com/tinkworks/mek/issues/164), 2026-12-19).
 
 Everything else is a **proposal**.
 
@@ -278,19 +291,22 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 
 | Function | Does | With |
 | --- | --- | --- |
-| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell) | ci-verdict and one-unit, no machine |
-| `lockRules({ warn, allowDuplicate, second })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list) | lock-rules, no machine |
+| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell), and the workspace's crates that can behave differently on macOS than on Linux (`reach.platforms.macos.crates`, each with `why`) | ci-verdict and one-unit, no machine |
+| `lockRules({ warn, allowDuplicate, second, stale })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list); when a lockfile changed, checks that each one `stale` names is in step with `Cargo.lock` | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
 | `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
-| `format({ files, workspace })` | rustfmt | the repository's toolchain |
+| `format({ files, workspace })` | rustfmt: `files` alone, or else every package of the workspace at once (`mek tool fmt`; simee's 44 packages in 4.0 s on 4 cores against `cargo fmt --check`'s 14.5 s, measured 2026-12-19 in a cloud container) | the repository's toolchain |
 | `lint({ features, target, ... })` | clippy, warnings fail; takes the build options below | the toolchain |
-| `check({ packages, target, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below | the toolchain |
+| `check({ packages, target, locked, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below. `locked: true` checks only that `Cargo.lock` is in step with the manifests (`cargo metadata --locked`, nothing compiled) and takes only `workspace` | the toolchain |
 | `docs({ features, ... })` | rustdoc, broken links fail; takes the build options below | the toolchain |
-| `test({ features, packages, env, profile, threads, ignored, filter, workspace })` | the tests; `ignored` is `"only"` or `"include"`, `filter` a nextest filterset, `threads` 1 to 64 | nextest |
+| `test({ features, packages, env, profile, threads, ignored, filter, partition, workspace })` | the tests; `ignored` is `"only"` or `"include"`, `filter` a nextest filterset, `threads` 1 to 64, `partition` `"m/n"` runs every n-th test from the m-th (nextest's `count:`), so n machines share one build's tests | nextest |
+| `coverage({ floor, runs, ... })` | line coverage of the tests, failing under `floor` percent; takes `test`'s options, or `runs`, a list of up to 8 objects of a run's own (`features`, `packages`, `profile`, `threads`, `ignored`, `filter`, `noDefaultFeatures`) whose coverage is merged into one report | cargo-llvm-cov and nextest, pinned in mek's image |
+| `features({ runs })` | whether 2 to 8 runs, each a call of `lint`, `check`, `docs` or `test` with its `features`, `noDefaultFeatures`, `packages` and `profile`, build every registry dependency with the same features: one that differs is rebuilt, with all above it, by the next command on one target directory. Reads each command's unit graph, compiles nothing | the toolchain |
+| `pythonTest({ paths })` | `python3 -I -m unittest discover -s` each directory `paths` names | Ubuntu's python3 |
 | `textLint()` | spelling and links (typos, relative links in the Markdown) | pinned in mek's image |
-| `shellLint()` | shell scripts and workflows (shellcheck, actionlint, zizmor) | pinned in mek's image |
-| `shellTest({ paths })` | the shell scripts' own tests (`scripts/*.test.sh`, or the `.sh` globs `paths` names); the lint is `shellLint` | pinned in mek's image |
+| `shellLint({ tools })` | shell scripts and workflows: shellcheck and `shfmt -d` over the scripts `shfmt -f` finds (less what `.editorconfig` ignores), actionlint and zizmor over `.github/workflows`, `yamllint --strict` where the repository has a yamllint config; `tools` picks some, in that order | pinned in mek's image |
+| `shellTest({ paths })` | the shell scripts' own tests, each run with `bash` from the root (`scripts/*.test.sh`, or the globs `paths` names, `**` across directories); none matching fails; the lint is `shellLint` | pinned in mek's image |
 | `checkUnsafe()` | `unsafe` only in the crates the repository lists as boundaries | no machine |
 | `verify({ check })` | `check` is `"tla"` (TLC on the specs) or `"loom"` (the `cfg(loom)` tests); nothing else, and no default | Java and the pinned `tla2tools.jar`; the toolchain |
 | `dependencyPolicy()`, `unusedDependencies()`, `publicApi()` | cargo-deny, cargo-shear, cargo-semver-checks | pinned in mek's image |
@@ -311,6 +327,9 @@ pass cargo (#163):
   `PATH`, `HOME` or `LD_PRELOAD`, and no value with `://`.
 - `workspace`: the directory of another workspace in the repository, such as `desktop`; the root's by default.
 
+A function that needs more than one command runs `mek tool` on the machine, mek's own code (`apps/mek/src/cmd/tool.rs`),
+never a script of the repository's. Each function's command is built from its options in `crates/mek-github/src/commands.rs`.
+
 Every option is one of the job's inputs, and none is a command, a URL or a version: a name with spaces, quotes or `=`,
 a path with `..` and a target not in the list are refused.
 
@@ -320,8 +339,14 @@ ready.
 one-unit isn't a function of its own: `plan({ reach: true })` asks its library which crates a change reaches,
 from the workspace's `Cargo.toml` files and `Cargo.lock` with no checkout, and a path that `nothing` covers reaches
 none. It answers wider than a checkout would, never narrower: every edge of `Cargo.lock` counts, dev-dependencies
-too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. mek
-also uses one-unit after main goes red, to find the merge that broke a test.
+too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. The
+same call answers which crates can behave differently on macOS than on Linux (`reach.platforms.macos`, #232), so a
+repository needs no hand-kept list of the crates to test on a Mac: one-unit scans every Rust, C and C++ file of the
+workspace's crates for cfgs that differ, target-specific dependencies, build scripts that read the target and the
+crates that use those, read from mek's mirror (never file by file through GitHub's API; without a mirror it answers
+every crate). On simee's 1,613 Rust files (34.5 MB) that is about 0.3 s of reading and 0.13 s of scanning (a 4-core
+Linux VM, 2026-12-19, `git cat-file --batch` and one-unit's `platforms` in a release build). mek also uses one-unit
+after main goes red, to find the merge that broke a test.
 
 There is no function that runs the repository's own code besides its tests and `shellTest`'s scripts, which could download a tool:
 that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't

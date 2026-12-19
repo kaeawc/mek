@@ -24,6 +24,7 @@ argon2.workspace = true
 base64.workspace = true
 mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
+mek-ux.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true

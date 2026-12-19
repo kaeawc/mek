@@ -38,6 +38,8 @@ exceptions = [
     { crate = "erk-store", allow = ["FSL-1.1-ALv2"] },
     # A sibling tinkworks tool: its library answers `plan({ reach: true })` (#159).
     { crate = "one-unit", allow = ["FSL-1.1-ALv2"] },
+    # A sibling tinkworks tool: its library answers `repoRules()`; 0.5 moved it to mek's own license, as ci-verdict.
+    { crate = "repo-rules", allow = ["FSL-1.1-ALv2"] },
 ]
 
 # mek's own crates are FSL-1.1-ALv2, which isn't in `allow`: they set `publish = false`, so they are

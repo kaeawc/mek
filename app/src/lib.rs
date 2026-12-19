@@ -21,6 +21,7 @@ pub mod session;
 pub mod surfaces;
 pub mod twin;
 pub mod ui;
+pub mod welcome;
 
 use mek_ux::{ACTIONS, SURFACES, Scope, TABS};
 use rune::lazy::{LazyError, LazyState, LazyView};
@@ -264,6 +265,10 @@ pub struct State {
     pub theme: ThemeMode,
     /// Where the tab list sits from a tablet up.
     pub tab_place: TabPlace,
+    /// What this person calls a proposed change; `None` until they pick ([`welcome`]).
+    pub term: Option<mek_ux::term::Term>,
+    /// The question after sign-up is showing ([`welcome::view`]).
+    pub welcome: bool,
     pub palette: Option<Palette>,
     /// What the last action said.
     pub toast: Option<String>,
@@ -285,6 +290,15 @@ pub struct State {
     pub hints_seen: Vec<&'static str>,
     /// Inbox: how many decisions `inbox.done` has cleared from the top.
     pub cleared: usize,
+    /// The pipeline graph's camera (`None`: the whole graph fits), its viewport's size, its folded
+    /// stages, the slowest path marked, the job being inspected (`None`: the first red one) and
+    /// the pan where a drag began.
+    pub pipe: Option<mek_ux::graph::Camera>,
+    pub pipe_view: [f32; 2],
+    pub pipe_folded: Vec<usize>,
+    pub pipe_slowest: bool,
+    pub pipe_job: Option<usize>,
+    pub pipe_grab: [f32; 2],
     /// In the choices, the card whose evidence is open.
     pub evidence: Option<usize>,
     /// The card hovered or focused: the desktop's right pane previews its evidence.
@@ -369,6 +383,8 @@ impl State {
             slots: SURFACES.iter().map(|sf| slot_for(sf.chunk).unwrap_or_else(|| panic!("no loader for {}", sf.chunk))).collect(),
             theme: ThemeMode::System,
             tab_place: TabPlace::Side,
+            term: None,
+            welcome: false,
             palette: None,
             toast: None,
             ran: Vec::new(),
@@ -393,6 +409,12 @@ impl State {
             repo_query: TextEdit::new(""),
             recent: REPOS.iter().map(|r| r.to_string()).collect(),
             cleared: 0,
+            pipe: None,
+            pipe_view: [0.0, 0.0],
+            pipe_folded: Vec::new(),
+            pipe_slowest: false,
+            pipe_job: None,
+            pipe_grab: [0.0, 0.0],
             evidence: None,
             preview: None,
             detail_open: false,
@@ -404,7 +426,9 @@ impl State {
             held: None,
         };
         #[cfg(target_arch = "wasm32")]
-        if let Some(r) = rune::web::current_url().as_deref().and_then(parse_route) {
+        if rune::web::current_url().as_deref().is_some_and(welcome::is_welcome) {
+            s.welcome = true;
+        } else if let Some(r) = rune::web::current_url().as_deref().and_then(parse_route) {
             s.apply(r);
             s.store();
         }
@@ -917,7 +941,7 @@ fn perform(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         _ => {}
     }
     s.last = Some(a.id);
-    s.toast = Some(format!("{} · Done", a.label));
+    s.toast = Some(format!("{} · Done", ui::say(a.label)));
     true
 }
 
@@ -1174,14 +1198,26 @@ pub fn palette_rows(query: &str) -> Vec<PaletteRow> {
 pub fn palette_rows_at(query: &str, phone: bool) -> Vec<PaletteRow> {
     let q = query.trim().to_lowercase();
     let hit = |hay: &str| q.is_empty() || q.split_whitespace().all(|w| hay.to_lowercase().contains(w));
-    let mut rows: Vec<PaletteRow> =
-        ACTIONS.iter().filter(|a| hit(&format!("{} {} {}", a.label, a.id, a.cli()))).map(|a| PaletteRow::Action(a.id)).collect();
-    rows.extend(SURFACES.iter().enumerate().filter(|(_, s)| hit(&format!("go to {}", s.title))).map(|(i, _)| PaletteRow::Go(i)));
+    let mut rows: Vec<PaletteRow> = ACTIONS
+        .iter()
+        .filter(|a| hit(&format!("{} {} {} {}", a.label, ui::say(a.label), a.id, a.cli())))
+        .map(|a| PaletteRow::Action(a.id))
+        .collect();
+    rows.extend(
+        SURFACES
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| hit(&format!("go to {} {}", s.title, ui::say(s.title))))
+            .map(|(i, _)| PaletteRow::Go(i)),
+    );
     if !phone && hit(&format!("tabs tab list sidebar left top row {TABS_PLACE}")) {
         rows.push(PaletteRow::TabsPlace);
     }
     if hit(&format!("customize navigation tabs sidebar pin unpin preset solo team admin {NAV_CUSTOMIZE}")) {
         rows.push(PaletteRow::Nav);
+    }
+    if hit(&format!("call them word settings change requests pull requests cr pr {}", welcome::TERM_SWITCH)) {
+        rows.push(PaletteRow::Term);
     }
     if !phone {
         rows.extend(
@@ -1213,6 +1249,8 @@ pub enum PaletteRow {
     TabsPlace,
     /// [`NAV_CUSTOMIZE`]: opens "Customize navigation".
     Nav,
+    /// [`welcome::TERM_SWITCH`]: says pull requests instead of change requests, or back.
+    Term,
     /// An idea of the app, explained in a line; choosing it goes where it shows.
     Concept(usize),
     /// A thing found by name ([`FINDS`]): a change, code, a repository or an issue; choosing it opens it.
@@ -1321,6 +1359,7 @@ fn choose(s: &mut State, r: PaletteRow, tx: &mut Tx) {
             pane_action(s, PANE_ACTIONS[i].id, tx);
         }
         PaletteRow::TabsPlace => s.move_tabs(),
+        PaletteRow::Term => s.switch_term(),
         PaletteRow::Nav => s.sheet = Some(Sheet::Nav),
         PaletteRow::Find(i) => match FINDS[i].opens {
             Opens::Change(repo, n) => s.go_in(Some(repo), Some(n), "change", tx),
@@ -1718,7 +1757,7 @@ fn tab_item(s: &State, tb: &'static mek_ux::Tab, own: bool, p: &Pal) -> El {
     let mut item = row()
         .key(if own { format!("tab-{chunk}") } else { format!("nav-{chunk}") })
         .role("tab")
-        .label(tb.title)
+        .label(ui::say(tb.title))
         .a11y_selected(on)
         .focusable(true)
         .gap(ui::sp::X2)
@@ -1733,7 +1772,7 @@ fn tab_item(s: &State, tb: &'static mek_ux::Tab, own: bool, p: &Pal) -> El {
             tx.live_only();
         })
         .on_press(move |s: &mut State, tx: &mut Tx| s.go_at(level, chunk, tx))
-        .child(t(tb.title, if on { ui::strong() } else { ui::body() }, if on { p.ink } else { p.muted }))
+        .child(t(ui::say(tb.title), if on { ui::strong() } else { ui::body() }, if on { p.ink } else { p.muted }))
         .child(badge_el(level, chunk, p));
     if on {
         item = item.current(rune::Current::Page);
@@ -1754,7 +1793,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                     row()
                         .key(format!("act-{id}"))
                         .role("button")
-                        .label(a.label)
+                        .label(ui::say(a.label))
                         .focusable(true)
                         .w_full()
                         .h(48.0)
@@ -1768,7 +1807,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                             tx.dispatch_action(id);
                         })
                         .help(a.cli())
-                        .child(t(a.label, ui::body(), if ui::danger(id) { p.bad } else { p.ink }).grow(1.0).shrink()),
+                        .child(t(ui::say(a.label), ui::body(), if ui::danger(id) { p.bad } else { p.ink }).grow(1.0).shrink()),
                 );
             }
             "Actions"
@@ -1803,6 +1842,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                     .child(t(s.org.name, ui::body(), p.ink)),
             );
             list = list.child(theme_button(s, p).w_full().h(48.0));
+            list = list.child(welcome::setting_button(s, p).w_full().h(48.0));
             list = list.child(nav_customize_button(p).w_full().h(48.0));
             // A phone's tabs are always a row on top: nothing to move there.
             if ui::window_form() != Form::Phone {
@@ -1817,7 +1857,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                     row()
                         .key(format!("create-{id}"))
                         .role("button")
-                        .label(a.label)
+                        .label(ui::say(a.label))
                         .focusable(true)
                         .w_full()
                         .h(ui::hit(40.0))
@@ -1830,7 +1870,7 @@ fn sheet_view(s: &State, p: &Pal) -> Option<El> {
                             s.sheet = None;
                             s.run(id, tx);
                         })
-                        .child(t(a.label, ui::body(), p.ink)),
+                        .child(t(ui::say(a.label), ui::body(), p.ink)),
                 );
             }
             "Create"
@@ -2284,11 +2324,11 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
                 let keys = if cx.is_action_available(id) { cx.shortcut_label(id) } else { None }
                     .or_else(|| a.key.map(str::to_string))
                     .unwrap_or_default();
-                let title = SURFACES.iter().find(|sf| sf.chunk == a.surface()).map_or("", |sf| sf.title);
-                (format!("palette-row-{id}"), a.label.to_string(), title, keys, a.cli())
+                let title = SURFACES.iter().find(|sf| sf.chunk == a.surface()).map_or("", |sf| ui::say(sf.title));
+                (format!("palette-row-{id}"), ui::say(a.label).to_string(), title, keys, a.cli())
             }
             PaletteRow::Go(i) => {
-                (format!("palette-go-{}", SURFACES[i].chunk), format!("Go to {}", SURFACES[i].title), "", String::new(), {
+                (format!("palette-go-{}", SURFACES[i].chunk), format!("Go to {}", ui::say(SURFACES[i].title)), "", String::new(), {
                     let (g, v) = SURFACES[i].reads;
                     format!("mek {g} {v}")
                 })
@@ -2302,13 +2342,14 @@ fn palette_view(s: &State, cx: &Cx<State>, p: &Pal) -> Option<El> {
                 ("palette-tabs-place".into(), s.tab_place.action_label().to_string(), "Tabs", String::new(), String::new())
             }
             PaletteRow::Nav => ("palette-nav".into(), "Customize navigation".to_string(), "Tabs", String::new(), String::new()),
+            PaletteRow::Term => ("palette-term".into(), welcome::switch_label(s.term()), "You", String::new(), String::new()),
             PaletteRow::Find(i) => {
                 let f = &FINDS[i];
-                (format!("palette-find-{i}"), f.text.to_string(), f.kind, String::new(), f.cli.to_string())
+                (format!("palette-find-{i}"), f.text.to_string(), ui::say(f.kind), String::new(), f.cli.to_string())
             }
             PaletteRow::Concept(i) => {
                 let c = &CONCEPTS[i];
-                let title = SURFACES.iter().find(|sf| sf.chunk == c.chunk).map_or("", |sf| sf.title);
+                let title = SURFACES.iter().find(|sf| sf.chunk == c.chunk).map_or("", |sf| ui::say(sf.title));
                 (format!("palette-concept-{i}"), format!("{}: {}", c.name, c.line), title, String::new(), String::new())
             }
         };
@@ -2428,8 +2469,9 @@ const GUTTER: f32 = ui::sp::X1;
 
 /// What a pane's header says: where its view is, and which tab.
 pub fn pane_title(r: &Route) -> String {
-    let tab =
-        TABS.iter().find(|t| t.chunk == SURFACES[r.surface].chunk && t.scope == r.level).map_or(SURFACES[r.surface].title, |t| t.title);
+    let tab = ui::say(
+        TABS.iter().find(|t| t.chunk == SURFACES[r.surface].chunk && t.scope == r.level).map_or(SURFACES[r.surface].title, |t| t.title),
+    );
     match r.level {
         Scope::You => format!("Yours · {tab}"),
         Scope::Org => format!("{} · {tab}", r.owner),
@@ -2509,7 +2551,7 @@ fn pane_el(s: &State, cx: &mut Cx<State>, id: PaneId, size: Option<(f32, f32)>, 
     let many = size.is_some();
     ui::drawing_pane(ui::Drawing { id, focused, size }, || {
         let i = s.shown();
-        let title = SURFACES[i].title;
+        let title = ui::say(SURFACES[i].title);
         let route = if focused { s.here() } else { s.panes.view(id).map_or_else(|| s.here(), |v| v.route.clone()) };
         let body = LazyView::new(&s.slots[i])
             .region("surface", title)
@@ -2665,6 +2707,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = pal(s.dark(cx));
     let f = ui::form();
     ui::set_tabs_on_top(s.tab_place == TabPlace::Top);
+    ui::set_term(s.term());
+    if s.welcome {
+        return welcome::view(&p);
+    }
     let on_top = ui::tabs_on_top(ui::window_form());
     let mut main = col().key("main").role("main").grow(1.0).shrink().min_w(0.0).h_full().child(top(s, &p));
     if on_top {
@@ -2736,6 +2782,15 @@ macro_rules! scenes {
     ($($chunk:literal),* $(,)?) => {
         /// One scene per surface, for `--snap` renders: `--scene review`, `--scene billing-dark`.
         const SCENES: &[(&str, fn(&mut State))] = &[
+            ("welcome", |s: &mut State| s.welcome = true),
+            ("welcome-dark", |s: &mut State| {
+                s.welcome = true;
+                s.theme = ThemeMode::Dark;
+            }),
+            ("changes-pull-requests", |s: &mut State| {
+                s.surface = SURFACES.iter().position(|x| x.chunk == "changes").unwrap_or(0);
+                s.term = Some(mek_ux::term::Term::PullRequest);
+            }),
             $(
                 ($chunk, |s: &mut State| s.surface = SURFACES.iter().position(|x| x.chunk == $chunk).unwrap_or(0)),
                 (concat!($chunk, "-dark"), |s: &mut State| {

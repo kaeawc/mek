@@ -30,6 +30,7 @@ lock-rules.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
 mek-git.workspace = true
+mek-machines.workspace = true
 mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-telemetry.workspace = true
@@ -42,6 +43,7 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -49,4 +51,5 @@ tracing.workspace = true
 [dev-dependencies]
 mek-testkit.workspace = true
 tear-pbt.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

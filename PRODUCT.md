@@ -115,6 +115,11 @@ person is at, or the nearest broader one, so Changes in a repository is that rep
 list never shows a surface twice. A change's own tabs (Overview, Review, Checks, Files) always lead
 inside a change, and the open tab shows wherever it is. Arranging the list is the app's own action,
 like the panes, not a `mek` command.
+
+**Your word for a change** (owner, 2026-12-19). Sign-up asks each person whether they call a proposed
+change a change request (mek's word) or a pull request, and every label that names one says theirs:
+tabs, titles, actions, the palette ("Pull requests", "New pull request"). They switch it from the You
+menu or the palette; the account keeps it once the app signs in (docs/accounts.md). Commands keep their names (`mek pr ...`).
 What a surface used to switch with tabs of its own is content: settings' groups are sections, and
 review's lens and your repositories' saved views are a choice that opens in place.
 
@@ -348,6 +353,9 @@ part does not build or pass alone, mek names the unapproved hunks it depends on.
 - **Failures come with their cause.** The failing lines (test, assertion, compiler error) sit at the top,
   with the changed lines they point to and whether the same job fails on main. The full log is one step
   away.
+- **A change's failure says whose it is.** A change's Checks ask first whether what fails is this
+  change's fault: a job that fails the same way on main is main's, and the page names the change that
+  fixes it and offers to wait for it; one that fails only here is the change's own.
 - **Flaky is named, never hidden.** A test is called flaky only with evidence: it passed and failed on
   the same inputs. A flaky failure stays red with that evidence beside it; mek never retries it to
   green. Each repository has a list of flaky tests with owners.

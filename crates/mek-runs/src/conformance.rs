@@ -65,6 +65,7 @@ pub async fn run_all(s: Arc<dyn Store>) {
         work_that_begins_again_has_new_inputs(&*s),
         timing_round_trips(&*s),
         the_runs_at_a_commit_are_listed(&*s),
+        the_newest_runs_are_listed(&*s),
         a_job_knows_where_its_answer_came_from(&*s),
         no_copy_escapes_a_take_back(&s),
     );
@@ -516,6 +517,30 @@ pub async fn the_runs_at_a_commit_are_listed(s: &dyn Store) {
     opened_ids.reverse();
     opened_ids.truncate(crate::MAX_AT_HEAD);
     assert_eq!(listed.iter().map(|l| l.run.id).collect::<Vec<_>>(), opened_ids);
+}
+
+/// The newest runs of a repository, by its name in any case, newest first and at most `MAX_RECENT`; without a name,
+/// every repository's, among which this one's keep their order.
+pub async fn the_newest_runs_are_listed(s: &dyn Store) {
+    let runs: Vec<NewRun> =
+        (0..=crate::MAX_RECENT).map(|n| about("conformance/Recent", Scope::Pull(9), u8::try_from(n).expect("small"))).collect();
+    let mut ids = Vec::new();
+    for run in &runs {
+        let held = opened(s, run).await;
+        let job = s.call(held, &call("lint", false, None)).await.expect("call");
+        s.finish(held, job.id, 1, &answer(Outcome::Passed)).await.expect("finish");
+        s.end(held, Ending::Done, "").await.expect("end");
+        ids.push(held.run());
+    }
+    s.end(opened(s, &about("conformance/recent-other", Scope::Main, 1)).await, Ending::Done, "").await.expect("end");
+    ids.reverse();
+    let listed = s.recent(Some("CONFORMANCE/recent")).await.expect("recent");
+    assert_eq!(listed.iter().map(|l| l.run.id).collect::<Vec<_>>(), ids[..crate::MAX_RECENT], "newest first, this repository only");
+    assert!(listed.iter().all(|l| l.jobs.len() == 1 && l.run.outcome == Some(Outcome::Passed)), "{listed:?}");
+    let all = s.recent(None).await.expect("recent");
+    let mine: Vec<RunId> = all.iter().map(|l| l.run.id).filter(|id| ids.contains(id)).collect();
+    assert!(mine.windows(2).all(|w| w[0] > w[1]), "newest first: {mine:?}");
+    assert!(all.len() <= crate::MAX_RECENT);
 }
 
 pub async fn many_at_once_agree(s: &Arc<dyn Store>) {

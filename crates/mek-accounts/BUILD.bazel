@@ -6,5 +6,8 @@ mek_library(
     name = "mek-accounts",
     # The e2e suite runs the Store contract suite; Cargo turns this on for every test build too.
     crate_features = ["conformance"],
-    deps = ["//crates/mek-core"],
+    deps = [
+        "//crates/mek-core",
+        "//crates/mek-ux",
+    ],
 )

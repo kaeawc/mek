@@ -17,7 +17,7 @@ mail is set up ([Mail](#mail)).
 3. **Authenticator app (TOTP) and recovery codes**, and sudo mode: a fresh password or second factor before
    anything sensitive, kept for 2 hours (migration `000015_two_factor`). Built.
 4. **Passkeys and security keys** (WebAuthn), for sign-in without a password, as the second step after
-   one, and for sudo mode (migration `000017_passkeys`). Built. `webauthn-rs` needs OpenSSL, which mek
+   one, and for sudo mode (migration `000019_passkeys`). Built. `webauthn-rs` needs OpenSSL, which mek
    doesn't build with, so mek verifies ES256 and Ed25519 itself on `ring` (`webauthn.rs`, `cbor.rs`).
 5. **Devices and the security log**: every signed-in device with sign-out of one or all, every sign-in,
    failure and security change, and account deletion.
@@ -85,9 +85,30 @@ mail is set up ([Mail](#mail)).
 
 `GET /api/account`, and `POST` to `/api/account/` `signup`, `signin`, `signin/code`, `signout`, `sudo`,
 `2fa/totp`, `2fa/totp/confirm`, `2fa/recovery`, `2fa/off`, `verify`, `verify/resend`, `reset/start`,
-`reset`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge` and `passkey/signin`,
-and `GET /api/account/passkeys`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
+`reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge` and
+`passkey/signin`, and `GET /api/account/passkeys`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
 and `/app/account/reset#<token>`, the app's pages of step 6.
+
+## Change request or pull request
+
+The owner's decision (2026-12-19): sign-up asks each person what they call a proposed change, a change
+request (mek's own word) or a pull request, and the app says their word in every label that names one:
+tabs, titles, actions and the palette. They change it in their settings (the "You" menu and the palette).
+
+- The sign-up form may send `"term"` with the address and password; a sign-up for a taken address keeps
+  nobody's answer, as it changes nothing else. If keeping it fails, the sign-up still succeeds and mails
+  its link; the answer is asked again. `GET /api/account` answers `"term": null` until the person picks;
+  `POST /api/account/term` changes it.
+- Like the verification link's write, keeping the answer is work only a new account's sign-up does, so the
+  two answers can differ in time by one write. The Argon2id hash both do dwarfs it.
+- **Not wired yet:** the app doesn't sign in (#63, step 6), so today the welcome opens only at its
+  address, `/app/welcome`, and the word it picks lasts for the window. With sign-in, the app sends the
+  sign-up's answer, opens the welcome when `term` is `null`, reads the word from `GET /api/account` and
+  posts a switch to `/api/account/term`.
+- It is a preference, not a security change: it needs no sudo mode and mails no one. It is kept in
+  `mek_account_term` (migration `000018_account_term`), one row per account that picked.
+- The words are `mek_ux::term`: a new label of the app that names a change fails its test until it says
+  both. Commands keep their names (`mek pr ...`), so a script works whoever runs it.
 
 ## Mail
 

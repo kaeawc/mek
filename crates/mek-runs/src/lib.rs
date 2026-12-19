@@ -499,6 +499,9 @@ pub type Seen = (Run, Vec<Job>);
 /// The most runs [`Store::at_head`] returns.
 pub const MAX_AT_HEAD: usize = 20;
 
+/// The most runs [`Store::recent`] returns.
+pub const MAX_RECENT: usize = 50;
+
 /// When a run or a job began and ended, in milliseconds since the Unix epoch. `None` when it hasn't
 /// ended, and both when the store keeps no time (a [`MemStore`] without a clock).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -570,6 +573,11 @@ pub trait Store: Send + Sync {
     /// repository, not its number; a commit is in one repository's history, so a name given to
     /// another repository later doesn't mix their runs.
     fn at_head<'a>(&'a self, name: &'a str, head: &'a Commit) -> BoxFut<'a, Result<Vec<Listed>, Error>>;
+
+    /// The newest runs of the repository that was named `name` (in any case) when they were opened, or of
+    /// every repository without one: newest first, at most [`MAX_RECENT`], each with its jobs and times as
+    /// [`Store::at_head`] gives them. What mek's runs page shows.
+    fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>>;
 }
 
 fn no_such_job(job: JobId) -> Error {

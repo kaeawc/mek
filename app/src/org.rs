@@ -228,6 +228,24 @@ impl Org {
         got
     }
 
+    /// Every level that sets `key` for `repo`, outermost first: the org, each directory, the
+    /// repository. The last is what `resolve` gives; the one before it is what that replaces.
+    pub fn layers(&self, repo: &str, key: &str) -> Vec<(&'static str, From)> {
+        let find = |rules: &'static [Rule]| rules.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        let mut got: Vec<(&'static str, From)> = find(self.rules).map(|v| (v, From::Org)).into_iter().collect();
+        let mut path = Vec::new();
+        for d in self.dirs_of(repo).unwrap_or_default() {
+            path.push(d.name);
+            if let Some(v) = find(d.rules) {
+                got.push((v, From::Dir(path.join("/"))));
+            }
+        }
+        if let Some((_, _, v)) = self.repo_rules.iter().find(|(r, k, _)| *r == repo && *k == key) {
+            got.push((v, From::Repo));
+        }
+        got
+    }
+
     /// The repositories whose name contains `q`, case ignored, in tree order.
     pub fn find(&self, q: &str) -> Vec<&'static str> {
         let q = q.trim().to_lowercase();
@@ -238,6 +256,16 @@ impl Org {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layers_name_every_level_that_sets_a_key_and_end_with_the_winner() {
+        let l = NORTHWIND.layers("ledger", "review.required");
+        assert_eq!(l, vec![("1 person", From::Org), ("2 people", From::Dir("payments".into()))]);
+        assert_eq!(l.last().cloned(), NORTHWIND.resolve("ledger", "review.required"));
+        let m = NORTHWIND.layers("ledger", "ci.machine");
+        assert_eq!(m.iter().map(|x| x.0).collect::<Vec<_>>(), ["shared-cpu-1x", "shared-cpu-2x"]);
+        assert_eq!(NORTHWIND.layers("handbook", "billing.limit"), vec![("$25.00", From::Org)]);
+    }
 
     /// An org with a directory inside a directory, and one with no repository under it.
     static NESTED: Org = Org {

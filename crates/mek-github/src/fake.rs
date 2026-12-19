@@ -488,6 +488,11 @@ impl FakeGithub {
         lock(&self.state).reads.clone()
     }
 
+    /// How many installation tokens the fake gave out.
+    pub fn tokens_issued(&self) -> usize {
+        lock(&self.state).tokens.len()
+    }
+
     /// Every token the fake gave out or was shown: what must not be in a log.
     pub fn credentials(&self) -> Vec<String> {
         let state = lock(&self.state);
@@ -508,6 +513,12 @@ impl FakeGithub {
             && time("iat") <= now
             && now < time("exp")
             && time("exp").saturating_sub(time("iat")) <= 600
+    }
+
+    /// A check that would start after GitHub's now, which GitHub refuses.
+    fn starts_after_now(&self, check: &Value) -> bool {
+        let now = i64::try_from(self.clock.unix().as_millis()).unwrap_or(i64::MAX);
+        check["started_at"].as_str().is_some_and(|at| crate::time::rfc3339_ms(at).is_none_or(|ms| ms > now))
     }
 
     /// Answers a request, or doesn't. `path` has the query.
@@ -533,10 +544,14 @@ impl FakeGithub {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let answer = if path == format!("/app/installations/{INSTALLATION}/access_tokens") && *method == Method::POST {
             if self.is_app(&bearer) { state.token(&body) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if path == format!("/repos/{REPOSITORY}/installation") && *method == Method::GET {
+            if self.is_app(&bearer) { ok(&json!({"id": INSTALLATION})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if path == "/app" && *method == Method::GET {
             if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {
             refused(StatusCode::UNAUTHORIZED)
+        } else if *method == Method::POST && path == format!("/repos/{REPOSITORY}/check-runs") && self.starts_after_now(&body) {
+            refused(StatusCode::UNPROCESSABLE_ENTITY)
         } else if let Some(rest) = path.strip_prefix(&format!("/repos/{REPOSITORY}")) {
             state.repository(method, rest, headers, body)
         } else {
