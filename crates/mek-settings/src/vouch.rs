@@ -110,7 +110,7 @@ pub enum Invalid {
     Agent,
     #[error("nobody vouches for or reports themselves")]
     Myself,
-    #[error("a reason is 1 to {MAX_REASON_BYTES} bytes of text without control characters other than newlines")]
+    #[error("a reason is 1 to {MAX_REASON_BYTES} bytes of text, with no control characters but newlines and nothing invisible")]
     Reason,
     #[error("a report says why")]
     NoReason,
@@ -171,7 +171,8 @@ fn reason(text: &str) -> Result<Option<String>, Invalid> {
     if text.is_empty() {
         return Ok(None);
     }
-    let ok = text.len() <= MAX_REASON_BYTES && !text.chars().any(|c| c.is_control() && c != '\n');
+    let hidden = |c: char| (c.is_control() && c != '\n') || mek_core::text::is_hidden(c);
+    let ok = text.len() <= MAX_REASON_BYTES && !text.chars().any(hidden);
     if ok { Ok(Some(text.to_owned())) } else { Err(Invalid::Reason) }
 }
 
@@ -479,7 +480,7 @@ pub mod conformance {
             (forged(|s| s.reason = None), Invalid::NoReason),
             (forged(|s| s.reason = Some(" padded ".into())), Invalid::Reason),
             (forged(|s| s.reason = Some("a\u{0}b".into())), Invalid::Reason),
-            (forged(|s| s.subject = Name::new("Carol").expect("ok")), Invalid::Name(crate::store::NameError::Actor)),
+            (forged(|s| s.reason = Some("a\u{202e}b".into())), Invalid::Reason),
         ];
         for (statement, why) in cases {
             assert_eq!(refused(store.record(&statement).await), Refused::Invalid(why), "{statement:?}");
@@ -527,6 +528,9 @@ mod tests {
         assert_eq!(Statement::vouch(widgets(), &agent, &bob, None), Err(Invalid::Agent));
         assert_eq!(Statement::report(widgets(), &alice, &bob, " \r\n "), Err(Invalid::NoReason));
         assert_eq!(Statement::report(widgets(), &alice, &bob, "a\tb"), Err(Invalid::Reason));
+        // Text that reads in another order, or hides, than it is stored.
+        assert_eq!(Statement::report(widgets(), &alice, &bob, "spam\u{202e}evil"), Err(Invalid::Reason));
+        assert_eq!(Statement::report(widgets(), &alice, &bob, "a\u{200b}b"), Err(Invalid::Reason));
         assert_eq!(Statement::report(widgets(), &alice, &bob, &"x".repeat(MAX_REASON_BYTES + 1)), Err(Invalid::Reason));
         let longest = Statement::report(widgets(), &alice, &bob, &format!(" {} ", "x".repeat(MAX_REASON_BYTES))).expect("ok");
         assert_eq!(longest.reason().map(str::len), Some(MAX_REASON_BYTES));

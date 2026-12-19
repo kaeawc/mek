@@ -6,7 +6,7 @@ recorded now and how scoring is meant to work once it comes with tot.
 
 ## What is recorded
 
-`mek_settings::vouch`, in memory or in Postgres (`mek_vouch`, migration `000014_vouches`):
+`mek_settings::vouch`, in memory or in Postgres (`mek_vouch`, migration `000024_vouches`):
 
 - **A statement** is a vouch or a report: who made it, about whom, in which project, when (the
   store's clock) and why, in the author's own words. A report must say why; a vouch may.
