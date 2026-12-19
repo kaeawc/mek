@@ -22,7 +22,7 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=first-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=first-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/app/target \
+    --mount=type=cache,id=first-app-target,target=/src/app/target \
     cd app && mkdir /first \
     && for theme in light dark; do \
         cargo run --locked -- --html "/first/$theme.html" --theme "$theme" \

@@ -2918,6 +2918,7 @@ fn the_page_agrees_with_the_app() {
     assert_eq!(hex("touch-action:pinch-zoom;background:#"), ui::pal(false).bg, "light canvas");
     assert_eq!(hex("html,body{background:#"), ui::pal(true).bg, "dark canvas");
     assert!(finish.contains(&format!("KEY = \"{}\"", first_frame::KEY)));
+    assert!(page.contains(&format!("localStorage.setItem('{}.variant'", first_frame::KEY)), "the variant the loader picked");
     let home = parse_route("/app/").expect("the home route");
     assert!(finish.contains(&format!("HOME_CHUNK = \"{}\"", SURFACES[home.surface].chunk)));
     assert!(finish.contains("HOME = \"/app\"") && BASE == "/app");
