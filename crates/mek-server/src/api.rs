@@ -560,7 +560,7 @@ mod tests {
         std::fs::write(build.join("index.html"), "<canvas data-rune-canvas></canvas>").expect("page");
         std::fs::write(build.join("review.0123456789ab.wasm"), b"\0asm").expect("chunk");
         std::fs::write(scratch.path().join("secret.html"), "outside").expect("outside");
-        let app = router(AppState::new(Config { app: Some(build), ..Config::default() }));
+        let app = router(AppState::new(Config { app: Some(build.clone()), ..Config::default() }));
 
         let (code, page) = answer(app.clone(), "GET", "/app/").await;
         assert_eq!((code, page.as_str()), (StatusCode::OK, "<canvas data-rune-canvas></canvas>"));
@@ -571,6 +571,36 @@ mod tests {
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/wasm");
         assert_eq!(resp.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
         assert!(resp.headers()[header::CONTENT_SECURITY_POLICY].to_str().is_ok_and(|p| p.contains("'wasm-unsafe-eval'")));
+        assert_eq!(resp.headers()[header::VARY], "accept-encoding");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "no copy, no encoding");
+
+        // The build's Brotli copy goes to a browser that takes it, the file itself to one that doesn't;
+        // the copy is never an address of its own.
+        std::fs::write(build.join("app_bg.wasm"), b"\0asm plain").expect("main");
+        std::fs::write(build.join("app_bg.wasm.br"), b"brotli bytes").expect("copy");
+        let get = |uri: &str, encoding: Option<&str>| {
+            let mut req = Request::builder().uri(uri);
+            if let Some(encoding) = encoding {
+                req = req.header(header::ACCEPT_ENCODING, encoding);
+            }
+            app.clone().oneshot(req.body(Body::empty()).expect("request"))
+        };
+        let resp = get("/app/app_bg.wasm?v=0123456789abcdef", Some("gzip, deflate, br")).await.expect("response");
+        assert_eq!(
+            (resp.headers()[header::CONTENT_ENCODING].to_str().ok(), resp.headers()[header::CONTENT_TYPE].to_str().ok()),
+            (Some("br"), Some("application/wasm"))
+        );
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable", "its address names its hash");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+        assert_eq!(&body[..], b"brotli bytes");
+        let resp = get("/app/app_bg.wasm", Some("gzip")).await.expect("response");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-cache", "a bare address may change");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+        assert_eq!(&body[..], b"\0asm plain");
+        let resp = get("/app/", Some("br")).await.expect("response");
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "the page is rewritten, never a copy");
+        assert_eq!(status(app.clone(), "GET", "/app/app_bg.wasm.br").await, StatusCode::NOT_FOUND);
         for outside in ["/app/../secret.html", "/app/%2e%2e/secret.html", "/app/.hidden.html", "/app/missing.wasm", "/app/key.pem"] {
             assert_eq!(status(app.clone(), "GET", outside).await, StatusCode::NOT_FOUND, "{outside}");
         }

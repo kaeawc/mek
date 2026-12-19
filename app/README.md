@@ -82,6 +82,7 @@ Until the backend is served, an action only says which `mek` command would run.
 - First visits cost what second ones do. Once the inbox is up, every other chunk loads, and idle
   turns lay out one surface's text ahead (`Tx::prepare_text`).
 - `src/surfaces/<chunk>.rs`: one surface per chunk, with fictional sample data.
+- `src/first_frame.rs`, `web/`: the first paint ("First load" below).
 
 ## Build
 
@@ -109,7 +110,45 @@ RUNE_CLI=<rune>/target/release/rune <rune>/scripts/web-build.sh mek-app --split 
 Rune revision the WebGL2 backend is retired, so a browser without WebGPU draws on the CPU canvas
 (`CpuFirst::Auto`). It still draws.
 
-`mek serve --app-dir app/target/web` serves the build under `/app/`.
+Then finish it for the first load (next section): export the first frame, light and dark, from a
+debug desktop build, and fill the page and the compressed copies (`web/finish.py` needs Python's
+`brotli`, Debian's `python3-brotli`):
+
+```bash
+for theme in light dark; do
+  cargo run -- --html target/first-$theme.html --theme $theme --html-widths 360,768,1024,1440 --html-template web/first-frame.html
+done
+python3 web/finish.py target/web --first-light target/first-light.html --first-dark target/first-dark.html
+```
+
+`mek serve --app-dir app/target/web` serves the build under `/app/`. `ci/Dockerfile` does all of this
+for the deployed image.
+
+## First load
+
+The page never says "Loading" (owner, 2026-12-19): its first paint is the app.
+
+- `web/index.html` is mek's page, which `web/finish.py` fills. Before any wasm arrives it draws a
+  frame of the app as plain HTML and CSS. At `/app/` that is the Inbox, laid out by the desktop
+  build without a GPU (Rune's `--html`) at 360, 768, 1024 and 1440 points, in the theme the browser
+  asks for. Elsewhere it is the view this browser last left at that address, if any
+  (`src/first_frame.rs`: kept in `localStorage` when the page is hidden or left, one view, at most
+  384 KiB, never a split, a sheet or the palette). Rune swaps it for the live app at its first frame.
+- The same script starts every download the app needs at once: main's wasm of the variant
+  `loader.js` will pick (WebGPU when `navigator.gpu` is there), its JS, the chunk loader, the
+  manifest, `shared` and the opened surface's chunk. Without it they waited on the loader's GPU
+  probe and then on each other.
+- `mek serve` sends a Brotli copy (quality 11) of every wasm, script, manifest and font to a
+  browser that takes it, and gzip (level 9) to one that only takes gzip. Before, it gzipped each
+  response itself at the default level. An address that carries its hash (`?v=`, or a chunk's
+  name) is cached for good.
+- A surface whose chunk is still on its way shows its title and the shape of its rows.
+
+Tried and not taken, measured on 2026-12-19 in a 4-vCPU cloud container (shared, so its times are
+rough): binaryen's `wasm-opt` (version 126) at `-Oz` makes `main` smaller raw (11.8 MB) and larger
+in Brotli (3.93 MB against 3.78 MB), and `--opt-by brotli` keeps `main` as it is; Rune's nightly
+`--build-std` saves 3% of Brotli (3.67 MB) at the cost of a nightly toolchain and every panic's
+message. `main` is Rune's runtime: a smaller first download needs a smaller Rune.
 
 ## Measured
 
@@ -125,6 +164,21 @@ All of these were measured on 2026-12-17 on an Apple M3 Max, with no `wasm-opt` 
 | Smallest surface chunk (settings) | same | 8,179 B raw, 3,018 Brotli |
 | Rune's own `examples/web-split`, `main` | `web-build.sh web-split --split` in the Rune checkout | 18,787,505 B raw, 5,132,278 Brotli |
 | Desktop release build | `cargo build --release` (warm dependencies) | 109 s; binary 44,626,496 B |
+
+Measured on 2026-12-19 in a 4-vCPU cloud container (a shared machine), with headless Chromium
+(Playwright) on `mek serve` (release) at `127.0.0.1`, the network emulated by Chrome at a 40 ms round
+trip, caches off, `?renderer=webgl` so both pages take the same variant; median of 3 runs each.
+"Before" is main at 6eac31b; "after" is this page, the compressed copies and the snapshot feature
+(`headless`, which adds 118 KB of Brotli to `main`).
+
+| What | Before | After |
+| --- | --- | --- |
+| First paint | 64 ms, "Loading…" | 100 ms, the Inbox |
+| Rune's first frame, 40 Mbit/s | 1,708 ms | 1,515 ms |
+| Rune's first frame, 10 Mbit/s | 4,929 ms | 4,154 ms |
+| Bytes sent by then (first frame + 1.5 s) | 6,126,422 B | 4,694,848 B |
+| `main`, WebGPU | 13,276,924 B raw, 5,144,672 gzip, 3,777,744 Brotli | 13,650,044 B raw, 3,896,528 Brotli |
+| Frames that show the Inbox's placeholder after Rune's first frame, 40 and 10 Mbit/s | not measured | 4 and 4 |
 
 Rune's `scripts/check-web-split.mjs` (`verifySplitBuild`) passes on the folder's structure, with
 all 13 chunks, `shared`, the manifest and the hashes. It fails the size ceilings of 4 MiB raw and

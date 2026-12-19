@@ -13,6 +13,7 @@
 pub mod activity;
 pub mod choices;
 pub mod delight;
+pub mod first_frame;
 pub mod fold;
 pub mod live;
 pub mod org;
@@ -2233,13 +2234,18 @@ fn tabs_place_button(s: &State, p: &Pal) -> El {
         .child(t(label, ui::body(), p.ink))
 }
 
+/// A surface whose chunk is still on its way: its title and the shape of its rows, never a
+/// loading line (owner, 2026-12-19). The page preloads the opened surface's chunk beside main's
+/// wasm (`web/index.html`), so this shows for a frame or two at most.
 fn placeholder(title: &str, p: &Pal) -> El {
     col()
         .key("placeholder")
+        .role("status")
+        .label(format!("Opening {title}"))
         .w_full()
         .gap(10.0)
         .padding(4.0)
-        .child(t(format!("Loading {title}"), ui::body(), p.muted))
+        .child(t(title, ui::title(), p.ink))
         .child(el().w(420.0).h(10.0).radius(ui::RADIUS).fill(p.line))
         .child(el().w(560.0).h(10.0).radius(ui::RADIUS).fill(p.line.alpha(0.7)))
         .child(el().w(380.0).h(10.0).radius(ui::RADIUS).fill(p.line.alpha(0.5)))
@@ -2841,9 +2847,14 @@ pub fn app() -> App<State> {
         s.visible = visible;
         if visible {
             tx.wake_after(LIVE_EVERY);
+        } else if cfg!(target_arch = "wasm32") {
+            // A phone's browser may never send `pagehide`: a hidden page is the last sure moment.
+            first_frame::keep(s, tx);
         }
     })
     .on_url_change(on_url);
+    #[cfg(target_arch = "wasm32")]
+    let app = app.on_quit(first_frame::keep);
     let handle = app.handle();
     app.same_tab_router(move |url| {
         if parse_route(url).is_none() {

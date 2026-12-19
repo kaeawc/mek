@@ -2880,3 +2880,49 @@ fn the_word_switches_from_the_menu_and_the_palette() {
         assert_eq!(rt.state.term(), Term::ChangeRequest, "the palette switches it back");
     }
 }
+
+#[test]
+fn the_view_left_is_kept_for_the_next_visits_first_frame() {
+    // Off the web, Rune's storage is an in-memory stand-in, off until a test turns it on.
+    rune::web::storage::enable_memory_store(true);
+    let mut rt = runtime();
+    rt.update(first_frame::keep);
+    settle(&mut rt);
+    let kept = rune::web::storage::get(first_frame::KEY).expect("storage").expect("a kept frame");
+    let mut lines = kept.splitn(3, '\n');
+    assert_eq!(lines.next(), Some("/app/"), "the address it opens at");
+    assert_eq!(lines.next(), Some("inbox"), "the chunk the page preloads");
+    let frame = lines.next().expect("the frame");
+    assert!(frame.starts_with("<style data-rune-static>") && frame.contains("data-rune-static"), "{}", &frame[..frame.len().min(200)]);
+    assert!(frame.len() <= first_frame::MAX_BYTES && !frame.contains("<script"), "{} bytes", frame.len());
+
+    // A split isn't what the next visit opens to: the last frame is forgotten, not shown first.
+    rt.update(|s, tx| s.split(Dir::Right, tx));
+    settle(&mut rt);
+    assert!(!first_frame::worth_keeping(&rt.state));
+    rt.update(first_frame::keep);
+    settle(&mut rt);
+    assert_eq!(rune::web::storage::get(first_frame::KEY).expect("storage"), None);
+}
+
+/// The page draws the app's canvas color and its first frame before any wasm runs, from values it
+/// can't read from the app: they are checked here instead.
+#[test]
+fn the_page_agrees_with_the_app() {
+    let page = include_str!("../web/index.html");
+    let finish = include_str!("../web/finish.py");
+    let hex = |at: &str| {
+        let i = page.find(at).unwrap_or_else(|| panic!("{at}")) + at.len();
+        rune::Color::srgb(u32::from_str_radix(&page[i..i + 6], 16).expect("hex"))
+    };
+    assert_eq!(hex("touch-action:pinch-zoom;background:#"), ui::pal(false).bg, "light canvas");
+    assert_eq!(hex("html,body{background:#"), ui::pal(true).bg, "dark canvas");
+    assert!(finish.contains(&format!("KEY = \"{}\"", first_frame::KEY)));
+    let home = parse_route("/app/").expect("the home route");
+    assert!(finish.contains(&format!("HOME_CHUNK = \"{}\"", SURFACES[home.surface].chunk)));
+    assert!(finish.contains("HOME = \"/app\"") && BASE == "/app");
+    // No surface waits behind a "Loading" line (owner, 2026-12-19).
+    for (name, code) in [("lib.rs", include_str!("lib.rs")), ("index.html", page)] {
+        assert!(!code.contains("Loading"), "{name}");
+    }
+}
