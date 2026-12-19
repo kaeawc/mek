@@ -375,6 +375,9 @@ pub trait Unpushed: Send + Sync {
     /// content again changes nothing. `now` stamps the blob's age, from the caller's clock.
     fn put_blob<'a>(&'a self, hash: &'a str, bytes: &'a [u8], now: Duration) -> BoxFut<'a, Result<(), Error>>;
 
+    /// Blob `hash`'s content, or `None` when it isn't stored: what a box run's machine fetches for its overlay.
+    fn blob<'a>(&'a self, hash: &'a str) -> BoxFut<'a, Result<Option<Vec<u8>>, Error>>;
+
     /// Records a manifest, idempotently by `(repository, hash)`. Enforces the per-repository change-count
     /// cap and byte quota, and that every referenced blob is stored. `now` stamps the change's age.
     fn record<'a>(&'a self, manifest: &'a Manifest, now: Duration) -> BoxFut<'a, Result<ChangeId, Error>>;
@@ -466,6 +469,8 @@ pub mod conformance {
         store.put_blob(&ha, &bytes_a, now).await.expect("store a");
         assert_eq!(store.missing(&[ha.clone(), hb.clone()]).await, Ok(vec![hb.clone()]));
         store.put_blob(&ha, &bytes_a, now).await.expect("store a again, idempotently");
+        assert_eq!(store.blob(&ha).await, Ok(Some(bytes_a.clone())), "a stored blob reads back whole");
+        assert_eq!(store.blob(&hb).await, Ok(None), "a blob not stored reads as none");
 
         let first = manifest("conformance/o", &"1".repeat(40), json!([upsert("f", &ha)]));
         let id = store.record(&first, now).await.expect("record");

@@ -697,16 +697,22 @@ pub fn guest(size: Size) -> Option<serde_json::Value> {
     let (cpus, memory_mb) = match size.name {
         "performance-2x" => (2, 4096),
         "performance-8x" => (8, 16384),
+        "performance-16x" => (16, 32768),
+        "performance-16x-64gb" => (16, 65536),
+        "performance-16x-128gb" => (16, 131_072),
         _ => return None,
     };
     Some(json!({ "cpu_kind": "performance", "cpus": cpus, "memory_mb": memory_mb }))
 }
 
 /// The size that Fly's guest is, if it is one mek prices.
-fn size_of(cpu_kind: &str, cpus: u32) -> Option<Size> {
-    match (cpu_kind, cpus) {
-        ("performance", 2) => Some(Size::PERFORMANCE_2X),
-        ("performance", 8) => Some(Size::PERFORMANCE_8X),
+fn size_of(cpu_kind: &str, cpus: u32, memory_mb: u64) -> Option<Size> {
+    match (cpu_kind, cpus, memory_mb) {
+        ("performance", 2, _) => Some(Size::PERFORMANCE_2X),
+        ("performance", 8, _) => Some(Size::PERFORMANCE_8X),
+        ("performance", 16, ..=32768) => Some(Size::PERFORMANCE_16X),
+        ("performance", 16, ..=65536) => Some(Size::PERFORMANCE_16X_64GB),
+        ("performance", 16, _) => Some(Size::PERFORMANCE_16X_128GB),
         _ => None,
     }
 }
@@ -798,7 +804,7 @@ impl Machine {
 
     fn size(&self) -> Option<Size> {
         let g = self.config.as_ref()?.guest.as_ref()?;
-        size_of(&g.cpu_kind, g.cpus)
+        size_of(&g.cpu_kind, g.cpus, g.memory_mb)
     }
 
     /// Fly's states: `created`, `starting`, `started`, `stopping`, `stopped`, `suspended`,
@@ -1307,6 +1313,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: std::collections::BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         };
 
         // Its config names an older job: one update, to a config with no job in it.
@@ -1365,6 +1373,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: std::collections::BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         };
 
         // Its config names an older job: one update, to a config with no job in it.

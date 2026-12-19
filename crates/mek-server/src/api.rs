@@ -79,6 +79,8 @@ fn account_routes(app: Router<AppState>) -> Router<AppState> {
 /// - `POST /daemon/provenance/records`, `GET /daemon/provenance/checkpoint` and
 ///   `GET /daemon/provenance/receipts/{index}` take a hook's signed edit records and answer with
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
+/// - `POST /api/v1/box/runs` starts a box run over the daemon's change and `GET /api/v1/box/runs/{id}/log` follows
+///   it, only when `MEK_DAEMON_TOKEN` and `MEK_BOXES` are set and mek has machines (`boxes`)
 /// - `POST /daemon/local/{owner}/{repo}/pulls/{number}` takes a job's answer from the owner's machine as a
 ///   signed check receipt, only when `MEK_DAEMON_TOKEN` and `MEK_LOCAL_SIGNERS` are set and there is a run store
 /// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
@@ -146,6 +148,12 @@ pub fn router(state: AppState) -> Router {
             .route("/machine/seats/{machine}", get(crate::machine_jobs::seat))
             .route("/machine/jobs/{id}/log", post(crate::machine_jobs::log))
             .route("/machine/jobs/{id}/report", post(crate::machine_jobs::report));
+        if state.0.daemon.is_some() {
+            app = app.route("/machine/jobs/{id}/blobs/{hash}", get(crate::machine_jobs::blob));
+        }
+    }
+    if state.0.boxes.is_some() && state.0.daemon.is_some() {
+        app = app.route("/api/v1/box/runs", post(crate::boxes::start)).route("/api/v1/box/runs/{id}/log", get(crate::boxes::log));
     }
     if state.0.runners.is_some() {
         app = app.route("/runner/claim", post(crate::runners::claim));

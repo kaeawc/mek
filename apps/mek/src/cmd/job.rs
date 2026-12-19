@@ -30,6 +30,7 @@ use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
 mod checkout;
 mod fetching;
+mod overlay;
 mod proxy;
 
 #[derive(clap::Args)]
@@ -98,7 +99,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     }
     let fetching = Instant::now();
-    let sourced = source(&spec.source, &src, &host).await;
+    let sourced = with_overlay(source(&spec.source, &src, &host).await, &spec, &mek, &host).await;
     phases.source_ms = ms(fetching.elapsed());
     let fetched = match sourced {
         Ok(src) => {
@@ -169,6 +170,20 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     mek.report(&Report { ending, exit, summary, phases }).await
 }
 
+/// A box run's working tree over the commit (#278), written as root before the files change hands, each written file
+/// then given to `job`; nothing for a job with no overlay.
+async fn with_overlay(sourced: anyhow::Result<PathBuf>, spec: &Spec, mek: &Mek, host: &Host) -> anyhow::Result<PathBuf> {
+    let src = sourced?;
+    if spec.overlay.is_empty() {
+        return Ok(src);
+    }
+    let written = overlay::apply(&src, &spec.overlay, |hash| mek.blob(hash)).await.context("the overlay didn't apply")?;
+    if host.switches_user() {
+        written.iter().try_for_each(|p| chown_one(p))?;
+    }
+    Ok(src)
+}
+
 /// How long a reused machine asks again for a job mek doesn't name yet: mek names it before the start, so only a
 /// machine started for no job waits this out.
 const SEAT_WAIT: Duration = Duration::from_secs(3);
@@ -210,11 +225,22 @@ struct Mek {
 
 impl Mek {
     fn new(server: &str, id: &str, token: &str) -> anyhow::Result<Self> {
-        let http =
-            HttpClient::new(ClientOptions { timeout: Duration::from_secs(30), max_body: Some(1 << 20), ..ClientOptions::default() })?;
+        let http = HttpClient::new(ClientOptions {
+            timeout: Duration::from_secs(30),
+            max_body: Some(mek_machines::job::MAX_BLOB),
+            ..ClientOptions::default()
+        })?;
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("MEK_JOB_TOKEN isn't a header value")?;
         auth.set_sensitive(true);
         Ok(Mek { http, base: format!("{}/machine/jobs/{id}", server.trim_end_matches('/')), auth, held: Mutex::default() })
+    }
+
+    /// A blob of the job's overlay, by its SHA-256 (a box run, #278).
+    async fn blob(&self, hash: String) -> anyhow::Result<Vec<u8>> {
+        let url = format!("{}/blobs/{hash}", self.base);
+        let r = self.http.send(Method::GET, &url, &[(header::AUTHORIZATION, self.auth.clone())], None).await?;
+        anyhow::ensure!(r.status.is_success(), "mek answered {} for blob {hash}", r.status);
+        Ok(r.body.to_vec())
     }
 
     async fn spec(&self) -> anyhow::Result<Spec> {
@@ -850,7 +876,11 @@ fn job_cache() -> Option<PathBuf> {
 /// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
 /// output to mek as it comes.
 async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
-    let (argv, note) = host.jailed(&spec.argv);
+    let (argv, note) = match spec.network {
+        mek_machines::job::Network::None => host.jailed(&spec.argv),
+        // A box run's command has the machine's network (the owner's decision, 2026-12-19), still as `job`.
+        mek_machines::job::Network::Full => (host.as_job(&spec.argv), "mek job: the command runs with the network (a box run)\n"),
+    };
     run_logged(&argv, &spec.argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek, Flush::Now).await
 }
 

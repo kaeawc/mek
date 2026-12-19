@@ -1,0 +1,47 @@
+# Boxes
+
+A box is a Fly machine of up to 16 CPUs that mek keeps for a developer's repository: build and test
+compute-heavy Rust there instead of on a laptop, with `target/` and the cargo home kept between runs.
+The design, with Fly's prices and simee's size, is epic
+[#282](https://github.com/tinkworks/mek/issues/282); what is built here is #277, #278 and #279.
+
+```bash
+mek box run -- cargo test --workspace
+mek box run --size 16x-64gb --limit 45m -- cargo build --release
+```
+
+## What a run does
+
+1. `mek box run` scans the worktree the way `mek daemon` does, against the merge-base of `HEAD` with
+   its upstream (else `origin/HEAD`): only the files that differ from what GitHub already has are
+   named, and only the blobs mek's server doesn't hold are sent. erk scans them first and a finding
+   holds the run.
+2. `POST /api/v1/box/runs` records that manifest, then books the repository's box: a warm slot
+   (`box:<owner>/<name>`) with its own volume, in the tenant's box budget (`box:<owner>`), apart from
+   CI's.
+3. On the machine, `mek job` fetches the base commit's tarball from GitHub, writes the overlay over
+   it (`GET /machine/jobs/{id}/blobs/{hash}`, 16 at a time, every blob's SHA-256 checked before
+   anything is written; never through a symlink, never under `.git`), and runs the command.
+4. The command runs with the network on (the owner's decision on #279; CI jobs stay offline). Tiers
+   that limit it are #288.
+5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
+   8 s for more, and exits with the command's code (125 when the end is unknown).
+
+## Limits
+
+| | |
+| --- | --- |
+| Sizes | `8x` (performance, 16 GB), `16x` (32 GB), `16x-64gb`, `16x-128gb` (`mek_machines::money::BOXES`) |
+| Time | 30 minutes by default, at most 60 (`--limit`) |
+| Overlay | at most 1000 files, 4 MiB each (`mek_machines::job::MAX_OVERLAY`, `MAX_BLOB`) |
+| Command | at most 256 arguments, 64 KiB |
+
+## Setting up
+
+`MEK_BOXES=owner/name=gb` names the repositories with a box and the size of each volume;
+`MEK_BOX_BUDGETS=owner=cents` is each tenant's monthly box limit ([hosting.md](hosting.md)). A
+volume is booked every month whether or not it is used: 100 GB is $15.
+
+Not yet: per-developer sign-in and a box per developer (#284; the token is `MEK_DAEMON_TOKEN`), traced
+time per phase (#280), network tiers (#288), Bazel on a box (#281), and stopping a run with Ctrl-C.
+No time in this page has been measured yet: #276 measures simee on a box.

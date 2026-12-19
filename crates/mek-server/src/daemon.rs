@@ -345,27 +345,27 @@ pub(crate) async fn change(State(state): State<AppState>, headers: HeaderMap, bo
     let Ok(bytes) = axum::body::to_bytes(body, MAX_CHANGE_JSON).await else {
         return too_large("the manifest");
     };
-    let manifest = match Manifest::parse(&bytes) {
-        Ok(manifest) => manifest,
-        Err(error) => return malformed(error.to_string()),
-    };
+    match record(&state, daemon, &bytes).await {
+        Ok((_, id)) => Json(json!({"accepted": true, "id": id})).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Parses, scans and records a manifest's bytes: the change and its id, or the answer to give. What
+/// `POST /daemon/changes` and a box run (`crate::boxes`) both do with one.
+pub(crate) async fn record(state: &AppState, daemon: &Daemon, bytes: &[u8]) -> Result<(Manifest, unpushed::ChangeId), Response> {
+    let manifest = Manifest::parse(bytes).map_err(|error| malformed(error.to_string()))?;
     let now = state.0.clock.unix();
     // The raw manifest, as parsed: its path strings, ref and every other field, not only the bytes
     // it names.
     let source = format!("change sha256:{}", hex(&manifest.hash));
-    if let Err(response) = guard(daemon, &manifest.repository, &source, &bytes, now).await {
-        return response;
+    guard(daemon, &manifest.repository, &source, bytes, now).await?;
+    let id = daemon.store.record(&manifest, now).await.map_err(store_error)?;
+    // Prune old changes and their orphaned blobs on a write, never on a timer.
+    if let Err(error) = daemon.store.prune(now, RETENTION).await {
+        tracing::warn!(error = %error, "daemon: pruning the unpushed store failed");
     }
-    match daemon.store.record(&manifest, now).await {
-        Ok(id) => {
-            // Prune old changes and their orphaned blobs on a write, never on a timer.
-            if let Err(error) = daemon.store.prune(now, RETENTION).await {
-                tracing::warn!(error = %error, "daemon: pruning the unpushed store failed");
-            }
-            Json(json!({"accepted": true, "id": id})).into_response()
-        }
-        Err(error) => store_error(error),
-    }
+    Ok((manifest, id))
 }
 
 #[cfg(test)]
@@ -387,6 +387,10 @@ mod tests {
     impl Unpushed for Counting {
         fn missing<'a>(&'a self, hashes: &'a [String]) -> mek_core::cache::BoxFut<'a, Result<Vec<String>, unpushed::Error>> {
             Box::pin(async move { Ok(hashes.to_vec()) })
+        }
+
+        fn blob<'a>(&'a self, _hash: &'a str) -> mek_core::cache::BoxFut<'a, Result<Option<Vec<u8>>, unpushed::Error>> {
+            Box::pin(async move { Ok(None) })
         }
 
         fn put_blob<'a>(

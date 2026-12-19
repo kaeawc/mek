@@ -47,6 +47,7 @@ base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
 erk-store.workspace = true
+futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

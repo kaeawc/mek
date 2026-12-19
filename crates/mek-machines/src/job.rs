@@ -66,6 +66,71 @@ pub struct Spec {
     pub env: BTreeMap<String, String>,
     /// The longest the command may run, in seconds; then it is killed and the report says so.
     pub time_limit_secs: u64,
+    /// Files that differ from the source's commit, written over it before anything runs: a developer's
+    /// working tree for a box run (#278). Empty for every pipeline job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlay: Vec<OverlayFile>,
+    /// What the command may reach: none for a pipeline's jobs, the internet for a box run (owner's decision,
+    /// 2026-12-19; tiers between the two are #288).
+    #[serde(default, skip_serializing_if = "Network::is_none")]
+    pub network: Network,
+}
+
+/// One file of a [`Spec::overlay`]: written with its content and mode, or deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayFile {
+    /// Relative to the source's root, with `/` between parts, never `..`, absolute, or into `.git`.
+    pub path: String,
+    /// The content's SHA-256 in hex, which the machine fetches from mek (`GET /machine/jobs/{id}/blobs/{hash}`)
+    /// and checks; `None` deletes the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// git's mode: `100644`, `100755`, or `120000` for a symlink whose content is its target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// The most files an overlay may name: the daemon's limit for one change.
+pub const MAX_OVERLAY: usize = 1000;
+
+/// The largest file of an overlay, and so the largest answer `mek job` takes from mek: the daemon's 4 MiB.
+pub const MAX_BLOB: usize = 4 << 20;
+
+/// Whether `path` may be written by an overlay: relative, no empty, `.` or `..` part, nothing under `.git`, at
+/// most 1024 bytes, and no NUL or backslash.
+#[must_use]
+pub fn overlay_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.starts_with('/')
+        && !path.contains(['\\', '\0'])
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && path.split('/').next() != Some(".git")
+}
+
+/// Whether `hash` is a SHA-256 in lowercase hex.
+#[must_use]
+pub fn hex_sha256(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What a job's command may reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Network {
+    /// Loopback only (`unshare --net`, or a Mac's pf group): every pipeline job.
+    #[default]
+    None,
+    /// The host's network, as the machine has it: a box run's default.
+    Full,
+}
+
+impl Network {
+    /// Whether it is [`Network::None`], for serde: a spec that says nothing means none.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Network::None
+    }
 }
 
 /// How a job ended.
@@ -195,6 +260,8 @@ mod tests {
             argv: vec!["cargo".to_owned(), "nextest".to_owned(), "run".to_owned()],
             env: BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]),
             time_limit_secs: 1800,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         };
         let json = serde_json::to_string(&spec).expect("json");
         assert!(json.contains(r#""kind":"tarball""#));

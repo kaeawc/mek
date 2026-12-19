@@ -49,8 +49,30 @@ impl Size {
     pub const PERFORMANCE_2X: Size = Size { name: "performance-2x", cents_per_hour: 9 };
     /// 8 CPUs and 16 GB on Fly, `iad`, 2026-12-13.
     pub const PERFORMANCE_8X: Size = Size { name: "performance-8x", cents_per_hour: 37 };
+    /// 16 CPUs and 32 GB on Fly: Fly's $33 a performance CPU for 30 days (docs.fly.io/about/pricing, read
+    /// 2026-12-19) is 72.3 cents an hour, rounded up. A box's default (#277).
+    pub const PERFORMANCE_16X: Size = Size { name: "performance-16x", cents_per_hour: 73 };
+    /// 16 CPUs and 64 GB: [`Size::PERFORMANCE_16X`] and Fly's $6 a GB for 30 days over the 32 it includes,
+    /// 26.3 cents an hour; 98.6 in all, rounded up.
+    pub const PERFORMANCE_16X_64GB: Size = Size { name: "performance-16x-64gb", cents_per_hour: 99 };
+    /// 16 CPUs and 128 GB, the most Fly gives 16 CPUs: 72.3 and 78.9 cents an hour, rounded up.
+    pub const PERFORMANCE_16X_128GB: Size = Size { name: "performance-16x-128gb", cents_per_hour: 152 };
     /// A runner someone keeps themselves (`crate::runner`): it costs mek nothing.
     pub const OWN: Size = Size { name: "own", cents_per_hour: 0 };
+
+    /// The sizes a box may be (#277), by the name `mek box run --size` takes.
+    pub const BOXES: &'static [(&'static str, Size)] = &[
+        ("8x", Size::PERFORMANCE_8X),
+        ("16x", Size::PERFORMANCE_16X),
+        ("16x-64gb", Size::PERFORMANCE_16X_64GB),
+        ("16x-128gb", Size::PERFORMANCE_16X_128GB),
+    ];
+
+    /// The box size `name` names ([`Size::BOXES`]).
+    #[must_use]
+    pub fn of_box(name: &str) -> Option<Size> {
+        Size::BOXES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+    }
 
     /// What `time` of this size costs, a started second counted whole and a part of a cent
     /// rounded up; `None` when it doesn't fit in [`Cents`].

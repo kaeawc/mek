@@ -38,7 +38,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         clock: clock.clone(),
     };
     let policy = Policy { max_attempts: 4, initial: Duration::from_secs(1), max_delay: Duration::from_secs(30), ..Policy::default() };
-    let github = Github {
+    let github = Arc::new(Github {
         http,
         api: settings.api,
         app_id: settings.app_id,
@@ -46,7 +46,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         clock: clock.clone(),
         tokens: crate::api::Tokens::default(),
         answers: crate::api::Answers::default(),
-    };
+    });
     let runs: Arc<dyn Store> = Arc::new(MemStore::default());
     let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
     let worker = Worker {
@@ -96,7 +96,7 @@ pub struct Worker<S> {
     queue: Arc<Queue>,
     /// The repositories mek acts on: a run left open by an earlier start is resumed only for these.
     repositories: Vec<crate::settings::Repository>,
-    github: Github,
+    github: Arc<Github>,
     retry: Executor<S>,
     judge: Judge,
     runs: Arc<dyn Store>,
@@ -239,6 +239,14 @@ impl<S: Sleeper> Worker<S> {
     }
 
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
+    /// The box runs this mek starts for `repositories` (`MEK_BOXES`, #277), on its machines: `None` when it has
+    /// none. Made before [`Worker::run`] takes the worker.
+    #[must_use]
+    pub fn boxes(&self, repositories: std::collections::BTreeMap<String, u32>) -> Option<crate::boxes::Boxes> {
+        let machines = self.machines.clone()?;
+        Some(crate::boxes::Boxes::new(self.github.clone(), machines, repositories))
+    }
+
     pub async fn run(self, stop: impl Future<Output = ()>) {
         self.resume().await;
         let mut stop = std::pin::pin!(stop);

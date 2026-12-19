@@ -1295,6 +1295,8 @@ fn job_spec(server: &Server, id: &str, argv: &[&str], limit: u64) -> mek_machine
         argv: argv.iter().map(|s| (*s).to_owned()).collect(),
         env: std::collections::BTreeMap::from([("GREETING".to_owned(), "hi".to_owned())]),
         time_limit_secs: limit,
+        overlay: Vec::new(),
+        network: mek_machines::job::Network::None,
     }
 }
 

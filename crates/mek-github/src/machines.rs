@@ -43,7 +43,23 @@ impl<P: Provider + 'static> Machines for Arc<Dispatcher<P>> {
 /// ([`Dispatcher::run`]). Tokens and presigned URLs differ between dispatches, so they are left out.
 fn dispatch_key(spec: &Spec) -> String {
     let mek_machines::job::Source::Tarball { commit, .. } = &spec.source;
-    serde_json::json!([commit, spec.workspace, spec.function, spec.argv]).to_string()
+    let mut key = serde_json::json!([commit, spec.workspace, spec.function, spec.argv]);
+    // A box run's overlay and run id make it a job of its own: the same command over another working tree, or run
+    // again, is another job. Left out for a pipeline's jobs, whose keys stay as they were.
+    if (!spec.overlay.is_empty() || spec.env.contains_key("MEK_BOX_RUN"))
+        && let serde_json::Value::Array(parts) = &mut key
+    {
+        parts.push(serde_json::json!(spec.overlay));
+        parts.push(serde_json::json!(spec.env));
+    }
+    key.to_string()
+}
+
+/// The booking id `spec` gets when `tenant` dispatches it: the job's id on its machine and on the board, known
+/// before the machine starts, so its log can be read while it runs.
+#[must_use]
+pub fn booking_id(tenant: &str, spec: &Spec) -> String {
+    mek_machines::dispatch::stable_id(tenant, &dispatch_key(spec))
 }
 
 #[cfg(test)]
@@ -66,7 +82,26 @@ mod tests {
             argv: argv.iter().map(|&a| a.to_owned()).collect(),
             env: BTreeMap::new(),
             time_limit_secs: 600,
+            overlay: Vec::new(),
+            network: mek_machines::job::Network::None,
         }
+    }
+
+    #[test]
+    fn a_box_runs_key_names_its_run_and_overlay() {
+        let mut a = spec("t1", &["cargo", "test"]);
+        a.env.insert("MEK_BOX_RUN".to_owned(), "r1".to_owned());
+        let mut b = a.clone();
+        b.env.insert("MEK_BOX_RUN".to_owned(), "r2".to_owned());
+        assert_ne!(booking_id("box:o", &a), booking_id("box:o", &b), "another run is another job");
+        let mut c = a.clone();
+        c.overlay.push(mek_machines::job::OverlayFile { path: "x".to_owned(), sha256: None, mode: None });
+        assert_ne!(dispatch_key(&a), dispatch_key(&c), "another working tree is another job");
+        assert_eq!(
+            dispatch_key(&spec("t1", &["x"])),
+            serde_json::json!(["abc", "", "lint", ["x"]]).to_string(),
+            "a pipeline job's key is as before"
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod accounts;
 mod api;
 mod app;
 mod bodies;
+pub mod boxes;
 pub mod checks;
 mod daemon;
 mod error;

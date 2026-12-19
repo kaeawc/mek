@@ -73,6 +73,27 @@ pub(crate) async fn log(State(state): State<AppState>, Path(id): Path<String>, h
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// `GET /machine/jobs/{id}/blobs/{hash}`: a file of the job's overlay (a box run, #278), from the daemon's store. Only
+/// a hash the job's own overlay names: a job's token reads no other blob.
+pub(crate) async fn blob(State(state): State<AppState>, Path((id, hash)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    let (Some(board), Some(daemon)) = (board(&state), state.0.daemon.as_ref()) else { return refused() };
+    if !known(board, &id, &headers) {
+        return refused();
+    }
+    let named = board.spec(&id).is_some_and(|spec| spec.overlay.iter().any(|f| f.sha256.as_deref() == Some(hash.as_str())));
+    if !named {
+        return refused();
+    }
+    match daemon.store.blob(&hash).await {
+        Ok(Some(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        Ok(None) => refused(),
+        Err(error) => {
+            tracing::warn!(%error, "a box run's blob couldn't be read");
+            (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "store"}))).into_response()
+        }
+    }
+}
+
 /// `POST /machine/jobs/{id}/report`: the job's end. A second report changes nothing.
 pub(crate) async fn report(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Response {
     let Some(board) = board(&state) else { return refused() };
@@ -115,6 +136,8 @@ mod tests {
             argv: vec!["true".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: 60,
+            overlay: Vec::new(),
+            network: mek_machines::job::Network::None,
         }
     }
 

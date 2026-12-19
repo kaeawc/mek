@@ -289,6 +289,8 @@ mod tests {
             argv: vec!["cargo".to_owned(), "test".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: limit_secs,
+            overlay: Vec::new(),
+            network: crate::job::Network::None,
         };
         Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec, pool: None, key: None }
     }
