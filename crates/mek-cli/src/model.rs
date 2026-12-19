@@ -195,6 +195,8 @@ pub struct Layer {
     /// Whether its head has the layer below's head in it. If not, its checks never saw that layer's newest commit,
     /// and landing would put together what nothing has checked.
     pub on_below: bool,
+    /// Why GitHub wouldn't merge it now, whatever its checks say: a draft, a conflict, or a rule of the branch.
+    pub stuck: Option<&'static str>,
 }
 
 /// How much of the host's limit on requests is left. It is one limit for everything that uses the same

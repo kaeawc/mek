@@ -2,8 +2,10 @@
 //!
 //! Landing is decided before anything changes, by [`plan`], a pure function of the stack and each layer's verdict:
 //! every layer up to the one asked for, bottom first, or none. A layer may land when its checks are green against
-//! the branch the stack lands on, which covers mek's own verdict where mek posts one, and when its head has the
-//! layer below's head in it, so that its checks saw what lands under it. Then each layer is squash-merged with the
+//! the checks the branch the stack lands on requires, which covers mek's own verdict where mek posts one, when its
+//! head has the layer below's head in it, so that its checks saw what lands under it, and when GitHub has nothing
+//! against it (a draft, a conflict, a rule). The checks ran on each layer's own branch: if main moved since, what
+//! lands is main's newest files with the stack's, as with any pull request whose branch needn't be up to date. Then each layer is squash-merged with the
 //! head that was judged, and the next is moved onto the branch: nothing is pushed, so no check runs again.
 
 use super::{Context, Kind, Need, Operation, Param, Params, Safety, judge};
@@ -26,7 +28,8 @@ const FIELDS: &[&str] = &["forksAbove", "into", "landed", "layers", "note", "ver
 pub(super) const PR_LAND: Operation = Operation {
     command: ("pr", "land"),
     help: "Land a stack, up to and with this pull request, bottom first and all at once: only if every layer is green and has the layer below in it. Nothing is pushed, so no check runs again.",
-    // The second time, what landed is no longer open: it lands the rest, or answers that there is none.
+    // Asked again, what landed isn't asked again: a layer that landed is no longer open, and a head that moved
+    // isn't merged (`sha`).
     safety: Safety::Limited { idempotent: true },
     params: &[NUMBER],
     fields: FIELDS,
@@ -84,9 +87,10 @@ pub(crate) struct Step {
 }
 
 /// Why a layer may not land.
-pub(crate) fn hold(verdict: Verdict, on_below: bool) -> Option<&'static str> {
+pub(crate) fn hold(verdict: Verdict, on_below: bool, stuck: Option<&'static str>) -> Option<&'static str> {
     match verdict {
         _ if !on_below => Some("its head doesn't have the layer below's head in it: push it on that one first"),
+        _ if stuck.is_some() => stuck,
         Verdict::Green => None,
         Verdict::Red => Some("a check is red"),
         Verdict::Pending => Some("a check goes on or a required one isn't there"),
@@ -104,7 +108,7 @@ pub(crate) fn plan(stack: &Stack, top: u64, verdicts: &[Verdict]) -> Result<Vec<
     let mut held = Vec::new();
     let mut steps = Vec::new();
     for (layer, verdict) in layers {
-        if hold(verdict, layer.on_below).is_some() {
+        if hold(verdict, layer.on_below, layer.stuck).is_some() {
             held.push(layer.number);
         }
         steps.push(Step { number: layer.number, head: layer.head.clone(), retarget: layer.base != stack.into });
@@ -129,7 +133,7 @@ async fn judged(ctx: &Context, p: &Params) -> Result<(Stack, Vec<LayerView>), Er
             base: layer.base.clone(),
             verdict,
             on_below: layer.on_below,
-            hold: hold(verdict, layer.on_below),
+            hold: hold(verdict, layer.on_below, layer.stuck),
             merged: None,
         });
     }
@@ -198,7 +202,8 @@ fn pr_land(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
                     }
                 }
                 Err(e) => {
-                    let note = format!("{}; the layers above it are as they were", stopped(&steps[..n], step, &e));
+                    let moved = if step.retarget { format!(" It is on {} now.", stack.into.as_str()) } else { String::new() };
+                    let note = format!("{}.{moved} The layers above it are as they were", stopped(&steps[..n], step, &e));
                     return Ok(view(layers, Verdict::Red, false, Some(note)));
                 }
             }

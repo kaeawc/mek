@@ -347,6 +347,9 @@ impl GitHub {
                     text.as_str()
                 )));
             };
+            if pull.number == first.number || below.iter().any(|p: &StackPull| p.number == pull.number) {
+                return Err(Error::Usage(format!("#{number}'s branches go round in a circle")));
+            }
             at.clone_from(&pull.base.name);
             below.push(pull);
         }
@@ -356,13 +359,15 @@ impl GitHub {
         let mut forks_above = false;
         loop {
             let top = pulls.last().map_or_else(String::new, |p| p.head.name.clone());
-            if pulls.len() >= MAX_LAYERS {
-                break;
-            }
             let path = format!("/repos/{repo}/pulls?state=open&base={}", encode(&top));
             let found: Vec<StackPull> = self.whole("finding the pull requests above", &path, |page: Vec<StackPull>| page).await?;
             let mut found = found.into_iter().filter(own);
             match (found.next(), found.next()) {
+                // Branches that go round: the stack ends before the one it has already.
+                (Some(pull), None) if pulls.iter().any(|p| p.number == pull.number) => break,
+                (Some(_), None) if pulls.len() >= MAX_LAYERS => {
+                    return Err(Error::TooMuch { what: "layers in a stack", limit: MAX_LAYERS.to_string() });
+                }
                 (Some(pull), None) => pulls.push(pull),
                 (Some(_), Some(_)) => {
                     forks_above = true;
@@ -385,8 +390,16 @@ impl GitHub {
                     matches!(compared.status.as_str(), "ahead" | "identical")
                 }
             };
+            // A list has no `mergeable_state`: each pull request is read on its own for it.
+            let one: StackPull = self.read(what, &self.get(what, &format!("/repos/{repo}/pulls/{}", pull.number), None).await?)?;
+            let stuck = match one.mergeable_state.as_deref() {
+                _ if one.draft => Some("it is a draft"),
+                Some("dirty") => Some("it conflicts with the branch it is on"),
+                Some("blocked") => Some("a rule of the branch it is on blocks it"),
+                _ => None,
+            };
             let (title, head, base) = (Text::line(&pull.title), Text::line(&pull.head.sha), Text::line(&pull.base.name));
-            layers.push(Layer { number: pull.number, title, head, base, on_below });
+            layers.push(Layer { number: pull.number, title, head, base, on_below, stuck });
         }
         Ok(Stack { into: Text::line(&into), layers, forks_above })
     }
@@ -738,6 +751,11 @@ struct StackPull {
     #[serde(default)]
     title: String,
     state: String,
+    #[serde(default)]
+    draft: bool,
+    /// Only in the answer for one pull request, and `unknown` while GitHub works it out.
+    #[serde(default)]
+    mergeable_state: Option<String>,
     head: StackRef,
     base: StackBase,
 }

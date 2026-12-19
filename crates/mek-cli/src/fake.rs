@@ -228,6 +228,8 @@ pub(crate) mod script {
         pub(crate) red: Vec<u64>,
         /// How many merges GitHub refuses with a 405 before it takes one, as while it looks at a moved pull request.
         pub(crate) not_yet: Mutex<usize>,
+        /// The pull requests whose merge GitHub refuses with a 409, as when a commit came after the judged one.
+        pub(crate) fails: Vec<u64>,
     }
 
     impl Script {
@@ -354,6 +356,10 @@ pub(crate) mod script {
             if *not_yet > 0 {
                 *not_yet -= 1;
                 let refused = Error::Status { what: "merging the pull request", host: "github.com".into(), status: 405 };
+                return Box::pin(std::future::ready(Err(refused)));
+            }
+            if self.fails.contains(&pull) {
+                let refused = Error::Status { what: "merging the pull request", host: "github.com".into(), status: 409 };
                 return Box::pin(std::future::ready(Err(refused)));
             }
             lock(&self.changes).push(format!("land {pull} {}", &head[..7]));

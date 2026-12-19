@@ -18,6 +18,7 @@ fn three(on_below: [bool; 3]) -> Stack {
         head: head(n),
         base: Text::line(base),
         on_below: on_below[usize::try_from(n - 1).unwrap_or_default()],
+        stuck: None,
     };
     Stack { into: Text::line("main"), layers: vec![layer(1, "main"), layer(2, "one"), layer(3, "two")], forks_above: false }
 }
@@ -64,6 +65,9 @@ fn one_layer_that_may_not_land_holds_back_all_of_them() {
     assert_eq!(plan(&three([true, true, false]), 3, &[Verdict::Green; 3]), Err(vec![3]), "#3 never saw #2's newest commit");
     assert_eq!(plan(&three([true; 3]), 9, &[Verdict::Green; 3]), Err(vec![9]), "not in the stack");
     assert_eq!(plan(&three([true; 3]), 3, &[Verdict::Green]), Err(vec![2, 3]), "a layer without a verdict has none");
+    let mut draft = three([true; 3]);
+    draft.layers[1].stuck = Some("it is a draft");
+    assert_eq!(plan(&draft, 3, &[Verdict::Green; 3]), Err(vec![2]), "green, but GitHub wouldn't merge it");
 }
 
 #[tokio::test]
@@ -118,6 +122,20 @@ async fn pr_land_waits_while_github_looks_at_a_moved_layer() {
     let (answer, sleeps) = call("pr_land", 2, script).await;
     assert!(stack_of(&answer).landed);
     assert_eq!(sleeps.len(), 2, "two pauses, on the fake clock");
+}
+
+#[tokio::test]
+async fn a_landing_that_fails_above_the_first_says_what_landed_and_where_the_layer_is() {
+    let script = Script { stack: Some(three([true; 3])), fails: vec![2], ..Default::default() };
+    let changes = script.changes.clone();
+    let (answer, _) = call("pr_land", 3, script).await;
+    let view = stack_of(&answer);
+    let merged: Vec<bool> = view.layers.iter().map(|l| l.merged.is_some()).collect();
+    assert_eq!((merged, view.verdict), (vec![true, false, false], Verdict::Red));
+    let note = view.note.as_deref().unwrap_or_default();
+    assert!(note.starts_with("#1 landed; #2 didn't") && note.contains("It is on main now."), "{note}");
+    let asked = lock(&changes).clone();
+    assert!(!asked.iter().any(|c| c.starts_with("retarget 3") || c.starts_with("land 3")), "#3 is left alone: {asked:?}");
 }
 
 #[tokio::test]

@@ -486,7 +486,13 @@ fn stack_pull(number: u64, head: &str, base: &str, owner: &str) -> Value {
 /// #3 on #2's branch, on #1's, on main; a fork's pull request on the same branch name is no layer.
 fn stacked(request: &Request, _: &str) -> Reply {
     let found = match (path(request), query(request, "head").as_deref(), query(request, "base").as_deref()) {
+        ("/api/v3/repos/o/r/pulls/1", ..) => stack_pull(1, "one", "main", "o"),
         ("/api/v3/repos/o/r/pulls/2", ..) => stack_pull(2, "two", "one", "o"),
+        ("/api/v3/repos/o/r/pulls/3", ..) => {
+            let mut three = stack_pull(3, "three", "two", "o");
+            three["mergeable_state"] = json!("dirty");
+            three
+        }
         ("/api/v3/repos/o/r/pulls", Some("o%3Aone"), _) => json!([stack_pull(1, "one", "main", "o"), stack_pull(9, "one", "main", "fork")]),
         ("/api/v3/repos/o/r/pulls", _, Some("two")) => json!([stack_pull(3, "three", "two", "o")]),
         ("/api/v3/repos/o/r/pulls", _, Some("three")) => json!([]),
@@ -500,11 +506,22 @@ fn stacked(request: &Request, _: &str) -> Reply {
 async fn a_stack_is_found_down_to_the_default_branch_and_up_while_one_is_on_top() {
     let server = FakeServer::start(stacked).await;
     let stack = enterprise(&server).stack(&repo(), 2).await.expect("a stack");
-    let layers: Vec<(u64, &str, bool)> = stack.layers.iter().map(|l| (l.number, l.base.as_str(), l.on_below)).collect();
-    assert_eq!(layers, [(1, "main", true), (2, "one", true), (3, "two", false)]);
+    let layers: Vec<(u64, &str, bool, bool)> =
+        stack.layers.iter().map(|l| (l.number, l.base.as_str(), l.on_below, l.stuck.is_some())).collect();
+    assert_eq!(layers, [(1, "main", true, false), (2, "one", true, false), (3, "two", false, true)]);
     assert_eq!((stack.into.as_str(), stack.forks_above), ("main", false));
     let compared = format!("/api/v3/repos/o/r/compare/{}...{}", "2".repeat(40), "3".repeat(40));
     assert!(server.paths().contains(&compared), "{:?}", server.paths());
+}
+
+#[tokio::test]
+async fn a_merge_github_says_it_didnt_make_is_an_error() {
+    let server = FakeServer::start(|_, _| Reply::json(&json!({"merged": false, "sha": "c".repeat(40)}))).await;
+    let error = enterprise(&server).land(&repo(), 2, &"a".repeat(40)).await.expect_err("not merged");
+    assert_eq!(error.code(), "bad_answer");
+    let refused = FakeServer::start(|_, _| Reply::status(409)).await;
+    let error = enterprise(&refused).land(&repo(), 2, &"a".repeat(40)).await.expect_err("moved");
+    assert!(matches!(error, Error::Status { status: 409, .. }), "{error:?}");
 }
 
 #[tokio::test]
