@@ -6,6 +6,7 @@ mek runs as one container on [Fly](https://fly.io), with its database on [Neon](
 | --- | --- |
 | App | Fly app `mek`, <https://mek.fly.dev>, one `shared-cpu-1x` machine with 1 GB in `iad`, always running ([fly.toml](../fly.toml)) |
 | Image | [ci/Dockerfile](../ci/Dockerfile) with the `postgres` feature, built on Fly's builder |
+| Machine image | [ci/machine/Dockerfile](../ci/machine/Dockerfile): what `mek job` runs a job on ([machines.md](machines.md)); built on Fly's builder by each deploy and pushed to the app's registry as `machine-<commit>` |
 | Database | Neon Postgres in AWS us-east-1, next to `iad`. No Fly Postgres |
 | Git mirrors | one 10 GB Fly volume `mek_git` at `/data`, bare repositories under `MEK_GIT_DIR` ([below](#git-mirrors)) |
 | Health | Fly asks `/healthz` every 15 s. It answers without asking the database |
@@ -43,6 +44,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `DATABASE_URL_DIRECT` | migrations and the job queue's `LISTEN`: Neon's **direct** URL | `DATABASE_URL` |
 | `MEK_DAEMON_TOKEN` | the bearer token the `/daemon/*` routes ask for; no default | the daemon routes are off, and the boot log names `MEK_DAEMON_TOKEN` |
 | `MEK_MACHINE_SECRET` | the key that signs each machine job's token (32 characters or more); no default | the machine job routes are off, and the boot log names `MEK_MACHINE_SECRET` |
+| `MEK_MACHINE_IMAGE` | the image machines start from; deploy.yml sets it to the one it just pushed; not a secret | no machines start |
 | `MEK_PROVENANCE_KEY` | the provenance log's signing key, base64 PKCS#8 Ed25519 (`mek hook keygen --key <file>` writes one); a secret, no default | the provenance routes are off, and the boot log names `MEK_PROVENANCE_KEY` |
 | `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |

@@ -1,0 +1,5 @@
+# Rust toolchains already on every machine, with clippy and rustfmt, so a repository that pins one
+# of these in rust-toolchain.toml downloads nothing. Any other is installed in the job's network phase.
+# One per line: mek's own, then the tenants' it serves.
+1.100.1
+1.99.1
