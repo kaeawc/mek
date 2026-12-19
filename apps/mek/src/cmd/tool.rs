@@ -562,7 +562,7 @@ mod tests {
         let count = root.join("count");
         let argv: Vec<String> =
             ["sh", "-c", &format!("echo x >> {}; exit ${{FAIL:-0}}", count.display())].iter().map(|s| (*s).to_owned()).collect();
-        let runs = || std::fs::read_to_string(&count).map(|s| s.lines().count()).unwrap_or(0);
+        let runs = || std::fs::read_to_string(&count).map_or(0, |s| s.lines().count());
         std::fs::write(root.join("Cargo.lock"), "one").expect("write");
         let keys = ["Cargo.lock".to_owned()];
         assert_eq!(once(&root, Some(&stamps), &keys, &argv).expect("once"), 0);
