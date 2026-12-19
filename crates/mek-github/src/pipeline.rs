@@ -10,14 +10,18 @@
 
 use crate::api::{Error, File, InstallationApi, Sha, TreeEntry};
 use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
+use crate::machines::Machines;
 use crate::time;
 use mek_core::clock::{Clock, lock};
+use mek_machines::Size;
+use mek_machines::dispatch::Done;
+use mek_machines::job::{self as machine, Spec};
 use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Source, Store, Timing};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
 /// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
@@ -42,7 +46,17 @@ const FUNCTIONS: &[(&str, &[&str])] = &[
     ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
+    ("test", &["when", "workspace"]),
 ];
+
+/// The functions that need a machine: they run only where `mek serve` has [`Machines`].
+const MACHINE_FUNCTIONS: &[&str] = &["test"];
+
+/// The longest a machine function's command runs.
+const MACHINE_LIMIT_SECS: u64 = 30 * 60;
+
+/// The most of a machine's log an answer keeps: its end, where the failure is.
+const LOG_TAIL: usize = 48 << 10;
 
 /// The most `Cargo.toml` files `plan({ reach: true })` reads: past them it answers every crate.
 const MAX_MANIFESTS: usize = 300;
@@ -55,10 +69,11 @@ const MAX_REPO_TEXT: usize = 128 << 20;
 /// The most files `repoRules()` looks at in one call.
 const MAX_REPO_FILES: usize = 5_000;
 
-/// docs/design.md, "Limits". A pipeline that needs no machine has seconds of work.
+/// docs/design.md, "Limits". A pipeline that needs no machine has seconds of work; one that waits on a
+/// machine waits up to its limit and grace. The program's own compute stays bounded by its steps and slices.
 fn limits() -> Limits {
     Limits {
-        timeout_ms: Some(60 * 1000),
+        timeout_ms: Some(2 * 60 * 60 * 1000),
         slice_ms: Some(1000),
         max_steps: Some(1_000_000),
         max_heap_bytes: Some(16 << 20),
@@ -162,6 +177,10 @@ enum Request {
 
 fn refuse(message: String) -> HostValue {
     HostError::located("TypeError", message)
+}
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// What the program gets when mek, not the program, failed: the run isn't judged, and is run again.
@@ -459,8 +478,57 @@ fn validate_call(function: &str, arguments: &Value) -> Result<(), String> {
     match function {
         "plan" => plan_config(arguments).map(|_| ()),
         "lockRules" => lock_options(function, arguments).map(|_| ()),
+        "test" => workspace(arguments).map(|_| ()),
         _ => Ok(()),
     }
+}
+
+/// A machine function's `workspace`: a directory below the repository's root, or the root.
+fn workspace(arguments: &Value) -> Result<String, String> {
+    let Some(given) = options_of(arguments).and_then(|fields| fields.get("workspace")) else { return Ok(String::new()) };
+    let Some(dir) = given.as_str() else { return Err("`workspace` is a directory's path, as a string".to_owned()) };
+    let below = !dir.starts_with('/') && dir.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+    if dir.is_empty() || below {
+        Ok(dir.to_owned())
+    } else {
+        Err(format!("`workspace` must be a directory below the repository's root, not {dir:?}"))
+    }
+}
+
+/// What a machine's end means for its job.
+fn machine_answer(function: &str, done: Result<Done, String>) -> Result<Answer, mek_runs::Error> {
+    let done = match done {
+        Ok(done) => done,
+        Err(why) => {
+            let value = json!({"conclusion": "neutral", "title": "No machine"});
+            return Answer::new(Outcome::NoAnswer, value, &format!("mek couldn't run `{function}()` on a machine: {why}"));
+        }
+    };
+    let (outcome, conclusion, title) = match done.report.as_ref().map(|r| r.ending) {
+        Some(machine::Ending::Passed) => (Outcome::Passed, "success", "Passed".to_owned()),
+        Some(machine::Ending::Failed) => {
+            (Outcome::Failed, "failure", format!("Failed with exit code {}", done.report.as_ref().and_then(|r| r.exit).unwrap_or(-1)))
+        }
+        Some(machine::Ending::TimedOut) => (Outcome::Failed, "failure", "Timed out".to_owned()),
+        Some(machine::Ending::Broken) => (Outcome::NoAnswer, "neutral", "The machine couldn't run it".to_owned()),
+        None => (Outcome::NoAnswer, "neutral", "The machine never reported".to_owned()),
+    };
+    let phases = done.report.as_ref().map_or_else(machine::Phases::default, |r| r.phases);
+    let value = json!({
+        "ok": outcome == Outcome::Passed,
+        "conclusion": conclusion,
+        "title": title,
+        "exit": done.report.as_ref().and_then(|r| r.exit),
+        "phases": {"spec_ms": phases.spec_ms, "fetch_ms": phases.fetch_ms, "run_ms": phases.run_ms},
+        "cents": done.cost.0,
+        "machine": done.machine.0,
+    });
+    let start = done.log.len().saturating_sub(LOG_TAIL);
+    let tail = String::from_utf8_lossy(done.log.get(start..).unwrap_or_default());
+    let said = done.report.as_ref().map_or("", |r| r.summary.as_str());
+    let cut = if start > 0 || done.dropped > 0 { "Only the log's end is here.\n\n" } else { "" };
+    let summary = format!("{said}\n\n{cut}```\n{tail}\n```\n");
+    Answer::new(outcome, value, &summary)
 }
 
 /// Whether a call asked not to run: `when: false`, already refused when it wasn't a boolean.
@@ -544,6 +612,8 @@ pub(crate) struct Context<'a> {
     /// mek's git mirror of the repository, with `base` and `merge` in it: files are read there, and from
     /// GitHub's API only when it can't answer (#217). `None`: every read goes to the API.
     pub(crate) mirror: Option<crate::mirrored::Mirror>,
+    /// Where machine functions run; `None` answers them "no machine".
+    pub(crate) machines: Option<Arc<dyn Machines>>,
 }
 
 /// What the worker learned while the program ran.
@@ -553,6 +623,8 @@ struct Ran {
     refused: Vec<String>,
     /// mek's own failure, or GitHub's: the run isn't ended, and is tried again.
     failure: Option<Error>,
+    /// Machine jobs on their way, by job: started when the call is made, so a program's calls run at once.
+    machines: BTreeMap<JobId, tokio::task::JoinHandle<Result<Done, String>>>,
     /// Jobs answered from an earlier result.
     reused: i64,
     /// Jobs computed in this run.
@@ -604,6 +676,30 @@ impl Context<'_> {
         Ok((run, timing))
     }
 
+    /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so.
+    fn dispatch(&self, job: &Job) -> tokio::task::JoinHandle<Result<Done, String>> {
+        let Some(machines) = self.machines.clone() else {
+            return tokio::spawn(async { Err("this mek has no machines".to_owned()) });
+        };
+        let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
+        let spec = Spec {
+            id: String::new(),
+            function: job.function.clone(),
+            source: machine::Source::Tarball {
+                url: format!("https://api.github.com/repos/{}/tarball/{}", self.repository, self.merge.as_str()),
+                token: self.github.token(),
+                commit: self.merge.as_str().to_owned(),
+            },
+            workspace: workspace(&job.arguments).unwrap_or_default(),
+            // The toolchain `rust-toolchain.toml` pins, then the crates `Cargo.lock` names: the network phase.
+            prepare: vec![argv(&["rustup", "show"]), argv(&["cargo", "fetch", "--locked"])],
+            argv: argv(&["cargo", "nextest", "run", "--workspace", "--locked", "--offline", "--no-fail-fast"]),
+            env: BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]),
+            time_limit_secs: MACHINE_LIMIT_SECS,
+        };
+        tokio::spawn(machines.run(tenant, job.id.to_string(), Size::PERFORMANCE_8X, spec))
+    }
+
     async fn answer(&self, call: Request, ran: &mut Ran) {
         match call {
             Request::Start { function, arguments, reply } => {
@@ -620,7 +716,7 @@ impl Context<'_> {
         let checked = arguments(function, options, given).and_then(|a| validate_call(function, &a).map(|()| a));
         let call = match checked {
             Ok(args) => match self.inputs(function, &args).await {
-                Ok(inputs) => Call::new(function, args, false, inputs).map_err(|e| e.to_string()),
+                Ok(inputs) => Call::new(function, args, MACHINE_FUNCTIONS.contains(&function), inputs).map_err(|e| e.to_string()),
                 Err(error) => {
                     // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.
                     ran.failure.get_or_insert(error);
@@ -638,6 +734,10 @@ impl Context<'_> {
                 let id = job.id;
                 if !ran.jobs.contains_key(&id) && job.answer_from.is_some() {
                     ran.reused = ran.reused.saturating_add(1);
+                }
+                if job.answer.is_none() && job.machine && !when_false(&job) && !ran.machines.contains_key(&id) {
+                    let running = self.dispatch(&job);
+                    ran.machines.insert(id, running);
                 }
                 ran.jobs.insert(id, job);
                 Ok(id)
@@ -669,6 +769,13 @@ impl Context<'_> {
                 "plan" => self.plan(&job).await,
                 "repoRules" => self.repo_rules().await,
                 "provenance" => self.provenance().await,
+                "test" => match ran.machines.remove(&job.id) {
+                    Some(running) => {
+                        let done = running.await.unwrap_or_else(|e| Err(format!("the machine's task ended: {e}")));
+                        machine_answer(&job.function, done).map_err(Error::Runs)
+                    }
+                    None => machine_answer(&job.function, Err("this mek has no machines".to_owned())).map_err(Error::Runs),
+                },
                 _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
             };
             let elapsed = self.clock.now().saturating_duration_since(started);

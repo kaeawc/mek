@@ -96,6 +96,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             None
         }
     };
+    let github_worker = match (github_worker, &machine_jobs) {
+        (Some(worker), Some(board)) => match machines(&a.db, board.clone(), &clock).await? {
+            Some(machines) => Some(worker.with_machines(machines)),
+            None => Some(worker),
+        },
+        (worker, _) => worker,
+    };
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
@@ -247,6 +254,55 @@ fn github_worker(
         worker = worker.with_mirror(mek_git::Store::new(dir.into()));
     }
     Ok((receiver, worker))
+}
+
+/// Machines on Fly for a pipeline's machine functions, when `MEK_MACHINE_APP`, `MEK_FLY_API_TOKEN`,
+/// `MEK_MACHINE_IMAGE` and `MEK_MACHINE_BUDGETS` are set (docs/machines.md). Each budget is stored for its
+/// tenant on boot. Without one of them, the boot log names it and pipelines' machine functions answer
+/// "no machine".
+async fn machines(
+    db: &DbArgs,
+    board: Arc<mek_machines::board::Board>,
+    clock: &mek_core::clock::SharedClock,
+) -> anyhow::Result<Option<Arc<dyn mek_github::Machines>>> {
+    let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let (Some(app), Some(token), Some(image), Some(budgets)) =
+        (var("MEK_MACHINE_APP"), var("MEK_FLY_API_TOKEN"), var("MEK_MACHINE_IMAGE"), var("MEK_MACHINE_BUDGETS"))
+    else {
+        let missing: Vec<&str> = ["MEK_MACHINE_APP", "MEK_FLY_API_TOKEN", "MEK_MACHINE_IMAGE", "MEK_MACHINE_BUDGETS"]
+            .into_iter()
+            .filter(|name| var(name).is_none())
+            .collect();
+        tracing::info!(?missing, "no machines: a pipeline's test() answers \"no machine\"");
+        return Ok(None);
+    };
+    let Some(server) = var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev"))) else {
+        tracing::warn!("no machines: neither MEK_PUBLIC_URL nor FLY_APP_NAME says where machines reach mek");
+        return Ok(None);
+    };
+    let bookings = crate::backend::bookings_store(db)?;
+    for entry in budgets.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let Some((tenant, cents)) = entry.split_once('=').and_then(|(t, c)| Some((t.trim(), c.trim().parse::<u64>().ok()?))) else {
+            tracing::warn!("MEK_MACHINE_BUDGETS has an entry that isn't tenant=cents; it is skipped");
+            continue;
+        };
+        let budget = mek_machines::Budget { limit: mek_machines::Cents(cents), server: mek_machines::Cents::ZERO };
+        if let Err(error) = bookings.set_budget(tenant, budget).await {
+            tracing::error!(tenant, %error, "couldn't store a machine budget");
+        }
+    }
+    let template = mek_machines::Template { image, region: var("MEK_MACHINE_REGION").unwrap_or_else(|| "iad".to_owned()), cmd: Vec::new() };
+    let http = mek_client::HttpClient::new(mek_client::ClientOptions {
+        timeout: std::time::Duration::from_secs(30),
+        max_body: Some(mek_machines::fly::MAX_BODY),
+        ..mek_client::ClientOptions::default()
+    })?;
+    let provider = mek_machines::FlyProvider::new(http, clock.clone(), &app, &token, template)
+        .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?;
+    let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
+    let dispatcher = mek_machines::dispatch::Dispatcher::new(provider, bookings, board, clock.clone(), ids, &server);
+    tracing::info!(app, server, "machines on Fly for pipelines' test()");
+    Ok(Some(Arc::new(Arc::new(dispatcher))))
 }
 
 /// The runner, and the client the internal route adds jobs with. They share the store, so a job

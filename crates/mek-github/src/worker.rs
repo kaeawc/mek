@@ -24,6 +24,9 @@ use std::time::Duration;
 
 /// The two halves of the App: what takes deliveries, and what acts on them. Runs are kept in memory until
 /// [`Worker::with_runs`] gives them a database.
+/// The most jobs the worker looks at at once.
+const MAX_LOOKING: usize = 16;
+
 pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedClock, sleeper: S) -> (Receiver, Worker<S>) {
     let queue = Arc::new(Queue::default());
     let receiver = Receiver {
@@ -55,6 +58,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         metrics: None,
         provenance: None,
         mirror: None,
+        machines: None,
     };
     (receiver, worker)
 }
@@ -96,6 +100,8 @@ pub struct Worker<S> {
     provenance: Option<Arc<dyn crate::provenance::ProvenanceLog>>,
     /// The git mirrors a push brings up to date, when mek keeps them (#51).
     mirror: Option<Arc<mek_git::Store>>,
+    /// Where a pipeline's machine functions run, when mek has machines.
+    machines: Option<Arc<dyn crate::Machines>>,
 }
 
 /// What a look at a pull request came to.
@@ -172,20 +178,44 @@ impl<S: Sleeper> Worker<S> {
         self
     }
 
+    /// Lets a pipeline's machine functions (`test()`) run on `machines`.
+    #[must_use]
+    pub fn with_machines(mut self, machines: Arc<dyn crate::Machines>) -> Self {
+        self.machines = Some(machines);
+        self
+    }
+
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         let mut stopping = false;
+        // Jobs being looked at, each to its end: a pipeline may wait minutes on a machine, and the other pull
+        // requests don't wait for it.
+        let mut looking = futures_util::stream::FuturesUnordered::new();
+        let mut busy: Vec<Job> = Vec::new();
+        let me = &self;
         loop {
-            if let Some(job) = self.queue.take(stopping) {
-                self.look(&job).await;
-            } else if stopping {
+            if busy.len() < MAX_LOOKING
+                && let Some(job) = self.queue.take_except(stopping, &busy)
+            {
+                busy.push(job.clone());
+                looking.push(async move {
+                    me.look(&job).await;
+                    job
+                });
+                continue;
+            }
+            if stopping && busy.is_empty() && self.queue.len() == 0 {
                 return;
-            } else {
-                tokio::select! {
-                    () = self.queue.added() => {}
-                    () = &mut stop => stopping = true,
+            }
+            tokio::select! {
+                Some(done) = futures_util::StreamExt::next(&mut looking) => {
+                    if let Some(at) = busy.iter().position(|job| *job == done) {
+                        busy.swap_remove(at);
+                    }
                 }
+                () = self.queue.added() => {}
+                () = &mut stop, if !stopping => stopping = true,
             }
         }
     }
@@ -649,6 +679,7 @@ impl<S: Sleeper> Worker<S> {
             repository: job.repository.to_string(),
             provenance: self.provenance.as_deref(),
             mirror,
+            machines: self.machines.clone(),
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
@@ -1163,6 +1194,69 @@ mod tests {
         }
     }
 
+    /// Machines for tests: each job's spec is kept, and it ends as `ending` with a short log.
+    struct Machined {
+        ending: Option<mek_machines::job::Ending>,
+        specs: std::sync::Mutex<Vec<(String, mek_machines::job::Spec)>>,
+    }
+
+    impl crate::Machines for Machined {
+        fn run(&self, tenant: String, _job: String, _size: mek_machines::Size, spec: mek_machines::job::Spec) -> crate::Running {
+            mek_core::clock::lock(&self.specs).push((tenant, spec));
+            let report = self.ending.map(|ending| mek_machines::job::Report {
+                ending,
+                exit: Some(if ending == mek_machines::job::Ending::Passed { 0 } else { 101 }),
+                summary: "nextest ran".to_owned(),
+                phases: mek_machines::job::Phases::default(),
+            });
+            let done = mek_machines::dispatch::Done {
+                id: "job00001".to_owned(),
+                machine: mek_machines::MachineId("m1".to_owned()),
+                report,
+                log: b"test a::b ... ok\n".to_vec(),
+                dropped: 0,
+                cost: mek_machines::Cents(3),
+            };
+            Box::pin(async move { Ok(done) })
+        }
+    }
+
+    /// `test()` runs the merge's tests on a machine of the repository's owner, and its answer is the check.
+    #[tokio::test]
+    async fn test_runs_on_a_machine_and_its_report_is_the_check() {
+        use mek_machines::job::Ending;
+        for (ending, check, verdict) in [
+            (Some(Ending::Passed), "mek / test [{\"workspace\":\"crates/a\"}] success", "mek success"),
+            (Some(Ending::Failed), "mek / test [{\"workspace\":\"crates/a\"}] failure", "mek failure"),
+            (None, "mek / test [{\"workspace\":\"crates/a\"}] failure", "mek failure"),
+        ] {
+            let mut app = pipeline_app("await test({ workspace: \"crates/a\" });", &lockfile("three"));
+            let machines = Arc::new(Machined { ending, specs: std::sync::Mutex::default() });
+            app.worker.machines = Some(machines.clone());
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.named(), [check, verdict], "{ending:?}");
+            let specs = mek_core::clock::lock(&machines.specs);
+            let (tenant, spec) = &specs[0];
+            assert_eq!((tenant.as_str(), spec.workspace.as_str(), spec.function.as_str()), ("octo", "crates/a", "test"));
+            assert!(spec.argv.contains(&"--offline".to_owned()), "{:?}", spec.argv);
+            let mek_machines::job::Source::Tarball { url, commit, .. } = &spec.source;
+            assert_eq!(url, &format!("https://api.github.com/repos/octo/repo/tarball/{}", sha(9)));
+            assert_eq!(commit, &sha(9));
+        }
+    }
+
+    /// A workspace outside the repository is refused at the call.
+    #[tokio::test]
+    async fn test_refuses_a_workspace_outside_the_repository() {
+        for dir in ["../x", "/etc", "a//b", "a/./b"] {
+            let app = pipeline_app(&format!("await test({{ workspace: {dir:?} }});"), &lockfile("three"));
+            app.deliver("opened");
+            app.work().await;
+            assert!(app.summary("mek").contains("below the repository's root"), "{dir}: {}", app.summary("mek"));
+        }
+    }
+
     /// No call was refused is a condition of green, also when the program catches the refusal.
     #[tokio::test]
     async fn a_refused_or_failed_call_makes_mek_red() {
@@ -1170,7 +1264,7 @@ mod tests {
             ("await lockRules({ version: 1 });", "there is no option `version`"),
             ("try { await lockRules({ version: 1 }); } catch {} await lockRules();", "there is no option `version`"),
             ("await lockRules(1, 2);", "takes one object of options"),
-            ("await test();", "Unknown identifier 'test'"),
+            ("await nope();", "Unknown identifier 'nope'"),
             ("throw new Error('no');", "no"),
             ("return 'nothing to do';", "called for nothing"),
             ("lockRules(); return 'done';", ""),

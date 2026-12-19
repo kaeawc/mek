@@ -4,6 +4,15 @@ A job that needs a machine runs `mek job` on one: it reads its spec from mek, fe
 the spec's `prepare` commands with the network, then its command without, and sends its log and report
 back (`crates/mek-machines/src/job.rs`, `apps/mek/src/cmd/job.rs`). The machine is destroyed after.
 
+## From a pipeline
+
+`test({ workspace })` runs the merge's tests on a performance-8x machine paid for by the repository's owner:
+`rustup show` and `cargo fetch --locked` with the network, then `cargo nextest run --workspace --locked
+--offline --no-fail-fast` with none, for at most 30 minutes. The machine starts when the call is made, so a
+pipeline's calls run at once; the check is the report, with the log's end. Without machines (the variables in
+[hosting.md](hosting.md)) it answers "no machine", and mek is red. The worker looks at up to 16 pull requests
+at once, so one waiting on a machine holds up no other.
+
 ## The image
 
 [ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`

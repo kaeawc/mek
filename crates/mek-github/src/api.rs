@@ -385,6 +385,12 @@ pub(crate) struct InstallationApi<'a> {
 }
 
 impl InstallationApi<'_> {
+    /// The installation token, for a machine to fetch the repository's tarball: it reads only this
+    /// repository, and expires within the hour.
+    pub(crate) fn token(&self) -> String {
+        self.token.0.clone()
+    }
+
     /// The installation token, for git: it reads the repository with [`PERMISSIONS`]' `contents: read`.
     pub(crate) fn git_token(&self) -> mek_git::Token {
         mek_git::Token::new(self.token.0.clone())
