@@ -2834,3 +2834,49 @@ fn checks_say_who_fixes_main_then_the_queue_in_order() {
     settle(&mut rt);
     assert_eq!(answer(&rt), "Main is green; 1 change is in the queue.");
 }
+
+/// The question after sign-up (owner, 2026-12-19): one press picks the word and opens the inbox,
+/// and from then every label that names a change says it.
+#[test]
+fn the_welcome_asks_once_and_the_app_says_the_word() {
+    use mek_ux::term::Term;
+    let mut rt = runtime_at((1440.0, 900.0));
+    let label = |rt: &Runtime<State>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.label);
+    assert_eq!(label(&rt, "tab-changes").as_deref(), Some("Change requests"), "mek's own word until a person picks");
+    rt.update(|s, _| s.welcome = true);
+    settle(&mut rt);
+    assert!(rt.find("welcome").is_some() && rt.find("tab-list").is_none(), "the question alone");
+    rt.click("welcome-pull-request");
+    settle(&mut rt);
+    assert_eq!((rt.state.term, rt.state.welcome, rt.state.chunk()), (Some(Term::PullRequest), false, "inbox"));
+    assert_eq!(label(&rt, "tab-changes").as_deref(), Some("Pull requests"));
+    assert!(rt.find("welcome").is_none(), "asked once");
+    rt.update(|s, tx| s.go_at(Scope::You, "changes", tx));
+    settle(&mut rt);
+    let texts: Vec<String> = rt.elements().into_iter().filter(|e| !e.path.contains("welcome")).filter_map(|e| e.text).collect();
+    assert!(texts.iter().any(|t| t == "Pull requests"), "the page's head");
+    assert!(texts.iter().any(|t| t == "2 pull requests wait on you."), "its answer: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "Changes" || t == "Change requests"), "no label left saying change: {texts:?}");
+    ui::set_term(Term::PullRequest);
+    assert!(palette_rows("new pull request").contains(&PaletteRow::Action("change.create")), "the palette finds it in the word");
+    assert!(palette_rows("new change").contains(&PaletteRow::Action("change.create")), "and by the tables' word");
+    ui::set_term(Term::ChangeRequest);
+}
+
+/// The setting is in the You menu and the palette, on every form.
+#[test]
+fn the_word_switches_from_the_menu_and_the_palette() {
+    use mek_ux::term::Term;
+    for size in [(1440.0, 900.0), (390.0, 844.0)] {
+        let mut rt = runtime_at(size);
+        rt.click("avatar");
+        settle(&mut rt);
+        rt.click("term");
+        settle(&mut rt);
+        assert_eq!(rt.state.term(), Term::PullRequest, "the menu switches it at {size:?}");
+        assert!(palette_rows("pull requests").contains(&PaletteRow::Term));
+        rt.update(|s, tx| choose(s, PaletteRow::Term, tx));
+        settle(&mut rt);
+        assert_eq!(rt.state.term(), Term::ChangeRequest, "the palette switches it back");
+    }
+}

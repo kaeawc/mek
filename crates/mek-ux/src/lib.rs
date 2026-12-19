@@ -24,6 +24,7 @@ pub mod rules;
 pub mod security;
 pub mod session;
 pub mod spend;
+pub mod term;
 pub mod text;
 pub mod verdict;
 pub mod when;

@@ -1368,6 +1368,7 @@ dependencies = [
  "base64",
  "mek-core",
  "mek-db",
+ "mek-ux",
  "ring",
  "thiserror",
  "tokio",

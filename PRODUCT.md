@@ -115,6 +115,11 @@ person is at, or the nearest broader one, so Changes in a repository is that rep
 list never shows a surface twice. A change's own tabs (Overview, Review, Checks, Files) always lead
 inside a change, and the open tab shows wherever it is. Arranging the list is the app's own action,
 like the panes, not a `mek` command.
+
+**Your word for a change** (owner, 2026-12-19). Sign-up asks each person whether they call a proposed
+change a change request (mek's word) or a pull request, and every label that names one says theirs:
+tabs, titles, actions, the palette ("Pull requests", "New pull request"). They switch it from the You
+menu or the palette; the account keeps it (docs/accounts.md). Commands keep their names (`mek pr ...`).
 What a surface used to switch with tabs of its own is content: settings' groups are sections, and
 review's lens and your repositories' saved views are a choice that opens in place.
 
