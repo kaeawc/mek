@@ -1833,6 +1833,83 @@ mod tests {
         assert!(from_api.is_empty(), "nothing of the merge but the pipeline from the API: {from_api:?}");
     }
 
+    /// `plan({ reach: true })` with a mirror: `reach.platforms.macos` names the crates with macOS-specific code and those
+    /// that use them, read from the mirror, not from GitHub's API (#232).
+    #[tokio::test]
+    async fn plan_reach_names_the_crates_that_differ_on_macos_from_the_mirror() {
+        let scratch = mek_testkit::Scratch::new("platforms-mirror");
+        let source = scratch.join("remote");
+        std::fs::create_dir(&source).expect("dir");
+        let git = |args: &[&str]| {
+            #[expect(clippy::disallowed_methods, reason = "a real repository for the mirror to fetch")]
+            let mut command = std::process::Command::new("git");
+            command.arg("-C").arg(&source).args(args);
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.com");
+            command.env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.com");
+            let output = command.output().expect("git");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let lock = "version = 4\n\n\
+                    [[package]]\nname = \"api\"\nversion = \"0.1.0\"\ndependencies = [\n \"core\",\n]\n\n\
+                    [[package]]\nname = \"core\"\nversion = \"0.1.0\"\n\n\
+                    [[package]]\nname = \"kvm\"\nversion = \"0.1.0\"\n\n\
+                    [[package]]\nname = \"other\"\nversion = \"0.1.0\"\n";
+        let files = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("Cargo.lock", lock),
+            ("crates/api/Cargo.toml", "[package]\nname = \"api\"\n"),
+            ("crates/api/src/lib.rs", "pub fn api() {}\n"),
+            ("crates/core/Cargo.toml", "[package]\nname = \"core\"\n"),
+            ("crates/core/src/lib.rs", "mod sys;\n"),
+            ("crates/core/src/sys.rs", "#[cfg(target_os = \"macos\")]\npub fn mac() {}\n"),
+            ("crates/kvm/Cargo.toml", "[package]\nname = \"kvm\"\n"),
+            ("crates/kvm/src/lib.rs", "#![cfg(target_os = \"linux\")]\n#[cfg(target_arch = \"aarch64\")]\nfn arm() {}\n"),
+            ("crates/other/Cargo.toml", "[package]\nname = \"other\"\n"),
+            ("crates/other/src/lib.rs", "#[cfg(unix)]\npub fn other() {}\n"),
+        ];
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        for (path, text) in files {
+            let path = source.join(path);
+            std::fs::create_dir_all(path.parent().expect("a directory")).expect("dir");
+            std::fs::write(path, text).expect("write");
+        }
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "--quiet", "-b", "topic"]);
+        std::fs::write(source.join("crates/api/src/lib.rs"), "pub fn api() -> u8 { 1 }\n").expect("write");
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "merge"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+
+        let store = mek_git::Store::new(scratch.join("mirror"));
+        let name = mek_git::Name::parse(crate::fake::REPOSITORY).expect("a name");
+        store.fetch(&mek_core::clock::System, &name, source.to_str().expect("UTF-8"), None).expect("mirror");
+
+        let pipeline = "const p = await plan({check: {rust: {paths: ['crates/**']}}, reach: true}); \
+                        const mac = p.reach.platforms.macos; \
+                        if (mac.everything || mac.crates.join() !== 'api,core' || mac.why.api !== 'uses core' \
+                            || mac.target !== 'aarch64-apple-darwin' || mac.against !== 'x86_64-unknown-linux-gnu' \
+                            || p.reach.crates.join() !== 'api') \
+                          throw new Error('platforms wrong: ' + JSON.stringify(p.reach)); \
+                        await lockRules({when: false});";
+        let mut app = app();
+        app.github.pull(5, &sha(2), &base, &base);
+        app.github.file_at(&merge, crate::pipeline::FILE, pipeline);
+        app.github.merge(5, &merge);
+        app.worker = app.worker.with_mirror(store);
+        app.deliver("opened");
+        app.work().await;
+        let (_, conclusion, summary) = app.started("mek / plan");
+        assert_eq!(conclusion, "success", "{summary}");
+        assert!(summary.contains("platforms: 2 of 4 crates can behave differently on macOS than on Linux"), "{summary}");
+        assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}: {}", app.named(), app.summary("mek"));
+        let reads = app.github.reads();
+        assert!(!reads.iter().any(|read| read.contains(".rs@")), "no source from the API: {reads:?}");
+    }
+
     /// `repoRules`: the same rules and same files it reads are reused without re-reading them; a changed
     /// file it reads (an `agree` file, which `Rules::scope` does not select) is other inputs and runs again.
     #[tokio::test]
@@ -2089,6 +2166,10 @@ mod tests {
         let (name, conclusion, summary) = app.started("mek / plan");
         assert_eq!(conclusion, "success", "{name}");
         assert!(summary.contains("reach: 3 crates (1 changed, 2 using them)"), "{summary}");
+        assert!(
+            summary.contains("platforms: every crate (mek has no mirror of the repository"),
+            "no file by file through the API: {summary}"
+        );
         assert_eq!(app.named().last().map(String::as_str), Some("mek success"), "{:?}: {}", app.named(), app.summary("mek"));
     }
 

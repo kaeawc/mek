@@ -287,7 +287,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 
 | Function | Does | With |
 | --- | --- | --- |
-| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell) | ci-verdict and one-unit, no machine |
+| `plan(config)` | says which named checks the change needs, and why; with `reach: true`, also the crates the change reaches (`reach.crates`: the changed ones and those that use them, or every crate when it can't tell), and the workspace's crates that can behave differently on macOS than on Linux (`reach.platforms.macos.crates`, each with `why`) | ci-verdict and one-unit, no machine |
 | `lockRules({ warn, allowDuplicate, second, stale })` | judges the change to `Cargo.lock`, and to each lockfile `second` names (one path or a list); when a lockfile changed, checks that each one `stale` names is in step with `Cargo.lock` | lock-rules, no machine |
 | `release({ changelog })` | decides what merging would release | release-plan, no machine |
 | `repoRules()` | checks `repo-rules.toml` | repo-rules |
@@ -335,8 +335,14 @@ ready.
 one-unit isn't a function of its own: `plan({ reach: true })` asks its library which crates a change reaches,
 from the workspace's `Cargo.toml` files and `Cargo.lock` with no checkout, and a path that `nothing` covers reaches
 none. It answers wider than a checkout would, never narrower: every edge of `Cargo.lock` counts, dev-dependencies
-too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. mek
-also uses one-unit after main goes red, to find the merge that broke a test.
+too, and a changed file in no crate, the root `Cargo.toml` or what configures several crates reaches every crate. The
+same call answers which crates can behave differently on macOS than on Linux (`reach.platforms.macos`, #232), so a
+repository needs no hand-kept list of the crates to test on a Mac: one-unit scans every Rust, C and C++ file of the
+workspace's crates for cfgs that differ, target-specific dependencies, build scripts that read the target and the
+crates that use those, read from mek's mirror (never file by file through GitHub's API; without a mirror it answers
+every crate). On simee's 1,613 Rust files (34.5 MB) that is about 0.3 s of reading and 0.13 s of scanning (a 4-core
+Linux VM, 2026-12-19, `git cat-file --batch` and one-unit's `platforms` in a release build). mek also uses one-unit
+after main goes red, to find the merge that broke a test.
 
 There is no function that runs the repository's own code besides its tests and `shellTest`'s scripts, which could download a tool:
 that is one reason why [jobs have no network](#what-a-job-can-touch). A function refuses an option it doesn't
