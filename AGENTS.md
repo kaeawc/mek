@@ -32,6 +32,9 @@ in docs/design.md: red main, agents and review, the local daemon, and the forge.
 
 - Work on a branch and open a pull request: it squash-merges once the `ci` check is green and
   the review has no blocking finding. Never push to `main`: a push there deploys.
+- Stacked pull requests: don't merge the layer below, or main, into a stacked branch unless GitHub reports a
+  conflict; that only makes a new head and runs every check again. Land the stack with `mek pr land <top>`
+  (docs/stacks.md).
 - The repository and the service are public. Never commit, print or log a secret; the service's are
   Fly secrets (docs/hosting.md). No private names, paths or emails in a file or a commit.
 - A public route (`router` in `mek-server/src/api.rs`) shows nothing internal and does nothing for a

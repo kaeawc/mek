@@ -46,12 +46,13 @@ is no pooler. `sslmode` is `disable`, `prefer` (the default) or `require`.
 
 `mek --help` lists them; `mek <command> --help` gives the flags. Only `serve` and `migrate` matter
 to the hosted service. The first three ask about CI, on github.com or a GitHub Enterprise Server, with
-the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](crates/mek-cli/README.md)).
+the token `gh` has; only `rerun`, `cancel` and `pr land` change anything ([crates/mek-cli](crates/mek-cli/README.md)).
 
 | Command | |
 | --- | --- |
 | `mek run list\|view\|why\|wait\|log\|rerun\|cancel` | runs on GitHub, one run, why it is red, waiting for it, a job's log; starting one again, stopping one |
 | `mek pr checks` | a pull request's checks, and whether they are green |
+| `mek pr stack\|land` | a stack of pull requests, each layer's verdict; landing all of it at once, with no push and no check run again ([docs/stacks.md](docs/stacks.md)) |
 | `mek pr list\|view\|diff\|create\|merge\|close`, `mek review view\|approve\|comment\|claim\|handoff\|resolve` | changes and review on mek: designed, and not served yet |
 | `mek inbox list\|done\|snooze\|delegate`, `mek queue list`, `mek flaky list`, `mek pipeline view` | what needs you, main and the queue, flaky tests, the pipeline: designed, not served yet |
 | `mek issue list\|view\|create\|claim\|close\|import`, `mek milestone list`, `mek alert list\|view\|delegate\|dismiss`, `mek advisory list\|view\|report\|publish` | issues, milestones, security alerts, private advisories: designed, not served yet |
