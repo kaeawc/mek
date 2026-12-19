@@ -14,8 +14,7 @@ use mek_machines::{RunnerDispatcher, Size};
 pub type Running = Pin<Box<dyn Future<Output = Result<Done, String>> + Send + 'static>>;
 
 /// Runs a spec on a machine paid for by `tenant`, for job `job` of mek-runs. `pool` is the repository when the
-/// machine may be a warm slot that keeps its build between jobs (`MEK_MACHINE_SLOTS`). `job` is also the
-/// dispatch key: a mek that starts again while the job runs takes its machine's report rather than start another.
+/// machine may be a warm slot that keeps its build between jobs (`MEK_MACHINE_SLOTS`).
 pub trait Machines: Send + Sync + 'static {
     fn run(&self, tenant: String, pool: Option<String>, job: String, size: Size, spec: Spec) -> Running;
 }
@@ -32,7 +31,47 @@ impl<P: Provider + 'static> Machines for Arc<Dispatcher<P>> {
     fn run(&self, tenant: String, pool: Option<String>, job: String, size: Size, spec: Spec) -> Running {
         let dispatcher = self.clone();
         Box::pin(async move {
-            Dispatcher::run(&dispatcher, Request { key: Some(job.clone()), tenant, job, size, spec, pool }).await.map_err(|e| e.to_string())
+            let key = Some(dispatch_key(&spec));
+            Dispatcher::run(&dispatcher, Request { key, tenant, job, size, spec, pool }).await.map_err(|e| e.to_string())
         })
+    }
+}
+
+/// What makes two dispatches the same job: the commit, the workspace, the function and its command. A mek that
+/// starts again runs the pull request's pipeline again, with new job ids; with this key, the job it dispatches
+/// finds the machine an earlier start left running and takes its report rather than start another
+/// ([`Dispatcher::run`]). Tokens and presigned URLs differ between dispatches, so they are left out.
+fn dispatch_key(spec: &Spec) -> String {
+    let mek_machines::job::Source::Tarball { commit, .. } = &spec.source;
+    serde_json::json!([commit, spec.workspace, spec.function, spec.argv]).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use mek_machines::fetch::Fetch;
+    use mek_machines::job::Source;
+
+    use super::*;
+
+    fn spec(token: &str, argv: &[&str]) -> Spec {
+        Spec {
+            id: format!("id-{token}"),
+            function: "lint".to_owned(),
+            source: Source::Tarball { url: format!("https://example.invalid/{token}"), token: token.to_owned(), commit: "abc".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            fetch: Fetch::default(),
+            argv: argv.iter().map(|&a| a.to_owned()).collect(),
+            env: BTreeMap::new(),
+            time_limit_secs: 600,
+        }
+    }
+
+    #[test]
+    fn a_dispatch_key_is_the_same_for_the_same_job_with_new_tokens_and_differs_by_command() {
+        assert_eq!(dispatch_key(&spec("t1", &["cargo", "clippy"])), dispatch_key(&spec("t2", &["cargo", "clippy"])));
+        assert_ne!(dispatch_key(&spec("t1", &["cargo", "clippy"])), dispatch_key(&spec("t1", &["cargo", "test"])));
     }
 }
