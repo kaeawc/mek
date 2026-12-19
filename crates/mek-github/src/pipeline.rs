@@ -966,8 +966,24 @@ impl Context<'_> {
         tokio::spawn(machines.run(tenant, pool, job.id.to_string(), size, spec))
     }
 
-    /// A machine function's spec, from its command: the merge's tarball, in the call's workspace.
+    /// The fetch phase's cache under `key` holding `paths` (relative to the job's home), when mek has a bucket: a pull
+    /// request's job reads its own level, then main's, and writes its own; a merge group's reads main's and writes nothing.
+    fn fetch_cache_for(&self, key: &str, paths: &[&str], limit_secs: u64) -> Option<fetch::Cache> {
+        let life = fetch::url_life(std::time::Duration::from_secs(limit_secs));
+        self.fetch_cache.as_deref().map(|bucket| match self.change.get("number").and_then(Value::as_u64) {
+            Some(number) => fetch::cache(bucket, &self.repository, fetch::Level::Pull(number), key, paths, self.clock.unix(), life),
+            None => fetch::Cache {
+                put: None,
+                ..fetch::cache(bucket, &self.repository, fetch::Level::Main, key, paths, self.clock.unix(), life)
+            },
+        })
+    }
+
+    /// A machine function's spec, from its command: the merge's tarball, in the call's workspace. A command whose
+    /// `prepare` downloads what the crates don't name (`commands::kept`: cargo-xwin's SDK) keeps it in the fetch cache.
     fn spec(&self, function: &str, arguments: &Value, command: commands::Command) -> Spec {
+        let cache = commands::kept(&command.prepare)
+            .and_then(|(paths, fills)| self.fetch_cache_for(&fetch::key(&BTreeMap::new(), &[], &fills), &paths, command.limit_secs));
         Spec {
             id: String::new(),
             function: function.to_owned(),
@@ -980,7 +996,7 @@ impl Context<'_> {
             // The network phase (the toolchain `rust-toolchain.toml` pins, the crates `Cargo.lock` names), then
             // the command with none: `commands` builds both from the call's options.
             prepare: command.prepare,
-            fetch: mek_machines::fetch::Fetch::default(),
+            fetch: mek_machines::fetch::Fetch { cache, ..mek_machines::fetch::Fetch::default() },
             argv: command.argv,
             env: command.env,
             time_limit_secs: command.limit_secs,
@@ -1003,17 +1019,7 @@ impl Context<'_> {
         ask.version = files.get(&join(&workspace, ".bazelversion")).map_or_default(|v| String::from_utf8_lossy(v).trim().to_owned());
         let planned = fetch::bazel(&ask).map_err(|refused| format!("bazel: {refused}"))?;
         let key = fetch::key(&files, &planned.downloads, &planned.prepare);
-        let life = fetch::url_life(std::time::Duration::from_secs(command.limit_secs));
-        let cache = self.fetch_cache.as_deref().map(|bucket| match self.change.get("number").and_then(Value::as_u64) {
-            Some(number) => {
-                fetch::cache(bucket, &self.repository, fetch::Level::Pull(number), &key, &planned.paths, self.clock.unix(), life)
-            }
-            // Not a pull request (a merge group): main's level is read, and nothing is written.
-            None => fetch::Cache {
-                put: None,
-                ..fetch::cache(bucket, &self.repository, fetch::Level::Main, &key, &planned.paths, self.clock.unix(), life)
-            },
-        });
+        let cache = self.fetch_cache_for(&key, &planned.paths, command.limit_secs);
         // No pipeline writes action results yet: a pull request's job reads what main's builds left.
         let remote_cache = self.grotz.as_deref().map(|grotz| grotz.remote_cache(&self.repository, false));
         let mut spec = self.spec("bazel", arguments, command);
