@@ -37,8 +37,16 @@ const FEATURE_FUNCTIONS: &[&str] = &["check", "docs", "lint", "test"];
 const FEATURE_RUN_OPTIONS: &[&str] = &["features", "function", "noDefaultFeatures", "packages", "profile"];
 
 /// The targets `lint`, `check` and `docs` take. A target other than the machine's is checked, never linked or
-/// run. `x86_64-pc-windows-msvc` waits for cargo-xwin's SDK in the image.
-pub(crate) const TARGETS: &[&str] = &["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"];
+/// run. `aarch64-unknown-linux-gnu`'s C builds with the image's cross gcc; `x86_64-pc-windows-msvc` runs through
+/// cargo-xwin ([`XWIN`]).
+pub(crate) const TARGETS: &[&str] =
+    &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "wasm32-unknown-unknown", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+
+/// The target cargo-xwin builds for: its cargo commands are `cargo xwin <command>`, and `prepare` downloads the
+/// MSVC CRT and Windows SDK it links against (`cargo xwin cache xwin`, into `~/.cache/cargo-xwin`, which a warm
+/// slot keeps) with the network. Choosing the target accepts Microsoft's license for them, as a repository's own
+/// CI does with `XWIN_ACCEPT_LICENSE`.
+const XWIN: &str = "x86_64-pc-windows-msvc";
 
 /// The tools `shellLint` runs, in order; `tools` picks some of them.
 pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
@@ -406,9 +414,6 @@ impl Options<'_> {
             None => Ok(None),
             Some(Value::String(t)) => match TARGETS.iter().find(|known| *known == t) {
                 Some(known) => Ok(Some(known)),
-                None if t == "x86_64-pc-windows-msvc" => {
-                    Err(self.refuse("`x86_64-pc-windows-msvc` needs cargo-xwin's SDK, which mek's machines don't have yet"))
-                }
                 None => Err(self.refuse(&format!("`target` is one of {}", TARGETS.join(", ")))),
             },
             Some(_) => Err(self.refuse("`target` is a target's name")),
@@ -510,6 +515,11 @@ impl Options<'_> {
             prepare.insert(1, words(&["rustup", "target", "add", target]));
             argv.extend(words(&["--target", target]));
         }
+        if target == Some(XWIN) {
+            argv.insert(1, "xwin".to_owned());
+            prepare.push(words(&["cargo", "xwin", "cache", "xwin"]));
+            env.insert("XWIN_ACCEPT_LICENSE".to_owned(), "1".to_owned());
+        }
         let cfg = self.names("cfg", cfg_name)?;
         if !cfg.is_empty() {
             let flags: Vec<String> = cfg.iter().flat_map(|c| ["--cfg".to_owned(), c.clone()]).collect();
@@ -610,6 +620,20 @@ mod tests {
         assert_eq!(cmd.env.get("LIBSQLITE3_SYS_USE_PKG_CONFIG").map(String::as_str), Some("1"));
         let cc = run("lint", json!({"env": {"CC_aarch64_apple_darwin": "clang"}})).expect("cc");
         assert_eq!(cc.env.get("CC_aarch64_apple_darwin").map(String::as_str), Some("clang"));
+    }
+
+    #[test]
+    fn windows_goes_through_cargo_xwin_with_its_sdk_fetched_first() {
+        let cmd = run("lint", json!({"target": "x86_64-pc-windows-msvc", "noDefaultFeatures": true})).expect("lint");
+        assert_eq!(
+            cmd.argv.join(" "),
+            "cargo xwin clippy --locked --offline --all-targets --workspace --no-default-features --target x86_64-pc-windows-msvc -- -D warnings"
+        );
+        assert_eq!(cmd.prepare.last(), Some(&words(&["cargo", "xwin", "cache", "xwin"])));
+        assert_eq!(cmd.env.get("XWIN_ACCEPT_LICENSE").map(String::as_str), Some("1"));
+        let arm = run("lint", json!({"target": "aarch64-unknown-linux-gnu"})).expect("arm");
+        assert!(arm.argv.starts_with(&words(&["cargo", "clippy"])));
+        assert!(!arm.env.contains_key("XWIN_ACCEPT_LICENSE"));
     }
 
     #[test]
@@ -717,7 +741,6 @@ mod tests {
             ("test", json!({"env": {"Cargo_home": "/x"}})),
             ("test", json!({"env": {"PROXY": "http://x"}})),
             ("lint", json!({"target": "riscv64gc-unknown-linux-gnu"})),
-            ("lint", json!({"target": "x86_64-pc-windows-msvc"})),
             ("lint", json!({"cfg": ["a=\"b\""]})),
             ("shellTest", json!({"paths": ["../x.sh"]})),
             ("shellTest", json!({"paths": ["/etc/x"]})),

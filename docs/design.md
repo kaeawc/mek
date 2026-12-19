@@ -320,8 +320,9 @@ pass cargo (#163):
 - `features`: `"all"`, or a list of features, each `feature` or `package/feature`. `noDefaultFeatures`: true or false.
 - `packages`: package names; none is the workspace.
 - `profile`: a cargo profile by name, such as `"ci"`.
-- `target`: `x86_64-unknown-linux-gnu` (the default), `aarch64-apple-darwin`, `x86_64-pc-windows-msvc` (cargo-xwin and its
-  SDK, pinned in mek's image) or `wasm32-unknown-unknown`. A target other than the machine's is linted, documented and
+- `target`: `x86_64-unknown-linux-gnu` (the default), `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` (C with the
+  image's cross gcc), `x86_64-pc-windows-msvc` (`cargo xwin`, pinned in mek's image; its MSVC SDK is downloaded in
+  `prepare` and kept by a warm slot, and choosing the target accepts its license) or `wasm32-unknown-unknown`. A target other than the machine's is linted, documented and
   checked, never linked or run.
 - `cfg`: names for `--cfg`, on that target's rustflags, such as `simee_no_apple_sdk`.
 - `env`: the build's environment, by name, such as `LIBSQLITE3_SYS_USE_PKG_CONFIG`. No `CARGO*`, `RUSTC*`, `RUSTFLAGS`,
