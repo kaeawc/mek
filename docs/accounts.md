@@ -16,8 +16,9 @@ mail is set up ([Mail](#mail)).
    `000016_account_mail`). Built. The email for a new sign-in comes with step 5's devices.
 3. **Authenticator app (TOTP) and recovery codes**, and sudo mode: a fresh password or second factor before
    anything sensitive, kept for 2 hours (migration `000015_two_factor`). Built.
-4. **Passkeys and security keys** (WebAuthn), as a second factor and for passwordless sign-in. `webauthn-rs`
-   needs OpenSSL, which mek doesn't build with, so mek verifies ES256 and Ed25519 itself on `ring`.
+4. **Passkeys and security keys** (WebAuthn), for sign-in without a password, as the second step after
+   one, and for sudo mode (migration `000019_passkeys`). Built. `webauthn-rs` needs OpenSSL, which mek
+   doesn't build with, so mek verifies ES256 and Ed25519 itself on `ring` (`webauthn.rs`, `cbor.rs`).
 5. **Devices and the security log**: every signed-in device with sign-out of one or all, every sign-in,
    failure and security change, and account deletion.
 6. **The app and the command line**: the sign-up, sign-in and security screens, and `mek auth login` by a
@@ -66,6 +67,17 @@ mail is set up ([Mail](#mail)).
   mailbox alone never opens such an account. A password the rule refuses keeps the link for another try.
 - **The owner is mailed** of a changed password, two-factor turned on or off, and new recovery codes.
   Every such mail says what to do if it wasn't them.
+- **Passkeys** are added in sudo mode, at most 20 per account, and the owner is mailed when one is added
+  or removed. mek asks for a discoverable credential, user verification and no attestation, and checks
+  every step of WebAuthn's registration and sign-in that applies without attestation: the ceremony's type,
+  the challenge, the origin (and not cross-origin), the RP ID's hash, user presence and verification, the
+  algorithm (ES256 or Ed25519 only), the signature over the authenticator data and the client data's
+  hash, and a signature counter that goes forward (0 on both sides is a passkey that keeps none; one that
+  goes back is a cloned authenticator, refused). A challenge is 32 random bytes for one ceremony and,
+  but for a sign-in without a password, one account; mek keeps its SHA-256, takes it once, and it lapses
+  after 5 minutes. A passkey alone signs in only if it verified its person (PIN or biometric), so it is
+  two factors in one and no code is asked; as the second step or for sudo mode, presence is enough.
+  Passkeys are bound to mek's host (`MEK_PUBLIC_URL`): without one they are off.
 - **Hashing** runs off the async workers, at most 4 at a time, so a burst of sign-ins slows sign-ins only.
 - **Logs** never hold a password, a token, a hash or an address: a sign-in logs the account's id.
 
@@ -73,7 +85,8 @@ mail is set up ([Mail](#mail)).
 
 `GET /api/account`, and `POST` to `/api/account/` `signup`, `signin`, `signin/code`, `signout`, `sudo`,
 `2fa/totp`, `2fa/totp/confirm`, `2fa/recovery`, `2fa/off`, `verify`, `verify/resend`, `reset/start`,
-`reset` and `term`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
+`reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge` and
+`passkey/signin`, and `GET /api/account/passkeys`; the README's API table says what each answers. The links lead to `/app/account/verify#<token>`
 and `/app/account/reset#<token>`, the app's pages of step 6.
 
 ## Change request or pull request

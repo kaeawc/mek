@@ -48,17 +48,17 @@ impl Accounts {
         self.seal.as_ref().ok_or(Refused::NoKey)
     }
 
-    fn since_ms(&self, at: u64) -> Duration {
+    pub(crate) fn since_ms(&self, at: u64) -> Duration {
         Duration::from_millis(self.now_ms().saturating_sub(at))
     }
 
     /// The signed-in session, or [`Refused::SignedOut`].
-    async fn signed_in(&self, token: &str) -> Result<(Account, Session), Refused> {
+    pub(crate) async fn signed_in(&self, token: &str) -> Result<(Account, Session), Refused> {
         self.current(token).await?.ok_or(Refused::SignedOut)
     }
 
     /// The signed-in session, in sudo mode, or why not.
-    async fn in_sudo(&self, token: &str) -> Result<(Account, Session), Refused> {
+    pub(crate) async fn in_sudo(&self, token: &str) -> Result<(Account, Session), Refused> {
         let (account, session) = self.signed_in(token).await?;
         match session.sudo_ms {
             Some(at) if self.since_ms(at) <= self.policy.sudo_for => Ok((account, session)),

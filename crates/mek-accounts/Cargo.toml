@@ -26,6 +26,8 @@ mek-core.workspace = true
 mek-db = { workspace = true, optional = true }
 mek-ux.workspace = true
 ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

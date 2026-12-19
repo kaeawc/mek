@@ -23,6 +23,9 @@ MEK_ADDR = "0.0.0.0:8080"
 MEK_INTERNAL_ADDR = "[::]:9091"
 # Applies pending migrations before it listens. Without DATABASE_URL it warns and starts anyway.
 MEK_MIGRATE_ON_BOOT = "true"
+# mek's public address (owner, 2026-12-19): mailed links lead here and passkeys are bound to its host, so
+# changing the host makes every passkey stop working (docs/accounts.md).
+MEK_PUBLIC_URL = "https://mekkee.com"
 
 # Which repositories' pull requests mek acts on, once the GitHub App's secrets are set (docs/hosting.md).
 MEK_GITHUB_REPOSITORIES = "tinkworks/mek"

@@ -150,6 +150,16 @@ impl Letters {
         Self::letter(to, "Two-factor is off for your mek account", &["Two-factor was turned off for your mek account.", NOT_YOU], None)
     }
 
+    pub fn passkey_added(&self, to: &Email, name: &str) -> Mail {
+        let line = format!("A passkey named \"{name}\" was added to your mek account. It can sign in without a password.");
+        Self::letter(to, "A passkey was added to your mek account", &[&line, NOT_YOU], None)
+    }
+
+    pub fn passkey_removed(&self, to: &Email, name: &str) -> Mail {
+        let line = format!("The passkey named \"{name}\" was removed from your mek account.");
+        Self::letter(to, "A passkey was removed from your mek account", &[&line, NOT_YOU], None)
+    }
+
     pub fn recovery_codes(&self, to: &Email) -> Mail {
         Self::letter(
             to,
@@ -203,7 +213,14 @@ mod tests {
     #[test]
     fn every_notice_says_what_to_do_if_it_wasnt_you() {
         let l = Letters::new("https://mek.example");
-        for mail in [l.password_changed(&ada()), l.two_factor_on(&ada()), l.two_factor_off(&ada()), l.recovery_codes(&ada())] {
+        for mail in [
+            l.password_changed(&ada()),
+            l.two_factor_on(&ada()),
+            l.two_factor_off(&ada()),
+            l.recovery_codes(&ada()),
+            l.passkey_added(&ada(), "<b>"),
+            l.passkey_removed(&ada(), "laptop"),
+        ] {
             assert!(mail.text.contains(NOT_YOU), "{}", mail.subject);
         }
     }

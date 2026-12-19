@@ -1,10 +1,11 @@
 //! Postgres [`Store`], over `mek-db`'s pool (migration `000014_accounts`). The address's uniqueness is
 //! the table's: two sign-ups racing for one address make one account.
 
-use super::{Account, Challenge, MailToken, Purpose, Session, Store, StoreError, TotpState};
+use super::{Account, Ceremony, Challenge, MailToken, Passkey, PasskeyChallenge, Purpose, Session, Store, StoreError, TotpState};
 use crate::address::Email;
 use crate::password::Hash;
 use crate::token::Digest;
+use crate::webauthn::PublicKey;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mek_core::cache::BoxFut;
@@ -55,6 +56,21 @@ fn session(row: &Row) -> Result<Session, StoreError> {
         created_ms: back(row.get("created_ms"))?,
         seen_ms: back(row.get("seen_ms"))?,
         sudo_ms: row.get::<_, Option<i64>>("sudo_ms").map(back).transpose()?,
+    })
+}
+
+const PASSKEY: &str = "SELECT id, account, public_key, counter, name, created_ms, used_ms FROM mek_account_passkey";
+
+fn passkey(row: &Row) -> Result<Passkey, StoreError> {
+    let key: String = row.get("public_key");
+    Ok(Passkey {
+        id: row.get("id"),
+        account: row.get("account"),
+        key: PublicKey::from_stored(&key).ok_or_else(|| store("a kept passkey's key doesn't read"))?,
+        counter: u32::try_from(row.get::<_, i64>("counter")).map_err(store)?,
+        name: row.get("name"),
+        created_ms: back(row.get("created_ms"))?,
+        used_ms: row.get::<_, Option<i64>>("used_ms").map(back).transpose()?,
     })
 }
 
@@ -403,6 +419,103 @@ impl Store for PgStore {
                 .await
                 .map_err(store)?;
             Ok(())
+        })
+    }
+
+    fn add_passkey<'a>(&'a self, p: &'a Passkey) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let used = p.used_ms.map(ms).transpose()?;
+            let client = self.pool.get().await.map_err(store)?;
+            let made = client
+                .execute(
+                    "INSERT INTO mek_account_passkey (id, account, public_key, counter, name, created_ms, used_ms) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+                    &[&p.id, &p.account, &p.key.stored(), &i64::from(p.counter), &p.name, &ms(p.created_ms)?, &used],
+                )
+                .await
+                .map_err(store)?;
+            if made == 0 { Err(StoreError::Taken) } else { Ok(()) }
+        })
+    }
+
+    fn passkeys<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Passkey>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let rows = client.query(&format!("{PASSKEY} WHERE account = $1 ORDER BY created_ms, id"), &[&account]).await.map_err(store)?;
+            rows.iter().map(passkey).collect()
+        })
+    }
+
+    fn passkey<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<Option<Passkey>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client.query_opt(&format!("{PASSKEY} WHERE id = $1"), &[&id]).await.map_err(store)?;
+            row.as_ref().map(passkey).transpose()
+        })
+    }
+
+    fn remove_passkey<'a>(&'a self, account: &'a str, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let n =
+                client.execute("DELETE FROM mek_account_passkey WHERE account = $1 AND id = $2", &[&account, &id]).await.map_err(store)?;
+            Ok(n > 0)
+        })
+    }
+
+    fn use_passkey<'a>(&'a self, id: &'a str, counter: u32, at_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let n = client
+                .execute(
+                    "UPDATE mek_account_passkey SET counter = $2, used_ms = $3 \
+                     WHERE id = $1 AND (counter < $2 OR (counter = 0 AND $2 = 0))",
+                    &[&id, &i64::from(counter), &ms(at_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(n > 0)
+        })
+    }
+
+    fn passkey_challenge<'a>(&'a self, c: &'a PasskeyChallenge, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            client
+                .execute("DELETE FROM mek_account_passkey_challenge WHERE created_ms < $1", &[&ms(stale_before_ms)?])
+                .await
+                .map_err(store)?;
+            client
+                .execute(
+                    "INSERT INTO mek_account_passkey_challenge (digest, account, ceremony, created_ms) VALUES ($1, $2, $3, $4)",
+                    &[&c.digest.as_str(), &c.account, &c.ceremony.as_str(), &ms(c.created_ms)?],
+                )
+                .await
+                .map_err(store)?;
+            Ok(())
+        })
+    }
+
+    fn take_passkey_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<PasskeyChallenge>, StoreError>> {
+        Box::pin(async move {
+            let client = self.pool.get().await.map_err(store)?;
+            let row = client
+                .query_opt(
+                    "DELETE FROM mek_account_passkey_challenge WHERE digest = $1 RETURNING digest, account, ceremony, created_ms",
+                    &[&digest.as_str()],
+                )
+                .await
+                .map_err(store)?;
+            row.map(|r| {
+                let ceremony: String = r.get("ceremony");
+                Ok(PasskeyChallenge {
+                    digest: Digest::stored(r.get("digest")),
+                    account: r.get("account"),
+                    ceremony: Ceremony::parse(&ceremony).ok_or_else(|| store("a kept ceremony doesn't read"))?,
+                    created_ms: back(r.get("created_ms"))?,
+                })
+            })
+            .transpose()
         })
     }
 }
