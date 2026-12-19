@@ -789,7 +789,9 @@ impl Context<'_> {
         let size = if place.is_some() { Size::OWN } else { Size::PERFORMANCE_8X };
         let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
         let spec = prepared.unwrap_or_else(|| self.spec(&job.function, &job.arguments, command));
-        tokio::spawn(machines.run(tenant, Some(self.repository.clone()), job.id.to_string(), size, spec))
+        // Only a cargo build gains from a warm slot: anything else takes a clean machine and leaves the slots free.
+        let pool = commands::warms(&job.function).then(|| self.repository.clone());
+        tokio::spawn(machines.run(tenant, pool, job.id.to_string(), size, spec))
     }
 
     /// A machine function's spec, from its command: the merge's tarball, in the call's workspace.
