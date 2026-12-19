@@ -11,7 +11,8 @@
 //!    their other sessions and ends it there.
 //!
 //! The device code is 32 random bytes, kept as its SHA-256. The user code is 8 letters of 20 consonants,
-//! about 34 bits, which is plenty for 15 minutes behind a signed-in person's sudo mode and a rate limit.
+//! about 34 bits, which is plenty for 15 minutes behind a signed-in person's sudo mode and a limit of 10
+//! lookups and decisions a minute per account.
 #![deny(clippy::arithmetic_side_effects)]
 
 use crate::service::{Accounts, Refused, SignedIn};
@@ -112,7 +113,8 @@ impl Accounts {
 
     /// The waiting sign-in a user code names, for the signed-in person to decide on.
     pub async fn device_ask(&self, session: &str, typed: &str) -> Result<Option<DeviceAsk>, Refused> {
-        self.signed_in(session).await?;
+        let (account, _) = self.signed_in(session).await?;
+        self.device_account.take(&account.id).map_err(Refused::Slow)?;
         let Some(code) = user_code(typed) else { return Ok(None) };
         let found = self.store.device_by_code(&code, self.device_stale()).await?;
         Ok(found.filter(|g| g.grant == Grant::Waiting).map(|g| DeviceAsk {
@@ -127,6 +129,7 @@ impl Accounts {
     /// was waiting.
     pub async fn device_decide(&self, session: &str, typed: &str, approve: bool) -> Result<bool, Refused> {
         let (account, _) = if approve { self.in_sudo(session).await? } else { self.signed_in(session).await? };
+        self.device_account.take(&account.id).map_err(Refused::Slow)?;
         let Some(code) = user_code(typed) else { return Ok(false) };
         let grant = if approve { Grant::Approved(account.id) } else { Grant::Denied };
         Ok(self.store.device_decide(&code, &grant, self.device_stale()).await?)
@@ -258,5 +261,29 @@ mod tests {
         }
         assert!(matches!(a.device_start(NET, CLI).await, Err(Refused::Slow(_))));
         a.device_start("198.51.100.9", CLI).await.expect("another network");
+    }
+
+    #[tokio::test]
+    async fn guessing_codes_is_limited_per_account() {
+        let (a, clock, browser) = accounts().await;
+        for _ in 0..10 {
+            assert_eq!(a.device_ask(&browser, "BCDF-GHJK").await, Ok(None));
+        }
+        assert!(matches!(a.device_ask(&browser, "BCDF-GHJK").await, Err(Refused::Slow(_))));
+        assert!(matches!(a.device_decide(&browser, "BCDF-GHJK", false).await, Err(Refused::Slow(_))), "deciding counts too");
+        clock.advance(Duration::from_mins(1));
+        assert!(!a.device_decide(&browser, "BCDF-GHJK", false).await.expect("again"));
+    }
+
+    #[tokio::test]
+    async fn a_command_lines_session_is_kept_under_another_digest_than_a_browsers() {
+        let (a, _, browser) = accounts().await;
+        a.sudo(&browser, Some(PASSWORD), None).await.expect("sudo");
+        let start = a.device_start(NET, CLI).await.expect("start");
+        assert!(a.device_decide(&browser, &start.user_code, true).await.expect("approve"));
+        let Ok(Poll::Done(signed)) = a.device_poll(start.device_code.reveal()).await else { panic!("not done") };
+        // A version before command lines looks sessions up by `digest()` alone, and must not find it.
+        assert!(a.store.session(&signed.token.digest()).await.expect("store").is_none());
+        assert!(a.store.session(&signed.token.cli_digest()).await.expect("store").is_some());
     }
 }

@@ -145,12 +145,15 @@ device flow):
    every 2 minutes.
 2. Its person opens the link in a browser where they are signed in, sees the code, the device
    (`mek on linux`) and the network it came from, and approves in sudo mode, or denies. Approving is
-   a decision once: a code decided can't be decided again.
+   a decision once: a code decided can't be decided again. An account looks up or decides at most 10
+   codes a minute, so no one guesses another person's code.
 3. Meanwhile it polls `/api/account/device/token` every 5 seconds (`slow_down` adds 5, as the RFC says).
    Once approved, the first poll takes the session; the code is gone after that.
 
 - **Its session** is the account's like any other: it is in the devices list and the security log, with
-  "mek" as its device, and ends from there. It never has sudo mode. It works only as an
+  "mek" as its device, and ends from there. It never has sudo mode, and is kept under another digest
+  than a browser's (`cli:` before the token), so a version that a deploy rolls back to can't take it as a
+  cookie. It works only as an
   `Authorization: Bearer` token, and a browser's cookie never does, so a token copied out of the file
   can't be put in a browser, and a page's cookie can't be sent by a script that holds no cookie jar.
 - **The token** is kept in `hosts.toml` in `$XDG_CONFIG_HOME/mek` (else `~/.config/mek`; `%APPDATA%\mek`

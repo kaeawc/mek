@@ -33,8 +33,9 @@ pub(crate) async fn run(command: Command) -> anyhow::Result<()> {
     match command {
         Command::Login => {
             let token = login(&mek, &TokioSleeper, &mut std::io::stderr()).await?;
-            hosts.save(&server, &token)?;
+            // Checked first, so a token the server doesn't take is never kept.
             let who = mek.who(&token).await?.context("the server gave a token it doesn't take")?;
+            hosts.save(&server, &token)?;
             let path = hosts.path().map_or_else(String::new, |p| p.display().to_string());
             eprintln!("Signed in to {server} as {who}. The token is in {path}, which only you can read.");
         }

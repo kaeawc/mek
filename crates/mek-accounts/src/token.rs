@@ -48,6 +48,17 @@ impl Token {
     pub fn digest(&self) -> Digest {
         Digest(hex(digest(&SHA256, self.0.as_bytes()).as_ref()))
     }
+
+    /// What a store keeps for a command line's session: another digest than a browser's, so no version
+    /// that doesn't know command lines (one a deploy rolled back to) finds it by a cookie.
+    pub fn cli_digest(&self) -> Digest {
+        Digest(hex(digest(&SHA256, format!("cli:{}", self.0).as_bytes()).as_ref()))
+    }
+
+    /// [`Token::digest`], or [`Token::cli_digest`] for a command line's session.
+    pub fn session_digest(&self, cli: bool) -> Digest {
+        if cli { self.cli_digest() } else { self.digest() }
+    }
 }
 
 /// A token's SHA-256, in hex: what a store keeps and finds a session by.

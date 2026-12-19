@@ -155,10 +155,10 @@ impl Accounts {
         Ok(())
     }
 
-    /// Whether a token is a session's, for tests and the server's sign-out.
+    /// Whether a token is a session's, a browser's or a command line's, for tests and the server's sign-out.
     pub async fn is_session(&self, token: &str) -> Result<bool, Refused> {
         let Some(t) = Token::presented(token) else { return Ok(false) };
-        Ok(self.store.session(&t.digest()).await?.is_some())
+        Ok(self.store.session(&t.digest()).await?.is_some() || self.store.session(&t.cli_digest()).await?.is_some())
     }
 }
 

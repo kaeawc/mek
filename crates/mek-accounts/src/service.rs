@@ -67,6 +67,8 @@ pub struct Policy {
     pub device_interval: Duration,
     /// Command line sign-ins started per network.
     pub device_per_network: Rate,
+    /// Codes looked up or decided on, per account: a guess at someone else's code is one of these.
+    pub device_per_account: Rate,
 }
 
 const DAY: Duration = Duration::from_hours(24);
@@ -97,6 +99,7 @@ impl Default for Policy {
             device_life: Duration::from_mins(15),
             device_interval: Duration::from_secs(5),
             device_per_network: Rate { burst: 5, every: Duration::from_mins(2) },
+            device_per_account: Rate { burst: 10, every: Duration::from_mins(1) },
         }
     }
 }
@@ -206,6 +209,7 @@ pub struct Accounts {
     pub(crate) passkey_network: Limits,
     pub(crate) device_network: Limits,
     pub(crate) device_polls: Limits,
+    pub(crate) device_account: Limits,
     pub(crate) rp: Option<crate::webauthn::RelyingParty>,
 }
 
@@ -243,6 +247,7 @@ impl Accounts {
             passkey_network: limits(policy.passkey_per_network),
             device_network: limits(policy.device_per_network),
             device_polls: limits(Rate { burst: 1, every: policy.device_interval }),
+            device_account: limits(policy.device_per_account),
             rp: None,
             seal: None,
             post: None,
@@ -403,7 +408,7 @@ impl Accounts {
         let token = Token::new().map_err(|e| Refused::Failed(e.to_string()))?;
         let now = self.now_ms();
         let session = Session {
-            digest: token.digest(),
+            digest: token.session_digest(cli),
             account: account.id.clone(),
             created_ms: now,
             seen_ms: now,
@@ -451,7 +456,7 @@ impl Accounts {
     /// kind is no session here.
     pub(crate) async fn current_as(&self, token: &str, cli: bool) -> Result<Option<(Account, Session)>, Refused> {
         let Some(token) = Token::presented(token) else { return Ok(None) };
-        let digest = token.digest();
+        let digest = token.session_digest(cli);
         let Some(mut session) = self.store.session(&digest).await?.filter(|s| s.cli == cli) else { return Ok(None) };
         let now = self.now_ms();
         let since = |at: u64| Duration::from_millis(now.saturating_sub(at));

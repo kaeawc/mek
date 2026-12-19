@@ -541,7 +541,7 @@ function decideDevice(ask) {
   };
   show(
     el("h1", {}, "Sign in the command line?"),
-    el("p", {}, "Something asks to sign in to your account as the command line. Approve only if you just ran `mek auth login` and its code matches."),
+    el("p", {}, "Something asks to sign in to your account as the command line. Approve only if you ran `mek auth login` yourself, just now, and this code is the one your terminal shows. If someone sent you this link, deny it: approving would give them your account."),
     el("ul", { class: "rows" },
       el("li", {}, el("div", {}, "Code"), el("div", { class: "mono" }, ask.userCode)),
       el("li", {}, el("div", {}, "Device"), el("div", {}, ask.device || "Unknown")),

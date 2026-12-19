@@ -135,6 +135,13 @@ fn write(path: &Path, tokens: &BTreeMap<String, String>) -> Result<(), HostsErro
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hosts.toml");
     let new = path.with_file_name(format!(".{name}.new-{}", std::process::id()));
+    // One left by a run that was killed before its rename holds a token too.
+    if let Some(folder) = path.parent().and_then(|f| std::fs::read_dir(f).ok()) {
+        let left = format!(".{name}.new-");
+        for entry in folder.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&left))) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
     let done = (|| {
         let mut file = private::open(&new)?;
         file.set_len(0)?;
@@ -184,6 +191,8 @@ mod tests {
         let scratch = Scratch::new("hosts");
         let hosts = Hosts::at(&scratch.path().join("mek/hosts.toml"));
         assert_eq!(kept(&hosts, "https://mekkee.com"), None, "no file is no token");
+        std::fs::create_dir_all(scratch.path().join("mek")).expect("folder");
+        std::fs::write(scratch.path().join("mek/.hosts.toml.new-1"), "left by a killed run").expect("leftover");
         hosts.save("https://mekkee.com", &token("one")).expect("save");
         hosts.save("http://127.0.0.1:8787", &token("two \"quoted\" \\ \u{7}")).expect("save");
         assert_eq!(kept(&hosts, "https://mekkee.com").as_deref(), Some("one"));
