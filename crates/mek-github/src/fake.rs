@@ -149,6 +149,8 @@ struct Pull {
     labels: Vec<String>,
     /// What a compare of the pull request lists: each file, and its earlier name when it was renamed.
     changed: Vec<(String, Option<String>)>,
+    /// The branch its commits are on: `pr-<number>` unless a test names one.
+    branch: Option<String>,
 }
 
 #[derive(Default)]
@@ -324,6 +326,13 @@ impl FakeGithub {
         self.pull_into(DEFAULT_BRANCH, number, head, base, merge_base);
     }
 
+    /// Names the branch pull request `number`'s commits are on, so that another can be stacked on it.
+    pub fn branch_of(&self, number: u64, branch: &str) {
+        if let Some(pull) = lock(&self.state).pulls.get_mut(&number) {
+            pull.branch = Some(branch.to_owned());
+        }
+    }
+
     /// [`FakeGithub::pull`] for another branch.
     pub fn pull_into(&self, target: &str, number: u64, head: &str, base: &str, merge_base: &str) {
         let [target, head, base, merge_base] = [target, head, base, merge_base].map(str::to_owned);
@@ -339,6 +348,7 @@ impl FakeGithub {
             fork: false,
             labels: Vec::new(),
             changed: Vec::new(),
+            branch: None,
         };
         state.pulls.insert(number, pull);
     }
@@ -658,6 +668,27 @@ impl State {
         }))
     }
 
+    /// `/pulls/<number>`, or the open pull requests from a branch, `owner:branch` percent-encoded, as GitHub lists them.
+    fn pulls(&self, rest: &str) -> Answered {
+        if let Some(number) = rest.strip_prefix('/') {
+            return self.pull_answer(number);
+        }
+        let Some(head) = rest.strip_prefix("?state=open&head=").and_then(|q| q.strip_suffix("&per_page=10")) else {
+            return refused(StatusCode::NOT_FOUND);
+        };
+        let branch = decoded(head).split_once(':').map_or_else(String::new, |(_, branch)| branch.to_owned());
+        let listed: Vec<Value> = self
+            .pulls
+            .iter()
+            .filter(|(n, p)| p.open && p.branch.clone().unwrap_or_else(|| format!("pr-{n}")) == branch)
+            .map(|(n, p)| {
+                let from = if p.fork { "someone/repo" } else { REPOSITORY };
+                json!({"number": n, "head": {"sha": p.head, "repo": {"full_name": from}}, "base": {"ref": p.target}})
+            })
+            .collect();
+        ok(&json!(listed))
+    }
+
     fn repository(&mut self, method: &Method, path: &str, headers: &HeaderMap, body: Value) -> Answered {
         let missing = || refused(StatusCode::NOT_FOUND);
         if *method == Method::GET && path.is_empty() {
@@ -672,8 +703,8 @@ impl State {
             self.checks.push(body);
             return (StatusCode::CREATED, HeaderMap::new(), b"{}".to_vec());
         }
-        if let Some(number) = path.strip_prefix("/pulls/") {
-            return self.pull_answer(number);
+        if let Some(rest) = path.strip_prefix("/pulls") {
+            return self.pulls(rest);
         }
         if *method == Method::GET
             && let Some(branch) = path.strip_prefix("/branches/")

@@ -113,7 +113,8 @@ commit and main's newest. The checks go on the branch's commit, where GitHub loo
 - **Merged:** main runs the jobs that need a machine itself, once, also if its files are the ones already
   tested. An answer from a pull request's machine [isn't shared](#who-may-write-the-cache).
 
-Only pull requests into the default branch are judged. A check sits on a commit, so with two targets one
+Only pull requests into the default branch are judged, and the layers of a stack on one
+([stacks.md](stacks.md)): the question for each is the same, whether it may land there. A check sits on a commit, so with two targets one
 commit would have two answers under one name.
 
 ## A pipeline
@@ -423,7 +424,9 @@ A machine runs dependencies that nobody here wrote, and they could leave a bad f
   and writes a level of its own that nobody else reads and that goes when it closes. The key has the level
   from the start.
 - **Answers from a machine:** only main's are shared. One from a pull request's machine is for that pull
-  request only, whether the job has ended or another run waits for it.
+  request only, whether the job has ended or another run waits for it, and for the layer above it in a stack
+  whose files have its newest commit in them, from runs of that commit (owner, 2026-12-19; [stacks.md](stacks.md)):
+  that layer runs all of its code anyway.
 
 That is because a job's inputs don't tell everything that its answer came from. All jobs of a run use one
 machine, so a bad dependency of one can leave a file that the next one uses, and that one's inputs don't name

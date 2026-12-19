@@ -808,6 +808,8 @@ pub(crate) struct Context<'a> {
     /// Whether a job of this change may take an answer from the owner's machine (the `trust` setting, mek#46): only
     /// for a pull request from the repository itself, and only a [neutral](commands::is_neutral) function's.
     pub(crate) trust_local: bool,
+    /// The layer below in a stack: a machine's answer from a run of its newest commit counts too (docs/stacks.md).
+    pub(crate) below: Option<mek_runs::Below>,
     /// Trees already listed in this run, by commit: naming inputs and doing the job list the same tree once.
     pub(crate) trees: Mutex<BTreeMap<String, Vec<TreeEntry>>>,
     /// `repo-rules.toml` as first read in this run, so naming `repoRules` inputs and checking them read it once.
@@ -1115,6 +1117,10 @@ impl Context<'_> {
             Ok(args) => match self.inputs(function, &args).await {
                 Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs)
                     .map(|call| if self.trust_local && commands::is_neutral(function) { call.trusting_local() } else { call })
+                    .map(|call| match &self.below {
+                        Some(below) if commands::is_machine(function) => call.sharing_below(below.clone()),
+                        _ => call,
+                    })
                     .map_err(|e| e.to_string()),
                 Err(error) => {
                     // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.

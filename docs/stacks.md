@@ -62,16 +62,21 @@ The verdict a layer lands on is one answer for its files, made from facts mek ca
   is shown with its evidence, and stays red.
 - **Internal checks** with no machine: `plan`, `lockRules`, `repoRules`, `provenance`.
 
+## Judging and sharing in a stack (built)
+
+- **Every layer is judged where it is.** A pull request whose branch is on the branch of the repository's one open
+  pull request from it, and so on down to the default branch, gets mek's check before it is moved: on GitHub's
+  merge of it into the layer below, which is the files of the stack up to it. The question is the one every
+  check of mek's answers, whether it may land on the default branch. A fork's pull request is never a layer.
+- **Answers go up a stack.** A machine's answer from a pull request is that pull request's alone
+  ([design.md](design.md#who-may-write-the-cache)), because a dependency can leave a file that a later job uses.
+  The layer directly above runs all of that code anyway, when GitHub's merge is onto the layer below's newest
+  commit: so its jobs take a machine's answer from a run of that commit with the same inputs
+  (`mek_runs::Below`). Only from the layer directly below, and only from runs of its newest commit.
+
 ## Next
 
-1. **Judge every layer as it will land.** mek judges only pull requests into the default branch today, so a
-   layer has no `mek` check until it is moved. mek will judge layer k on the default branch with layers 1 to k
-   merged, which is the commit that landing makes as long as main doesn't move.
-2. **Share answers down a stack.** A machine's answer from a pull request is that pull request's alone
-   ([design.md](design.md#who-may-write-the-cache)), because a dependency can leave a file that a later job
-   uses. A layer whose head has the layer below's head in it runs all of that layer's code anyway, so it may
-   take that layer's answers with the same inputs: same repository only, never a fork.
-3. **One run of main for a landed stack, not one per layer.** When main moves while a stack waits, only jobs
+1. **One run of main for a landed stack, not one per layer.** When main moves while a stack waits, only jobs
    whose inputs changed run again, once, for the top of the stack.
-4. **The app**: the change page shows its stack, each layer's verdict and which jobs were reused and from where,
+2. **The app**: the change page shows its stack, each layer's verdict and which jobs were reused and from where,
    with one Land button (`change.land`).
