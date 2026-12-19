@@ -56,6 +56,8 @@ pub struct Request {
     pub limit_secs: u64,
     /// The run's id: in the command's environment as `MEK_BOX_RUN`, and part of what names its booking.
     pub run: String,
+    /// What the command may reach (#288); `full` unless the developer asks for less.
+    pub tier: mek_machines::net::Tier,
 }
 
 /// Why a box run didn't start.
@@ -172,7 +174,7 @@ fn spec(request: &Request, token: String) -> Spec {
         env: BTreeMap::from([("MEK_BOX_RUN".to_owned(), request.run.clone())]),
         time_limit_secs: request.limit_secs,
         overlay: request.overlay.clone(),
-        network: Network::Full,
+        network: Network::of(request.tier),
     }
 }
 
@@ -234,6 +236,7 @@ mod tests {
             size: Size::PERFORMANCE_16X,
             limit_secs: DEFAULT_LIMIT_SECS,
             run: "r1".to_owned(),
+            tier: mek_machines::net::Tier::Full,
         }
     }
 

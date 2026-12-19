@@ -27,10 +27,32 @@ mek box run --size 16x-64gb --limit 45m -- cargo build --release
    offline), but never Fly's private network, where mek, grotz and other tenants' machines are: before the switch
    to `job`, `mek job` adds policy routing rules for that user's uid alone (`ip -6 rule ... uidrange`) that make
    every `fdaa::/16` address unreachable but Fly's resolver on port 53. `mek job` itself, as root, still reaches
-   mek. A Linux host where `mek job` is root but can't run the command as `job` refuses the run. Tiers that limit
-   the network further are #288.
+   mek. A Linux host where `mek job` is root but can't run the command as `job` refuses the run. `--net` asks for
+   less ([Network tiers](#network-tiers)).
 5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
    8 s for more, and exits with the command's code (125 when the end is unknown).
+
+## Network tiers
+
+`mek box run --net <tier>` (#288), `full` by default (the owner's decision on #279):
+
+| Tier | The command reaches |
+| --- | --- |
+| `offline` | loopback only, as a CI job |
+| `registries` | HTTPS (443) to the package hosts in `mek_machines::net::REGISTRIES`: crates.io and its index and static hosts, static.rust-lang.org, PyPI, npm, Maven Central, Google Maven and dl.google.com, the Go proxy and sum database |
+| `source` | `registries` plus `SOURCE`: github.com, codeload, objects and raw.githubusercontent.com, gitlab.com |
+| `full` | the internet, never Fly's private network |
+
+Under `registries` and `source` the command has a network namespace with only loopback, where `mek tool bridge`
+listens on `127.0.0.1:3128` and relays to a unix socket that `mek job` serves from outside: an HTTPS proxy that
+answers only `CONNECT host:443` for a listed host (no case, one trailing dot, never a subdomain), resolves the name
+itself, and connects only to a public address, so a listed name that resolves inward is refused too. `HTTPS_PROXY`,
+`HTTP_PROXY` and `ALL_PROXY` point there (cargo, git, curl, pip and npm read them); the command has no resolver of
+its own, so a name off the list is never even looked up for it. When the command ends, the log gets one line a host:
+connections, KB in and out, and time open, and how many were refused.
+
+Not yet: `services` (hosts and ports a tenant lists in its settings), a tenant's default tier, and the shaping knobs
+(bandwidth, egress bytes, connections a second).
 
 ## Where the time goes
 
@@ -78,5 +100,5 @@ through the daemon's blob routes, scanned with erk as the daemon's are; a box to
 volume is booked every month whether or not it is used: 100 GB is $15.
 
 Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
-own cap (today `MEK_BOX_BUDGETS`), network tiers (#288), Bazel on a box (#281), and stopping a run with Ctrl-C.
+own cap (today `MEK_BOX_BUDGETS`), Bazel on a box (#281), and stopping a run with Ctrl-C.
 No time in this page has been measured yet: #276 measures simee on a box.

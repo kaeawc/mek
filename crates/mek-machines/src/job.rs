@@ -121,8 +121,12 @@ pub enum Network {
     /// Loopback only (`unshare --net`, or a Mac's pf group): every pipeline job.
     #[default]
     None,
-    /// The host's network, as the machine has it: a box run's default.
+    /// The host's network, as the machine has it, without Fly's private one: a box run's default.
     Full,
+    /// HTTPS to package registries only, through `mek job`'s proxy ([`crate::net::Tier::Registries`]).
+    Registries,
+    /// HTTPS to registries and source hosts only, through `mek job`'s proxy ([`crate::net::Tier::Source`]).
+    Source,
 }
 
 impl Network {
@@ -130,6 +134,17 @@ impl Network {
     #[must_use]
     pub fn is_none(&self) -> bool {
         *self == Network::None
+    }
+
+    /// A box run's network for `tier`.
+    #[must_use]
+    pub fn of(tier: crate::net::Tier) -> Network {
+        match tier {
+            crate::net::Tier::Offline => Network::None,
+            crate::net::Tier::Registries => Network::Registries,
+            crate::net::Tier::Source => Network::Source,
+            crate::net::Tier::Full => Network::Full,
+        }
     }
 }
 
