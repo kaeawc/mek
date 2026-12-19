@@ -531,12 +531,20 @@ fn environment(spec_env: &BTreeMap<String, String>, home: &Path, cache: Option<&
     env
 }
 
-/// `arg` with a leading `~/` as `home` ([`mek_machines::fetch::HOME`]).
+/// `arg` with `~/` as `home` ([`mek_machines::fetch::HOME`]) where it leads the argument or the value
+/// of a `--flag=~/…`: `bazel --repository_cache=~/.cache/bazel-repo`.
 fn expand(arg: &str, home: &Path) -> String {
-    match arg.strip_prefix(mek_machines::fetch::HOME) {
-        Some(rest) => home.join(rest).display().to_string(),
-        None => arg.to_owned(),
+    let at = |rest: &str| home.join(rest).display().to_string();
+    if let Some(rest) = arg.strip_prefix(mek_machines::fetch::HOME) {
+        return at(rest);
     }
+    if arg.starts_with("--")
+        && let Some((flag, value)) = arg.split_once('=')
+        && let Some(rest) = value.strip_prefix(mek_machines::fetch::HOME)
+    {
+        return format!("{flag}={}", at(rest));
+    }
+    arg.to_owned()
 }
 
 /// The runner slot's cache, `MEK_JOB_CACHE`, when it names an absolute path.
@@ -638,6 +646,16 @@ mod tests {
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn home_expands_at_the_start_and_in_a_flags_value_only() {
+        let home = Path::new("/home/job");
+        assert_eq!(expand("~/bin/bazel", home), "/home/job/bin/bazel");
+        assert_eq!(expand("--repository_cache=~/.cache/bazel-repo", home), "--repository_cache=/home/job/.cache/bazel-repo");
+        assert_eq!(expand("--x=a~/b", home), "--x=a~/b");
+        assert_eq!(expand("a=~/b", home), "a=~/b");
+        assert_eq!(expand("build", home), "build");
     }
 
     #[test]
