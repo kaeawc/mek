@@ -78,6 +78,17 @@ pub struct Started {
     pub running: Running,
 }
 
+/// Whether a person with GitHub role `role` may use a box when the `boxes` setting is `setting` (`off`, `maintain`,
+/// `write`). A custom role counts as nothing: it may not, until GitHub says it is a writer's.
+#[must_use]
+pub fn allows(setting: &str, role: &str) -> bool {
+    match setting {
+        "write" => matches!(role, "admin" | "maintain" | "write"),
+        "maintain" => matches!(role, "admin" | "maintain"),
+        _ => false,
+    }
+}
+
 /// The box runs a mek starts.
 pub struct Boxes {
     github: Arc<Github>,
@@ -96,6 +107,30 @@ impl Boxes {
     #[must_use]
     pub fn has(&self, repository: &str) -> bool {
         self.repositories.contains_key(&repository.to_ascii_lowercase())
+    }
+
+    /// The GitHub login a person's own token belongs to (`mek box login`'s App user token). One call to GitHub; the
+    /// token is used for nothing else and kept nowhere.
+    ///
+    /// # Errors
+    /// [`Refused::Github`] when GitHub doesn't take the token.
+    pub async fn who(&self, github_token: &str) -> Result<String, Refused> {
+        self.github.user_login(github_token).await.map_err(|e| Refused::Github("who signed in".to_owned(), e.to_string()))
+    }
+
+    /// What `login` may do in `repository` now, as GitHub's role name (`admin`, `maintain`, `write`, `triage`, `read`,
+    /// `none`, or a custom role's): asked at every run, so a person whose access is taken away loses the box at once.
+    ///
+    /// # Errors
+    /// [`Refused::NoBox`] for a repository without a box, [`Refused::Github`] when GitHub doesn't answer.
+    pub async fn role(&self, repository: &str, login: &str) -> Result<String, Refused> {
+        if !self.has(repository) {
+            return Err(Refused::NoBox(repository.to_owned()));
+        }
+        let parsed = Repository::parse(repository).ok_or_else(|| Refused::NoBox(repository.to_owned()))?;
+        let github_error = |e: crate::api::Error| Refused::Github(repository.to_owned(), e.to_string());
+        let installation = self.github.installation_of(&parsed).await.map_err(github_error)?;
+        self.github.installation(installation, &parsed).await.map_err(github_error)?.role_of(login).await.map_err(github_error)
     }
 
     /// Starts `request` on its repository's box. What it refuses starts nothing.
@@ -199,6 +234,26 @@ mod tests {
             size: Size::PERFORMANCE_16X,
             limit_secs: DEFAULT_LIMIT_SECS,
             run: "r1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_setting_says_which_roles_may_use_a_box_and_off_lets_nobody() {
+        for role in ["admin", "maintain", "write", "triage", "read", "none", "custom-writer"] {
+            assert!(!allows("off", role), "{role}");
+            assert_eq!(allows("maintain", role), matches!(role, "admin" | "maintain"), "{role}");
+            assert_eq!(allows("write", role), matches!(role, "admin" | "maintain" | "write"), "{role}");
+        }
+        assert!(!allows("anything else", "admin"));
+    }
+
+    #[test]
+    fn a_login_is_what_github_allows() {
+        for good in ["kaeawc", "a", "a-b", "A1-b2", &"x".repeat(39)] {
+            assert!(crate::api::is_login(good), "{good}");
+        }
+        for bad in ["", "-a", "a-", "a--b", "a_b", "a/b", "../x", &"x".repeat(40), "a b"] {
+            assert!(!crate::api::is_login(bad), "{bad}");
         }
     }
 

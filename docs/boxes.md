@@ -6,6 +6,7 @@ The design, with Fly's prices and simee's size, is epic
 [#282](https://github.com/tinkworks/mek/issues/282); what is built here is #277, #278 and #279.
 
 ```bash
+mek box login                 # once: approve a code on GitHub
 mek box run -- cargo test --workspace
 mek box run --size 16x-64gb --limit 45m -- cargo build --release
 ```
@@ -27,6 +28,27 @@ mek box run --size 16x-64gb --limit 45m -- cargo build --release
 5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
    8 s for more, and exits with the command's code (125 when the end is unknown).
 
+## Who may
+
+A developer signs in with `mek box login` (#284): GitHub's device flow for mek's App, approved on GitHub's own page.
+The App's user token goes to mek once, in `POST /api/v1/box/token`; mek asks GitHub whose it is (one `GET /user`),
+keeps it nowhere, and answers a box token for that login, good for 30 days, signed with an HMAC under
+`MEK_MACHINE_SECRET` with a prefix of its own, so it is never a job's or a machine's token. The command line keeps it
+in `box-hosts.toml` beside `mek auth`'s `hosts.toml`, a file only its user can read. `MEK_DAEMON_TOKEN`, when set, wins:
+the operator runs every box and follows every run.
+
+At every run mek asks two things before it books anything:
+
+1. The repository's `boxes` setting ([settings.md](settings.md)): `off` (the server's default), `maintain` or `write`,
+   set for a tenant or one repository, audit-logged, never by a commit's trailer. A tenant turns boxes on with
+   `mek settings set boxes write --owner <owner>`.
+2. The login's role in the repository, from GitHub now (one call with the App's installation token): `admin` and
+   `maintain` pass `maintain`; those and `write` pass `write`. A custom role, `triage`, `read` or a stranger never
+   does. Someone who loses write access can't start another run.
+
+A developer follows only their own runs; another's is answered as one that doesn't exist. A token's blob uploads go
+through the daemon's blob routes, scanned with erk as the daemon's are; a box token opens nothing else of the daemon's.
+
 ## Limits
 
 | | |
@@ -42,6 +64,7 @@ mek box run --size 16x-64gb --limit 45m -- cargo build --release
 `MEK_BOX_BUDGETS=owner=cents` is each tenant's monthly box limit ([hosting.md](hosting.md)). A
 volume is booked every month whether or not it is used: 100 GB is $15.
 
-Not yet: per-developer sign-in and a box per developer (#284; the token is `MEK_DAEMON_TOKEN`), traced
+Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
+own cap (today `MEK_BOX_BUDGETS`), traced
 time per phase (#280), network tiers (#288), Bazel on a box (#281), and stopping a run with Ctrl-C.
 No time in this page has been measured yet: #276 measures simee on a box.
