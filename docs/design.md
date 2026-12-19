@@ -58,7 +58,8 @@ platform around mek (waaagh, grotz, erk, reseetz, tot), provenance, secrets, tru
   data has a budget of its own, not set yet.
 
 Decided without asking the owner, who was told and hasn't objected: the $25 is everything mek spends on
-Fly for itself, its own server included.
+Fly for itself, its own server included. And a machine's system packages are mek's: a short list in mek's
+image ([machines.md](machines.md)), which a repository asks to grow; adding one is a mek release ([#164](https://github.com/tinkworks/mek/issues/164), 2026-12-19).
 
 Everything else is a **proposal**.
 

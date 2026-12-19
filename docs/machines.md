@@ -1,0 +1,37 @@
+# Machines
+
+A job that needs a machine runs `mek job` on one: it reads its spec from mek, fetches the source, runs
+the spec's `prepare` commands with the network, then its command without, and sends its log and report
+back (`crates/mek-machines/src/job.rs`, `apps/mek/src/cmd/job.rs`). The machine is destroyed after.
+
+## The image
+
+[ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`
+([hosting.md](hosting.md)):
+
+- Ubuntu 24.04, pinned by digest, as GitHub's runners: a tenant's C dependencies build here as there.
+- The system packages in [packages.txt](../ci/machine/packages.txt). A pipeline can't install anything;
+  a repository that needs a package asks for it there, and adding one is a mek release (owner's choice,
+  [#164](https://github.com/tinkworks/mek/issues/164)).
+- The Rust toolchains in [toolchains.txt](../ci/machine/toolchains.txt) with clippy and rustfmt, in
+  `/opt/rustup`. A repository that pins another installs it in the job's network phase: the machine runs one
+  job, so `/opt/rustup` belongs to the job's user.
+- cargo-nextest at the version `ci/tools.txt` pins, checked against `ci/tools.sha256`.
+- A `job` user (uid 1001). `mek job` starts as root, hands the source to `job`, and runs every command
+  as `job`; the command also gets a network namespace with only loopback (`unshare --net`).
+
+Its layout on the machine: the source in `/work/src`, `HOME` and `CARGO_HOME` in `/work/home`.
+
+## Measured
+
+On 2026-12-19, in a cloud dev container (x86_64), built with `docker build -f ci/machine/Dockerfile .`:
+
+| What | Value |
+| --- | --- |
+| Image, unpacked | 3.54 GB: packages 1.18 GB, two toolchains 1.3 GB, mek 34 MB, nextest 37 MB |
+| Image, gzip -1 (`docker save \| gzip -1 \| wc -c`) | 897 MB: a Fly host pulls this once, then keeps it |
+| Cold build | about 3 minutes; a deploy that changes only mek rebuilds the last layers |
+| A job: repo-rules at 03c924e, `cargo fetch --locked` then `cargo nextest run --offline` | 11.4 s in all: spec 4 ms, fetch and unpack 1.4 s, prepare and run 9.4 s; 49 of 50 tests passed |
+
+The test that failed reads `git ls-files`: a tarball has no `.git`. Tests that need git history wait for
+mek's own git service ([#185](https://github.com/tinkworks/mek/issues/185)), which gives a real checkout.
