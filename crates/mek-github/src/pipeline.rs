@@ -1664,7 +1664,8 @@ impl Context<'_> {
     /// `actions()`: the repository's workflow, started at the merge and waited for (`crate::actions`).
     async fn actions(&self, job: &Job) -> Result<Answer, Error> {
         if let Some(workflows) = self.workflows {
-            return crate::actions::run(workflows, options_of(&job.arguments), self.merge).await;
+            let kept = crate::actions::Kept { store: self.store, held: self.held, job: job.id, attempt: job.attempt };
+            return crate::actions::run(workflows, options_of(&job.arguments), self.merge, &kept).await;
         }
         let value = json!({"conclusion": "neutral", "title": "No GitHub Actions"});
         Answer::new(Outcome::NoAnswer, value, "this mek can't start the repository's workflows").map_err(Error::Runs)

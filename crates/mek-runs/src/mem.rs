@@ -2,7 +2,8 @@
 
 use crate::{
     Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, LocalAnswer, LocalId, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS,
-    MAX_RECENT, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    MAX_RECENT, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, check_note, no_such_job, nothing_to_take_back,
+    shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::{SharedClock, lock};
@@ -51,6 +52,8 @@ struct Entry {
     called: i32,
     job: Job,
     times: Times,
+    /// What each attempt started outside mek.
+    started: BTreeMap<i16, String>,
 }
 
 impl Entry {
@@ -155,7 +158,13 @@ impl Inner {
                 local_from: None,
                 taken_back: false,
             };
-            row.jobs.push(Entry { key: call.key, called: held.epoch, job, times: Times { started_ms: now, ended_ms: None } });
+            row.jobs.push(Entry {
+                key: call.key,
+                called: held.epoch,
+                job,
+                times: Times { started_ms: now, ended_ms: None },
+                started: BTreeMap::new(),
+            });
         }
         let entry = &mut row.jobs[n];
         let job = &mut entry.job;
@@ -180,6 +189,17 @@ impl Inner {
         }
         entry.answered(now);
         Ok(entry.job.clone())
+    }
+
+    fn note_started(&mut self, held: Held, job: JobId, attempt: i16, note: &str) -> Result<String, Error> {
+        check_note(note)?;
+        let row = self.held(held)?;
+        let entry = row.jobs.iter_mut().find(|e| e.job.id == job).ok_or_else(|| no_such_job(job))?;
+        Ok(entry.started.entry(attempt).or_insert_with(|| note.to_owned()).clone())
+    }
+
+    fn started(&self, job: JobId, attempt: i16) -> Option<String> {
+        self.runs.values().flat_map(|row| &row.jobs).find(|e| e.job.id == job).and_then(|e| e.started.get(&attempt).cloned())
     }
 
     fn end(&mut self, held: Held, ending: Ending, summary: &str, now: Option<i64>) -> Result<Run, Error> {
@@ -302,6 +322,14 @@ impl Store for MemStore {
 
     fn end<'a>(&'a self, held: Held, ending: Ending, summary: &'a str) -> BoxFut<'a, Result<Run, Error>> {
         ready(lock(&self.inner).end(held, ending, summary, self.now()))
+    }
+
+    fn note_started<'a>(&'a self, held: Held, job: JobId, attempt: i16, note: &'a str) -> BoxFut<'a, Result<String, Error>> {
+        ready(lock(&self.inner).note_started(held, job, attempt, note))
+    }
+
+    fn started(&self, job: JobId, attempt: i16) -> BoxFut<'_, Result<Option<String>, Error>> {
+        ready(Ok(lock(&self.inner).started(job, attempt)))
     }
 
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>> {
