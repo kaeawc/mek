@@ -442,7 +442,7 @@ impl FakeGithub {
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
     /// How the runs workflows start from now on end, as GitHub's conclusion.
     pub fn conclude_dispatched(&self, conclusion: &str) {
-        lock(&self.state).dispatched_conclusion = conclusion.to_owned();
+        conclusion.clone_into(&mut lock(&self.state).dispatched_conclusion);
     }
 
     pub fn dispatches(&self) -> Vec<Value> {
