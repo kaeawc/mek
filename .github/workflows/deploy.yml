@@ -29,7 +29,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     # The first build of the app (ci/Dockerfile's `web` stage) on a cold builder compiles Rune for wasm twice.
-    timeout-minutes: 60
+    timeout-minutes: 120
     environment: production
     steps:
       - name: Is there a Fly token?
@@ -65,9 +65,14 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+        # Depot's builder hung twice on 2026-12-19 (from 12:55 and 13:06 UTC, no line for 10 and 22 min, where a
+        # warm build takes 70 s). A build past its `timeout` is taken for hung and goes once more on Fly's own builder.
         run: |
-          flyctl deploy --app "$FLY_APP" --remote-only --build-only --push \
-            --config ci/machine/fly.toml --image-label "machine-$SHA"
+          build() {
+            timeout 30m flyctl deploy --app "$FLY_APP" --remote-only --build-only --push \
+              --config ci/machine/fly.toml --image-label "machine-$SHA" "$@"
+          }
+          build || build --depot=false
       - name: Deploy
         if: steps.token.outputs.set == 'true'
         env:
@@ -75,9 +80,13 @@ jobs:
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           REPOSITORIES: ${{ vars.MEK_GITHUB_REPOSITORIES || 'tinkworks/mek' }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+        # As above; a cold build of the server compiles Rune for wasm twice, so it gets longer.
         run: |
-          flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
-            -e MEK_MACHINE_IMAGE="registry.fly.io/$FLY_APP:machine-$SHA"
+          deploy() {
+            timeout 45m flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
+              -e MEK_MACHINE_IMAGE="registry.fly.io/$FLY_APP:machine-$SHA" "$@"
+          }
+          deploy || deploy --depot=false
       - name: The public address answers
         if: steps.token.outputs.set == 'true'
         env:
