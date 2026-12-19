@@ -2612,7 +2612,10 @@ async fn stranger_requests_on_test_backend() {
             let conn = pool.get().await.expect("conn");
             conn.execute("TRUNCATE mek_stranger_request", &[]).await.expect("truncate");
             drop(conn);
-            mek_server::requests::conformance::run(&mek_server::requests::PgRequests::new(pool)).await;
+            // Small caps: filling a tenant to the server's 3,000 took 27 s on pgmem (#357). Memory, above
+            // and in mek-server's unit tests, checks the server's own caps.
+            let small = mek_server::requests::conformance::SMALL;
+            mek_server::requests::conformance::run(&mek_server::requests::PgRequests::with_caps(pool, small)).await;
         }
     }
 }
