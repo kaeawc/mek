@@ -13,11 +13,11 @@ use std::time::Duration;
 use mek_core::clock::SharedClock;
 use mek_core::idgen::IdGen;
 
-use crate::board::Board;
+use crate::board::{Board, Posted};
 use crate::bookings::{Ask, BookingError, Bookings};
 use crate::job::{Report, Spec};
 use crate::money::{Cents, Size};
-use crate::provider::{Job, MachineId, Provider, ProviderError};
+use crate::provider::{Job, MachineId, Provider, ProviderError, State};
 
 /// Time a machine gets beyond its command's limit: booting, fetching the source and the `prepare`
 /// commands. Paid for, so kept short.
@@ -36,6 +36,20 @@ pub struct Request {
     pub spec: Spec,
     /// The repository, for a warm slot ([`Job::pool`]).
     pub pool: Option<String>,
+    /// What names this dispatch across restarts of mek, such as the run's job and its attempt: the booking's id
+    /// is derived from it, so a mek that starts again in the middle of the job finds its machine still running
+    /// and takes its report instead of starting another ([`Dispatcher::run`]). `None`: a random id.
+    pub key: Option<String>,
+}
+
+/// The booking id for `key` of `tenant`: 32 hex digits of their SHA-256, a valid booking and job id.
+#[must_use]
+pub fn stable_id(tenant: &str, key: &str) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(tenant.as_bytes());
+    ctx.update(b"\0");
+    ctx.update(key.as_bytes());
+    ctx.finish().as_ref().iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 /// How a dispatched job ended.
@@ -86,10 +100,45 @@ impl<P: Provider> Dispatcher<P> {
         &self.provider
     }
 
-    /// Runs `request` on a machine, to its report or its limit.
+    /// Runs `request` on a machine, to its report or its limit. With a [`Request::key`] whose booking is open and
+    /// whose machine still runs, an earlier start of mek dispatched it and stopped before its report: this takes
+    /// that machine's report (its token is the same) rather than starting another.
     pub async fn run(&self, request: Request) -> Result<Done, DispatchError> {
-        let id = self.ids.next_id();
         let limit = Duration::from_secs(request.spec.time_limit_secs).saturating_add(GRACE);
+        if let Some(key) = &request.key {
+            let id = stable_id(&request.tenant, key);
+            match self.bookings.get(&id).await? {
+                None => return self.start(id, request, limit).await,
+                Some(booked) if !booked.closed => {
+                    if let Some(machine) = booked.machine.map(MachineId) {
+                        match self.provider.status(&machine).await {
+                            Ok(status) if matches!(status.state, State::Starting | State::Running) => {
+                                let posted = self.board.post(Spec { id: id.clone(), ..request.spec });
+                                return Ok(self.finish(id, machine, posted, request.size, limit).await);
+                            }
+                            Ok(status) => {
+                                let _ = self.bookings.settle(&id, status.cost).await;
+                            }
+                            // Gone, and what it cost unknown: the most it could, so the limit holds.
+                            Err(_) => {
+                                let _ = self.bookings.settle(&id, booked.most).await;
+                            }
+                        }
+                    } else {
+                        // Booked, never placed: nothing of it runs that the sweep won't stop by its label.
+                        let _ = self.bookings.release(&id).await;
+                    }
+                }
+                // This key ran to its end already; its answer never reached the run. A new dispatch.
+                Some(_) => {}
+            }
+        }
+        let id = self.ids.next_id();
+        self.start(id, request, limit).await
+    }
+
+    /// Books, posts and starts job `id`, then [`Self::finish`]es it.
+    async fn start(&self, id: String, request: Request, limit: Duration) -> Result<Done, DispatchError> {
         let ask =
             Ask { id: id.clone(), tenant: request.tenant, job: request.job, size: request.size, time_limit: limit, now: self.clock.unix() };
         self.bookings.book(&ask).await?;
@@ -98,7 +147,6 @@ impl<P: Provider> Dispatcher<P> {
         let posted = self.board.post(spec);
         let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
         let job = Job { id: id.clone(), size: request.size, time_limit: limit, env, pool: request.pool };
-        let started = self.clock.unix();
         let machine = match self.provider.start(&job).await {
             Ok(machine) => machine,
             Err(error) => {
@@ -113,6 +161,12 @@ impl<P: Provider> Dispatcher<P> {
         };
         // The machine is known now; if this write fails, the sweep still finds it by its label.
         let _ = self.bookings.placed(&id, &machine.0).await;
+        Ok(self.finish(id, machine, posted, request.size, limit).await)
+    }
+
+    /// Waits for job `id`'s report on `machine`, stops it and settles its booking.
+    async fn finish(&self, id: String, machine: MachineId, posted: Posted, size: Size, limit: Duration) -> Done {
+        let started = self.clock.unix();
         let report = posted.report(limit).await;
         let (log, dropped) = self.board.log(&id).unwrap_or_default();
         self.board.forget(&id);
@@ -122,10 +176,10 @@ impl<P: Provider> Dispatcher<P> {
         let cost = match self.provider.status(&machine).await {
             Ok(status) => status.cost,
             // Gone already: the price for the time mek saw it run, which is no less than it ran.
-            Err(_) => request.size.cost(ran).unwrap_or(Cents(u64::MAX)),
+            Err(_) => size.cost(ran).unwrap_or(Cents(u64::MAX)),
         };
         let _ = self.bookings.settle(&id, cost).await;
-        Ok(Done { id, machine, report, log, dropped, cost })
+        Done { id, machine, report, log, dropped, cost }
     }
 }
 
@@ -199,7 +253,7 @@ mod tests {
             env: BTreeMap::new(),
             time_limit_secs: limit_secs,
         };
-        Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec, pool: None }
+        Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec, pool: None, key: None }
     }
 
     fn passed() -> Report {
@@ -268,5 +322,47 @@ mod tests {
         assert!(matches!(w.dispatcher.run(request(600)).await, Err(DispatchError::Start(ProviderError::Failed(_)))));
         assert!(!w.bookings.get("job00002").await.expect("store").expect("booked").closed, "open until the sweep");
         assert!(w.board.spec("job00002").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_keyed_job_whose_mek_restarted_is_adopted_not_started_again() {
+        let w = world(100).await;
+        let keyed = || Request { key: Some("run1-test-1".to_owned()), ..request(600) };
+        let d = w.dispatcher.clone();
+        let first = tokio::spawn(async move { d.run(keyed()).await });
+        let job = loop {
+            if let Some(listed) = w.provider.list().await.expect("list").into_iter().next() {
+                break listed.job.expect("labeled");
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(job, stable_id("tinkworks", "run1-test-1"));
+        // mek restarts: the first run is gone, and with it the board in memory.
+        first.abort();
+        let board = Arc::new(Board::new(b"a secret of thirty-two characters".to_vec()));
+        let ids: Arc<dyn IdGen> = Arc::new(Sequence::new("job"));
+        let again = Arc::new(Dispatcher::new(
+            w.provider.clone(),
+            w.bookings.clone(),
+            board.clone(),
+            w.clock.clone(),
+            Arc::new(Ids(ids)),
+            "https://mek.example",
+        ));
+        let run = tokio::spawn(async move { again.run(keyed()).await });
+        while board.spec(&job).is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(board.append(&job, b"tests\n"));
+        assert!(board.finish(&job, passed()));
+        let done = run.await.expect("joined").expect("adopted");
+        assert_eq!((done.id.as_str(), done.report), (job.as_str(), Some(passed())));
+        assert_eq!(w.provider.list().await.expect("list").len(), 1, "no second machine");
+        assert!(w.bookings.get(&job).await.expect("store").expect("booked").closed);
+        // The same key once its booking is closed: a new job.
+        let d = w.dispatcher.clone();
+        let next = tokio::spawn(async move { d.run(keyed()).await });
+        machine(&w, Duration::from_mins(1), Some(passed())).await;
+        assert_ne!(next.await.expect("joined").expect("dispatched").id, job);
     }
 }
