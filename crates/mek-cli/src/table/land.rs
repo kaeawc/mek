@@ -84,8 +84,8 @@ pub(crate) struct Step {
     pub head: Text,
     /// Whether it has to be moved onto the branch first: it is on the layer below's.
     pub retarget: bool,
-    /// The layer that lands right after it, named in its commit (`Mek-Lands-Next`) so that main's CI runs
-    /// once for the whole stack, on the top layer's commit (owner, 2026-12-19; docs/stacks.md).
+    /// The layer that lands right after it, named in its commit (`Mek-Lands-Next`, with `skip-checks: true`) so
+    /// that main's CI runs once for the whole stack, on the top layer's commit (owner, 2026-12-19; docs/stacks.md).
     pub next: Option<u64>,
 }
 
@@ -209,9 +209,9 @@ fn pr_land(ctx: &Context, p: Params) -> BoxFut<'_, Result<Answer, Error>> {
                 }
                 Err(e) => {
                     let moved = if step.retarget { format!(" It is on {} now.", stack.into.as_str()) } else { String::new() };
-                    // The commits that landed name the next layer, so main's CI skipped them: say who checks them.
+                    // The commits that landed skipped main's CI for a next layer that didn't come: say who checks them.
                     let unchecked =
-                        if n > 0 { ". Main's CI skipped what landed (Mek-Lands-Next): its next push to main checks it" } else { "" };
+                        if n > 0 { ". Main's CI skipped what landed (skip-checks): its next push to main checks it" } else { "" };
                     let note = format!("{}.{moved} The layers above it are as they were{unchecked}", stopped(&steps[..n], step, &e));
                     return Ok(view(layers, Verdict::Red, false, Some(note)));
                 }

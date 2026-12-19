@@ -547,7 +547,7 @@ async fn a_lower_layer_names_the_next_in_its_commit() {
     let asked = server.requests();
     assert_eq!((asked[0].method.as_str(), asked[0].path.as_str()), ("GET", "/api/v3/repos/o/r/pulls/2"));
     let sent: Value = serde_json::from_slice(&asked[1].body).expect("json");
-    assert_eq!(sent["commit_message"], "Why it changes.\n\nMek-Lands-Next: #3");
+    assert_eq!(sent["commit_message"], "Why it changes.\n\nMek-Lands-Next: #3\nskip-checks: true");
     assert!(sent.get("commit_title").is_none(), "the title stays GitHub's");
     let empty = FakeServer::start(|r, _| {
         if r.method == "PUT" { Reply::json(&json!({"merged": true, "sha": "c".repeat(40)})) } else { Reply::json(&json!({"body": null})) }
@@ -555,5 +555,5 @@ async fn a_lower_layer_names_the_next_in_its_commit() {
     .await;
     enterprise(&empty).land(&repo(), 2, &"a".repeat(40), Some(3)).await.expect("landed");
     let sent: Value = serde_json::from_slice(&empty.requests()[1].body).expect("json");
-    assert_eq!(sent["commit_message"], "Mek-Lands-Next: #3");
+    assert_eq!(sent["commit_message"], "Mek-Lands-Next: #3\nskip-checks: true");
 }

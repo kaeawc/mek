@@ -545,15 +545,16 @@ impl Backend for GitHub {
             // `sha`: GitHub merges nothing if a commit came after the one whose checks were looked at.
             let mut body = serde_json::json!({ "merge_method": "squash", "sha": head });
             if let Some(next) = next {
-                // The pull request's text, as GitHub's default squash message has it, and a trailer that tells
-                // main's CI another layer lands right after this one (docs/stacks.md).
+                // The pull request's text, as GitHub's default squash message has it, then the layer that lands
+                // right after this one and `skip-checks: true`, GitHub's own trailer (it must come last) that starts
+                // no `push` workflow: the top layer's push checks the whole stack once (docs/stacks.md).
                 let what = "reading the pull request";
                 let answer = self.get(what, &format!("/repos/{repo}/pulls/{pull}"), None).await?;
                 let text: PullText = self.read(what, &answer)?;
                 let text = text.body.unwrap_or_default();
                 let text = text.trim_end();
                 let sep = if text.is_empty() { "" } else { "\n\n" };
-                body["commit_message"] = serde_json::Value::String(format!("{text}{sep}{LANDS_NEXT}: #{next}"));
+                body["commit_message"] = serde_json::Value::String(format!("{text}{sep}{LANDS_NEXT}: #{next}\nskip-checks: true"));
             }
             let answer = self.send(what, Method::PUT, &format!("/repos/{repo}/pulls/{pull}/merge"), &body).await?;
             let merged: MergeAnswer = self.read(what, &answer)?;

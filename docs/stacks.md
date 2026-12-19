@@ -84,15 +84,16 @@ Land button (`change.land`, the same as `mek pr land`) or what holds the stack b
 The owner decided on 2026-12-19 that main checks a landed stack once, on its top layer's commit. It does
 not check each layer, and it does not take the stack's own answers as main's.
 
-- `mek pr land` ends each lower layer's squash message with the trailer `Mek-Lands-Next: #<next layer>`. The
-  message is the pull request's text, as GitHub's default squash message is; the title stays GitHub's. The top
-  layer's message is left as GitHub makes it.
-- On a push to main whose commit has that trailer, `ci.yml` and `bazel.yml` run no job, so the run ends as
-  skipped: neither green nor red, and `deploy.yml` deploys only a green run. The top layer's push runs
-  everything on main's newest files, which hold every layer. So a stack of any height costs main one run of each.
-  Before, `ci.yml` ran up to twice, and `bazel.yml` started once per layer and cancelled all but the last.
-- If a landing stops partway, the layers that landed name a next layer that never came, so main's CI skipped
-  them. `pr land`'s note says so; main's next push checks them, and its red-main summary names them among
-  the merges since the last green run.
-- A person's own pull request text that holds `Mek-Lands-Next: #` skips main's run of its merge the same way.
-  The next push to main checks it.
+- `mek pr land` ends each lower layer's squash message with two trailers: `Mek-Lands-Next: #<next layer>`
+  and GitHub's own `skip-checks: true`, which must come last. The message is the pull request's text, as
+  GitHub's default squash message is; the title stays GitHub's. The top layer's message is left as GitHub
+  makes it.
+- GitHub starts no `push` workflow for a commit with `skip-checks: true`
+  ([docs](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/skipping-workflow-runs)):
+  no run, so nothing green or red and nothing to deploy, in any repository, with no change to its workflows.
+  The top layer's push runs everything on main's newest files, which hold every layer. So a stack of any
+  height costs main one run of each workflow. Before, `ci.yml` ran up to twice, and `bazel.yml` started once
+  per layer and cancelled all but the last.
+- If a landing stops partway, the layers that landed skipped main's CI for a next layer that never came.
+  `pr land`'s note says so; main's next push checks them, and its red-main summary names them among the
+  merges since the last green run.
