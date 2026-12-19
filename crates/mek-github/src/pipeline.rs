@@ -204,7 +204,9 @@ pub fn run_verdict(run: &Run) -> Verdict {
     Verdict::new(conclusion, title, run.summary.clone().unwrap_or_default())
 }
 
-/// The most a check's summary may hold: GitHub refuses a longer `output.summary`.
+/// The most a check's summary may hold, in bytes: GitHub refuses a longer `output.summary` with a 422. Counting
+/// characters let a summary of jobs' logs with `✅` and `🔍` in them through at over 65,535 bytes, and simee 4420's
+/// verdict went unposted (2026-12-19, 18:42 UTC).
 const MAX_SUMMARY: usize = 65_535;
 
 /// The one check mek posts on a commit for a pipeline run (owner, 2026-12-19): the run's verdict, every job in a
@@ -240,10 +242,14 @@ pub(crate) fn run_verdict_with_jobs(run: &Run, jobs: &[Job]) -> Verdict {
     summary.push_str(&table);
     summary.push_str(&failed);
     summary.push_str(&folded);
-    if summary.chars().count() > MAX_SUMMARY {
-        let note = "\n\n…cut here: GitHub takes at most 65,535 characters. Every job's answer is in mek's app.";
-        let keep = MAX_SUMMARY.saturating_sub(note.chars().count());
-        summary = summary.chars().take(keep).collect::<String>() + note;
+    if summary.len() > MAX_SUMMARY {
+        let note = "\n\n…cut here: GitHub takes at most 65,535 bytes. Every job's answer is in mek's app.";
+        let mut keep = MAX_SUMMARY.saturating_sub(note.len());
+        while !summary.is_char_boundary(keep) {
+            keep = keep.saturating_sub(1);
+        }
+        summary.truncate(keep);
+        summary.push_str(note);
     }
     verdict.summary = summary;
     verdict
@@ -2030,12 +2036,13 @@ mod tests {
             local_from: None,
             taken_back: false,
         };
-        let long = "a line of the log\n".repeat(2_000);
+        // Characters of 3 and 4 bytes, as cargo's and lychee's logs have: the cap is GitHub's, in bytes.
+        let long = "✅ a line of the log 🔍\n".repeat(2_000);
         let jobs = [job(1, Outcome::Passed, "Fine."), job(2, Outcome::Failed, &long), job(3, Outcome::Failed, &long)];
         let verdict = run_verdict_with_jobs(&run, &jobs);
         assert_eq!(verdict.conclusion, Conclusion::Failure);
         let summary = &verdict.summary;
-        assert!(summary.chars().count() <= MAX_SUMMARY, "{}", summary.chars().count());
+        assert!(summary.len() <= MAX_SUMMARY, "{} bytes", summary.len());
         assert!(summary.starts_with("Why.\n\n## Jobs\n\n| Job | Result | |\n"), "{summary:.200}");
         let rows = summary.lines().filter(|line| line.starts_with("| `")).count();
         assert_eq!(rows, 3, "a row for each job");
