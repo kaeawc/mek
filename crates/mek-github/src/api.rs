@@ -659,6 +659,18 @@ impl InstallationApi<'_> {
         Sha::parse(answer.merge_base_commit.sha, what)
     }
 
+    /// Whether `older` is `newer` or on its line: what a compare of `older...newer` calls identical or ahead.
+    pub(crate) async fn on_line(&self, older: &Sha, newer: &Sha) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            status: String,
+        }
+        let what = "comparing two commits of the target";
+        // The second page of one: the status without the first page's files and diffs.
+        let answer: Answer = self.get(what, &format!("/compare/{older}...{newer}?per_page=1&page=2")).await?;
+        Ok(matches!(answer.status.as_str(), "identical" | "ahead"))
+    }
+
     /// The parents of a commit, in order: for GitHub's merge of a pull request, its target's commit and then the
     /// pull request's.
     pub(crate) async fn parents(&self, at: &Sha) -> Result<Vec<Sha>, Error> {

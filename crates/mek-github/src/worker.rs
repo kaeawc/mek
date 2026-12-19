@@ -957,11 +957,15 @@ async fn files(github: &InstallationApi<'_>, pull: &Pull, known: &mut Option<(Sh
         }
         return Err(Error::NotMerged);
     };
-    let base = github.branch_sha(&pull.base_branch).await?;
-    // GitHub can still show the merge of an older commit, or into an older target.
-    if github.parents(merge).await? != [base.clone(), pull.head.clone()] {
-        return if pipeline_known(github, pull, &base, known).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
-    }
+    let tip = github.branch_sha(&pull.base_branch).await?;
+    // GitHub can still show the merge of an older commit of the pull request: that one isn't it. Its merge into an
+    // older commit of the target is, as on GitHub's own runners: GitHub makes it again only when it gets round to
+    // it, which on a busy target (simee's main, every few minutes) was not within 40 polls, and those pull requests
+    // went unjudged (2026-12-19, 17:25 to 18:02 UTC).
+    let base = match github.parents(merge).await?.as_slice() {
+        [onto, of] if *of == pull.head && (*onto == tip || github.on_line(onto, &tip).await?) => onto.clone(),
+        _ => return if pipeline_known(github, pull, &tip, known).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) },
+    };
     let at = if pull.fork { &base } else { merge };
     let file = github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?;
     Ok(match pipeline::source(file) {
@@ -2226,6 +2230,38 @@ mod tests {
         app.work().await;
         assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
         assert_eq!(app.github.files_read(), [sha(4), sha(9)], "the lockfile is read at the branch tip and the merge");
+    }
+
+    /// GitHub's merge into an older commit of the target, made before the target moved and not made again, is the
+    /// one mek tests: the pipeline runs with that commit as its base, and nothing waits for a newer merge.
+    #[tokio::test]
+    async fn a_merge_into_an_older_commit_of_the_target_is_tested() {
+        let app = app();
+        app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        app.github.lock_at(&sha(9), &lockfile("three"));
+        app.github.merge(5, &sha(9));
+        // Main moves on from sha(3) to sha(4) after GitHub made the merge on sha(3).
+        app.github.main_line(&[sha(3), sha(4)]);
+        app.github.move_branch("trunk", &sha(4));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
+        assert_eq!(app.github.files_read(), [sha(3), sha(9)], "the lockfile is read where the merge was made, and in it");
+        assert_eq!(app.worker.retry.sleeper().recorded().len(), 0, "no wait for a newer merge");
+    }
+
+    /// A merge onto a commit that isn't on the target's line (a force-push moved the target) is waited for.
+    #[tokio::test]
+    async fn a_merge_into_a_commit_off_the_target_is_not_tested() {
+        let app = app();
+        app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
+        app.github.file_at(&sha(4), crate::pipeline::FILE, "await lockRules();");
+        app.github.merge(5, &sha(9));
+        app.github.move_branch("trunk", &sha(4));
+        app.deliver("opened");
+        app.work().await;
+        assert!(app.worker.retry.sleeper().recorded().len() >= MERGE_POLLS as usize, "it waited for GitHub's merge");
+        assert!(!app.named().contains(&"mek success".to_owned()), "{:?}", app.named());
     }
 
     /// The pin of a repository without a pipeline: even with GitHub's merge made, the one check on `Cargo.lock`,
