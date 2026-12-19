@@ -10,8 +10,9 @@
 //! and machines.
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::money::Cents;
 
@@ -121,13 +122,21 @@ pub struct Slots {
     held: Mutex<BTreeMap<String, Vec<Held>>>,
     /// Told whenever a slot is freed, for the jobs that wait for one.
     freed: tokio::sync::Notify,
+    /// How long each repository's last jobs took to get a slot, newest last: at most [`ACQUIRED_KEPT`].
+    acquired: Mutex<BTreeMap<String, VecDeque<Duration>>>,
 }
+
+/// How many of a repository's last slot acquisitions [`Slots::patience`] reads.
+pub const ACQUIRED_KEPT: usize = 100;
+
+/// What a build waits on top of the 90th percentile of the last acquisitions (the owner's floor, 2026-12-19).
+pub const PATIENCE_MARGIN: Duration = Duration::from_secs(1);
 
 impl Slots {
     #[must_use]
     pub fn new(plans: BTreeMap<String, Plan>) -> Self {
         let held = plans.iter().map(|(repo, plan)| (repo.clone(), vec![Held::default(); usize::from(plan.count)])).collect();
-        Slots { plans, held: Mutex::new(held), freed: tokio::sync::Notify::new() }
+        Slots { plans, held: Mutex::new(held), freed: tokio::sync::Notify::new(), acquired: Mutex::new(BTreeMap::new()) }
     }
 
     /// The plans.
@@ -180,6 +189,32 @@ impl Slots {
             }
             freed.await;
         }
+    }
+
+    /// Notes that a job of `repo` got a slot after `waited` (zero when one was free).
+    pub fn acquired(&self, repo: &str, waited: Duration) {
+        let mut acquired = mek_core::clock::lock(&self.acquired);
+        let last = acquired.entry(repo.to_ascii_lowercase()).or_default();
+        if last.len() >= ACQUIRED_KEPT {
+            last.pop_front();
+        }
+        last.push_back(waited);
+    }
+
+    /// How long a build of `repo` waits for a busy slot before it takes a clean machine: [`PATIENCE_MARGIN`] over
+    /// the 90th percentile of its last acquisitions, so a clean machine starts as soon as a warm one is unlikely to
+    /// come in time; never more than `cap` (what a cold build costs), and `cap` before any acquisition is seen. A
+    /// job that gave up waiting is no acquisition: what it would have waited is unknown.
+    #[must_use]
+    pub fn patience(&self, repo: &str, cap: Duration) -> Duration {
+        let acquired = mek_core::clock::lock(&self.acquired);
+        let Some(last) = acquired.get(&repo.to_ascii_lowercase()).filter(|l| !l.is_empty()) else { return cap };
+        let mut sorted: Vec<Duration> = last.iter().copied().collect();
+        sorted.sort_unstable();
+        // The nearest-rank 90th percentile: the smallest wait at least 90% of them are no longer than.
+        let rank = sorted.len().saturating_mul(9).div_ceil(10).saturating_sub(1);
+        let p90 = sorted.get(rank).copied().unwrap_or_default();
+        p90.saturating_add(PATIENCE_MARGIN).min(cap)
     }
 
     /// Remembers `taken`'s machine.
@@ -272,6 +307,29 @@ mod tests {
         assert_eq!(slots.take_for("o/r", "check").map(|t| t.n), Some(2), "a fresh one before another kind's");
         assert_eq!(slots.take_for("o/r", "lint").map(|t| t.n), Some(0));
         assert_eq!(slots.take_for("o/r", "lint"), None, "all busy");
+    }
+
+    #[test]
+    fn patience_is_a_second_over_the_90th_percentile_of_the_last_acquisitions() {
+        let slots = Slots::new(parse("o/r=2:10").expect("parse"));
+        let cap = Duration::from_secs(90);
+        assert_eq!(slots.patience("o/r", cap), cap, "nothing seen yet: the cap");
+        for _ in 0..9 {
+            slots.acquired("O/R", Duration::ZERO);
+        }
+        slots.acquired("o/r", Duration::from_secs(30));
+        assert_eq!(slots.patience("o/r", cap), Duration::from_secs(1), "9 of 10 at once: the wait is the floor");
+        slots.acquired("o/r", Duration::from_secs(12));
+        assert_eq!(slots.patience("o/r", cap), Duration::from_secs(13), "the 90th percentile of 11 is the 10th");
+        for _ in 0..20 {
+            slots.acquired("o/r", Duration::from_secs(200));
+        }
+        assert_eq!(slots.patience("o/r", cap), cap, "never past what a cold build costs");
+        for _ in 0..ACQUIRED_KEPT {
+            slots.acquired("o/r", Duration::from_millis(500));
+        }
+        assert_eq!(slots.patience("o/r", cap), Duration::from_millis(1_500), "only the last ones count");
+        assert_eq!(slots.patience("o/other", cap), cap);
     }
 
     #[tokio::test]

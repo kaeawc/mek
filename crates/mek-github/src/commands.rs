@@ -85,7 +85,8 @@ pub(crate) fn needs_room(function: &str) -> bool {
     ROOMY.contains(&function)
 }
 
-/// How long a build waits for a busy slot before it takes a clean machine. On simee a warm slot's clippy answers in
+/// The longest a build waits for a busy slot before it takes a clean machine, and how long before mek has seen any
+/// slot come (`Slots::patience` adjusts it to the fleet's load). On simee a warm slot's clippy answers in
 /// 1.4 s and a clean one's in about 2 minutes (2026-12-19, docs/machines.md), so a build is better off waiting for a
 /// slot than starting cold, unless the slots are held by long jobs.
 pub(crate) const WARM_PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);

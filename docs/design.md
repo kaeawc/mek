@@ -21,7 +21,7 @@ database faked in its tests. [Reference](#reference), the second half, is for lo
   network (2026-12-18, #231; [runners.md](runners.md)). Windows and KVM hosts follow the same way.
 - A cargo job starts warm on a slot: for a repository the operator names, a few Fly machines that stop
   between jobs, each with its own volume holding that repository's build, read by its later jobs only. A
-  job with every slot busy waits up to 90 s for one, then gets a clean machine (2026-12-19, #162, over forking main's volume
+  job with every slot busy waits a second over how long slots have usually taken to come (at most 90 s), then gets a clean machine (2026-12-19, #162, over forking main's volume
   for each job, which Fly does in about 18 s and then reads over the network; [machines.md](machines.md#warm-slots)).
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account. People's own
   accounts, with an email address, a password and two-factor, are coming ([accounts.md](accounts.md)).

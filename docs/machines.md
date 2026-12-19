@@ -70,9 +70,11 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
 - **Which slot:** a job takes the free slot that last ran its kind (`commands::kind`: the function and the options
   that change what cargo compiles, so test shards over different packages are one kind), else one that has run
   none, else any.
-- **Busy or broken:** a job takes a free slot. With none it waits up to 90 s for one (`commands::WARM_PATIENCE`):
-  on simee a warm slot's clippy answers in 1.4 s and a clean machine's in about 2 minutes, so a queue of warm jobs
-  beats a cold start. Then, or when Fly refuses the slot's update or start, it gets a clean machine. A `bazel` job,
+- **Busy or broken:** a job takes a free slot. With none it waits for one, as long as slots have usually taken to
+  come: a second over the 90th percentile of the repository's last 100 acquisitions (a free slot counts as zero;
+  `Slots::patience`, the owner's rule of 2026-12-19), and never past 90 s (`commands::WARM_PATIENCE`, before any is
+  seen): on simee a warm slot's clippy answers in 1.4 s and a clean machine's in about 2 minutes. So a clean machine
+  starts as soon as a warm one is unlikely to come in time. Then, or when Fly refuses the slot's update or start, it gets a clean machine. A `bazel` job,
   which a clean machine's disk can't hold, waits for as long as it takes (`commands::needs_room`); a repository with
   no slots gives every job a clean machine at once. A start that got no answer may be running the job, so it gets
   no second machine.
