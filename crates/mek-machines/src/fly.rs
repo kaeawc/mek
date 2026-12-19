@@ -34,7 +34,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::money::{Cents, Size};
-use crate::provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
+use crate::provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status, Wait};
 use crate::slots::{self, Slots, Taken};
 
 /// Fly's Machines API.
@@ -522,15 +522,18 @@ impl<H: Http> Provider for FlyProvider<H> {
             return Err(ProviderError::Refused(format!("not a job id: {:?}", job.id)));
         }
         let taken = match (self.slots.as_ref(), job.pool.as_ref()) {
-            (Some(slots), Some(pool)) if pool.wait => {
-                if let Some(taken) = slots.take(&pool.repo) {
-                    Some(taken)
-                } else {
-                    tracing::info!(job = %job.id, "every slot is busy; waiting for one");
-                    slots.take_waiting(&pool.repo).await
+            (Some(slots), Some(pool)) => match (slots.take_for(&pool.repo, &pool.kind), pool.wait) {
+                (Some(taken), _) => Some(taken),
+                (None, Wait::Never) => None,
+                (None, Wait::For(patience)) => {
+                    tracing::info!(job = %job.id, ?patience, "every slot is busy; waiting for one, then a clean machine");
+                    tokio::time::timeout(patience, slots.take_waiting_for(&pool.repo, &pool.kind)).await.ok().flatten()
                 }
-            }
-            (Some(slots), Some(pool)) => slots.take(&pool.repo),
+                (None, Wait::Always) => {
+                    tracing::info!(job = %job.id, "every slot is busy; waiting for one");
+                    slots.take_waiting_for(&pool.repo, &pool.kind).await
+                }
+            },
             _ => None,
         };
         if let Some((slots, taken)) = self.slots.as_ref().zip(taken) {
@@ -1064,7 +1067,11 @@ mod tests {
     }
 
     fn pooled(id: &str) -> Job {
-        Job { id: id.to_owned(), pool: Some(crate::provider::Pool { repo: "o/r".to_owned(), wait: false }), ..job() }
+        Job {
+            id: id.to_owned(),
+            pool: Some(crate::provider::Pool { repo: "o/r".to_owned(), kind: String::new(), wait: Wait::Never }),
+            ..job()
+        }
     }
 
     fn slot_machine(state: &str) -> serde_json::Value {
@@ -1100,6 +1107,23 @@ mod tests {
         assert_eq!(config["metadata"], json!({ "mek_job": "job1", "mek_slot": name }));
         assert_eq!(config["env"]["MEK_JOB_CACHE"], json!("/cache"));
         assert_eq!(slots.take("o/r"), None, "the slot is busy until its machine is stopped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_waits_a_while_for_a_busy_slot_then_takes_a_clean_machine() {
+        let (fly, _, p, slots) = slotted();
+        let held = slots.take("o/r").expect("the only slot");
+        let patient = Job {
+            pool: Some(crate::provider::Pool { repo: "o/r".to_owned(), kind: "lint".to_owned(), wait: Wait::For(Duration::from_secs(90)) }),
+            ..pooled("job2")
+        };
+        fly.answer(200, machine("created", json!([])));
+        let began = tokio::time::Instant::now();
+        p.start(&patient).await.expect("a clean machine");
+        assert_eq!(began.elapsed(), Duration::from_secs(90), "it waited its patience out");
+        assert_eq!(lock(&fly.sent).len(), 1, "one call: the clean machine's create");
+        assert_eq!(lock(&fly.sent)[0].1, "https://api.machines.dev/v1/apps/simee-runners/machines");
+        slots.release(&held, false);
     }
 
     fn spare(n: u8, state: &str, image: &str) -> serde_json::Value {

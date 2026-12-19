@@ -67,10 +67,15 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
   and `bazel`, whose `~/.cache` (Bazel's output base and repository cache) is the volume's `home-cache`, kept between
   jobs. An Android build also outgrows a machine's 8 GB root file system: simee's ran out of room extracting the JDK
   on 2026-12-19. `format` and the shell and Python checks take a clean machine and leave the slots free.
-- **Busy or broken:** a job takes a free slot; with none, or when Fly refuses the slot's update or start, it gets a
-  clean machine. A cargo job never waits. A `bazel` job, which a clean machine's disk can't hold, waits for a slot
-  while every one is busy (`commands::needs_room`); a repository with no slots still gives it a clean machine. A
-  start that got no answer may be running the job, so it gets no second machine.
+- **Which slot:** a job takes the free slot that last ran its kind (`commands::kind`: the function and the options
+  that change what cargo compiles, so test shards over different packages are one kind), else one that has run
+  none, else any.
+- **Busy or broken:** a job takes a free slot. With none it waits up to 90 s for one (`commands::WARM_PATIENCE`):
+  on simee a warm slot's clippy answers in 1.4 s and a clean machine's in about 2 minutes, so a queue of warm jobs
+  beats a cold start. Then, or when Fly refuses the slot's update or start, it gets a clean machine. A `bazel` job,
+  which a clean machine's disk can't hold, waits for as long as it takes (`commands::needs_room`); a repository with
+  no slots gives every job a clean machine at once. A start that got no answer may be running the job, so it gets
+  no second machine.
 - **Full:** at 80% of the volume, the job drops `target/` first and builds cold once.
 - **Whose:** only the named repository's jobs use its slots, so what one job leaves is read by the next of the same
   repository. A fork never gets a machine.

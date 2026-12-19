@@ -20,7 +20,7 @@ use mek_machines::Size;
 use mek_machines::dispatch::Done;
 use mek_machines::fetch;
 use mek_machines::job::{self as machine, Spec};
-use mek_machines::provider::Pool;
+use mek_machines::provider::{Pool, Wait};
 use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Source, Store, Timing};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
 use serde::Deserialize;
@@ -842,9 +842,13 @@ impl Context<'_> {
         let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
         let spec = prepared.unwrap_or_else(|| self.spec(&job.function, &job.arguments, command));
         // Only a build gains from a warm slot (`commands::warms`): anything else takes a clean machine and leaves the slots free.
-        // One that outgrows a clean machine's disk (`commands::needs_room`) waits for a slot instead.
-        let pool =
-            commands::warms(&job.function).then(|| Pool { repo: self.repository.clone(), wait: commands::needs_room(&job.function) });
+        // A build waits a while for a busy slot (`commands::WARM_PATIENCE`), and one that outgrows a clean machine's disk
+        // (`commands::needs_room`) waits for as long as it takes. It takes the slot that last ran its kind (`commands::kind`).
+        let pool = commands::warms(&job.function).then(|| Pool {
+            repo: self.repository.clone(),
+            kind: commands::kind(&job.function, &job.arguments),
+            wait: if commands::needs_room(&job.function) { Wait::Always } else { Wait::For(commands::WARM_PATIENCE) },
+        });
         tokio::spawn(machines.run(tenant, pool, job.id.to_string(), size, spec))
     }
 

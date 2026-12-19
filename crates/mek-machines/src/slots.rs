@@ -91,6 +91,8 @@ pub fn volume(name: &str) -> String {
 struct Held {
     busy: bool,
     machine: Option<String>,
+    /// The kind of job it last took ([`crate::provider::Pool::kind`]): its target directory is warm for that.
+    last: Option<String>,
 }
 
 /// A slot a job holds: give it back with [`Slots::release`].
@@ -136,25 +138,44 @@ impl Slots {
 
     /// A free slot of `repo`, now held, or `None` when it has none or all are busy.
     pub fn take(&self, repo: &str) -> Option<Taken> {
+        self.take_for(repo, "")
+    }
+
+    /// A free slot of `repo` for a job of `kind`, now held: the one that last took a job of that kind when it is
+    /// free (its build is warm for the same target and features), else one that has taken none, else any.
+    pub fn take_for(&self, repo: &str, kind: &str) -> Option<Taken> {
         let repo = repo.to_ascii_lowercase();
         let gb = self.plans.get(&repo)?.gb;
         let mut held = mek_core::clock::lock(&self.held);
         let slots = held.get_mut(&repo)?;
-        let (n, slot) = slots.iter_mut().enumerate().find(|(_, s)| !s.busy)?;
+        let rank = |s: &Held| match s.last.as_deref() {
+            Some(last) if !kind.is_empty() && last == kind => 0,
+            None => 1,
+            Some(_) => 2,
+        };
+        let (n, slot) = slots.iter_mut().enumerate().filter(|(_, s)| !s.busy).min_by_key(|(n, s)| (rank(s), *n))?;
         slot.busy = true;
+        if !kind.is_empty() {
+            slot.last = Some(kind.to_owned());
+        }
         Some(Taken { repo, n: u8::try_from(n).ok()?, gb, machine: slot.machine.clone() })
     }
 
     /// A free slot of `repo`, now held, waiting for one to be freed while all are busy; `None` at once when it
     /// has none.
     pub async fn take_waiting(&self, repo: &str) -> Option<Taken> {
+        self.take_waiting_for(repo, "").await
+    }
+
+    /// [`Slots::take_waiting`] for a job of `kind` ([`Slots::take_for`]).
+    pub async fn take_waiting_for(&self, repo: &str, kind: &str) -> Option<Taken> {
         if !self.plans.contains_key(&repo.to_ascii_lowercase()) {
             return None;
         }
         loop {
             // Made before the look, so a release between the two still wakes it.
             let freed = self.freed.notified();
-            if let Some(taken) = self.take(repo) {
+            if let Some(taken) = self.take_for(repo, kind) {
                 return Some(taken);
             }
             freed.await;
@@ -237,6 +258,20 @@ mod tests {
         assert_eq!(slots.take("o/r").and_then(|t| t.machine), Some("m1".to_owned()), "the machine is remembered");
         slots.release(&second, true);
         assert_eq!(slots.take("o/r").map(|t| (t.n, t.machine)), Some((1, None)));
+    }
+
+    #[test]
+    fn a_job_takes_the_free_slot_that_last_ran_its_kind() {
+        let slots = Slots::new(parse("o/r=3:10").expect("parse"));
+        let a = slots.take_for("o/r", "lint").expect("a");
+        let b = slots.take_for("o/r", "test").expect("b");
+        assert_eq!((a.n, b.n), (0, 1));
+        slots.release(&a, false);
+        slots.release(&b, false);
+        assert_eq!(slots.take_for("o/r", "test").map(|t| t.n), Some(1), "the slot warm for tests");
+        assert_eq!(slots.take_for("o/r", "check").map(|t| t.n), Some(2), "a fresh one before another kind's");
+        assert_eq!(slots.take_for("o/r", "lint").map(|t| t.n), Some(0));
+        assert_eq!(slots.take_for("o/r", "lint"), None, "all busy");
     }
 
     #[tokio::test]
