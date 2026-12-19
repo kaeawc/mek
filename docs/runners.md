@@ -68,12 +68,16 @@ mek's operator names the runner in `MEK_RUNNERS` (`name=tenant`, comma-separated
 
 ```bash
 security add-generic-password -s mek-runner -a <name> -w   # paste the token at the prompt
-mek runner run --name <name> --repo <owner>/<repo> --user-prefix _mekjob --root /var/mek
+scripts/mac-runner-agent.sh <name> <owner>/<repo>
 ```
+
+[scripts/mac-runner-agent.sh](../scripts/mac-runner-agent.sh) installs a launchd agent in your login
+session (`dev.mek.runner`) that starts `mek runner run` at login and again whenever it exits, logging to
+`~/Library/Logs/mek-runner.log`; `--remove` takes it away. To try it in a terminal instead:
+`mek runner run --name <name> --repo <owner>/<repo> --user-prefix _mekjob --root /var/mek`.
 
 ## Not yet
 
 - A job killed by mek (`stop`) gets SIGTERM through `sudo`; a child that ignores it can outlive the job.
 - The source is GitHub's tarball, with no `.git`, until mek serves clones (#185).
-- No launchd plist yet: start it from a terminal or your own agent.
 - Windows and KVM hosts are the same runner once the Mac works (#166).
