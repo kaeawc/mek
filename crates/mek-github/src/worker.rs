@@ -609,7 +609,7 @@ impl<S: Sleeper> Worker<S> {
         if posted(VERDICT) {
             return Ok(None);
         }
-        let (run_id, timing) = self.open_and_run(github, job, subject, files, stages).await?;
+        let (run_id, timing, early) = self.open_and_run(github, job, subject, files, stages).await?;
         let gone = || Error::Runs(mek_runs::Error::Store(format!("run {run_id} is gone")));
         let (run, jobs) = self.runs.look(run_id).await.map_err(Error::Runs)?.ok_or_else(gone)?;
         if run.outcome.is_none() {
@@ -617,7 +617,7 @@ impl<S: Sleeper> Worker<S> {
         }
         for job in &jobs {
             let name = pipeline::check_name(job);
-            if !posted(&name) {
+            if !posted(&name) && !early.contains(&name) {
                 github.post_check(subject.head, &name, &id, &pipeline::job_verdict(job)).await?;
             }
         }
@@ -661,7 +661,7 @@ impl<S: Sleeper> Worker<S> {
         subject: &Subject<'_>,
         files: &Pipeline,
         stages: &Stages,
-    ) -> Result<(RunId, Option<Timing>), Error> {
+    ) -> Result<(RunId, Option<Timing>, std::collections::BTreeSet<String>), Error> {
         let boot = *self.boot.get_or_try_init(|| self.runs.boot()).await.map_err(Error::Runs)?;
         let commit = |sha: &Sha| mek_runs::Commit::new(sha.as_str()).ok_or(Error::Answer { what: "reading the pull request" });
         let repository = mek_runs::Repository { id: subject.repository_id, name: job.repository.to_string() };
@@ -672,7 +672,7 @@ impl<S: Sleeper> Worker<S> {
             Opened::Known(run) => {
                 match self.runs.take_over(boot).await.map_err(Error::Runs)?.runs.into_iter().find(|(held, _)| held.run() == run) {
                     Some((held, _)) => held,
-                    None => return Ok((run, None)),
+                    None => return Ok((run, None, std::collections::BTreeSet::new())),
                 }
             }
         };
@@ -703,11 +703,14 @@ impl<S: Sleeper> Worker<S> {
             machines: self.machines.clone(),
             places: self.places.clone(),
             fetch_cache: self.fetch_cache.clone(),
+            head: Some(subject.head),
+            posted: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
         stages.answered(&*self.clock);
-        ran.map(|(run, timing)| (run.id, Some(timing)))
+        let early = std::mem::take(&mut *context.posted.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        ran.map(|(run, timing)| (run.id, Some(timing), early))
     }
 }
 
