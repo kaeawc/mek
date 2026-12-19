@@ -291,8 +291,9 @@ fn pack_and_put(paths: &[&String], dir: &Path, level: &Object, part_bytes: u64, 
         .context("starting split")?;
     let tar = tar.wait_with_output().context("waiting for tar")?;
     let zstd = zstd.wait_with_output().context("waiting for zstd")?;
-    anyhow::ensure!(tar.status.success(), "tar failed: {}", String::from_utf8_lossy(&tar.stderr).trim());
+    // zstd first: when it fails, tar only sees a broken pipe.
     anyhow::ensure!(zstd.status.success(), "zstd failed: {}", String::from_utf8_lossy(&zstd.stderr).trim());
+    anyhow::ensure!(tar.status.success(), "tar failed: {}", String::from_utf8_lossy(&tar.stderr).trim());
     anyhow::ensure!(split.status.success(), "split failed: {}", String::from_utf8_lossy(&split.stderr).trim());
     let mut parts = Vec::new();
     for n in 0..=9u8 {
