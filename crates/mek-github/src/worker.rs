@@ -249,6 +249,7 @@ impl<S: Sleeper> Worker<S> {
 
     pub async fn run(self, stop: impl Future<Output = ()>) {
         self.resume().await;
+        self.redeliver_missed().await;
         let mut stop = std::pin::pin!(stop);
         let mut stopping = false;
         // Once stopping, how long the jobs being looked at have to end. A run waiting on a machine may take minutes,
@@ -340,6 +341,25 @@ impl<S: Sleeper> Worker<S> {
             let queued = self.queue.push(Job { repository: repository.clone(), kind: Kind::Pull(pull), installation });
             tracing::info!(%repository, number, run = run.id, queued, "resuming a run an earlier start left open");
         }
+    }
+
+    /// Asks GitHub to send again the deliveries it made while mek was down (`missed.rs`): one read of the App's
+    /// deliveries and one call for each missed one. Once, at start.
+    async fn redeliver_missed(&self) {
+        let deliveries = match self.github.deliveries().await {
+            Ok(deliveries) => deliveries,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't read the App's deliveries to find the ones mek missed");
+                return;
+            }
+        };
+        let missed = crate::missed::to_redeliver(&deliveries, time::unix_ms(&*self.clock));
+        for id in &missed {
+            if let Err(error) = self.github.redeliver(*id).await {
+                tracing::warn!(id, %error, "couldn't ask GitHub to send a missed delivery again");
+            }
+        }
+        tracing::info!(listed = deliveries.len(), missed = missed.len(), "asked GitHub again for the deliveries mek missed");
     }
 
     /// Looks at one job and logs what came of it. The log has nothing the delivery's author wrote:
@@ -1335,6 +1355,20 @@ mod tests {
             assert_eq!(app.github.checks()[0]["output"]["title"], "Too large to judge");
             assert_eq!(app.worker.retry.sleeper().recorded().len(), 0, "asking again gives the same");
         }
+    }
+
+    /// A start asks GitHub again for the pull request delivery it failed while mek was down, and for nothing
+    /// it answered.
+    #[tokio::test]
+    async fn a_start_asks_again_for_a_delivery_mek_missed() {
+        let app = app();
+        let now = time::unix_ms(&*app.clock);
+        let at = |ago_ms: i64| time::rfc3339(now.saturating_sub(ago_ms)).expect("a time");
+        app.github.delivered(11, "missed", "pull_request", &at(90_000), 503);
+        app.github.delivered(12, "answered", "pull_request", &at(60_000), 202);
+        app.github.delivered(13, "timed-out", "push", &at(30_000), 0);
+        app.worker.run(std::future::ready(())).await;
+        assert_eq!(app.github.redelivered(), [11, 13]);
     }
 
     /// Stopping finishes what waits, then takes no more: GitHub shows those deliveries as failed.

@@ -153,6 +153,10 @@ struct Pull {
 
 #[derive(Default)]
 struct State {
+    /// The App's deliveries, newest first, as `GET /app/hook/deliveries` lists them.
+    deliveries: Vec<Value>,
+    /// The deliveries mek asked for again, in order.
+    redelivered: Vec<u64>,
     pulls: BTreeMap<u64, Pull>,
     /// Where each branch points now; a pull's remembered `base` can be older.
     branches: BTreeMap<String, String>,
@@ -300,6 +304,18 @@ impl FakeGithub {
         let env = FakeGithub::env(pem, api);
         let get = |name: &str| env.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
         Settings::from_env(get).expect("good settings").expect("all settings")
+    }
+
+    /// GitHub delivered event `event` (`guid`) to the App at `delivered_at`, and mek answered `status_code`
+    /// (0: no answer). Newest first in the list, as GitHub lists them.
+    pub fn delivered(&self, id: u64, guid: &str, event: &str, delivered_at: &str, status_code: u16) {
+        let delivery = json!({"id": id, "guid": guid, "event": event, "delivered_at": delivered_at, "status_code": status_code});
+        lock(&self.state).deliveries.insert(0, delivery);
+    }
+
+    /// The deliveries mek asked GitHub to send again, in order.
+    pub fn redelivered(&self) -> Vec<u64> {
+        lock(&self.state).redelivered.clone()
     }
 
     /// Opens pull request `number`, or moves it: to the commit `head`, for the default branch, which is at
@@ -558,6 +574,19 @@ impl FakeGithub {
             if self.is_app(&bearer) { state.token(&body) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if path == format!("/repos/{REPOSITORY}/installation") && *method == Method::GET {
             if self.is_app(&bearer) { ok(&json!({"id": INSTALLATION})) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if path == "/app/hook/deliveries?per_page=100" && *method == Method::GET {
+            if self.is_app(&bearer) { ok(&Value::Array(state.deliveries.clone())) } else { refused(StatusCode::UNAUTHORIZED) }
+        } else if let Some(id) = path.strip_prefix("/app/hook/deliveries/").and_then(|rest| rest.strip_suffix("/attempts"))
+            && *method == Method::POST
+        {
+            match id.parse() {
+                Ok(id) if self.is_app(&bearer) => {
+                    state.redelivered.push(id);
+                    (StatusCode::ACCEPTED, HeaderMap::new(), b"{}".to_vec())
+                }
+                Ok(_) => refused(StatusCode::UNAUTHORIZED),
+                Err(_) => refused(StatusCode::NOT_FOUND),
+            }
         } else if path == "/app" && *method == Method::GET {
             if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {

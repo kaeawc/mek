@@ -27,6 +27,7 @@ pub mod fake;
 mod lock;
 mod machines;
 mod mirrored;
+mod missed;
 mod pipeline;
 mod provenance;
 mod queue;
