@@ -28,6 +28,9 @@ enum Command {
     /// Ask about CI: runs, jobs, logs, a pull request's checks.
     #[command(flatten)]
     Ci(mek_cli::Command),
+    /// Sign this command line in to your mek account, see who it is signed in as, or sign it out.
+    #[command(subcommand)]
+    Auth(cmd::auth::Command),
     /// Run the server (HTTP/1.1 + HTTP/2, optional TLS).
     Serve(cmd::serve::Args),
     /// Make an HTTP request and print the response.
@@ -90,6 +93,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
         let _guard = mek_telemetry::init(&telemetry)?;
         match cli.command {
             Command::Ci(c) => return Ok(mek_cli::run(c).await.into()),
+            Command::Auth(c) => cmd::auth::run(c).await?,
             Command::Serve(a) => cmd::serve::run(a).await?,
             Command::Get(a) => cmd::get::run(a).await?,
             Command::Loadgen(a) => cmd::loadgen::run(a).await?,

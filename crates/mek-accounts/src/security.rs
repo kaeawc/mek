@@ -73,7 +73,12 @@ impl Accounts {
     /// Notes where a new session signed in from, logs the sign-in, and mails the owner if the browser is
     /// new to the account. Called by the server, which knows the request, after any sign-in.
     pub async fn signed_in_from(&self, signed: &SignedIn, user_agent: &str, network: &str) -> Result<(), Refused> {
-        let agent = crate::device::label(user_agent);
+        self.signed_in_as(signed, &crate::device::label(user_agent), network).await
+    }
+
+    /// [`Accounts::signed_in_from`], with the device's label already made.
+    pub(crate) async fn signed_in_as(&self, signed: &SignedIn, agent: &str, network: &str) -> Result<(), Refused> {
+        let agent = agent.to_owned();
         let account = &signed.account;
         self.store.describe(&signed.session.digest, &agent, network).await?;
         let known = self.store.known_agent(&account.id, &agent, self.stale()).await?;
@@ -150,10 +155,10 @@ impl Accounts {
         Ok(())
     }
 
-    /// Whether a token is a session's, for tests and the server's sign-out.
+    /// Whether a token is a session's, a browser's or a command line's, for tests and the server's sign-out.
     pub async fn is_session(&self, token: &str) -> Result<bool, Refused> {
         let Some(t) = Token::presented(token) else { return Ok(false) };
-        Ok(self.store.session(&t.digest()).await?.is_some())
+        Ok(self.store.session(&t.digest()).await?.is_some() || self.store.session(&t.cli_digest()).await?.is_some())
     }
 }
 

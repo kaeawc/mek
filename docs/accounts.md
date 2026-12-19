@@ -23,7 +23,8 @@ mail is set up ([Mail](#mail)).
    failure and security change, an email for a sign-in from a new browser, and account deletion
    (migration `000020_account_security`). Built.
 6. **The pages and the command line**: the sign-up, sign-in and security pages ([Pages](#pages)), built;
-   and `mek auth login` by a device code the person approves on those pages (RFC 8628).
+   and `mek auth login` by a device code the person approves on those pages (RFC 8628, migration
+   `000022_account_device`), built ([Command line](#command-line)).
 
 ## How it is kept safe
 
@@ -103,7 +104,8 @@ mail is set up ([Mail](#mail)).
 `GET /api/account`, and `POST` to `/api/account/` `signup`, `signin`, `signin/code`, `signout`, `sudo`,
 `2fa/totp`, `2fa/totp/confirm`, `2fa/recovery`, `2fa/off`, `verify`, `verify/resend`, `reset/start`,
 `reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge`,
-`passkey/signin`, `sessions/end`, `sessions/end-others` and `delete`, and `GET /api/account/passkeys`,
+`passkey/signin`, `sessions/end`, `sessions/end-others`, `delete`, `device/code`, `device/token`,
+`device/lookup`, `device/decide` and `device/signout`, and `GET /api/account/passkeys`,
 `/api/account/sessions` and `/api/account/events`; the README's API table says what each answers. The
 links lead to `/account/verify#<token>` and `/account/reset#<token>`.
 
@@ -132,6 +134,36 @@ anyone is signed in, and a passkey needs the browser's `navigator.credentials`, 
 covers the whole domain, so only the owner reaches these pages. To let others sign up, add in Zero Trust an
 application for the paths `/account` and `/api/account` on mek's domain with a **Bypass** policy for
 **Everyone**: mek's own checks then apply, and `/`, `/app/` and `/admin/` stay the owner's.
+
+## Command line
+
+`mek auth login` signs the command line in without a password or a code ever going through it (RFC 8628's
+device flow):
+
+1. It posts to `/api/account/device/code` and prints a link, `/account/device?code=BCDF-GHJK`. The code is
+   8 letters from 20 consonants (no vowels, so it spells no word), good for 15 minutes, 5 asked per network
+   every 2 minutes.
+2. Its person opens the link in a browser where they are signed in, sees the code, the device
+   (`mek on linux`) and the network it came from, and approves in sudo mode, or denies. Approving is
+   a decision once: a code decided can't be decided again. An account looks up or decides at most 10
+   codes a minute, so no one guesses another person's code.
+3. Meanwhile it polls `/api/account/device/token` every 5 seconds (`slow_down` adds 5, as the RFC says).
+   Once approved, the first poll takes the session; the code is gone after that.
+
+- **Its session** is the account's like any other: it is in the devices list and the security log, with
+  "mek" as its device, and ends from there. It never has sudo mode, and is kept under another digest
+  than a browser's (`cli:` before the token), so a version that a deploy rolls back to can't take it as a
+  cookie. It works only as an
+  `Authorization: Bearer` token, and a browser's cookie never does, so a token copied out of the file
+  can't be put in a browser, and a page's cookie can't be sent by a script that holds no cookie jar.
+- **The token** is kept in `hosts.toml` in `$XDG_CONFIG_HOME/mek` (else `~/.config/mek`; `%APPDATA%\mek`
+  on Windows), filed under the server's URL, in a folder only its user can open (0700) and a file only they
+  can read (0600), written beside it and moved in place: the owner's decision (2026-12-19), as `gh` does.
+  `MEK_TOKEN`, when set, wins. `mek auth status` says who it is signed in as and where the token is from;
+  `mek auth logout` ends the session on the server first, then forgets the token.
+- **Not yet:** the settings, sessions and requests routes take the tokens of `MEK_API_TOKENS` only, so
+  for them `MEK_TOKEN` is still the way in. They will take an account's command-line session once an
+  account has grants of its own.
 
 ## Change request or pull request
 
@@ -172,8 +204,8 @@ the status and Cloudflare's error codes, never the mail or the address. Setting 
 
 - An unverified account can sign in, and nothing else depends on verification yet; what an unverified
   account may not do comes with the features that need it (sign-in with GitHub linking, notifications).
-- The command line and agents: account changes will be person-only operations (`Safety::Person`), and a
-  password or code is never a flag, a file or an MCP argument (step 6).
+- Agents: account changes will be person-only operations (`Safety::Person`), and a password or code is
+  never a flag, a file or an MCP argument; `mek auth` has no MCP tool.
 - Wrong passwords are logged for anyone who knows the address, at most 10 per 5 minutes; enough of them
   push other entries past the 100 shown. Folding repeated failures into one entry is a follow-up.
 - Breached passwords: a follow-up asks Have I Been Pwned's range API, which receives only the first 5 hex digits
