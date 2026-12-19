@@ -13,6 +13,8 @@ use crate::commands;
 use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
 use crate::machines::Machines;
 use crate::time;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use mek_core::clock::{Clock, lock};
 use mek_machines::Size;
 use mek_machines::dispatch::Done;
@@ -24,7 +26,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
+
+/// A wait on a machine job: its id, when the wait began, where its answer goes, and what the machine did.
+type Waiting = std::pin::Pin<
+    Box<dyn std::future::Future<Output = (JobId, Instant, oneshot::Sender<Result<Value, String>>, Result<Done, String>)> + Send>,
+>;
 
 /// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
 const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -720,11 +728,17 @@ impl Context<'_> {
         let program = runtime.program(source, &options);
         let mut ran = Ran::default();
         let mut running = std::pin::pin!(program.run_async());
-        // One call at a time: the program waits for its answers anyway, and none of these needs a machine.
+        // Machine jobs being waited on: their waits answer as each machine reports, while the loop goes on
+        // with other calls, so a quick job's answer (and its check) never queues behind a machine.
+        let mut waiting: FuturesUnordered<Waiting> = FuturesUnordered::new();
+        // One call at a time otherwise: none of the others needs a machine.
         let outcome = loop {
             tokio::select! {
                 biased;
-                Some(call) = calls.recv() => self.answer(call, &mut ran).await,
+                Some(call) = calls.recv() => self.answer(call, &mut ran, &mut waiting).await,
+                Some((id, started, reply, done)) = waiting.next(), if !waiting.is_empty() => {
+                    let _ = reply.send(self.machine_done(id, started, done, &mut ran).await);
+                }
                 outcome = &mut running => break outcome,
             }
         };
@@ -877,15 +891,40 @@ impl Context<'_> {
         Ok(files)
     }
 
-    async fn answer(&self, call: Request, ran: &mut Ran) {
+    async fn answer(&self, call: Request, ran: &mut Ran, waiting: &mut FuturesUnordered<Waiting>) {
         match call {
             Request::Start { function, arguments, reply } => {
                 let _ = reply.send(self.start(function, arguments, ran).await);
+            }
+            Request::Wait { job: Some(id), reply }
+                if ran.jobs.get(&id).is_some_and(|job| job.answer.is_none() && !when_false(job)) && ran.machines.contains_key(&id) =>
+            {
+                let Some(running) = ran.machines.remove(&id) else { return };
+                let started = self.clock.now();
+                waiting.push(Box::pin(async move {
+                    let done = running.await.unwrap_or_else(|e| Err(format!("the machine's task ended: {e}")));
+                    (id, started, reply, done)
+                }));
             }
             Request::Wait { job, reply } => {
                 let _ = reply.send(self.wait(job, ran).await);
             }
         }
+    }
+
+    /// The answer to a wait on a machine job whose machine has reported (or failed), as [`Self::wait`] gives it.
+    async fn machine_done(&self, id: JobId, started: Instant, done: Result<Done, String>, ran: &mut Ran) -> Result<Value, String> {
+        let Some(job) = ran.jobs.get(&id).cloned() else { return Err(MEK_FAILED.to_owned()) };
+        let answer = machine_answer(&job.function, done).map_err(Error::Runs);
+        self.count(started, ran);
+        self.conclude(Some(id), &job, answer, ran).await
+    }
+
+    /// Counts one computed job that took from `started` until now.
+    fn count(&self, started: Instant, ran: &mut Ran) {
+        let elapsed = self.clock.now().saturating_duration_since(started);
+        ran.computed = ran.computed.saturating_add(1);
+        ran.computed_ms = ran.computed_ms.saturating_add(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
     }
 
     async fn start(&self, function: &str, given: Option<Value>, ran: &mut Ran) -> Result<JobId, String> {
@@ -965,11 +1004,14 @@ impl Context<'_> {
                 },
                 _ => Err(Error::Runs(mek_runs::Error::Refused(format!("mek has no function {}", job.function)))),
             };
-            let elapsed = self.clock.now().saturating_duration_since(started);
-            ran.computed = ran.computed.saturating_add(1);
-            ran.computed_ms = ran.computed_ms.saturating_add(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+            self.count(started, ran);
             answer
         };
+        self.conclude(id, &job, answer, ran).await
+    }
+
+    /// Stores `job`'s answer and gives the program its value; "no answer" on a first attempt starts a second.
+    async fn conclude(&self, id: Option<JobId>, job: &Job, answer: Result<Answer, Error>, ran: &mut Ran) -> Result<Value, String> {
         let done = match answer {
             Ok(answer) => self.store.finish(self.held, job.id, job.attempt, &answer).await.map_err(Error::Runs),
             Err(error) => Err(error),
