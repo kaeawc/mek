@@ -1,1 +1,4 @@
 filegroup(name = "surfaces", srcs = ["src/surfaces.rs"], visibility = ["//visibility:public"])
+
+# Read by e2e hosting_files_agree: the Rune revision the deployed image builds the app with.
+exports_files(["Cargo.toml"], visibility = ["//visibility:public"])

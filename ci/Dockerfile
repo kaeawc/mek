@@ -27,23 +27,25 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # The image's toolchain for every build, Rune's checkout included (its rust-toolchain.toml names another).
 ENV RUSTUP_TOOLCHAIN=1.100.1
+# Its own cargo caches: cargo locks them in CARGO_HOME, outside the mounts, so the `build` stage
+# running beside this one must never share them.
 RUN rustup target add wasm32-unknown-unknown
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,id=web-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=web-cargo-git,target=/usr/local/cargo/git \
     cargo install --locked --root /tools wasm-bindgen-cli --version "$WASM_BINDGEN"
 WORKDIR /rune
 RUN git init -q . \
     && git fetch -q --depth 1 https://github.com/anomalyco/rune "$RUNE_REV" \
     && git checkout -q FETCH_HEAD
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,id=web-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=web-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,target=/rune/target \
     cargo build --locked --release -p rune-cli && cp target/release/rune /tools/bin/rune
 WORKDIR /src
 COPY . .
 RUN grep -q "rev = \"$RUNE_REV\"" app/Cargo.toml || { echo "app/Cargo.toml pins another Rune revision than RUNE_REV" >&2; exit 1; }
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,id=web-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=web-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/app/target \
     cd app && PATH="/tools/bin:$PATH" RUNE_CLI=/tools/bin/rune /rune/scripts/web-build.sh mek-app --split --dual-gpu --out /web
 
