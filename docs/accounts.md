@@ -90,7 +90,8 @@ mail is set up ([Mail](#mail)).
   100. A wrong password is written in the background after the answer, so the time it takes doesn't say
   whether the address has an account.
 - **A new browser**: a sign-in from a browser and system the account hasn't signed in from within 90 days
-  mails the owner its label and network, but not the account's first sign-in.
+  mails the owner its label and network, but not the first sign-in within an hour of sign-up (decided by
+  the account's age, so a log flooded or trimmed can't make a later sign-in look like the first).
 - **Deleting the account** takes sudo mode and the address typed again (`{"confirm": "..."}`, 400 `confirm`
   if it differs). Everything kept for the account goes with it, in one statement (every table refers to
   the account `ON DELETE CASCADE`); the owner is mailed, and the address can sign up again.
@@ -147,5 +148,7 @@ the status and Cloudflare's error codes, never the mail or the address. Setting 
   account may not do comes with the features that need it (sign-in with GitHub linking, notifications).
 - The command line and agents: account changes will be person-only operations (`Safety::Person`), and a
   password or code is never a flag, a file or an MCP argument (step 6).
+- Wrong passwords are logged for anyone who knows the address, at most 10 per 5 minutes; enough of them
+  push other entries past the 100 shown. Folding repeated failures into one entry is a follow-up.
 - Breached passwords: a follow-up asks Have I Been Pwned's range API, which receives only the first 5 hex digits
   of the password's SHA-1, and accepts the password if it can't be reached.

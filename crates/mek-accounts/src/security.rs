@@ -19,6 +19,9 @@ use crate::token::Token;
 /// How many log entries a person is shown.
 pub const SHOWN: u32 = 100;
 
+/// How long after sign-up a sign-in may count as the account's first, which mails no one.
+pub const FIRST: std::time::Duration = std::time::Duration::from_hours(1);
+
 /// A session, as its account's person sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -74,8 +77,11 @@ impl Accounts {
         let account = &signed.account;
         self.store.describe(&signed.session.digest, &agent, network).await?;
         let known = self.store.known_agent(&account.id, &agent, self.stale()).await?;
-        // The account's first sign-in has nothing to compare with: no mail for it.
-        let first = !self.store.events(&account.id, SHOWN).await?.iter().any(|e| e.kind == EventKind::SignIn);
+        // The sign-in right after sign-up has nothing to compare with: no mail for it. Only within
+        // [`FIRST`] of the sign-up, so a log flooded with wrong passwords, trimmed, or not written can't
+        // make a later sign-in look like the first.
+        let young = self.now_ms().saturating_sub(account.created_ms) < u64::try_from(FIRST.as_millis()).unwrap_or(u64::MAX);
+        let first = young && !self.store.events(&account.id, SHOWN).await?.iter().any(|e| e.kind == EventKind::SignIn);
         self.record(&account.id, EventKind::SignIn, Some(network), Some(&agent)).await;
         if !known && !first {
             self.notify(|l| l.new_sign_in(&account.email, &agent, network));
@@ -127,7 +133,9 @@ impl Accounts {
     /// The account's latest log entries, newest first.
     pub async fn security_log(&self, session: &str) -> Result<Vec<Event>, Refused> {
         let (account, _) = self.signed_in(session).await?;
-        Ok(self.store.events(&account.id, SHOWN).await?)
+        // Stale entries go when a new one is written; until then they aren't shown either.
+        let stale = self.stale();
+        Ok(self.store.events(&account.id, SHOWN).await?.into_iter().filter(|e| e.at_ms >= stale).collect())
     }
 
     /// Deletes the account, in sudo mode, with its address typed again. The owner is mailed.
@@ -201,6 +209,30 @@ mod tests {
         clock.advance(Duration::from_hours(24 * 91));
         sign_in(&a, FIREFOX, NET).await;
         assert_eq!(subjects(&outbox), ["A new sign-in to your mek account"], "known no longer after 90 days");
+    }
+
+    /// A log with no sign-in, as wrong passwords or trimming leave it, still mails a new browser once the
+    /// account is over an hour old.
+    #[tokio::test]
+    async fn an_old_account_with_no_sign_in_logged_still_mails() {
+        let (a, outbox, clock) = accounts();
+        a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
+        clock.advance(Duration::from_hours(2));
+        outbox.take();
+        sign_in(&a, FIREFOX, NET).await;
+        assert_eq!(subjects(&outbox), ["A new sign-in to your mek account"]);
+    }
+
+    #[tokio::test]
+    async fn stale_entries_are_not_shown() {
+        let (a, _, clock) = accounts();
+        a.sign_up("ada@example.com", PASSWORD, NET).await.expect("sign up");
+        sign_in(&a, FIREFOX, NET).await;
+        clock.advance(Duration::from_hours(24 * 80));
+        let s = sign_in(&a, FIREFOX, NET).await;
+        clock.advance(Duration::from_hours(24 * 11));
+        let log = a.security_log(s.token.reveal()).await.expect("log");
+        assert_eq!(log.len(), 1, "the entry over 90 days old is hidden");
     }
 
     #[tokio::test]
