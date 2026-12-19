@@ -17,7 +17,9 @@ pub(crate) fn module() -> Surface {
 
 /// The stack, top first: number, title, where it stands, its dot, when it landed (minutes ago), and what holds it
 /// back from landing, if anything (docs/stacks.md: every open layer lands at once, or none does).
-const STACK: &[(u32, &str, &str, Status, Option<i64>, Option<&str>)] = &[
+type Layer = (u32, &'static str, &'static str, Status, Option<i64>, Option<&'static str>);
+
+const STACK: &[Layer] = &[
     (415, "Rename Plan::tier to Plan::level", "green · 4 checks reused from #412", Status::Idle, None, None),
     (412, "Prorate invoices on plan change", "needs Ana on billing/, lint red", Status::Blocked, None, Some("needs Ana Lima on billing/")),
     (410, "Add Period::days with checked math", "landed", Status::Done, Some(90), None),
@@ -125,7 +127,10 @@ fn stack(s: &State, p: &Pal) -> El {
     let land = if held.is_empty() {
         row().key("stack-land").w_full().gap(ui::sp::X2).center_y().child(ui::button("change.land", p, ui::Btn::Secondary))
     } else {
-        row().key("stack-land").w_full().child(ui::para(format!("Lands all at once when every layer is green: {}.", held.join("; ")), p.muted))
+        row()
+            .key("stack-land")
+            .w_full()
+            .child(ui::para(format!("Lands all at once when every layer is green: {}.", held.join("; ")), p.muted))
     };
     c.child(land).child(t(format!("mek pr land {TOP}"), ui::mono(), p.muted).key("stack-land-command"))
 }
@@ -216,7 +221,9 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
     let mut main = col().w_full().gap(ui::sp::X4);
-    if let Some(h) = ui::hint(s, "stacks", "Each layer of a stack is checked once, and the stack lands all at once: nothing runs again.", &p) {
+    if let Some(h) =
+        ui::hint(s, "stacks", "Each layer of a stack is checked once, and the stack lands all at once: nothing runs again.", &p)
+    {
         main = main.child(h);
     }
     let main = main.child(description).child(story(s, &p));
