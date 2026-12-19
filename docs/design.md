@@ -232,7 +232,8 @@ its answer came from.
 
 Only the owner can read it, also for a public repository: mek asks for a sign-in with GitHub and
 allows one account. The server refuses everyone when that isn't set up. Other people see what mek
-posts on GitHub: each job's check and its reason.
+posts on GitHub: one `mek` check per commit, with each job's result and reason in its summary
+(owner, 2026-12-19: one GitHub write per commit, not one per job).
 
 ## Order
 
