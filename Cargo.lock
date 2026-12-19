@@ -1376,6 +1376,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tear-pbt",
  "thiserror",
  "tokio",
  "tracing",

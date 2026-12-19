@@ -123,8 +123,10 @@ anyone is signed in, and a passkey needs the browser's `navigator.credentials`, 
 - **Sudo mode**: a change that needs it asks for the password, a code or a passkey in a dialog, then runs
   again.
 - **After sign-in** the page goes where `?next=` says, only if that is a path on mek's own site.
-- **The authenticator app** is set up from its key, shown in groups of four, or the `otpauth://` link on
-  the device that has the app; a QR code is a follow-up.
+- **The authenticator app** is set up from a QR code of the `otpauth://` link, its key shown in groups of
+  four, or the link itself on the device that has the app. mek draws the code itself
+  (`mek_accounts::qr`, checked against Project Nayuki's encoder): `POST /api/account/2fa/totp` answers
+  its rows of `0` and `1` as `"qr"`, and the page draws them as SVG.
 
 **Opening them to others.** With Cloudflare Access set up as in [access.md](access.md), the application
 covers the whole domain, so only the owner reaches these pages. To let others sign up, add in Zero Trust an

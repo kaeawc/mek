@@ -62,3 +62,4 @@ section form button.primary { background: transparent; color: inherit; border-co
 section form button.danger { color: var(--bad); border-color: var(--bad); }
 dialog { border: 1px solid var(--line); border-radius: 8px; color: inherit; background: var(--bg); max-width: 420px; width: calc(100% - 32px); }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
+.qr { display: block; width: 216px; height: 216px; margin: 12px 0; image-rendering: pixelated; shape-rendering: crispEdges; }

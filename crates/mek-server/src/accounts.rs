@@ -387,7 +387,11 @@ pub(crate) async fn totp_start(State(s): State<AppState>, request: HttpRequest) 
     };
     let token = presented(&parts.headers, COOKIE).unwrap_or_default();
     match api.accounts.totp_start(&token).await {
-        Ok(setup) => private(Json(json!({ "secret": setup.secret, "uri": setup.uri })).into_response()),
+        Ok(setup) => {
+            // The link as a QR code's rows, for the page to draw; an address too long for one leaves it out.
+            let qr = mek_accounts::qr::encode(setup.uri.as_bytes()).ok().map(|q| q.rows());
+            private(Json(json!({ "secret": setup.secret, "uri": setup.uri, "qr": qr })).into_response())
+        }
         Err(r) => refused(&r),
     }
 }
