@@ -29,7 +29,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     # The first build of the app (ci/Dockerfile's `web` stage) on a cold builder compiles Rune for wasm twice.
-    timeout-minutes: 120
+    timeout-minutes: 150
     environment: production
     steps:
       - name: Is there a Fly token?
@@ -81,10 +81,11 @@ jobs:
           FLY_APP: ${{ vars.FLY_APP || 'mek' }}
           REPOSITORIES: ${{ vars.MEK_GITHUB_REPOSITORIES || 'tinkworks/mek' }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        # As above; a cold build of the server compiles Rune natively and for wasm, so it gets longer.
+        # As above; a cold build of the server compiles Rune natively and for wasm, so it gets longer: on a new
+        # shared-cpu-8x Fly builder (2026-12-19) it was still compiling after 28 min, with most of the web stage left.
         run: |
           deploy() {
-            timeout 45m flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
+            timeout 75m flyctl deploy --app "$FLY_APP" --remote-only --ha=false -e MEK_GITHUB_REPOSITORIES="$REPOSITORIES" \
               -e MEK_MACHINE_IMAGE="registry.fly.io/$FLY_APP:machine-$SHA" "$@"
           }
           deploy --depot=false || deploy --depot=true
