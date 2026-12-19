@@ -1905,6 +1905,31 @@ mod tests {
         assert_eq!(job_of(&second, "lockRules").answer_from, Some(first.id));
     }
 
+    /// A reused answer's check goes up when the program waits on it, not after a machine job's.
+    #[tokio::test]
+    async fn a_reused_answers_check_does_not_wait_for_a_machine() {
+        let program = "const t = test(); await Promise.all([t, lockRules()]);";
+        let store: Arc<dyn Store> = Arc::new(MemStore::default());
+        let mut app = pipeline_app(program, &lockfile("three"));
+        app.worker = app.worker.with_runs(store);
+        app.worker.machines = Some(Arc::new(Slow));
+        app.deliver("opened");
+        app.work().await;
+        app.github.pull(5, &sha(4), &sha(3), &sha(1));
+        app.github.file_at(&sha(10), crate::pipeline::FILE, program);
+        app.github.lock_at(&sha(10), &lockfile("three"));
+        app.github.merge(5, &sha(10));
+        app.deliver("synchronize");
+        app.work().await;
+        let second = jobs_of(&app, 5, &sha(10), &sha(4)).await;
+        assert!(job_of(&second, "lockRules").answer_from.is_some(), "reused");
+        let on4 = format!(" on {}", sha(4));
+        let named: Vec<String> = app.named().into_iter().filter(|n| n.ends_with(&on4)).collect();
+        let at = |prefix: &str| named.iter().position(|n| n.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix} in {named:?}"));
+        assert!(at("mek / lockRules") < at("mek / test"), "{named:?}");
+        assert_eq!(named.iter().filter(|n| n.starts_with("mek / lockRules")).count(), 1, "posted once: {named:?}");
+    }
+
     /// A changed lockfile blob is other inputs: the job runs and answers from the new contents.
     #[tokio::test]
     async fn lockrules_with_a_changed_lockfile_blob_is_not_reused() {

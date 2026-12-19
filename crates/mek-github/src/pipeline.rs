@@ -997,6 +997,10 @@ impl Context<'_> {
     async fn wait(&self, id: Option<JobId>, ran: &mut Ran) -> Result<Value, String> {
         let Some(job) = id.and_then(|id| ran.jobs.get(&id)).cloned() else { return Err(MEK_FAILED.to_owned()) };
         if let Some(answer) = &job.answer {
+            // Answered at its call (an earlier run's answer, reused): its check goes up now too, not with the verdict.
+            if !lock(&self.posted).contains(&check_name(&job)) {
+                self.post_now(&job).await;
+            }
             return Ok(answer.value.clone());
         }
         let answer = if when_false(&job) {
