@@ -79,6 +79,8 @@ fn account_routes(app: Router<AppState>) -> Router<AppState> {
 /// - `POST /daemon/provenance/records`, `GET /daemon/provenance/checkpoint` and
 ///   `GET /daemon/provenance/receipts/{index}` take a hook's signed edit records and answer with
 ///   receipts, only when `MEK_DAEMON_TOKEN` and `MEK_PROVENANCE_KEY` are set
+/// - `POST /daemon/local/{owner}/{repo}/pulls/{number}` takes a job's answer from the owner's machine as a
+///   signed check receipt, only when `MEK_DAEMON_TOKEN` and `MEK_LOCAL_SIGNERS` are set and there is a run store
 /// - `/api/owners/{owner}/settings...` and `/api/repos/{owner}/{repo}/settings...` read and change
 ///   the settings stored for a tenant and a repository, only when `MEK_API_TOKENS` is set
 /// - `POST /api/repos/{owner}/{repo}/requests` takes a stranger's request with no token, for a tenant
@@ -128,6 +130,9 @@ pub fn router(state: AppState) -> Router {
             .route("/daemon/blobs/missing", post(daemon::missing))
             .route("/daemon/blobs/{hash}", post(daemon::put_blob))
             .route("/daemon/changes", post(daemon::change));
+        if state.0.local.is_some() {
+            app = app.route("/daemon/local/{owner}/{repo}/pulls/{number}", post(crate::local::report));
+        }
         if state.0.provenance.is_some() {
             app = app
                 .route("/daemon/provenance/records", post(provenance::record))

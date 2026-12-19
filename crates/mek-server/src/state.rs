@@ -35,6 +35,9 @@ pub struct Config {
     pub daemon: Option<Daemon>,
     /// The provenance intake (needs the daemon's token too). `None`: its routes are a 404.
     pub provenance: Option<Arc<Provenance>>,
+    /// Answers from the owner's machine (`MEK_LOCAL_SIGNERS`, the daemon's token and a run store). `None`: its
+    /// route is a 404.
+    pub local: Option<crate::local::LocalIntake>,
     /// The settings API (`MEK_API_TOKENS` and the store). `None`: its routes are a 404.
     pub settings: Option<SettingsApi>,
     /// Strangers' requests (`MEK_API_TOKENS` names the tenants that take them, and their maintainers).
@@ -72,6 +75,7 @@ impl Default for Config {
             jobs: None,
             daemon: None,
             provenance: None,
+            local: None,
             settings: None,
             requests: None,
             sessions: None,
@@ -100,6 +104,7 @@ pub(crate) struct Inner {
     pub jobs: Option<mek_jobs::Client>,
     pub daemon: Option<Daemon>,
     pub provenance: Option<Arc<Provenance>>,
+    pub local: Option<crate::local::LocalIntake>,
     pub settings: Option<SettingsApi>,
     pub requests: Option<RequestsApi>,
     pub sessions: Option<SessionsApi>,
@@ -127,6 +132,7 @@ impl AppState {
             jobs: cfg.jobs,
             daemon: cfg.daemon,
             provenance: cfg.provenance,
+            local: cfg.local,
             settings: cfg.settings,
             requests: cfg.requests,
             sessions: cfg.sessions,

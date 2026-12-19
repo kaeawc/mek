@@ -45,6 +45,7 @@ mek-settings.workspace = true
 mek-telemetry.workspace = true
 mek-ux.workspace = true
 mek-tls.workspace = true
+reseetz-receipt.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
