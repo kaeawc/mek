@@ -136,6 +136,11 @@ impl Queue {
         self.wake.notified().await;
     }
 
+    /// Whether a job the same as `job` waits.
+    pub(crate) fn has(&self, job: &Job) -> bool {
+        lock(&self.waiting).jobs.contains(job)
+    }
+
     pub(crate) fn len(&self) -> usize {
         lock(&self.waiting).jobs.len()
     }

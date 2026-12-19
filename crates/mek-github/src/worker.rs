@@ -235,14 +235,18 @@ impl<S: Sleeper> Worker<S> {
         // requests don't wait for it.
         let mut looking = futures_util::stream::FuturesUnordered::new();
         let mut busy: Vec<Job> = Vec::new();
+        // Each busy job's handle, to stop a pull request's look when a newer delivery for it waits.
+        let mut handles: Vec<futures_util::future::AbortHandle> = Vec::new();
         let me = &self;
         loop {
             if busy.len() < MAX_LOOKING
                 && let Some(job) = self.queue.take_except(stopping, &busy)
             {
+                let (handle, registration) = futures_util::future::AbortHandle::new_pair();
                 busy.push(job.clone());
+                handles.push(handle);
                 looking.push(async move {
-                    me.look(&job).await;
+                    let _ = futures_util::future::Abortable::new(me.look(&job), registration).await;
                     job
                 });
                 continue;
@@ -254,9 +258,19 @@ impl<S: Sleeper> Worker<S> {
                 Some(done) = futures_util::StreamExt::next(&mut looking) => {
                     if let Some(at) = busy.iter().position(|job| *job == done) {
                         busy.swap_remove(at);
+                        handles.swap_remove(at);
                     }
                 }
-                () = self.queue.added() => {}
+                () = self.queue.added() => {
+                    // A newer push answers for the pull request: the run on its older head stops rather than make
+                    // the new one wait for its machines. Its jobs' machines end on their own limits.
+                    for (job, handle) in busy.iter().zip(&handles) {
+                        if matches!(job.kind, Kind::Pull(_)) && self.queue.has(job) && !handle.is_aborted() {
+                            tracing::info!(repository = %job.repository, "a newer delivery for a pull request stops its older run");
+                            handle.abort();
+                        }
+                    }
+                }
                 () = &mut stop, if !stopping => {
                     stopping = true;
                     let now = tokio::time::Instant::now();
@@ -1275,6 +1289,51 @@ mod tests {
         ) -> crate::Running {
             Box::pin(std::future::pending())
         }
+    }
+
+    /// A machine that counts its dispatches and never answers.
+    #[derive(Default)]
+    struct NeverCounted(std::sync::atomic::AtomicUsize);
+
+    impl crate::Machines for NeverCounted {
+        fn run(
+            &self,
+            _tenant: String,
+            _pool: Option<mek_machines::provider::Pool>,
+            _job: String,
+            _size: mek_machines::Size,
+            _spec: mek_machines::job::Spec,
+        ) -> crate::Running {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// A newer delivery for a pull request whose run waits on a machine stops that run and looks again at once,
+    /// rather than wait for the older run's machines.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_delivery_stops_the_older_run_of_its_pull_request() {
+        let mut app = pipeline_app("await test();", &lockfile("three"));
+        let machines = Arc::new(NeverCounted::default());
+        app.worker.machines = Some(machines.clone());
+        app.deliver("opened");
+        let receiver = &app.receiver;
+        let dispatched = |n: usize| {
+            let machines = machines.clone();
+            async move {
+                while machines.0.load(std::sync::atomic::Ordering::SeqCst) < n {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let stop = async {
+            dispatched(1).await;
+            let body = delivery("synchronize", 5);
+            let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
+            assert_eq!(receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Queued);
+            dispatched(2).await;
+        };
+        tokio::time::timeout(Duration::from_secs(60), app.worker.run(stop)).await.expect("the second run dispatched");
     }
 
     /// A stopping worker doesn't wait for a run on a machine: it gives its jobs [`STOP_GRACE`] and returns, and
