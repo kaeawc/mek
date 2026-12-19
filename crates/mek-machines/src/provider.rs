@@ -55,10 +55,23 @@ pub struct Job {
 pub struct Pool {
     /// The repository (`owner/name`) whose code it runs.
     pub repo: String,
-    /// Whether it waits for a slot when every one is busy rather than take a clean machine: a job that outgrows
-    /// a machine's 8 GB root file system (a Bazel build) and would fail there. A repository with no slots
-    /// still gets a clean machine.
-    pub wait: bool,
+    /// What kind of job it is, so it takes the slot that last ran the same kind (warm for the same target and
+    /// features): the function and the options that change what cargo builds. Empty: no preference.
+    pub kind: String,
+    /// How long it waits for a slot when every one is busy rather than take a clean machine. A repository with
+    /// no slots still gets a clean machine at once.
+    pub wait: Wait,
+}
+
+/// How long a job waits for a busy repository's slot ([`Pool::wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// A clean machine at once.
+    Never,
+    /// Up to this long, then a clean machine: a warm build answers in seconds, a cold one in minutes.
+    For(std::time::Duration),
+    /// Until one is free: a job that outgrows a clean machine's 8 GB root file system (a Bazel build).
+    Always,
 }
 
 /// The provider's id for a machine.

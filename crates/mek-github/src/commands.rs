@@ -85,6 +85,24 @@ pub(crate) fn needs_room(function: &str) -> bool {
     ROOMY.contains(&function)
 }
 
+/// How long a build waits for a busy slot before it takes a clean machine. On simee a warm slot's clippy answers in
+/// 1.4 s and a clean one's in about 2 minutes (2026-12-19, docs/machines.md), so a build is better off waiting for a
+/// slot than starting cold, unless the slots are held by long jobs.
+pub(crate) const WARM_PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The options that change what a build compiles; the rest (`packages`, `filter`, `threads`, `ignored`, `when`)
+/// pick what it runs from the same build.
+const KIND_OPTIONS: &[&str] = &["cfg", "env", "features", "noDefaultFeatures", "profile", "target", "workspace"];
+
+/// What kind of build a call is, so it takes the slot whose target directory is warm for it: the function and the
+/// options that change what cargo compiles. Test shards over different packages are one kind.
+pub(crate) fn kind(function: &str, arguments: &Value) -> String {
+    let options: Map<String, Value> = arguments
+        .as_object()
+        .map_or_default(|o| o.iter().filter(|(k, _)| KIND_OPTIONS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect());
+    if options.is_empty() { function.to_owned() } else { format!("{function} {}", Value::Object(options)) }
+}
+
 /// Whether `function` needs a machine.
 pub(crate) fn is_machine(function: &str) -> bool {
     MACHINE.iter().any(|(name, _)| *name == function)
@@ -630,6 +648,10 @@ mod tests {
         assert_eq!(argv("shellTest", json!({"paths": ["scripts/**/test-*.sh"]})), "mek tool shell-test scripts/**/test-*.sh");
         assert_eq!(argv("pythonTest", json!({"paths": ["clients/python/tests"]})), "mek tool python-test clients/python/tests");
         assert_eq!(argv("format", json!({})), "mek tool fmt");
+        assert_eq!(kind("test", &json!({"packages": ["a"], "filter": "x"})), "test");
+        assert_eq!(kind("test", &json!({"packages": ["b"]})), kind("test", &json!({"packages": ["a"]})), "shards are one kind");
+        assert_eq!(kind("lint", &json!({"target": "wasm32-unknown-unknown", "when": true})), r#"lint {"target":"wasm32-unknown-unknown"}"#);
+        assert_ne!(kind("lint", &json!({"features": ["tls"]})), kind("lint", &json!({})));
         assert_eq!(argv("format", json!({"files": ["desktop/src/main.rs"]})), "rustfmt --check --edition 2024 desktop/src/main.rs");
         assert!(run("shellLint", json!({"tools": ["bash"]})).is_err());
     }
