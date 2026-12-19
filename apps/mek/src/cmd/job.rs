@@ -549,15 +549,22 @@ enum Kept {
     Nothing,
 }
 
-/// Where a slot records the key of the cache its volume holds: in `~/.cache`, which is the volume's
-/// (`Host::keep_home_cache`), so it goes when the volume's cache does.
-const KEPT: &str = ".cache/mek-fetch-key";
+/// Where a slot records the keys of the caches its volume holds, one file for each set of directories: in `~/.cache`,
+/// which is the volume's (`Host::keep_home_cache`), so they go when the volume's cache does. One file for all let a
+/// cargo-xwin job on Bazel's slot take Bazel's key for an earlier cache of its own, and restore nothing.
+const KEPT: &str = ".cache/mek-fetch-keys";
+
+/// The file that records which key of `cache`'s directories the slot holds.
+fn kept_file(cache: &mek_machines::fetch::Cache, home: &Path) -> PathBuf {
+    let name: String = cache.paths.join(",").chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    home.join(KEPT).join(name)
+}
 
 fn kept(cache: &mek_machines::fetch::Cache, home: &Path) -> Kept {
     if cache.key.is_empty() || job_cache().is_none() {
         return Kept::Nothing;
     }
-    match std::fs::read_to_string(home.join(KEPT)) {
+    match std::fs::read_to_string(kept_file(cache, home)) {
         Ok(key) if key.trim() == cache.key => Kept::This,
         Ok(_) => Kept::Other,
         Err(_) => Kept::Nothing,
@@ -569,7 +576,9 @@ fn keep(cache: &mek_machines::fetch::Cache, home: &Path) {
     if cache.key.is_empty() || job_cache().is_none() {
         return;
     }
-    if let Err(e) = std::fs::write(home.join(KEPT), format!("{}\n", cache.key)) {
+    let file = kept_file(cache, home);
+    let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, format!("{}\n", cache.key)));
+    if let Err(e) = written {
         tracing::warn!(error = %e, "the slot's cache key wasn't recorded");
     }
 }
