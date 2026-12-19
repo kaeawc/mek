@@ -30,6 +30,7 @@ use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
 mod checkout;
 mod fetching;
+mod proxy;
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -95,9 +96,22 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     };
 
+    // Bazel's remote cache, through a socket in the job's home (#59): it lives as long as the command.
+    let proxy = match &spec.fetch.remote_cache {
+        Some(remote) => match proxy::serve(remote, &home.join(mek_machines::grotz::SOCKET)) {
+            Ok(proxy) => Some(proxy),
+            Err(e) => {
+                let summary = format!("the remote cache's proxy didn't start: {e:#}");
+                return mek.report(&Report { ending: Ending::Broken, exit: None, summary, phases }).await;
+            }
+        },
+        None => None,
+    };
     let running = Instant::now();
     let workdir = src.join(&spec.workspace);
-    let (ending, exit, summary) = match execute(&spec, &workdir, &home, &host, &mek).await {
+    let executed = execute(&spec, &workdir, &home, &host, &mek).await;
+    drop(proxy);
+    let (ending, exit, summary) = match executed {
         Ok(Ran { exit: Some(0), .. }) => (Ending::Passed, Some(0), format!("{} passed", spec.function)),
         Ok(Ran { exit: Some(code), .. }) => (Ending::Failed, Some(code), format!("{} failed with exit code {code}", spec.function)),
         Ok(Ran { timed_out: true, .. }) => {
@@ -532,7 +546,7 @@ fn environment(spec_env: &BTreeMap<String, String>, home: &Path, cache: Option<&
 }
 
 /// `arg` with `~/` as `home` ([`mek_machines::fetch::HOME`]) where it leads the argument or the value
-/// of a `--flag=~/…`: `bazel --repository_cache=~/.cache/bazel-repo`.
+/// of a `--flag=~/…` or `--flag=unix:~/…`: `bazel --repository_cache=~/.cache/bazel-repo`.
 fn expand(arg: &str, home: &Path) -> String {
     let at = |rest: &str| home.join(rest).display().to_string();
     if let Some(rest) = arg.strip_prefix(mek_machines::fetch::HOME) {
@@ -540,9 +554,12 @@ fn expand(arg: &str, home: &Path) -> String {
     }
     if arg.starts_with("--")
         && let Some((flag, value)) = arg.split_once('=')
-        && let Some(rest) = value.strip_prefix(mek_machines::fetch::HOME)
+        && let Some((scheme, rest)) = value
+            .strip_prefix(mek_machines::fetch::HOME)
+            .map(|rest| ("", rest))
+            .or_else(|| value.strip_prefix("unix:").and_then(|v| v.strip_prefix(mek_machines::fetch::HOME)).map(|rest| ("unix:", rest)))
     {
-        return format!("{flag}={}", at(rest));
+        return format!("{flag}={scheme}{}", at(rest));
     }
     arg.to_owned()
 }
@@ -653,6 +670,7 @@ mod tests {
         let home = Path::new("/home/job");
         assert_eq!(expand("~/bin/bazel", home), "/home/job/bin/bazel");
         assert_eq!(expand("--repository_cache=~/.cache/bazel-repo", home), "--repository_cache=/home/job/.cache/bazel-repo");
+        assert_eq!(expand("--remote_proxy=unix:~/.mek-cache.sock", home), "--remote_proxy=unix:/home/job/.mek-cache.sock");
         assert_eq!(expand("--x=a~/b", home), "--x=a~/b");
         assert_eq!(expand("a=~/b", home), "a=~/b");
         assert_eq!(expand("build", home), "build");

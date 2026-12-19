@@ -1349,6 +1349,7 @@ async fn mek_job_fetches_saves_its_cache_and_restores_it_next_time() {
             save: Some(server.url("http", "/bucket/pr-7")),
             paths: vec!["bin".to_owned()],
         }),
+        remote_cache: None,
     };
     let spec = |id: &str| mek_machines::job::Spec {
         fetch: fetch.clone(),
@@ -1398,6 +1399,7 @@ async fn mek_job_refuses_a_download_that_isnt_the_pinned_file() {
             unpack: Unpack::Executable,
         }],
         cache: None,
+        remote_cache: None,
     };
     let posted = board.post(spec);
     let out = run_job(&server, &scratch, "aaaaaaa5", &posted.token.clone()).await;

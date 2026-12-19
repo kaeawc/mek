@@ -124,6 +124,16 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
             worker
         }
     });
+    let github_worker = github_worker.map(|worker| match mek_machines::grotz::Grotz::from_env(|name| std::env::var(name).ok()) {
+        Ok(grotz) => {
+            tracing::info!(?grotz, "bazel() jobs use grotz as their remote cache over Fly's private network");
+            worker.with_grotz(grotz)
+        }
+        Err(variable) => {
+            tracing::info!(variable, "no grotz: bazel() jobs build without a remote cache");
+            worker
+        }
+    });
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),

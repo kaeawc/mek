@@ -61,6 +61,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         machines: None,
         places: std::collections::BTreeMap::new(),
         fetch_cache: None,
+        grotz: None,
     };
     (receiver, worker)
 }
@@ -108,6 +109,8 @@ pub struct Worker<S> {
     places: std::collections::BTreeMap<&'static str, Arc<dyn crate::Machines>>,
     /// The bucket a fetch phase's cache is kept in (`bazel()`), when one is configured.
     fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
+    /// grotz, `bazel()`'s remote cache over Fly's private network, when it is configured.
+    grotz: Option<Arc<mek_machines::grotz::Grotz>>,
 }
 
 /// What a look at a pull request came to.
@@ -188,6 +191,13 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_fetch_cache(mut self, bucket: mek_machines::store::Bucket) -> Self {
         self.fetch_cache = Some(Arc::new(bucket));
+        self
+    }
+
+    /// Gives a pipeline's `bazel()` grotz as its remote cache, through `mek job`'s proxy.
+    #[must_use]
+    pub fn with_grotz(mut self, grotz: mek_machines::grotz::Grotz) -> Self {
+        self.grotz = Some(Arc::new(grotz));
         self
     }
 
@@ -703,6 +713,7 @@ impl<S: Sleeper> Worker<S> {
             machines: self.machines.clone(),
             places: self.places.clone(),
             fetch_cache: self.fetch_cache.clone(),
+            grotz: self.grotz.clone(),
             head: Some(subject.head),
             posted: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         };
@@ -1364,6 +1375,37 @@ mod tests {
         app.deliver("opened");
         app.work().await;
         assert!(app.summary("mek").contains("bazel: the repository has no "), "{}", app.summary("mek"));
+    }
+
+    /// With grotz configured, a pinned `bazel()` job reads grotz through `mek job`'s socket: the flags go
+    /// before the targets, the key only in the spec's fetch phase, and a pull request uploads nothing.
+    #[tokio::test]
+    async fn a_pinned_bazel_job_reads_grotz_through_the_proxy() {
+        let program = "await bazel({ targets: [\"//ondevice/android:apks\"], sdk: [\"platforms;android-37.1\"] });";
+        let mut app = pipeline_app(program, &lockfile("three"));
+        app.github.file_at(&sha(9), ".bazelversion", "9.3.3\n");
+        app.github.file_at(&sha(9), "MODULE.bazel", "module(name = \"x\")\n");
+        let machines = Arc::new(Machined { ending: Some(mek_machines::job::Ending::Passed), specs: std::sync::Mutex::default() });
+        app.worker.machines = Some(machines.clone());
+        let grotz = mek_machines::grotz::Grotz::from_env(|name| match name {
+            "GROTZ_APP" => Some("grotz".to_owned()),
+            "GROTZ_KEY" => Some("sekrit".to_owned()),
+            _ => None,
+        })
+        .expect("grotz");
+        app.worker.grotz = Some(Arc::new(grotz));
+        app.deliver("opened");
+        app.work().await;
+        let specs = mek_core::clock::lock(&machines.specs).clone();
+        let (_, spec) = specs.first().expect("a job");
+        let remote = spec.fetch.remote_cache.as_ref().expect("a remote cache");
+        assert_eq!(remote.upstream, "grotz.flycast:8081");
+        assert!(!remote.action_results);
+        let dashes = spec.argv.iter().position(|a| a == "--").expect("--");
+        let proxy = spec.argv.iter().position(|a| a == "--remote_proxy=unix:~/.mek-cache.sock").expect("the proxy flag");
+        assert!(proxy < dashes, "{:?}", spec.argv);
+        assert!(spec.argv.contains(&"--remote_upload_local_results=false".to_owned()));
+        assert!(!spec.argv.iter().chain(spec.prepare.iter().flatten()).any(|a| a.contains("sekrit")), "the key stays out of the command");
     }
 
     /// An `on` mek doesn't know is refused at the call; one it knows but has no machines for is red.
