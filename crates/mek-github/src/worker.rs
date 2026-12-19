@@ -488,6 +488,20 @@ impl<S: Sleeper> Worker<S> {
         }
     }
 
+    /// Ends the runs an earlier start left open for pull request `number` other than `current`: they were for older
+    /// pushes, nobody waits for their answer, and left open each start would resume them all again (20 runs on 7 simee
+    /// pull requests at 17:47 UTC on 2026-12-19, 3 of them for #4492).
+    async fn end_superseded(&self, repository: &crate::settings::Repository, number: u64, current: RunId) {
+        let held = mek_core::clock::lock(&self.resumed).remove(&(repository.to_string(), number)).unwrap_or_default();
+        for h in held.into_iter().filter(|h| h.run() != current) {
+            let run = h.run();
+            match self.runs.end(h, mek_runs::Ending::Cancelled, "A newer push replaced it.").await {
+                Ok(_) => tracing::info!(%repository, number, run = %run, "ended a run a newer push replaced"),
+                Err(error) => tracing::warn!(%repository, number, %error, "couldn't end a run a newer push replaced"),
+            }
+        }
+    }
+
     /// Records a run of the repository's default branch, if this run is on it, and logs what came of it.
     async fn look_run(&self, job: &Job, run: &RunEvent) {
         let result =
@@ -834,6 +848,9 @@ impl<S: Sleeper> Worker<S> {
                 }
             }
         };
+        if let mek_runs::Scope::Pull(number) = subject.scope {
+            self.end_superseded(&job.repository, number, held.run()).await;
+        }
         let (push_time, receipt) = match &job.kind {
             Kind::Pull(pull) => (pull.push_time, pull.receipt),
             Kind::Group(group) => (None, group.receipt),
@@ -1836,6 +1853,30 @@ mod tests {
         worker.with_runs(store.clone()).run(std::future::ready(())).await;
         let names: Vec<String> = github.checks().iter().map(|c| c["name"].as_str().unwrap_or_default().to_owned()).collect();
         assert!(names.iter().any(|n| n == "mek"), "the verdict: {names:?}");
+        let later = store.boot().await.expect("a boot");
+        assert_eq!(store.take_over(later).await.expect("found").runs.len(), 0, "nothing is left open");
+    }
+
+    /// Runs an earlier start left open for older pushes of a pull request are ended once the newest one is taken
+    /// over, so the next start doesn't resume them all again.
+    #[tokio::test]
+    async fn runs_left_open_for_older_pushes_are_ended_at_start() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        let store = Arc::new(MemStore::default());
+        let earlier = store.boot().await.expect("a boot");
+        let about = |files: u8, head: u8| NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(5),
+            files: mek_runs::Commit::new(sha(files).as_str()).expect("a commit"),
+            head: Some(mek_runs::Commit::new(sha(head).as_str()).expect("a commit")),
+            round: 1,
+        };
+        for (files, head) in [(8, 7), (6, 4), (9, 2)] {
+            assert!(matches!(store.open(earlier, &about(files, head)).await, Ok(Opened::New(_))));
+        }
+        let App { github, worker, .. } = app;
+        worker.with_runs(store.clone()).run(std::future::ready(())).await;
+        assert!(github.checks().iter().any(|c| c["name"] == "mek"), "the verdict");
         let later = store.boot().await.expect("a boot");
         assert_eq!(store.take_over(later).await.expect("found").runs.len(), 0, "nothing is left open");
     }
