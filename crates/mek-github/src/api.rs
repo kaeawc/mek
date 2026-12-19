@@ -420,6 +420,31 @@ impl Github {
         Ok(answer.id)
     }
 
+    /// The GitHub login a person's own token (the App's user token from `mek box login`) belongs to: one
+    /// `GET /user`, never kept in the answers' cache, so one person's answer is never another's.
+    pub(crate) async fn user_login(&self, token: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            login: String,
+        }
+        let what = "reading who signed in";
+        let mut authorization = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| Error::Answer { what })?;
+        authorization.set_sensitive(true);
+        let headers = vec![
+            (header::AUTHORIZATION, authorization),
+            (header::ACCEPT, HeaderValue::from_static("application/vnd.github+json")),
+            (header::USER_AGENT, HeaderValue::from_static("mek")),
+            (HeaderName::from_static("x-github-api-version"), HeaderValue::from_static("2022-11-28")),
+        ];
+        let answer = self.http.send(Method::GET, &format!("{}/user", self.api), &headers, None).await;
+        let answer = answer.map_err(|source| Error::Transport { what, source })?;
+        if answer.body.len() > MAX_ANSWER {
+            return Err(Error::Transport { what, source: mek_client::Error::TooLarge(MAX_ANSWER) });
+        }
+        let answer: Answer = read(what, &answer)?;
+        if is_login(&answer.login) { Ok(answer.login) } else { Err(Error::Answer { what }) }
+    }
+
     /// The login of the App's bot, `<slug>[bot]`: who GitHub says opened what the App opened.
     pub(crate) async fn bot_login(&self) -> Result<String, Error> {
         #[derive(Deserialize)]
@@ -542,6 +567,25 @@ impl InstallationApi<'_> {
             repository_id: answer.base.repo.id,
             labels: answer.labels.into_iter().map(|label| label.name).collect(),
         })
+    }
+
+    /// What `login` may do in the repository now, as GitHub's role name (`admin`, `maintain`, `write`,
+    /// `triage`, `read`, or a custom role's name); `none` for a stranger. One call.
+    pub(crate) async fn role_of(&self, login: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            role_name: String,
+        }
+        let what = "reading a person's role";
+        if !is_login(login) {
+            return Err(Error::Answer { what });
+        }
+        match self.get::<Answer>(what, &format!("/collaborators/{login}/permission")).await {
+            Ok(answer) => Ok(answer.role_name),
+            // GitHub's answer for a login it doesn't know, or one it won't say about.
+            Err(Error::Status { status: StatusCode::NOT_FOUND, .. }) => Ok("none".to_owned()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The repository's default branch and its number, from GitHub. A `workflow_run` event has no default
@@ -1016,6 +1060,15 @@ fn success(what: &'static str, answer: &Response) -> Result<(), Error> {
 }
 
 /// Reads an answer. serde's own message is dropped: it can quote the value it didn't expect.
+/// Whether `login` is a GitHub login: 1 to 39 letters, digits and single hyphens, not at either end.
+pub fn is_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+}
+
 fn read<T: DeserializeOwned>(what: &'static str, answer: &Response) -> Result<T, Error> {
     success(what, answer)?;
     serde_json::from_slice(&answer.body).map_err(|_| Error::Answer { what })

@@ -2099,11 +2099,11 @@ async fn mek_settings_changes_a_repository_and_logs_who() {
     let set = ok(settings_command(&server, SETTINGS_ADMIN, &["set", "trust", "local", "--owner", "acme"]));
     assert_eq!(set, "acme: trust unset -> local; trust is local (from tenant)\n");
     let list = ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets"]));
-    assert_eq!(list, "trust  local  tenant\nnav    solo   server\n");
+    assert_eq!(list, "boxes  off    server\ntrust  local  tenant\nnav    solo   server\n");
     let json: Value =
         serde_json::from_str(&ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets", "--json", "settings"])))
             .expect("json");
-    assert_eq!(json["settings"][0]["source"], "tenant");
+    assert_eq!(json["settings"][1]["source"], "tenant");
 
     let refused = settings_command(&server, SETTINGS_READER, &["set", "trust", "remote", "-R", "acme/widgets"]);
     assert!(!refused.status.success());
