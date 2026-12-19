@@ -109,5 +109,5 @@ through the daemon's blob routes, scanned with erk as the daemon's are; a box to
 volume is booked every month whether or not it is used: 100 GB is $15.
 
 Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
-own cap (today `MEK_BOX_BUDGETS`), remote execution for Bazel (#264), and stopping a run with Ctrl-C.
+own cap (today `MEK_BOX_BUDGETS`), remote execution for Bazel (#264), stopping a run with Ctrl-C, and a run that outlives a mek restart: runs are followed in mek's memory, so a deploy while one runs loses its log (the command line says so; run it again).
 No time in this page has been measured yet: #276 measures simee on a box.
