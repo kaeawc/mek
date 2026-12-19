@@ -135,6 +135,19 @@ are 82 MB. Not measured yet: the other 212, on Maven Central, and Robolectric's 
 run of the job on a machine puts the cache's packed size and the restore, download and save times here; the
 report's `restore_ms`, `download_ms` and `save_ms` carry them.
 
+### The remote cache
+
+A Bazel job's command has no network, so it reaches grotz (tinkworks/grotz) through `mek job`
+(`apps/mek/src/cmd/job/proxy.rs`, #59): a unix socket at `~/.mek-cache.sock` that `mek job` serves from outside the
+command's network namespace, forwarding each gRPC call over one HTTP/2 connection to `<GROTZ_APP>.flycast:8081`,
+Fly's private network, where traffic within `iad` isn't billed and `.flycast` wakes grotz. `bazel()` adds
+`--remote_cache=grpc://mek-cache --remote_proxy=unix:~/.mek-cache.sock --remote_upload_local_results=false` before
+the targets. The proxy adds `x-grotz-key` and `x-grotz-client: <owner>/<repo>/mek` to every call, replacing any the
+job sent, so the key is in the spec's fetch phase only and never in the command's arguments, environment or log. It
+answers `UpdateActionResult` with `PERMISSION_DENIED`: a pull request reads what main's builds left and writes
+nothing. Variables, both needed, no default: `GROTZ_APP`, `GROTZ_KEY`. Without them Bazel jobs build with no remote
+cache.
+
 ## Measured
 
 On 2026-12-19, in a cloud dev container (x86_64), built with `docker build -f ci/machine/Dockerfile .`:

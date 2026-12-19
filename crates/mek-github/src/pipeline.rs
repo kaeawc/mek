@@ -679,6 +679,8 @@ pub(crate) struct Context<'a> {
     pub(crate) places: BTreeMap<&'static str, Arc<dyn Machines>>,
     /// The bucket a fetch phase's cache is kept in; `None`: jobs fetch everything every time.
     pub(crate) fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
+    /// grotz, `bazel()`'s remote cache (#59); `None`: Bazel jobs build without one.
+    pub(crate) grotz: Option<Arc<mek_machines::grotz::Grotz>>,
     /// The commit each job's check goes on as soon as the job has its answer, so a quick job's check
     /// doesn't wait for the run's slowest machine; `None` posts nothing here (the caller posts at the end).
     pub(crate) head: Option<&'a Sha>,
@@ -838,8 +840,14 @@ impl Context<'_> {
                 ..fetch::cache(bucket, &self.repository, fetch::Level::Main, &key, &planned.paths, self.clock.unix(), life)
             },
         });
+        // No pipeline writes action results yet: a pull request's job reads what main's builds left.
+        let remote_cache = self.grotz.as_deref().map(|grotz| grotz.remote_cache(&self.repository, false));
         let mut spec = self.spec("bazel", arguments, command);
-        spec.fetch = fetch::Fetch { downloads: planned.downloads, cache };
+        if let Some(remote) = &remote_cache {
+            let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
+            spec.argv.splice(at..at, mek_machines::grotz::bazel_flags(remote));
+        }
+        spec.fetch = fetch::Fetch { downloads: planned.downloads, cache, remote_cache };
         Ok(spec)
     }
 

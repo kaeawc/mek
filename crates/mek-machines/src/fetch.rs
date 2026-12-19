@@ -80,12 +80,15 @@ pub struct Fetch {
     pub downloads: Vec<Download>,
     #[serde(default)]
     pub cache: Option<Cache>,
+    /// Bazel's remote cache, which `mek job` serves the command through a socket in its home ([`crate::grotz`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_cache: Option<crate::grotz::RemoteCache>,
 }
 
 impl Fetch {
     /// Whether there is nothing to do.
     pub fn is_empty(&self) -> bool {
-        self.downloads.is_empty() && self.cache.is_none()
+        self.downloads.is_empty() && self.cache.is_none() && self.remote_cache.is_none()
     }
 }
 
