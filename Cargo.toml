@@ -70,6 +70,10 @@ tower-http = { version = "0.7", default-features = false, features = ["catch-pan
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std", "json", "registry"] }
 prometheus-client = "0.26"
+# Parses the Rust files `nagz` checks: syntax only, no `proc-macro` (nothing here is a macro) and no printing. `span-locations`
+# gives each finding its line and column outside a macro.
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 # Judges a change to Cargo.lock. Without `cli`, which brings clap and anyhow.
 lock-rules = { version = "0.5.1", default-features = false }
 # Which CI checks a change needs, from ci-verdict.toml (mek-classify). Without `cli`, as lock-rules.

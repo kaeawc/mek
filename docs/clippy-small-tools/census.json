@@ -1,0 +1,8372 @@
+{
+ "meta": {
+  "about": "Per-lint census for the clippy parity work (tinkworks/mek#352). tier: syntax = clippy EarlyLintPass (exact); items = late pass with no type query found in its check (upper bound); types = a type query found; mir; manifest. simee_sites: distinct (file, line) clippy reports under --force-warn, so an #[allow] does not hide it, on simee 4e5dbd7, Linux, default features, `cargo clippy --all-targets --profile ci`, default groups plus unwrap_used, dbg_macro, todo; 0 = none. ci_failed_runs: of 600 failed ci.yml runs on simee, 2026-12-01..2026-12-19, how many had the lint as `-D <lint> implied by -D warnings` in a failed job's log. suppression_sites: #[allow|expect|warn|deny(clippy::lint)] in simee's tree. in_prototype: implemented by crates/nagz in this PR. self_assignment: 1,134 sites under --force-warn, all in apps/simee/src and from derive-generated code whose own #[allow] --force-warn overrides, so they are not counted in simee_sites (simee_sites_in_generated_code).",
+  "clippy": "1.99.0 (rust-1.99.0 tag)",
+  "simee": "4e5dbd7",
+  "ci_window": "2026-12-01..2026-12-19",
+  "ci_runs": 600
+ },
+ "lints": [
+  {
+   "lint": "clippy::absolute_paths",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::absurd_extreme_comparisons",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::alloc_instead_of_core",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::allow_attributes",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::allow_attributes_without_reason",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::almost_complete_range",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::almost_swapped",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::approx_constant",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::arbitrary_source_item_ordering",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::arc_with_non_send_sync",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::arithmetic_side_effects",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::assertions_on_constants",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::assertions_on_result_states",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::assert_is_empty",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::assigning_clones",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::assign_op_pattern",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::async_yields_async",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::as_conversions",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::as_pointer_underscore",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::as_ptr_cast_mut",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::as_underscore",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::await_holding_invalid_type",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::await_holding_lock",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::await_holding_refcell_ref",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bad_bit_mask",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::big_endian_bytes",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bind_instead_of_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::blanket_clippy_restriction_lints",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::blocks_in_conditions",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::block_scrutinee",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bool_assert_comparison",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bool_comparison",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bool_to_int_with_if",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::borrowed_box",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::borrow_as_ptr",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::borrow_deref_ref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::borrow_interior_mutable_const",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::boxed_local",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::box_collection",
+   "group": "perf",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::box_default",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::branches_sharing_code",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::builtin_type_shadow",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bytes_count_to_len",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::bytes_nth",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::byte_char_slices",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 1,
+   "suppression_sites": 0,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::by_ref_peekable_peek",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cargo_common_metadata",
+   "group": "cargo",
+   "pass": "late",
+   "tier": "manifest",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::case_sensitive_file_extension_comparisons",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_abs_to_unsigned",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_enum_constructor",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_enum_truncation",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_lossless",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_nan_to_int",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_possible_truncation",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_possible_wrap",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_precision_loss",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_ptr_alignment",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_sign_loss",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_slice_different_sizes",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cast_slice_from_raw_parts",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cfg_not_test",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::chars_last_cmp",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::chars_next_cmp",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::char_indices_as_byte_indices",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::char_lit_as_u8",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::checked_conversions",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::chunks_exact_to_as_chunks",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::clear_with_drain",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cloned_instead_of_copied",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cloned_ref_to_slice_refs",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::clone_on_copy",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::clone_on_ref_ptr",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cmp_null",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cmp_owned",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::coerce_container_to_any",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::cognitive_complexity",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::collapsible_else_if",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::collapsible_if",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::collapsible_match",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::collapsible_str_replace",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::collection_is_never_read",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::comparison_chain",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::comparison_to_empty",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::confusing_method_to_numeric_cast",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::const_is_empty",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::copy_iterator",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::crate_in_macro_def",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::create_dir",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::crosspointer_transmute",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::dbg_macro",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::debug_assert_with_mut_call",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::decimal_bitwise_operands",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::decimal_literal_representation",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::declare_interior_mutable_const",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::default_constructed_unit_structs",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::default_instead_of_iter_empty",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::default_numeric_fallback",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::default_trait_access",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::default_union_representation",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::definition_in_module_root",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::deprecated_cfg_attr",
+   "group": "complexity",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::deprecated_clippy_cfg_attr",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::deprecated_semver",
+   "group": "correctness",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::deref_addrof",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::deref_by_slicing",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::derivable_impls",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::derived_hash_with_manual_eq",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::derive_ord_xor_partial_ord",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::derive_partial_eq_without_eq",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_fields",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_macros",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_methods",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_names",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_script_idents",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::disallowed_types",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::diverging_sub_expression",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_broken_link",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_comment_double_space_linebreaks",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_include_without_cfg",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_lazy_continuation",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_link_code",
+   "group": "nursery",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_link_with_quotes",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_markdown",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_nested_refdefs",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_overindented_list_items",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_paragraphs_missing_punctuation",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::doc_suspicious_footnotes",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::double_comparisons",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::double_ended_iterator_last",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::double_must_use",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::double_parens",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::drain_collect",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::drop_non_drop",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::duplicated_attributes",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::duplicate_mod",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 1,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::duplicate_underscore_argument",
+   "group": "style",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::duration_suboptimal_units",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::duration_subsec",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::eager_transmute",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::elidable_lifetime_names",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::else_if_without_else",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_docs",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_drop",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_enums",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_enum_variants_with_brackets",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_line_after_doc_comments",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_line_after_outer_attr",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_loop",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::empty_structs_with_brackets",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::enum_clike_unportable_variant",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::enum_glob_use",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::enum_variant_names",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::equatable_if_let",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::eq_op",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::erasing_op",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::error_impl_error",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::err_expect",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::excessive_nesting",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::excessive_precision",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::exhaustive_enums",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::exhaustive_structs",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::exit",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::expect_fun_call",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::expect_used",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_auto_deref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_counter_loop",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_deref_methods",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_into_iter_loop",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_iter_loop",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::explicit_write",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::expl_impl_clone_on_copy",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::extend_with_drain",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::extra_unused_lifetimes",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::extra_unused_type_parameters",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::fallible_impl_from",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::field_reassign_with_default",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::field_scoped_visibility_modifiers",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::filetype_is_file",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::filter_map_bool_then",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::filter_map_identity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::filter_map_next",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::filter_next",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::flat_map_identity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::flat_map_option",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::float_arithmetic",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::float_cmp",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::float_cmp_const",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::float_equality_without_abs",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::fn_params_excessive_bools",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::fn_to_numeric_cast",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::fn_to_numeric_cast_any",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::fn_to_numeric_cast_with_truncation",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::forget_non_drop",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::format_collect",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::format_in_format_args",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::format_push_string",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::for_kv_map",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::for_unbounded_range",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::four_forward_slashes",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::from_over_into",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::from_raw_with_void_ptr",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::from_str_radix_10",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::future_not_send",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::get_first",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::get_last_with_len",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::get_unwrap",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::host_endian_bytes",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::identity_op",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ifs_same_cond",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::if_let_mutex",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::if_not_else",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::if_same_then_else",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::if_then_some_else_none",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ignored_unit_patterns",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ignore_without_reason",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implicit_clone",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implicit_hasher",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implicit_return",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implicit_saturating_add",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implicit_saturating_sub",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::implied_bounds_in_impls",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::impl_hash_borrow_with_str_and_bytes",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::impl_trait_in_params",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::impossible_comparisons",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::imprecise_flops",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::incompatible_msrv",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inconsistent_digit_grouping",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inconsistent_struct_constructor",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::indexing_slicing",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::index_refutable_slice",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ineffective_bit_mask",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ineffective_open_options",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inefficient_to_string",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::infallible_destructuring_match",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::infallible_try_from",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::infinite_iter",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::infinite_loop",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inherent_to_string",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inherent_to_string_shadow_display",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::init_numbered_fields",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_always",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_asm_x86_att_syntax",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_asm_x86_intel_syntax",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_fn_without_body",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_modules",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inline_trait_bounds",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inspect_for_each",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::integer_division",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::integer_division_remainder_used",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::into_iter_on_ref",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::into_iter_without_iter",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::int_plus_one",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::invalid_regex",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::invalid_upcast_comparisons",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::inverted_saturating_sub",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::invisible_characters",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::io_other_error",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ip_constant",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::is_digit_ascii_radix",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::items_after_statements",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::items_after_test_module",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iterator_step_by_zero",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_cloned_collect",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_count",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_filter_is_ok",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_filter_is_some",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_kv_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_next_loop",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_next_slice",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_not_returning_iterator",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_nth",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_nth_zero",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_on_empty_collections",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_on_single_items",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_out_of_bounds",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_overeager_cloned",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_over_hash_type",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_skip_next",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_skip_zero",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_without_into_iter",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::iter_with_drain",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::join_absolute_paths",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::just_underscores_and_digits",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_const_arrays",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_digit_groups",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_enum_variant",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_futures",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_include_file",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_stack_arrays",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_stack_frames",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "mir",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::large_types_passed_by_value",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::legacy_numeric_constants",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::len_without_is_empty",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::len_zero",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_and_return",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_underscore_future",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_underscore_lock",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_underscore_must_use",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_underscore_untyped",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_unit_value",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::let_with_type_underscore",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::lines_filter_map_ok",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::linkedlist",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::lint_groups_priority",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::literal_string_with_formatting_args",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::little_endian_bytes",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::lossy_float_literal",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::macro_metavars_in_unsafe",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::macro_use_imports",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::main_recursion",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_abs_diff",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_assert",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_assert_eq",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_async_fn",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_bits",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_bit_width",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_checked_ops",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_clamp",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_clear",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_contains",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_c_str_literals",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_dangling_ptr",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_div_ceil",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_filter",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_filter_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_find",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_find_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_flatten",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_hash_one",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_ignore_case_cmp",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_ilog2",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_inspect",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_instant_elapsed",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_isolate_lowest_one",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_ascii_check",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_finite",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_infinite",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_multiple_of",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_power_of_two",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_is_variant_and",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_let_else",
+   "group": "pedantic",
+   "pass": "none",
+   "tier": "unknown",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_main_separator_str",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_map",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_memcpy",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_midpoint",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_next_back",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_non_exhaustive",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_noop_waker",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_ok_err",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_ok_or",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_option_as_slice",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_option_zip",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_pattern_char_comparison",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_pop_if",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_range_contains",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_range_patterns",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_rem_euclid",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_repeat_n",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_retain",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_rotate",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_saturating_arithmetic",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_slice_fill",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_slice_size_calculation",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_split_once",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_string_new",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_strip",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_str_repeat",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_swap",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_take",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_try_fold",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_unwrap_or",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 1,
+   "ci_failed_runs": 0,
+   "suppression_sites": 1,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_unwrap_or_default",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::manual_while_let_some",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::many_single_char_names",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_all_any_identity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_clone",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_collect_result_unit",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_entry",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_err_ignore",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_flatten",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_identity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_or_identity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_unwrap_or",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::map_with_unused_argument_over_ranges",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_as_ref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_bool",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_like_matches_macro",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_overlapping_arm",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_ref_pats",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_result_ok",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_same_arms",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_single_binding",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_str_case_mismatch",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_wildcard_for_single_variants",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::match_wild_err_arm",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::maybe_infinite_iter",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mem_forget",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mem_replace_option_with_none",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mem_replace_option_with_some",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mem_replace_with_default",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mem_replace_with_uninit",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::min_ident_chars",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::min_max",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mismatched_bit_width_type",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mismatching_type_param_order",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::misnamed_getters",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::misrefactored_assign_op",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_asserts_for_indexing",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_assert_message",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_const_for_fn",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "mir",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_const_for_thread_local",
+   "group": "perf",
+   "pass": "late",
+   "tier": "mir",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_docs_in_private_items",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_enforced_import_renames",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_errors_doc",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_fields_in_debug",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_inline_in_public_items",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_panics_doc",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_safety_doc",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_spin_loop",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_trait_methods",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::missing_transmute_annotations",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 2,
+   "ci_failed_runs": 0,
+   "suppression_sites": 1,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mistyped_literal_suffixes",
+   "group": "correctness",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mixed_attributes_style",
+   "group": "style",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mixed_case_hex_literals",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mixed_read_write_in_expression",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::module_inception",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::module_name_repetitions",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::modulo_arithmetic",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::modulo_one",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mod_module_files",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::multiple_bound_locations",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::multiple_crate_versions",
+   "group": "cargo",
+   "pass": "late",
+   "tier": "manifest",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::multiple_inherent_impl",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::multiple_unsafe_ops_per_block",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::multi_assignments",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::must_use_candidate",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::must_use_unit",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mutable_key_type",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mutex_atomic",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mutex_integer",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mut_from_ref",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mut_mut",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mut_mutex_lock",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::mut_range_bound",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::naive_bytecount",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_arbitrary_self_type",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_as_bytes",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_bitwise_bool",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_bool",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_bool_assign",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_borrow",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_borrowed_reference",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_borrows_for_generic_args",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_character_iteration",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_collect",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_continue",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_doctest_main",
+   "group": "style",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_else",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_for_each",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_ifs",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_late_init",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_lifetimes",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_match",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_maybe_sized",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_option_as_deref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_option_take",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_parens_on_range_literals",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_pass_by_ref_mut",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_pass_by_value",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_pub_self",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_question_mark",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_range_loop",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_raw_strings",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_raw_string_hashes",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_return_with_question_mark",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_splitn",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_type_cast",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::needless_update",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::negative_feature_names",
+   "group": "cargo",
+   "pass": "late",
+   "tier": "manifest",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::neg_cmp_op_on_partial_ord",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::neg_multiply",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::never_loop",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::new_ret_no_self",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::new_without_default",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::nonminimal_bool",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::nonnull_unchecked_on_box_ptr",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::nonsensical_open_options",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::nonstandard_macro_braces",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_ascii_literal",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_canonical_clone_impl",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_canonical_partial_ord_impl",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_minimal_cfg",
+   "group": "style",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_octal_unix_permissions",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_send_fields_in_send_ty",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_std_lazy_statics",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::non_zero_suggestions",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::not_unsafe_ptr_arg_deref",
+   "group": "correctness",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::no_effect",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::no_effect_replace",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::no_effect_underscore_binding",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::no_mangle_with_rust_abi",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::obfuscated_if_else",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::octal_escapes",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ok_expect",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::only_used_in_recursion",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_as_ref_cloned",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_as_ref_deref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_env_unwrap",
+   "group": "correctness",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_filter_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_if_let_else",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_map_or_none",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_map_unit_fn",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::option_option",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::op_ref",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::or_fun_call",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::or_then_unwrap",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::out_of_bounds_indexing",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::overly_complex_bool_expr",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::owned_cow",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::panic",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::panicking_overflow_checks",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::panicking_unwrap",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::panic_in_result_fn",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::partialeq_ne_impl",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::partialeq_to_none",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::partial_pub_fields",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pathbuf_init_then_push",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::path_buf_push_overwrite",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::path_ends_with_ext",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pattern_type_mismatch",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::permissions_set_readonly_false",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 1,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pointers_in_nomem_asm_block",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pointer_format",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::possible_missing_comma",
+   "group": "correctness",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::possible_missing_else",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::precedence",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::precedence_bits",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::println_empty_string",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::print_in_format_impl",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::print_literal",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::print_stderr",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::print_stdout",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::print_with_newline",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_arg",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_as_ptr",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_cast_constness",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_eq",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_offset_by_literal",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ptr_offset_with_cast",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pub_underscore_fields",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pub_use",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pub_without_shorthand",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::pub_with_shorthand",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::question_mark",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 1,
+   "ci_failed_runs": 0,
+   "suppression_sites": 1,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::question_mark_used",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::range_minus_one",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::range_plus_one",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::range_zip_with_len",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::rc_buffer",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::rc_clone_in_vec_init",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::rc_mutex",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::readonly_write_lock",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::read_line_without_trim",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::read_zero_byte_vec",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::recursive_format_impl",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_allocation",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_async_block",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_as_str",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_at_rest_pattern",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_clone",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "mir",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_closure",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_closure_call",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_closure_for_method_calls",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_comparisons",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_else",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_feature_names",
+   "group": "cargo",
+   "pass": "late",
+   "tier": "manifest",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_field_names",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_guards",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_iter_cloned",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_locals",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_pattern",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_pattern_matching",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_pub_crate",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_slicing",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_static_lifetimes",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_test_prefix",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::redundant_type_annotations",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ref_as_ptr",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ref_binding_to_reference",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ref_option",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ref_option_ref",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::ref_patterns",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::regex_creation_in_loops",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::renamed_function_params",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::repeat_once",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::repeat_vec_with_capacity",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::replace_box",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::repr_packed_without_abi",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::reserve_after_initialization",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::rest_pattern_accessible_field",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::rest_pat_in_fully_bound_structs",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::result_filter_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::result_large_err",
+   "group": "perf",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::result_map_or_into_option",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::result_map_unit_fn",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::result_unit_err",
+   "group": "style",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::return_and_then",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::return_self_not_must_use",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::reversed_empty_ranges",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::same_functions_in_if_condition",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::same_item_push",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::same_length_and_capacity",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::same_name_method",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::search_is_some",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::seek_from_current",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::seek_to_start_instead_of_rewind",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::self_assignment",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false,
+   "simee_sites_in_generated_code": 1134
+  },
+  {
+   "lint": "clippy::self_named_constructors",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::self_named_module_files",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::self_only_used_in_recursion",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::semicolon_if_nothing_returned",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::semicolon_inside_block",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::semicolon_outside_block",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::separated_literal_suffix",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::serde_api_misuse",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::set_contains_or_insert",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::shadow_reuse",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::shadow_same",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::shadow_unrelated",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::short_circuit_statement",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::should_implement_trait",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::should_panic_without_expect",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::significant_drop_in_scrutinee",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::significant_drop_tightening",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::similar_names",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_call_fn",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_char_add_str",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_char_lifetime_names",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_char_pattern",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_component_path_imports",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_element_loop",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_match",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_match_else",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_option_map",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::single_range_in_vec_init",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::size_of_in_element_count",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::size_of_ref",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::skip_while_next",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::sliced_string_as_bytes",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::slow_vector_initialization",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::some_filter",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::stable_sort_primitive",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::std_instead_of_alloc",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::std_instead_of_core",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_add",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_add_assign",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_extend_chars",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_from_utf8_as_bytes",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_lit_as_bytes",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_lit_chars_any",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::string_slice",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::strlen_on_c_strings",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::struct_excessive_bools",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::struct_field_names",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::str_split_at_newline",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::str_to_string",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suboptimal_flops",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_arithmetic_impl",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_assignment_formatting",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_command_arg_space",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_doc_comments",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_else_formatting",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_map",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_open_options",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_operation_groupings",
+   "group": "nursery",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_op_assign_impl",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_splitn",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_to_owned",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_unary_op_formatting",
+   "group": "suspicious",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::suspicious_xor_used_as_pow",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::swap_ptr_to_ref",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::swap_with_temporary",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::tabs_in_doc_comments",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::temporary_assignment",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::tests_outside_test_module",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::test_attr_in_doctest",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::todo",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::too_long_first_doc_paragraph",
+   "group": "nursery",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::too_many_arguments",
+   "group": "complexity",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 37,
+   "ci_failed_runs": 1,
+   "suppression_sites": 45,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::too_many_lines",
+   "group": "pedantic",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::toplevel_ref_arg",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::to_digit_is_some",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::to_string_in_format_args",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::to_string_trait_impl",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::trailing_empty_array",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::trait_duplication_in_bounds",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmutes_expressible_as_ptr_casts",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_bytes_to_str",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_int_to_bool",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_int_to_non_zero",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_null_to_fn",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_ptr_to_ptr",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_ptr_to_ref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmute_undefined_repr",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::transmuting_null",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::trim_split_whitespace",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::trivially_copy_pass_by_ref",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::trivial_regex",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::try_err",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::tuple_array_conversions",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::type_complexity",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 3,
+   "ci_failed_runs": 0,
+   "suppression_sites": 6,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::type_id_on_box",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::type_repetition_in_bounds",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unbuffered_bytes",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unchecked_time_subtraction",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unconditional_recursion",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::undocumented_unsafe_blocks",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 1,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unicode_not_nfc",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unimplemented",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::uninhabited_references",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::uninit_assumed_init",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::uninit_vec",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::uninlined_format_args",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unit_arg",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unit_cmp",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unit_hash",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unit_return_expecting_ord",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_box_returns",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_cast",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 1,
+   "ci_failed_runs": 0,
+   "suppression_sites": 2,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_clippy_cfg",
+   "group": "suspicious",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_debug_formatting",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_fallible_conversions",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_filter_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_find_map",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_first_then_check",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_fold",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_get_then_check",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_join",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_lazy_evaluations",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_literal_bound",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_literal_unwrap",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_map_on_constructor",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_map_or",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_min_or_max",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_mut_passed",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_operation",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_option_map_or_else",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_owned_empty_strings",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_rest_pattern",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_result_map_or_else",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_safety_comment",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_safety_doc",
+   "group": "restriction",
+   "pass": "both",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_self_imports",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_semicolon",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_sort_by",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_struct_initialization",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_to_owned",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_trailing_comma",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_unwrap",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_unwrap_unchecked",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnecessary_wraps",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unneeded_field_pattern",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unneeded_struct_pattern",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unneeded_wildcard_pattern",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unnested_or_patterns",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unreachable",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unreadable_literal",
+   "group": "pedantic",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unsafe_derive_deserialize",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unsafe_removed_from_name",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unseparated_literal_suffix",
+   "group": "restriction",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unsound_collection_transmute",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_async",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_async_trait_impl",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_enumerate_index",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_format_specs",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_io_amount",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_peekable",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_result_ok",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_rounding",
+   "group": "nursery",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_self",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_trait_names",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unused_unit",
+   "group": "style",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unusual_byte_groupings",
+   "group": "style",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unwrap_in_result",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unwrap_or_default",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::unwrap_used",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 3907,
+   "ci_failed_runs": 0,
+   "suppression_sites": 152,
+   "in_prototype": true
+  },
+  {
+   "lint": "clippy::upper_case_acronyms",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::used_underscore_binding",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::used_underscore_items",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_asref",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_attribute",
+   "group": "correctness",
+   "pass": "both",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_borrows_in_formatting",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_concat",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_conversion",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_format",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_let_if_seq",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_nonzero_new_unchecked",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_transmute",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::useless_vec",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::use_debug",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::use_self",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::vec_box",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::vec_init_then_push",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::vec_resize_to_zero",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::verbose_bit_mask",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::verbose_file_reads",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::volatile_composites",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::waker_clone_wake",
+   "group": "perf",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::while_float",
+   "group": "nursery",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::while_immutable_condition",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::while_let_loop",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::while_let_on_iterator",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wildcard_dependencies",
+   "group": "cargo",
+   "pass": "late",
+   "tier": "manifest",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wildcard_enum_match_arm",
+   "group": "restriction",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wildcard_imports",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wildcard_in_or_patterns",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::with_capacity_zero",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::writeln_empty_string",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::write_literal",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::write_with_newline",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wrong_self_convention",
+   "group": "style",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::wrong_transmute",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zero_divided_by_zero",
+   "group": "complexity",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zero_prefixed_literal",
+   "group": "complexity",
+   "pass": "early",
+   "tier": "syntax",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zero_ptr",
+   "group": "style",
+   "pass": "late",
+   "tier": "items",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zero_repeat_side_effects",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zero_sized_map_values",
+   "group": "pedantic",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zombie_processes",
+   "group": "suspicious",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "clippy::zst_offset",
+   "group": "correctness",
+   "pass": "late",
+   "tier": "types",
+   "simee_sites": 0,
+   "ci_failed_runs": 0,
+   "suppression_sites": 0,
+   "in_prototype": false
+  },
+  {
+   "lint": "dead_code",
+   "group": "rustc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 8,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "rustdoc::broken_intra_doc_links",
+   "group": "rustdoc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 16,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "rustdoc::invalid_html_tags",
+   "group": "rustdoc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 2,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "rustdoc::private_intra_doc_links",
+   "group": "rustdoc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 21,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "unused_imports",
+   "group": "rustc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 1,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "unused_mut",
+   "group": "rustc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 3,
+   "suppression_sites": null,
+   "in_prototype": false
+  },
+  {
+   "lint": "unused_variables",
+   "group": "rustc",
+   "pass": null,
+   "tier": "rustc",
+   "simee_sites": null,
+   "ci_failed_runs": 1,
+   "suppression_sites": null,
+   "in_prototype": false
+  }
+ ]
+}

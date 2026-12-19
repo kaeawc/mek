@@ -1,0 +1,31 @@
+[package]
+name = "nagz"
+description = "The clippy lints that need no type check, run on a file's syntax: unwrap_used, dbg_macro, todo, too_many_arguments, type_complexity."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "nagz"
+path = "src/main.rs"
+
+# Nothing of mek's is used here: this crate moves to a repository of its own by copying the directory and writing
+# each `workspace = true` below (and the `[workspace.package]` and `[workspace.lints]` it inherits) into this file.
+[dependencies]
+clap.workspace = true
+proc-macro2.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true

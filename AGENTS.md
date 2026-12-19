@@ -127,7 +127,7 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `apps/mek` — CLI; one module per subcommand under `src/cmd/`. `serve` is what Fly runs.
 - `crates/mek-accounts` — accounts (docs/accounts.md).
 - `crates/mek-classify` — which CI jobs a change needs (`ci-verdict.toml`), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`).
-- `crates/mek-cli` — `mek run`, `pr`, `mcp` and `hook` (signed edit records for provenance): one table of operations, the GitHub backend, limits on what agents change, tokens, text from strangers.
+- `crates/mek-cli` — `mek run`, `pr`, `mcp`, `hook` (signed edit records): one table of operations, the GitHub backend, limits on agents, tokens, text from strangers.
 - `crates/mek-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `loadgen`.
 - `crates/mek-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
 - `crates/mek-db` — Postgres pool + TLS (feature `postgres`), migrations, `ValkeyCache` (feature `valkey`).
@@ -139,8 +139,9 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-provenance` — which lines of a push an agent wrote: signed edit records, an RFC 9162 log, the replay that labels lines (docs/verification/provenance.md).
 - `crates/mek-runs` — runs of pipelines and their jobs, who may reuse whose answer, main's Actions runs; in memory or Postgres, with a crash model.
 - `crates/mek-ux` — the app's surfaces and actions as data.
-- `crates/mek-settings` — settings: a server default, values stored for a tenant and a repository with an audit log, `Mek-*` trailers (docs/settings.md); the action log, undo, irreversible exceptions.
+- `crates/mek-settings` — settings: server default, per-tenant and per-repository values with an audit log, `Mek-*` trailers, action log and undo (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
+- `crates/nagz` — clippy lints, syntax only.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
 - `crates/mek-tls` — rustls (ring) configs, self-signed certs, key file permissions.
