@@ -34,6 +34,7 @@ pub mod ledger;
 pub mod money;
 pub mod provider;
 pub mod runner;
+pub mod slots;
 pub mod store;
 pub mod sweep;
 

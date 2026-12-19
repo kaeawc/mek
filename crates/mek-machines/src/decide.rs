@@ -175,7 +175,7 @@ mod tests {
     }
 
     fn job(hours: u64) -> Job {
-        Job { id: "build".into(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_hours(hours), env: Vec::new() }
+        Job { id: "build".into(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_hours(hours), env: Vec::new(), pool: None }
     }
 
     fn machines(clock: &Fake) -> Machines<FakeProvider> {
@@ -223,6 +223,7 @@ mod tests {
             size: Size { name: "huge", cents_per_hour: u64::MAX },
             time_limit: Duration::from_secs(u64::MAX),
             env: Vec::new(),
+            pool: None,
         };
         assert_eq!(decide(Origin::Repository, &huge, &l), Decision::CiYml(Refusal::Overflow));
     }

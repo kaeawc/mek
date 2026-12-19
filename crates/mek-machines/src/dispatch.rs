@@ -34,6 +34,8 @@ pub struct Request {
     pub size: Size,
     /// The spec; its `id` is replaced by the booking's.
     pub spec: Spec,
+    /// The repository, for a warm slot ([`Job::pool`]).
+    pub pool: Option<String>,
 }
 
 /// How a dispatched job ended.
@@ -95,7 +97,7 @@ impl<P: Provider> Dispatcher<P> {
         spec.id.clone_from(&id);
         let posted = self.board.post(spec);
         let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
-        let job = Job { id: id.clone(), size: request.size, time_limit: limit, env };
+        let job = Job { id: id.clone(), size: request.size, time_limit: limit, env, pool: request.pool };
         let started = self.clock.unix();
         let machine = match self.provider.start(&job).await {
             Ok(machine) => machine,
@@ -197,7 +199,7 @@ mod tests {
             env: BTreeMap::new(),
             time_limit_secs: limit_secs,
         };
-        Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec }
+        Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec, pool: None }
     }
 
     fn passed() -> Report {

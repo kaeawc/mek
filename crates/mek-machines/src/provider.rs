@@ -20,6 +20,9 @@ pub struct Job {
     /// More of the machine's environment: how `mek job` finds mek and proves which job it is
     /// (`MEK_URL`, `MEK_JOB_TOKEN`). The token is a secret: a provider passes it on and never logs it.
     pub env: Vec<(String, String)>,
+    /// The repository (`owner/name`) whose code it runs, when a provider may give it a warm slot that
+    /// keeps that repository's build between jobs ([`crate::slots`]); `None` for a clean machine only.
+    pub pool: Option<String>,
 }
 
 /// The provider's id for a machine.

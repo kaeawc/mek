@@ -280,7 +280,7 @@ fn github_worker(
 
 /// Machines on Fly for a pipeline's machine functions, when `MEK_MACHINE_APP`, `MEK_FLY_API_TOKEN`,
 /// `MEK_MACHINE_IMAGE` and `MEK_MACHINE_BUDGETS` are set (docs/machines.md). Each budget is stored for its
-/// tenant on boot. Without one of them, the boot log names it and pipelines' machine functions answer
+/// tenant on boot, with its warm slots' volumes (`MEK_MACHINE_SLOTS`) booked as a monthly cost. Without one of them, the boot log names it and pipelines' machine functions answer
 /// "no machine".
 async fn machines(
     db: &DbArgs,
@@ -303,12 +303,21 @@ async fn machines(
         return Ok(None);
     };
     let bookings = crate::backend::bookings_store(db)?;
+    let plans = match var("MEK_MACHINE_SLOTS").map(|s| mek_machines::slots::parse(&s)) {
+        None => std::collections::BTreeMap::new(),
+        Some(Ok(plans)) => plans,
+        Some(Err(why)) => {
+            tracing::warn!(why, "MEK_MACHINE_SLOTS isn't read: no warm slots");
+            std::collections::BTreeMap::new()
+        }
+    };
     for entry in budgets.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let Some((tenant, cents)) = entry.split_once('=').and_then(|(t, c)| Some((t.trim(), c.trim().parse::<u64>().ok()?))) else {
             tracing::warn!("MEK_MACHINE_BUDGETS has an entry that isn't tenant=cents; it is skipped");
             continue;
         };
-        let budget = mek_machines::Budget { limit: mek_machines::Cents(cents), server: mek_machines::Cents::ZERO };
+        // A tenant's warm slots cost their volumes every month, run or not: booked like a server.
+        let budget = mek_machines::Budget { limit: mek_machines::Cents(cents), server: mek_machines::slots::monthly(&plans, tenant) };
         if let Err(error) = bookings.set_budget(tenant, budget).await {
             tracing::error!(tenant, %error, "couldn't store a machine budget");
         }
@@ -320,10 +329,12 @@ async fn machines(
         ..mek_client::ClientOptions::default()
     })?;
     let provider = mek_machines::FlyProvider::new(http, clock.clone(), &app, &token, template)
-        .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?
+        .with_slots(Arc::new(mek_machines::slots::Slots::new(plans.clone())));
     let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
     let dispatcher = mek_machines::dispatch::Dispatcher::new(provider, bookings, board, clock.clone(), ids, &server);
-    tracing::info!(app, server, "machines on Fly for pipelines' test()");
+    let slotted: Vec<&String> = plans.keys().collect();
+    tracing::info!(app, server, ?slotted, "machines on Fly for pipelines' test()");
     Ok(Some(Arc::new(Arc::new(dispatcher))))
 }
 

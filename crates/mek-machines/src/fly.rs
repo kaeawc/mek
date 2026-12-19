@@ -6,6 +6,11 @@
 //! the time between its `start` event and its `exit`, or until now while it runs: Fly bills a
 //! performance machine by the second while it runs, and a machine mek starts runs once.
 //!
+//! A job of a repository with warm slots ([`crate::slots`]) runs on a free slot's machine instead: one made once
+//! with its volume mounted at [`slots::MOUNT`], `auto_destroy` off, and stopped, not removed, after each job. Its
+//! next job updates its config (the job's environment, with `skip_launch`) and starts it: no image to pull and a
+//! warm build. Its cost for a job is from that job's `start` event, its last, to the `exit` after it.
+//!
 //! Each call is one request to `api.machines.dev`: start is a create, stop a stop, status a get
 //! (which carries the events). [`FlyProvider::machines_for`] is one list call, filtered by the
 //! job's id, for the sweep. The token goes in the `Authorization` header and nowhere else: it is
@@ -23,6 +28,7 @@ use serde_json::json;
 
 use crate::money::{Cents, Size};
 use crate::provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
+use crate::slots::{self, Slots, Taken};
 
 /// Fly's Machines API.
 pub const API: &str = "https://api.machines.dev";
@@ -81,6 +87,7 @@ pub struct FlyProvider<H> {
     auth: HeaderValue,
     template: Template,
     api: String,
+    slots: Option<std::sync::Arc<Slots>>,
 }
 
 impl<H> std::fmt::Debug for FlyProvider<H> {
@@ -111,7 +118,14 @@ impl<H: Http> FlyProvider<H> {
         let scheme = if token.starts_with("FlyV1 ") || token.starts_with("Bearer ") { "" } else { "Bearer " };
         let mut auth = HeaderValue::from_str(&format!("{scheme}{token}")).map_err(|_| ConfigError::Token)?;
         auth.set_sensitive(true);
-        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned() })
+        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned(), slots: None })
+    }
+
+    /// Gives the repositories of `slots` warm slots.
+    #[must_use]
+    pub fn with_slots(mut self, slots: std::sync::Arc<Slots>) -> Self {
+        self.slots = Some(slots);
+        self
     }
 
     /// Sends to `base` instead of [`API`], for a fake Fly.
@@ -137,7 +151,11 @@ impl<H: Http> FlyProvider<H> {
     }
 
     async fn call(&self, method: Method, path: &str, body: Option<serde_json::Value>) -> Result<Answer, ProviderError> {
-        let url = format!("{}/v1/apps/{}/machines{path}", self.api, self.app);
+        self.send(method, &format!("machines{path}"), body).await
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<serde_json::Value>) -> Result<Answer, ProviderError> {
+        let url = format!("{}/v1/apps/{}/{path}", self.api, self.app);
         let mut headers = vec![(header::AUTHORIZATION, self.auth.clone())];
         let body = match body {
             Some(v) => {
@@ -159,7 +177,12 @@ impl<H: Http> FlyProvider<H> {
         }
     }
 
-    fn create_body(&self, job: &Job) -> Result<serde_json::Value, ProviderError> {
+    fn create_body(&self, job: &Job, slot: Option<(&str, &str)>) -> Result<serde_json::Value, ProviderError> {
+        Ok(json!({ "region": self.template.region, "config": self.config(job, slot)? }))
+    }
+
+    /// A machine's whole config for `job`; on a slot (its name and volume id), the volume mounted and kept.
+    fn config(&self, job: &Job, slot: Option<(&str, &str)>) -> Result<serde_json::Value, ProviderError> {
         let guest = guest(job.size).ok_or_else(|| ProviderError::Refused(format!("no Fly size {}", job.size.name)))?;
         let mut env = serde_json::Map::new();
         for (name, value) in &job.env {
@@ -167,27 +190,26 @@ impl<H: Http> FlyProvider<H> {
         }
         env.insert("MEK_JOB".to_owned(), json!(job.id));
         env.insert("MEK_TIME_LIMIT".to_owned(), json!(job.time_limit.as_secs().to_string()));
-        Ok(json!({
-            "region": self.template.region,
-            "config": {
-                "image": self.template.image,
-                "guest": guest,
-                "auto_destroy": true,
-                "restart": { "policy": "no" },
-                "metadata": { JOB_KEY: job.id },
-                "env": env,
-                "init": { "cmd": self.template.cmd },
-            },
-        }))
-    }
-}
-
-impl<H: Http> Provider for FlyProvider<H> {
-    async fn start(&self, job: &Job) -> Result<MachineId, ProviderError> {
-        if !is_job_id(&job.id) {
-            return Err(ProviderError::Refused(format!("not a job id: {:?}", job.id)));
+        let mut config = json!({
+            "image": self.template.image,
+            "guest": guest,
+            "auto_destroy": true,
+            "restart": { "policy": "no" },
+            "metadata": { JOB_KEY: job.id },
+            "env": env,
+            "init": { "cmd": self.template.cmd },
+        });
+        if let Some((name, volume)) = slot {
+            config["auto_destroy"] = json!(false);
+            config["metadata"][slots::SLOT_KEY] = json!(name);
+            config["env"]["MEK_JOB_CACHE"] = json!(slots::MOUNT);
+            config["mounts"] = json!([{ "volume": volume, "path": slots::MOUNT }]);
         }
-        let body = self.create_body(job)?;
+        Ok(config)
+    }
+
+    /// Makes a machine from `body` and starts it.
+    async fn create(&self, body: serde_json::Value) -> Result<MachineId, ProviderError> {
         let a = self.call(Method::POST, "", Some(body)).await?;
         match a.status {
             200 | 201 => {
@@ -202,8 +224,119 @@ impl<H: Http> Provider for FlyProvider<H> {
         }
     }
 
+    /// Runs `job` on `taken`'s machine: the one mek knows, else the one named for it, else a new one on the
+    /// slot's volume. Refused, and nothing started, when it can't: the job then gets a clean machine.
+    async fn start_slot(&self, job: &Job, taken: &Taken) -> Result<MachineId, ProviderError> {
+        let name = taken.name();
+        let known = match &taken.machine {
+            Some(id) => match self.get(&MachineId(id.clone())).await {
+                Ok(m) => Some(m),
+                Err(ProviderError::Unknown(_)) => None,
+                Err(e) => return Err(refused(e)),
+            },
+            None => None,
+        };
+        let found = match known {
+            Some(m) => Some(m),
+            None => self.slot_machine(&name).await.map_err(refused)?,
+        };
+        let Some(m) = found else {
+            let volume = self.slot_volume(&name, taken.gb, job.size).await.map_err(refused)?;
+            return self.create(self.create_body(job, Some((&name, &volume)))?).await;
+        };
+        let id = MachineId(m.id.clone());
+        check_id(&id).map_err(refused)?;
+        let volume = m.volume().ok_or_else(|| ProviderError::Refused(format!("slot machine {id} has no volume")))?.to_owned();
+        if m.state() != State::Stopped {
+            // The last job's machine stops once `mek job` has sent its report: wait for it, a little.
+            let wait = format!("/{id}/wait?state=stopped&timeout=15&instance_id={}", m.instance_id);
+            let a = self.call(Method::GET, &wait, None).await.map_err(refused)?;
+            if a.status != 200 {
+                return Err(ProviderError::Refused(format!("slot machine {id} is busy")));
+            }
+        }
+        let update = json!({ "config": self.config(job, Some((&name, &volume)))?, "skip_launch": true });
+        // With `skip_launch`, an update that got no answer started nothing.
+        let a = self.call(Method::POST, &format!("/{id}"), Some(update)).await.map_err(refused)?;
+        if a.status != 200 {
+            return Err(ProviderError::Refused(format!("updating slot machine {id} answered {}", a.status)));
+        }
+        let a = self.call(Method::POST, &format!("/{id}/start"), None).await?;
+        match a.status {
+            200 => Ok(id),
+            s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("starting slot machine {id} answered {s}"))),
+            s => Err(ProviderError::Refused(format!("starting slot machine {id} answered {s}"))),
+        }
+    }
+
+    /// The machine named for slot `name`, if Fly has one that isn't destroyed.
+    async fn slot_machine(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
+        let a = self.call(Method::GET, &format!("?metadata.{}={name}", slots::SLOT_KEY), None).await?;
+        if a.status != 200 {
+            return Err(ProviderError::Failed(format!("listing machines answered {}", a.status)));
+        }
+        let list: Vec<Machine> = parse(&a.body)?;
+        Ok(list.into_iter().find(|m| m.metadata(slots::SLOT_KEY) == Some(name) && m.state != "destroyed" && m.state != "destroying"))
+    }
+
+    /// The id of slot `name`'s volume, made now if Fly has none: in the template's region, placed for `size`,
+    /// with no snapshots (what it holds is a cache).
+    async fn slot_volume(&self, name: &str, gb: u32, size: Size) -> Result<String, ProviderError> {
+        let wanted = slots::volume(name);
+        let a = self.send(Method::GET, "volumes", None).await?;
+        if a.status != 200 {
+            return Err(ProviderError::Failed(format!("listing volumes answered {}", a.status)));
+        }
+        let list: Vec<Volume> = parse(&a.body)?;
+        if let Some(v) = list.into_iter().find(|v| v.name == wanted && !v.state.contains("destroy")) {
+            return Ok(v.id);
+        }
+        let compute = guest(size).ok_or_else(|| ProviderError::Refused(format!("no Fly size {}", size.name)))?;
+        let body = json!({
+            "name": wanted,
+            "region": self.template.region,
+            "size_gb": gb,
+            "encrypted": true,
+            "require_unique_zone": false,
+            "auto_backup_enabled": false,
+            "compute": compute,
+        });
+        let a = self.send(Method::POST, "volumes", Some(body)).await?;
+        match a.status {
+            200 | 201 => Ok(parse::<Volume>(&a.body)?.id),
+            s => Err(ProviderError::Failed(format!("creating a volume answered {s}"))),
+        }
+    }
+}
+
+impl<H: Http> Provider for FlyProvider<H> {
+    async fn start(&self, job: &Job) -> Result<MachineId, ProviderError> {
+        if !is_job_id(&job.id) {
+            return Err(ProviderError::Refused(format!("not a job id: {:?}", job.id)));
+        }
+        if let Some((slots, taken)) = self.slots.as_ref().and_then(|s| Some((s, s.take(job.pool.as_deref()?)?))) {
+            match self.start_slot(job, &taken).await {
+                Ok(id) => {
+                    slots.placed(&taken, &id.0);
+                    return Ok(id);
+                }
+                // Nothing started: a clean machine instead.
+                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => slots.release(&taken, true),
+                Err(e) => {
+                    slots.release(&taken, true);
+                    return Err(e);
+                }
+            }
+        }
+        self.create(self.create_body(job, None)?).await
+    }
+
     async fn stop(&self, id: &MachineId) -> Result<(), ProviderError> {
         check_id(id)?;
+        // A slot's machine stops itself after its job; the slot is free for the next one, which waits for it.
+        if let Some((slots, taken)) = self.slots.as_ref().and_then(|s| Some((s, s.of_machine(&id.0)?))) {
+            slots.release(&taken, false);
+        }
         let a = self.call(Method::POST, &format!("/{id}/stop"), None).await?;
         match a.status {
             200 => Ok(()),
@@ -266,6 +399,8 @@ struct Machine {
     #[serde(default)]
     state: String,
     #[serde(default)]
+    instance_id: String,
+    #[serde(default)]
     config: Option<Config>,
     #[serde(default)]
     events: Vec<Event>,
@@ -277,6 +412,31 @@ struct Config {
     metadata: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     guest: Option<Guest>,
+    #[serde(default)]
+    mounts: Vec<Mount>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Mount {
+    #[serde(default)]
+    volume: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Volume {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    state: String,
+}
+
+/// `e` as a refusal: nothing was started, so the job may have a clean machine.
+fn refused(e: ProviderError) -> ProviderError {
+    match e {
+        ProviderError::Failed(why) => ProviderError::Refused(why),
+        other => other,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,6 +461,10 @@ impl Machine {
         self.config.as_ref()?.metadata.get(key).map(String::as_str)
     }
 
+    fn volume(&self) -> Option<&str> {
+        self.config.as_ref()?.mounts.first().map(|m| m.volume.as_str()).filter(|v| !v.is_empty())
+    }
+
     fn size(&self) -> Option<Size> {
         let g = self.config.as_ref()?.guest.as_ref()?;
         size_of(&g.cpu_kind, g.cpus)
@@ -317,13 +481,15 @@ impl Machine {
         }
     }
 
-    /// What it has cost by `now_ms`: `size`'s price from its first `start` event to its last `exit`
-    /// once stopped, or to `now_ms` while it may still run. A machine with no `start` cost nothing.
+    /// What its last run has cost by `now_ms`: `size`'s price from its last `start` event to the `exit` after
+    /// it once stopped, or to `now_ms` while it may still run. A machine mek makes for one job runs once; a
+    /// slot's runs once per job, and each job pays for its own. A machine with no `start` cost nothing.
     fn cost(&self, size: Size, state: State, now_ms: u64) -> Cents {
-        let Some(start) = self.events.iter().filter(|e| e.kind == "start").map(|e| e.timestamp).min() else {
+        let Some(start) = self.events.iter().filter(|e| e.kind == "start").map(|e| e.timestamp).max() else {
             return Cents::ZERO;
         };
-        let exit = self.events.iter().filter(|e| e.kind == "exit" || e.kind == "destroy").map(|e| e.timestamp).max();
+        let exit =
+            self.events.iter().filter(|e| (e.kind == "exit" || e.kind == "destroy") && e.timestamp >= start).map(|e| e.timestamp).max();
         let end = match (state, exit) {
             (State::Stopped, Some(exit)) => exit,
             _ => now_ms,
@@ -414,7 +580,7 @@ mod tests {
     fn job() -> Job {
         let env = [("MEK_URL", "https://mek.example"), ("MEK_JOB_TOKEN", "t0ken"), ("MEK_JOB", "another")];
         let env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        Job { id: "run1-linux".to_owned(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_mins(30), env }
+        Job { id: "run1-linux".to_owned(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_mins(30), env, pool: None }
     }
 
     fn machine(state: &str, events: serde_json::Value) -> serde_json::Value {
@@ -552,5 +718,129 @@ mod tests {
         assert_eq!(bad.err(), Some(ConfigError::App("Mek!".to_owned())));
         let bad = FlyProvider::new(fly.clone(), Arc::new(Fake::at_unix(T0)), "mek", "a\nb", template);
         assert_eq!(bad.err(), Some(ConfigError::Token));
+    }
+
+    fn slotted() -> (Arc<Fly>, Arc<Fake>, FlyProvider<Arc<Fly>>, Arc<Slots>) {
+        let (fly, clock, p) = provider();
+        let slots = Arc::new(Slots::new(slots::parse("o/r=1:100").expect("plan")));
+        (fly, clock, p.with_slots(slots.clone()), slots)
+    }
+
+    fn pooled(id: &str) -> Job {
+        Job { id: id.to_owned(), pool: Some("o/r".to_owned()), ..job() }
+    }
+
+    fn slot_machine(state: &str) -> serde_json::Value {
+        json!({
+            "id": "5683d920b1e08e", "state": state, "instance_id": "01HMVX",
+            "config": { "mounts": [{ "volume": "vol_slot", "path": "/cache" }], "metadata": { "mek_slot": slots::name("o/r", 0) } },
+        })
+    }
+
+    fn body(sent: &Sent) -> serde_json::Value {
+        serde_json::from_str(sent.3.as_deref().expect("a body")).expect("json")
+    }
+
+    #[test]
+    fn a_slots_first_job_makes_its_volume_and_a_machine_that_keeps_it() {
+        let (fly, _, p, slots) = slotted();
+        fly.answer(200, json!([]));
+        fly.answer(200, json!([{ "id": "vol_old", "name": "mek_other_0", "state": "created" }]));
+        fly.answer(200, json!({ "id": "vol_slot", "name": slots::volume(&slots::name("o/r", 0)), "state": "created" }));
+        fly.answer(200, json!({ "id": "5683d920b1e08e", "state": "created" }));
+        assert_eq!(ready(p.start(&pooled("job1"))), Ok(MachineId("5683d920b1e08e".to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let name = slots::name("o/r", 0);
+        assert_eq!(sent[0].1, format!("https://api.machines.dev/v1/apps/simee-runners/machines?metadata.mek_slot={name}"));
+        assert_eq!((&sent[1].0, sent[1].1.as_str()), (&Method::GET, "https://api.machines.dev/v1/apps/simee-runners/volumes"));
+        let volume = body(&sent[2]);
+        assert_eq!(volume["name"], json!(slots::volume(&name)));
+        assert_eq!((volume["size_gb"].clone(), volume["auto_backup_enabled"].clone()), (json!(100), json!(false)));
+        assert_eq!(volume["compute"]["cpus"], json!(8), "placed where a performance-8x fits");
+        let config = &body(&sent[3])["config"];
+        assert_eq!(config["auto_destroy"], json!(false));
+        assert_eq!(config["mounts"], json!([{ "volume": "vol_slot", "path": "/cache" }]));
+        assert_eq!(config["metadata"], json!({ "mek_job": "job1", "mek_slot": name }));
+        assert_eq!(config["env"]["MEK_JOB_CACHE"], json!("/cache"));
+        assert_eq!(slots.take("o/r"), None, "the slot is busy until its machine is stopped");
+    }
+
+    #[test]
+    fn a_slots_next_job_updates_its_stopped_machine_and_starts_it() {
+        let (fly, _, p, slots) = slotted();
+        // A machine mek made before a restart is found by its slot's name.
+        fly.answer(200, json!([slot_machine("stopped")]));
+        fly.answer(200, json!({ "id": "5683d920b1e08e" }));
+        fly.answer(200, json!({ "ok": true }));
+        assert_eq!(ready(p.start(&pooled("job2"))), Ok(MachineId("5683d920b1e08e".to_owned())));
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(sent[1].1, "https://api.machines.dev/v1/apps/simee-runners/machines/5683d920b1e08e");
+        let update = body(&sent[1]);
+        assert_eq!(update["skip_launch"], json!(true));
+        assert_eq!(update["config"]["env"]["MEK_JOB"], json!("job2"));
+        assert_eq!(update["config"]["mounts"][0]["volume"], json!("vol_slot"));
+        assert_eq!(sent[2].1, "https://api.machines.dev/v1/apps/simee-runners/machines/5683d920b1e08e/start");
+
+        // Stopped, the slot is free and its machine known: no lookup, but a wait while it still stops.
+        fly.answer(200, json!({}));
+        ready(p.stop(&MachineId("5683d920b1e08e".to_owned()))).expect("stop");
+        fly.answer(200, slot_machine("stopping"));
+        fly.answer(200, json!({ "ok": true }));
+        fly.answer(200, json!({}));
+        fly.answer(200, json!({}));
+        assert_eq!(ready(p.start(&pooled("job3"))), Ok(MachineId("5683d920b1e08e".to_owned())));
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(sent[4].1, "https://api.machines.dev/v1/apps/simee-runners/machines/5683d920b1e08e");
+        assert_eq!(
+            sent[5].1,
+            "https://api.machines.dev/v1/apps/simee-runners/machines/5683d920b1e08e/wait?state=stopped&timeout=15&instance_id=01HMVX"
+        );
+        assert_eq!(body(&sent[6])["config"]["env"]["MEK_JOB"], json!("job3"));
+        assert!(slots.take("o/r").is_none());
+    }
+
+    #[test]
+    fn a_job_gets_a_clean_machine_when_its_slot_is_busy_or_refused() {
+        let (fly, _, p, slots) = slotted();
+        let held = slots.take("o/r").expect("the only slot");
+        fly.answer(200, json!({ "id": "148e21ea7e5089" }));
+        assert_eq!(ready(p.start(&pooled("job4"))), Ok(MachineId("148e21ea7e5089".to_owned())));
+        assert_eq!(body(&lock(&fly.sent)[0])["config"]["auto_destroy"], json!(true), "a clean machine");
+        slots.release(&held, false);
+
+        // An update Fly refuses started nothing: a clean machine, and the slot is looked up again next time.
+        lock(&fly.sent).clear();
+        fly.answer(200, json!([slot_machine("stopped")]));
+        fly.answer(412, json!({}));
+        fly.answer(200, json!({ "id": "148e21ea7e5089" }));
+        assert_eq!(ready(p.start(&pooled("job5"))), Ok(MachineId("148e21ea7e5089".to_owned())));
+        assert_eq!(body(&lock(&fly.sent)[2])["config"]["auto_destroy"], json!(true));
+        assert_eq!(slots.take("o/r").map(|t| t.machine), Some(None));
+    }
+
+    #[test]
+    fn a_start_with_no_answer_is_not_retried_on_a_clean_machine() {
+        let (fly, _, p, slots) = slotted();
+        fly.answer(200, json!([slot_machine("stopped")]));
+        fly.answer(200, json!({}));
+        fly.no_answer();
+        assert!(matches!(ready(p.start(&pooled("job6"))), Err(ProviderError::Failed(_))), "it may be running the job");
+        assert_eq!(lock(&fly.sent).len(), 3, "no clean machine as well");
+        assert!(slots.take("o/r").is_some(), "the slot is free; its next job waits for the machine");
+    }
+
+    #[test]
+    fn a_slots_job_pays_from_its_own_start() {
+        let (fly, clock, p, _) = slotted();
+        let start = T0 * 1000;
+        clock.advance(Duration::from_secs(600));
+        // An hour-old run of another job, then this one's 5 minutes.
+        let events = json!([
+            { "type": "start", "timestamp": start - 3_600_000 }, { "type": "exit", "timestamp": start - 3_000_000 },
+            { "type": "update", "timestamp": start - 1000 },
+            { "type": "start", "timestamp": start }, { "type": "exit", "timestamp": start + 300_000 },
+        ]);
+        fly.answer(200, machine("stopped", events));
+        assert_eq!(ready(p.status(&MachineId("148e21ea7e5089".to_owned()))), Ok(Status { state: State::Stopped, cost: Cents(4) }));
     }
 }

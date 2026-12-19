@@ -76,7 +76,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     }
     let fetching = Instant::now();
     let fetched = match fetch(&spec.source, &src).await {
-        Ok(()) => match host.hand_over(&a.dir, &home) {
+        Ok(()) => match host.hand_over(&a.dir, &home).and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c))) {
             Ok(()) => {
                 let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
                 fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await
@@ -334,6 +334,37 @@ impl Host {
         }
     }
 
+    /// Readies a warm slot's cache on a machine where this runs as root (a Fly slot's volume, [`job_cache`]):
+    /// its build is dropped when the volume is over [`FULL_PERCENT`] full, the image's toolchains are copied in
+    /// once, so a job installs none, and it is given to `job` the first time. A runner's slot does this itself.
+    fn ready_cache(&self, cache: &Path) -> anyhow::Result<()> {
+        if !self.switches_user() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(cache).with_context(|| format!("making {}", cache.display()))?;
+        if used_percent(cache).is_some_and(|used| used >= FULL_PERCENT) {
+            let target = cache.join("target");
+            match std::fs::remove_dir_all(&target) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(anyhow::Error::new(e).context(format!("emptying {}", target.display())));
+                }
+                _ => {}
+            }
+        }
+        let rustup = cache.join("rustup");
+        let seeded = match std::env::var_os("RUSTUP_HOME").map(PathBuf::from) {
+            Some(image) if image.is_dir() && !rustup.exists() => {
+                copy_tree(&image, &rustup)?;
+                true
+            }
+            _ => false,
+        };
+        if seeded || !owned_by_job(cache) {
+            self.give(cache)?;
+        }
+        Ok(())
+    }
+
     /// Gives the job's directory to the `job` user, once the source is in it.
     #[expect(clippy::disallowed_methods, reason = "once per job: chown hands the unpacked source to the job's user")]
     fn hand_over(&self, dir: &Path, home: &Path) -> anyhow::Result<()> {
@@ -360,6 +391,51 @@ const NO_NETWORK: &str = r#"(version 1)
 (allow network* (local ip "localhost:*"))
 (allow network* (remote ip "localhost:*"))
 "#;
+
+/// How full a slot's volume may be before its build is dropped: a cold build once, not a full disk.
+const FULL_PERCENT: u8 = 80;
+
+/// How full the file system holding `dir` is, from `df -P`.
+#[expect(clippy::disallowed_methods, reason = "once per job on a slot: how full its volume is")]
+fn used_percent(dir: &Path) -> Option<u8> {
+    let out = Command::new("df").arg("-P").arg(dir).output().ok()?;
+    df_percent(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The capacity column of `df -P`'s second line, such as `81%`.
+fn df_percent(text: &str) -> Option<u8> {
+    text.lines().nth(1)?.split_whitespace().nth(4)?.strip_suffix('%')?.parse().ok()
+}
+
+/// Copies `from` to `to` as it is (`cp -a`), into a new directory beside `to` first, so a copy cut off
+/// halfway is never taken for a whole one.
+#[expect(clippy::disallowed_methods, reason = "once per slot: the image's toolchains into its volume")]
+fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let partial = to.with_extension("partial");
+    let _ = std::fs::remove_dir_all(&partial);
+    let out = Command::new("cp").arg("-a").arg(from).arg(&partial).output().context("starting cp")?;
+    anyhow::ensure!(out.status.success(), "cp failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    std::fs::rename(&partial, to).with_context(|| format!("moving the copy to {}", to.display()))?;
+    Ok(())
+}
+
+/// Whether `dir` belongs to the `job` user already: then what is in it does too, as only `job` writes there.
+#[cfg(unix)]
+fn owned_by_job(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let uid = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|p| p.lines().find(|l| l.starts_with("job:")).and_then(|l| l.split(':').nth(2)).and_then(|u| u.parse::<u32>().ok()));
+    match (uid, std::fs::metadata(dir)) {
+        (Some(uid), Ok(meta)) => meta.uid() == uid,
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn owned_by_job(_dir: &Path) -> bool {
+    false
+}
 
 /// Whether `program` is in a directory on `PATH`.
 fn on_path(program: &str) -> bool {
@@ -558,6 +634,15 @@ mod tests {
         assert!(NO_NETWORK.contains("(deny network*)") && NO_NETWORK.contains(r#"(remote ip "localhost:*")"#));
         // The runner already made the job its own user: prepare commands run as they are.
         assert_eq!(mac.as_job(&cmd), cmd);
+    }
+
+    #[test]
+    fn dfs_capacity_is_its_fifth_column() {
+        let df =
+            "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/vdb  103081248 84541216  13280768      87% /cache\n";
+        assert_eq!(df_percent(df), Some(87));
+        assert_eq!(df_percent("Filesystem\n"), None);
+        assert_eq!(df_percent(""), None);
     }
 
     #[test]

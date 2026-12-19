@@ -307,7 +307,7 @@ impl RunnerDispatcher {
         let posted = self.board.post(spec);
         let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
         let provider = RunnerProvider::new(self.runners.clone(), tenant);
-        let job = Job { id: id.clone(), size: crate::money::Size::OWN, time_limit: limit, env };
+        let job = Job { id: id.clone(), size: crate::money::Size::OWN, time_limit: limit, env, pool: None };
         let machine = match provider.start(&job).await {
             Ok(machine) => machine,
             Err(e) => {
@@ -388,6 +388,7 @@ mod tests {
             size: Size::OWN,
             time_limit: Duration::from_secs(600),
             env: vec![("MEK_JOB_TOKEN".to_owned(), "t".to_owned()), ("MEK_JOB".to_owned(), "forged".to_owned())],
+            pool: None,
         }
     }
 

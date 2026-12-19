@@ -1228,14 +1228,28 @@ mod tests {
     struct Counted(std::sync::Mutex<Vec<&'static str>>);
 
     impl crate::Machines for Counted {
-        fn run(&self, _tenant: String, _job: String, size: mek_machines::Size, _spec: mek_machines::job::Spec) -> crate::Running {
+        fn run(
+            &self,
+            _tenant: String,
+            _pool: Option<String>,
+            _job: String,
+            size: mek_machines::Size,
+            _spec: mek_machines::job::Spec,
+        ) -> crate::Running {
             mek_core::clock::lock(&self.0).push(size.name);
             Box::pin(async { Err("counted".to_owned()) })
         }
     }
 
     impl crate::Machines for Machined {
-        fn run(&self, tenant: String, _job: String, _size: mek_machines::Size, spec: mek_machines::job::Spec) -> crate::Running {
+        fn run(
+            &self,
+            tenant: String,
+            _pool: Option<String>,
+            _job: String,
+            _size: mek_machines::Size,
+            spec: mek_machines::job::Spec,
+        ) -> crate::Running {
             mek_core::clock::lock(&self.specs).push((tenant, spec));
             let report = self.ending.map(|ending| mek_machines::job::Report {
                 ending,
