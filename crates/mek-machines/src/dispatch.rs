@@ -321,6 +321,7 @@ mod tests {
         assert_eq!(done.report, Some(passed()));
         assert_eq!(done.log, b"compiling\n");
         assert_eq!(done.cost, Cents(9), "an hour of performance-2x");
+        assert_eq!(done.timing.start_steps, "create 0.00 s", "the provider's calls while it started the machine");
         assert!(w.provider.running().is_empty(), "the machine is stopped");
         assert!(w.board.spec(&done.id).is_none(), "the board forgets the job");
         let booked = w.bookings.get(&done.id).await.expect("store").expect("booked");

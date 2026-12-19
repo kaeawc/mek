@@ -98,6 +98,8 @@ impl FakeProvider {
 
 impl Provider for FakeProvider {
     fn start(&self, job: &Job) -> impl Future<Output = Result<MachineId, ProviderError>> + Send {
+        // As Fly's provider does for each call, so a dispatch's timing names it.
+        crate::provider::note_step("create", 0);
         std::future::ready(self.start_now(job))
     }
 
