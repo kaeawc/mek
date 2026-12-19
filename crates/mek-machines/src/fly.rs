@@ -416,7 +416,7 @@ impl<H: Http> FlyProvider<H> {
             // Before the start: the machine's first question has its answer.
             board.seat(&id.0, &job.id);
             if seatable(&m, &config) {
-                return self.start_seated(&id, job).await;
+                return self.start_seated(&id, &m.instance_id, job).await;
             }
         }
         let update = json!({ "config": config, "skip_launch": true });
@@ -436,7 +436,11 @@ impl<H: Http> FlyProvider<H> {
     /// Starts reused machine `id`, whose config is already the job's, with no update: the job's label goes on with
     /// Fly's metadata call, which neither updates nor restarts the machine, at the same time as the start. A label
     /// that didn't go on is only logged: the machine runs its job, and the sweep may stop it early.
-    async fn start_seated(&self, id: &MachineId, job: &Job) -> Result<MachineId, ProviderError> {
+    ///
+    /// Fly can answer 412 to a start just after the last job's stop, while that stop is still settling (seen on a
+    /// spare at 12:45 UTC on 2026-12-19): then it waits up to [`UPDATE_WAIT_SECS`] for `instance` to be stopped and
+    /// starts it once more.
+    async fn start_seated(&self, id: &MachineId, instance: &str, job: &Job) -> Result<MachineId, ProviderError> {
         let (label_path, start_path) = (format!("/{id}/metadata/{JOB_KEY}"), format!("/{id}/start"));
         let label = self.call(Method::POST, &label_path, Some(json!({ "value": job.id })));
         let start = self.call(Method::POST, &start_path, None);
@@ -446,7 +450,14 @@ impl<H: Http> FlyProvider<H> {
             Ok(a) => tracing::warn!(machine = %id, job = %job.id, status = a.status, "the job's label didn't go on the machine"),
             Err(e) => tracing::warn!(machine = %id, job = %job.id, error = %e, "the job's label didn't go on the machine"),
         }
-        let a = started.map_err(refused)?;
+        let mut a = started.map_err(refused)?;
+        if a.status == 412 && !instance.is_empty() && instance.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            let wait = format!("/{id}/wait?state=stopped&timeout={UPDATE_WAIT_SECS}&instance_id={instance}");
+            if matches!(self.call(Method::GET, &wait, None).await, Ok(w) if w.status == 200) {
+                tracing::info!(machine = %id, job = %job.id, "a start answered 412; started again once stopped");
+                a = self.call(Method::POST, &start_path, None).await.map_err(refused)?;
+            }
+        }
         match a.status {
             200 => Ok(id.clone()),
             s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("starting slot machine {id} answered {s}"))),
@@ -1309,6 +1320,57 @@ mod tests {
         );
         assert_eq!(body(&sent[5]), json!({ "value": "job3" }));
         assert_eq!(board.seated(id, &board.machine_token(id)).map(|s| s.job), Some("job3".to_owned()));
+    }
+
+    #[test]
+    fn a_seated_start_that_fly_answers_412_waits_for_the_stop_and_starts_again() {
+        let (fly, _, p, _slots) = slotted();
+        let board = Arc::new(crate::board::Board::new(b"a secret of thirty-two characters".to_vec()));
+        let p = p.with_seats(board.clone(), "https://mek.example");
+        let id = "5683d920b1e08e";
+        let spec = |job: &str| crate::job::Spec {
+            id: job.to_owned(),
+            function: "lint".to_owned(),
+            source: crate::job::Source::Tarball { url: "u".to_owned(), token: "t".to_owned(), commit: "c".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
+            argv: vec!["true".to_owned()],
+            env: std::collections::BTreeMap::new(),
+            time_limit_secs: 60,
+        };
+
+        // Its config names an older job: one update, to a config with no job in it.
+        let _job2 = board.post(spec("job2"));
+        fly.answer(200, json!([slot_machine("stopped")]));
+        fly.answer(200, json!({ "id": id }));
+        fly.answer(200, json!({ "ok": true }));
+        assert_eq!(ready(p.start(&pooled("job2"))), Ok(MachineId(id.to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let config = body(&sent[1])["config"].clone();
+        let env = config["env"].as_object().expect("env");
+        assert!(!env.contains_key("MEK_JOB") && !env.contains_key("MEK_JOB_TOKEN"), "{env:?}");
+        assert_eq!(env["MEK_MACHINE_TOKEN"], json!(board.machine_token(id)));
+        assert_eq!(env["MEK_URL"], json!("https://mek.example"));
+        assert_eq!(board.seated(id, &board.machine_token(id)).map(|s| s.job), Some("job2".to_owned()));
+
+        // The next job: the config is already right, so only the label and the start.
+        board.forget("job2");
+        fly.answer(200, json!({}));
+        ready(p.stop(&MachineId(id.to_owned()))).expect("stop");
+        let _job3 = board.post(spec("job3"));
+        let mut stopped = slot_machine("stopped");
+        stopped["config"] = config;
+        fly.answer(200, stopped);
+        fly.answer(204, json!({}));
+        fly.answer(412, json!({ "error": "failed_precondition" }));
+        fly.answer(200, json!({ "ok": true }));
+        fly.answer(200, json!({ "ok": true }));
+        assert_eq!(ready(p.start(&pooled("job3"))), Ok(MachineId(id.to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let base = format!("https://api.machines.dev/v1/apps/simee-runners/machines/{id}");
+        let tail: Vec<String> = sent[sent.len() - 2..].iter().map(|s| s.1.clone()).collect();
+        assert_eq!(tail, [format!("{base}/wait?state=stopped&timeout={UPDATE_WAIT_SECS}&instance_id=01HMVX"), format!("{base}/start")]);
     }
 
     #[test]
