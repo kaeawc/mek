@@ -740,7 +740,8 @@ impl<S: Sleeper> Worker<S> {
             Kind::Run(_) | Kind::Mirror => ("pull", None),
         };
         if let Some(start) = start {
-            timing.push_to_verdict_ms = Some(time::unix_ms(&*self.clock).saturating_sub(start));
+            // A timestamp from GitHub ahead of mek's clock is no time, never a negative one.
+            timing.push_to_verdict_ms = Some(time::unix_ms(&*self.clock).saturating_sub(start).max(0));
         }
         match self.runs.record_timing(run, timing.clone()).await {
             Ok(true) => {

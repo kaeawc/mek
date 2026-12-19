@@ -500,12 +500,12 @@ impl FakeGithub {
         lock(&self.state).tokens.len()
     }
 
-    /// Every token the fake gave out or was shown: what must not be in a log.
     /// How many requests the fake has answered, or refused.
     pub fn requests(&self) -> usize {
         lock(&self.state).credentials.len()
     }
 
+    /// Every token the fake gave out or was shown: what must not be in a log.
     pub fn credentials(&self) -> Vec<String> {
         let state = lock(&self.state);
         state.tokens.iter().chain(&state.credentials).cloned().collect()

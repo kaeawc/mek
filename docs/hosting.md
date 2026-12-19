@@ -454,8 +454,8 @@ A merge-queue group has no push: its clock starts when the queue made the group'
 queue that reuses every answer can't make pull requests look faster. Its parts still go to
 `mek_push_to_verdict_part_seconds`.
 
-`mek_github_api_calls{kind=pull|group}` is how many requests to GitHub's API the look that posted a verdict
-made, a new token's included. The run's stored timing has the same number as `api_calls`, so a group's cost
+`mek_github_api_calls{kind=pull|group}` is how many requests to GitHub's API the attempt that posted a verdict
+made, a new token's included. A retry's earlier attempts aren't in it, so it is a floor. The run's stored timing has the same number as `api_calls`, so a group's cost
 can be read back per run.
 
 | Repository | group made to verdict | API calls per group |
