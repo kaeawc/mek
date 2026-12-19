@@ -69,6 +69,18 @@ RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && curl -fsSL -o "$f" "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV}/$f" \
     && sum="$(grep "^[0-9a-f]*  cargo-llvm-cov-${LLVM_COV}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
     && tar xzf "$f" -C /opt/cargo/bin cargo-llvm-cov && rm "$f"
+# The cross targets' C toolchains: gcc for aarch64-unknown-linux-gnu, and llvm (llvm-ar, clang-cl's tools) and lld for
+# cargo-xwin. A layer of their own after the toolchains, as yamllint's below, so a machine that has the image before
+# pulls only this layer, not the toolchains again.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross lld llvm \
+    && rm -rf /var/lib/apt/lists/*
+# cargo-xwin, for `target: "x86_64-pc-windows-msvc"`.
+ARG XWIN=0.25.0
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="cargo-xwin-v${XWIN}.x86_64-unknown-linux-musl.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/rust-cross/cargo-xwin/releases/download/v${XWIN}/$f" \
+    && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /usr/local/bin cargo-xwin && rm "$f"
 # yamllint from Ubuntu, as packages.txt's are, but in a layer of its own so adding it kept the toolchains' layer.
 RUN apt-get update && apt-get install -y --no-install-recommends yamllint && rm -rf /var/lib/apt/lists/*
 
