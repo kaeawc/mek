@@ -225,7 +225,7 @@ The App has these permissions and one event, `Pull request`:
 | Pull requests | read | the event, and whether the pull request is open and at which commit |
 
 GitHub adds Metadata, read, to every App. mek asks for each token with exactly these, for one repository.
-Writing to Actions comes with the step that starts `ci.yml`: the bisect of a red main (#40) asks for a
+`actions()` in a pipeline asks for the same token as the bisect, Actions write and Contents read, to start a workflow and read its run; until the App may write to Actions, its job has no answer and says so. Writing to Actions comes with the step that starts `ci.yml`: the bisect of a red main (#40) asks for a
 token of its own, with Actions write and Contents read, and nothing calls it until the App may write to
 Actions and `ci.yml` takes `job`, `ref` and `test` inputs. Writing to Issues comes with the issue for a red
 main (#41): its report asks for a token of its own, with Actions read, Issues write and Pull requests read,

@@ -38,6 +38,7 @@ impl Accounts {
     pub async fn verify(&self, link: &str) -> Result<(), Refused> {
         let kept = self.take_link(link, Purpose::Verify, self.policy.verify_life).await?;
         self.store.set_verified(&kept.account, self.now_ms()).await?;
+        self.record(&kept.account, crate::store::EventKind::Verified, None, None).await;
         self.store.drop_mail_tokens(&kept.account, Purpose::Verify).await?;
         Ok(())
     }
@@ -91,6 +92,7 @@ impl Accounts {
         self.store.drop_mail_tokens(&account.id, Purpose::Reset).await?;
         self.sign_in_address.give_back(account.email.as_str());
         self.notify(|l| l.password_changed(&account.email));
+        self.record(&account.id, crate::store::EventKind::PasswordChanged, None, None).await;
         tracing::info!(account = %account.id, "password reset");
         Ok(())
     }

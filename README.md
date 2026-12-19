@@ -124,6 +124,11 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `POST /api/account/passkeys/remove` | public | `{"id": "..."}` in sudo mode: 204, or 404 |
 | `POST /api/account/passkey/challenge` | public | `{"for": "signin" \| "code" \| "sudo"}`: the options for `navigator.credentials.get()`, for a sign-in without a password (rate-limited per network), the second step of one with (its challenge cookie) or sudo mode; good for 5 minutes, once |
 | `POST /api/account/passkey/signin` | public | `{"credential": <the browser's toJSON()>}`: a session from a passkey that verified its person, with no code asked. `/signin/code` and `/sudo` take `{"passkey": ...}` too |
+| `GET /api/account/sessions` | public | the signed-in account's sessions: an id, the device's label (`"Firefox on macOS"`), the network, when it started and was last used, and which is the asking one |
+| `POST /api/account/sessions/end` | public | `{"id": "..."}`: ends that session (204), or 404 |
+| `POST /api/account/sessions/end-others` | public | ends every session of the account but the asking one: `{"ended": n}` |
+| `GET /api/account/events` | public | the signed-in account's security log, newest first, the latest 100 of 90 days: sign-ins, wrong passwords, sign-outs, ended sessions and security changes, with the network and device |
+| `POST /api/account/delete` | public | `{"confirm": "<the account's address>"}` in sudo mode: deletes the account and everything kept for it, mails the owner and clears the cookie (204); 400 `confirm` if the address differs |
 | `POST /api/account/verify` | public | `{"token": "..."}` from the link mek mailed at sign-up: the address is verified (204), or 400 `bad_link` for a link that is wrong, used or over a day old |
 | `POST /api/account/verify/resend` | public | mails the signed-in account a new verification link (202); 3 mails per address per 20 minutes |
 | `POST /api/account/reset/start` | public | `{"email": "..."}`: 202 whether or not the address has an account; if it has, a reset link good for an hour is mailed to it. Rate-limited per network and per address |

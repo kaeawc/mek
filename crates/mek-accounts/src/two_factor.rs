@@ -150,6 +150,7 @@ impl Accounts {
         let (codes, digests) = recovery::generate().map_err(failed)?;
         self.store.enable_totp(&account.id, &key.seal(totp.bytes(), &account.id).map_err(failed)?, step, self.now_ms(), &digests).await?;
         self.notify(|l| l.two_factor_on(&account.email));
+        self.record(&account.id, crate::store::EventKind::TwoFactorOn, None, None).await;
         Ok(codes)
     }
 
@@ -158,6 +159,7 @@ impl Accounts {
         let (account, _) = self.in_sudo(token).await?;
         self.store.disable_two_factor(&account.id).await?;
         self.notify(|l| l.two_factor_off(&account.email));
+        self.record(&account.id, crate::store::EventKind::TwoFactorOff, None, None).await;
         Ok(())
     }
 
@@ -170,6 +172,7 @@ impl Accounts {
         let (codes, digests) = recovery::generate().map_err(failed)?;
         self.store.set_recovery(&account.id, &digests).await?;
         self.notify(|l| l.recovery_codes(&account.email));
+        self.record(&account.id, crate::store::EventKind::RecoveryCodes, None, None).await;
         Ok(codes)
     }
 }

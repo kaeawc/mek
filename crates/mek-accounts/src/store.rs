@@ -39,6 +39,74 @@ pub struct Session {
     pub seen_ms: u64,
     /// When its person last proved it was them, by password or second factor: sudo mode.
     pub sudo_ms: Option<u64>,
+    /// The browser and system it signed in from, as a short label (`Firefox on macOS`).
+    pub agent: Option<String>,
+    /// The network it signed in from: an IPv4 address or an IPv6 /64.
+    pub network: Option<String>,
+}
+
+/// What the security log records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EventKind {
+    SignIn,
+    /// A wrong password for the account.
+    SignInFailed,
+    SignOut,
+    /// A session ended from another, or every other ended.
+    SessionEnded,
+    Verified,
+    PasswordChanged,
+    TwoFactorOn,
+    TwoFactorOff,
+    RecoveryCodes,
+    PasskeyAdded,
+    PasskeyRemoved,
+}
+
+impl EventKind {
+    const ALL: [EventKind; 11] = [
+        EventKind::SignIn,
+        EventKind::SignInFailed,
+        EventKind::SignOut,
+        EventKind::SessionEnded,
+        EventKind::Verified,
+        EventKind::PasswordChanged,
+        EventKind::TwoFactorOn,
+        EventKind::TwoFactorOff,
+        EventKind::RecoveryCodes,
+        EventKind::PasskeyAdded,
+        EventKind::PasskeyRemoved,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventKind::SignIn => "signin",
+            EventKind::SignInFailed => "signin_failed",
+            EventKind::SignOut => "signout",
+            EventKind::SessionEnded => "session_ended",
+            EventKind::Verified => "verified",
+            EventKind::PasswordChanged => "password_changed",
+            EventKind::TwoFactorOn => "two_factor_on",
+            EventKind::TwoFactorOff => "two_factor_off",
+            EventKind::RecoveryCodes => "recovery_codes",
+            EventKind::PasskeyAdded => "passkey_added",
+            EventKind::PasskeyRemoved => "passkey_removed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<EventKind> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+/// One entry of an account's security log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub account: String,
+    pub at_ms: u64,
+    pub kind: EventKind,
+    pub network: Option<String>,
+    pub agent: Option<String>,
 }
 
 /// An account's authenticator app. Its secrets are sealed ([`crate::seal`]).
@@ -255,6 +323,24 @@ pub trait Store: Send + Sync {
 
     /// Takes a challenge: it is gone after this.
     fn take_passkey_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<PasskeyChallenge>, StoreError>>;
+
+    /// An account's sessions, newest first.
+    fn sessions<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Session>, StoreError>>;
+
+    /// Notes where a session signed in from.
+    fn describe<'a>(&'a self, digest: &'a Digest, agent: &'a str, network: &'a str) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// Adds to the security log, and drops the account's entries from before `stale_before_ms`.
+    fn log<'a>(&'a self, event: &'a Event, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// The account's latest `limit` entries, newest first.
+    fn events<'a>(&'a self, account: &'a str, limit: u32) -> BoxFut<'a, Result<Vec<Event>, StoreError>>;
+
+    /// Whether the account signed in from `agent` since `since_ms`.
+    fn known_agent<'a>(&'a self, account: &'a str, agent: &'a str, since_ms: u64) -> BoxFut<'a, Result<bool, StoreError>>;
+
+    /// Deletes an account and everything kept for it. Answers whether it was there.
+    fn delete_account<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>>;
 }
 
 /// Accounts in memory, for tests and a server without a database: lost on a restart.
@@ -274,6 +360,7 @@ struct Mem {
     terms: HashMap<String, Term>,
     passkeys: Vec<Passkey>,
     passkey_challenges: HashMap<Digest, PasskeyChallenge>,
+    events: Vec<Event>,
 }
 
 impl MemStore {
@@ -548,6 +635,70 @@ impl Store for MemStore {
     fn take_passkey_challenge<'a>(&'a self, digest: &'a Digest) -> BoxFut<'a, Result<Option<PasskeyChallenge>, StoreError>> {
         Box::pin(async move { Ok(lock(&self.inner).passkey_challenges.remove(digest)) })
     }
+
+    fn sessions<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Vec<Session>, StoreError>> {
+        Box::pin(async move {
+            let mut list: Vec<Session> = lock(&self.inner).sessions.values().filter(|s| s.account == account).cloned().collect();
+            list.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| a.digest.as_str().cmp(b.digest.as_str())));
+            Ok(list)
+        })
+    }
+
+    fn describe<'a>(&'a self, digest: &'a Digest, agent: &'a str, network: &'a str) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            if let Some(s) = lock(&self.inner).sessions.get_mut(digest) {
+                s.agent = Some(agent.to_owned());
+                s.network = Some(network.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn log<'a>(&'a self, event: &'a Event, stale_before_ms: u64) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if !m.accounts.contains_key(&event.account) {
+                return Err(StoreError::Store(format!("no account {}", event.account)));
+            }
+            m.events.retain(|e| e.account != event.account || e.at_ms >= stale_before_ms);
+            m.events.push(event.clone());
+            Ok(())
+        })
+    }
+
+    fn events<'a>(&'a self, account: &'a str, limit: u32) -> BoxFut<'a, Result<Vec<Event>, StoreError>> {
+        Box::pin(async move {
+            let m = lock(&self.inner);
+            let take = usize::try_from(limit).unwrap_or(usize::MAX);
+            Ok(m.events.iter().rev().filter(|e| e.account == account).take(take).cloned().collect())
+        })
+    }
+
+    fn known_agent<'a>(&'a self, account: &'a str, agent: &'a str, since_ms: u64) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            Ok(lock(&self.inner)
+                .events
+                .iter()
+                .any(|e| e.account == account && e.kind == EventKind::SignIn && e.at_ms >= since_ms && e.agent.as_deref() == Some(agent)))
+        })
+    }
+
+    fn delete_account<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            let was = m.accounts.remove(id).is_some();
+            m.sessions.retain(|_, s| s.account != id);
+            m.totp.remove(id);
+            m.recovery.remove(id);
+            m.challenges.retain(|_, c| c.account != id);
+            m.mail_tokens.retain(|_, t| t.account != id);
+            m.terms.remove(id);
+            m.passkeys.retain(|p| p.account != id);
+            m.passkey_challenges.retain(|_, c| c.account.as_deref() != Some(id));
+            m.events.retain(|e| e.account != id);
+            Ok(was)
+        })
+    }
 }
 
 /// The store's contract, for the memory store here and Postgres in the e2e tests.
@@ -574,7 +725,15 @@ pub mod conformance {
 
     /// `digest` is one letter, made 64 long as a real one is.
     fn session(digest: &str, account: &str) -> Session {
-        Session { digest: Digest::stored(digest.repeat(64)), account: account.into(), created_ms: 2_000, seen_ms: 2_000, sudo_ms: None }
+        Session {
+            digest: Digest::stored(digest.repeat(64)),
+            account: account.into(),
+            created_ms: 2_000,
+            seen_ms: 2_000,
+            sudo_ms: None,
+            agent: None,
+            network: None,
+        }
     }
 
     pub async fn run(store: &dyn Store) {
@@ -589,6 +748,9 @@ pub mod conformance {
         a_term_is_picked_and_changed(store).await;
         passkeys_are_kept_counted_and_removed(store).await;
         a_passkey_challenge_is_taken_once_and_stale_ones_go(store).await;
+        sessions_are_listed_and_described(store).await;
+        the_security_log_keeps_recent_entries(store).await;
+        an_account_is_deleted_with_everything_kept_for_it(store).await;
     }
 
     /// A credential id is kept once across accounts; a counter only goes forward, or stays 0.
@@ -779,6 +941,61 @@ pub mod conformance {
         assert!(store.session(&other.digest).await.expect("session").is_some(), "another account's stays");
         assert_eq!(store.end_all("c3a1", None).await.expect("end all"), 1);
         assert!(store.session(&a.digest).await.expect("session").is_none());
+    }
+
+    /// Sessions are listed per account and say where they signed in from.
+    pub async fn sessions_are_listed_and_described(store: &dyn Store) {
+        store.create(&account("s5a1", "hedy@example.com")).await.expect("create");
+        store.create(&account("s5a2", "mae@example.com")).await.expect("create");
+        let mut later = session("g", "s5a1");
+        later.created_ms = 3_000;
+        for s in [&session("f", "s5a1"), &later, &session("h", "s5a2")] {
+            store.start(s).await.expect("start");
+        }
+        store.describe(&later.digest, "Firefox on macOS", "192.0.2.7").await.expect("describe");
+        let list = store.sessions("s5a1").await.expect("list");
+        assert_eq!(list.iter().map(|s| s.created_ms).collect::<Vec<_>>(), [3_000, 2_000], "newest first, this account's");
+        assert_eq!((list[0].agent.as_deref(), list[0].network.as_deref()), (Some("Firefox on macOS"), Some("192.0.2.7")));
+        assert_eq!(list[1].agent, None);
+    }
+
+    /// The log keeps an account's entries, newest first, drops stale ones, and knows an agent seen.
+    pub async fn the_security_log_keeps_recent_entries(store: &dyn Store) {
+        store.create(&account("l6a1", "lin@example.com")).await.expect("create");
+        let event = |at, kind, agent: Option<&str>| super::Event {
+            account: "l6a1".into(),
+            at_ms: at,
+            kind,
+            network: Some("192.0.2.8".into()),
+            agent: agent.map(str::to_owned),
+        };
+        store.log(&event(1_000, super::EventKind::SignIn, Some("Safari on iOS")), 0).await.expect("log");
+        store.log(&event(5_000, super::EventKind::SignIn, Some("Chrome on Windows")), 0).await.expect("log");
+        store.log(&event(6_000, super::EventKind::PasswordChanged, None), 2_000).await.expect("log, dropping the stale");
+        let list = store.events("l6a1", 10).await.expect("events");
+        assert_eq!(list.iter().map(|e| e.at_ms).collect::<Vec<_>>(), [6_000, 5_000], "newest first, the stale gone");
+        assert_eq!(list[0], event(6_000, super::EventKind::PasswordChanged, None));
+        assert_eq!(store.events("l6a1", 1).await.expect("events").len(), 1);
+        assert!(store.known_agent("l6a1", "Chrome on Windows", 4_000).await.expect("known"));
+        assert!(!store.known_agent("l6a1", "Chrome on Windows", 5_001).await.expect("known"), "before the window");
+        assert!(!store.known_agent("l6a1", "Safari on iOS", 0).await.expect("known"), "dropped");
+        assert!(store.log(&event(7_000, super::EventKind::SignIn, None), 0).await.is_ok());
+    }
+
+    /// Deleting an account takes everything with it.
+    pub async fn an_account_is_deleted_with_everything_kept_for_it(store: &dyn Store) {
+        store.create(&account("d7a1", "joan@example.com")).await.expect("create");
+        store.start(&session("k", "d7a1")).await.expect("start");
+        let ev = super::Event { account: "d7a1".into(), at_ms: 1, kind: super::EventKind::SignIn, network: None, agent: None };
+        store.log(&ev, 0).await.expect("log");
+        assert!(store.delete_account("d7a1").await.expect("delete"));
+        assert!(!store.delete_account("d7a1").await.expect("delete again"));
+        assert_eq!(store.by_id("d7a1").await.expect("read"), None);
+        assert_eq!(store.session(&session("k", "d7a1").digest).await.expect("read"), None);
+        assert_eq!(store.events("d7a1", 10).await.expect("events"), []);
+        let email = Email::parse("joan@example.com").expect("an address");
+        assert_eq!(store.by_email(&email).await.expect("read"), None);
+        store.create(&account("d7a2", "joan@example.com")).await.expect("the address is free again");
     }
 }
 
