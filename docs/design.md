@@ -299,6 +299,7 @@ environment or imports. No function takes a version, a URL, a secret or a shell 
 | `provenance()` | which changed lines a proven tool call wrote, and which are unaccounted; neutral always ([verification/provenance.md](verification/provenance.md)) | mek's provenance log, no machine |
 | `format({ files, workspace })` | rustfmt: `files` alone, or else every package of the workspace at once (`mek tool fmt`; simee's 44 packages in 4.0 s on 4 cores against `cargo fmt --check`'s 14.5 s, measured 2026-12-19 in a cloud container) | the repository's toolchain |
 | `lint({ features, target, ... })` | clippy, warnings fail; takes the build options below | the toolchain |
+| `clippy({ sets, packages })` | clippy, warnings fail, for every target and feature set in one job (`mek tool clippy`), linting only what each crate's inputs changed: see [`clippy()`](#clippy) | the toolchain |
 | `check({ packages, target, locked, ... })` | `cargo check`, for a target nothing else builds (`wasm32-unknown-unknown`); takes the build options below. `locked: true` checks only that `Cargo.lock` is in step with the manifests (`cargo metadata --locked`, nothing compiled) and takes only `workspace` | the toolchain |
 | `docs({ features, ... })` | rustdoc, broken links fail; takes the build options below | the toolchain |
 | `test({ features, packages, env, profile, threads, ignored, filter, partition, workspace })` | the tests; `ignored` is `"only"` or `"include"`, `filter` a nextest filterset, `threads` 1 to 64, `partition` `"m/n"` runs every n-th test from the m-th (nextest's `count:`), so n machines share one build's tests | nextest |
@@ -328,6 +329,58 @@ pass cargo (#163):
 - `env`: the build's environment, by name, such as `LIBSQLITE3_SYS_USE_PKG_CONFIG`. No `CARGO*`, `RUSTC*`, `RUSTFLAGS`,
   `PATH`, `HOME` or `LD_PRELOAD`, and no value with `://`.
 - `workspace`: the directory of another workspace in the repository, such as `desktop`; the root's by default.
+
+### `clippy()`
+
+`lint()` is one command: simee's pull requests ran it six times, each on its own target directory and each over the
+whole workspace, so a change to one crate built every dependency again per target and linted every crate in each.
+`clippy({ sets, packages })` is one job for all of them (#341):
+
+```js
+await clippy({
+  when: linux,
+  packages: p.reach.crates, // the crates the change reaches: `plan({ reach: true })`
+  sets: [
+    { name: "linux", profile: "ci" },
+    { name: "codecs", profile: "ci", features: codecs },
+    { name: "mac", profile: "ci", target: "aarch64-apple-darwin", noDefaultFeatures: true, cfg: ["simee_no_apple_sdk"] },
+    { name: "windows", profile: "ci", target: "x86_64-pc-windows-msvc", noDefaultFeatures: true },
+  ],
+});
+```
+
+A set takes `lint`'s options (`features`, `noDefaultFeatures`, `profile`, `target`, `cfg`, `env`, `workspace`) and a `name`,
+which diagnostics carry (`= mek: in crate `x`, set `mac` (aarch64-apple-darwin, ...)` after clippy's own text). `exhaustive:
+true` lints every crate in that set. `packages` is the crates to lint; without it, the workspace's. A set's `env` is the
+set's own, so two sets can differ in it.
+
+What it does, in `mek tool clippy` on one machine and one target directory:
+
+- **Keys.** For each set, cargo's unit graph (`--unit-graph`, compiles nothing) gives every unit below a crate: each
+  dependency's version, features, profile and target. A crate's key is that graph, the source of the crate and of every path
+  dependency below it, rustc's and clippy's version, and `Cargo.toml`, `clippy.toml`, `rust-toolchain` and
+  `.cargo/config.toml` of the workspace and above it.
+- **One lint per key.** The sets run in order; a crate is linted in the first set that gives it its key and skipped in the
+  later sets that give it the same, and not at all when a stamp (a file named by the key, in the warm slot's `CARGO_HOME`)
+  says it passed with this key. A stamp is written only when the set's whole clippy passed, so a failure is never reused.
+  The sets share one target directory, so a unit that two graphs have in common is built once.
+- **A target only where it can differ.** The key holds the target, the `--cfg` names and the set's environment only for a
+  crate that can tell them apart: its source or a path dependency's names an operating system, `unix`, `windows`, a
+  `target_*` or one of the set's own cfgs inside a `cfg`, `cfg_attr` or `cfg!`, or reads a variable of the set's `env` with
+  `env!`; or it has a build script, a `[target.*]` table, or names an API whose types change with the platform (`libc::`,
+  `c_long`, `std::os::`). Every other crate has the same key on every target, and its unit graph is the same unless a
+  target-specific dependency differs, which is in the key too. one-unit's `platforms` answers the same question for macOS and
+  Linux (`plan({ reach })`); the scan here has no target list, so Windows and aarch64 Linux are covered the same way.
+- **Features.** A crate whose unit graph is the same with and without a feature set is linted once, by the same rule. The
+  default run is not redundant beside the codec run in general: features add code, and a lint can be in the code the
+  default run compiles and not in the codec run's (an import only a feature uses, `cfg(not(feature = ...))`). What is
+  provably redundant is a crate with the same units in both. On simee (4e5dbd7, a 4-core VM, 2026-12-19; the two sets of
+  its `ci.yml`), 43 of 53 crates have the same key: `mek tool clippy` names each `same inputs as in set linux`. The other 10
+  differ, and 4 of them (`simee-api`, `simee-api-stream`, `simee-camera`, `simee-mcp`) have `cfg(not(feature = ...))`
+  code that only the default run compiles: `grep -rnE 'not\((any\(|all\()?feature' <crate>`.
+- **Diagnostics** are clippy's own, as `cargo clippy --message-format=json` renders them, with the crate and the set named.
+
+Exit codes are the other tools': 0 passed, 1 a lint failed, 2 couldn't check (a graph or a toolchain is missing).
 
 A function that needs more than one command runs `mek tool` on the machine, mek's own code (`apps/mek/src/cmd/tool.rs`),
 never a script of the repository's. Each function's command is built from its options in `crates/mek-github/src/commands.rs`.
