@@ -94,6 +94,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /daemon/provenance/checkpoint` | public | the provenance log's signed checkpoint and public key; the daemon token, as above |
 | `GET /daemon/provenance/receipts/{index}` | public | an entry's receipt in the current checkpoint; the daemon token, as above |
 | `GET /machine/jobs/{id}` | public | a machine's job spec (`mek_machines::job`), for the job's own token (an HMAC of its id); a 404 for any other token or an unknown job, and until `MEK_MACHINE_SECRET` is set |
+| `GET /machine/seats/{machine}` | public | which job a reused machine (a warm slot or a spare) was started for, with that job's token and spec, for the machine's own token (an HMAC of its id); a 404 as above |
 | `POST /machine/jobs/{id}/log` | public | the next piece of the job's log, at most 256 KiB; the job's token, as above |
 | `POST /machine/jobs/{id}/report` | public | the job's end: how it ended, its exit code, a summary and each phase's time; the first report counts. The job's token, as above |
 | `POST /runner/claim` | public | a runner asks for work: `{"free": n, "running": [ids]}`, held up to 25 s (less than the request timeout), answered with a job's id and environment and the jobs to stop; the runner's token (`Bearer name:hmac`), and a 404 for any other, and until `MEK_RUNNER_SECRET` and `MEK_RUNNERS` are set |

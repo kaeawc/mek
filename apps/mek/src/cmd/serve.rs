@@ -354,7 +354,8 @@ async fn machines(
     let provider = mek_machines::FlyProvider::new(http, clock.clone(), &app, &token, template)
         .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?
         .with_slots(Arc::new(mek_machines::slots::Slots::new(plans.clone())))
-        .with_spares(spares);
+        .with_spares(spares)
+        .with_seats(board.clone(), &server);
     let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
     let dispatcher = mek_machines::dispatch::Dispatcher::new(provider, bookings, board, clock.clone(), ids, &server);
     let slotted: Vec<&String> = plans.keys().collect();

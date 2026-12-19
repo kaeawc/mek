@@ -47,6 +47,17 @@ pub(crate) async fn spec(State(state): State<AppState>, Path(id): Path<String>, 
     }
 }
 
+/// `GET /machine/seats/{machine}`: which job reused machine `machine` was started for, with that job's token and
+/// spec, for the machine's own token ([`Board::seated`]). Anything else is refused as an unknown job is.
+pub(crate) async fn seat(State(state): State<AppState>, Path(machine): Path<String>, headers: HeaderMap) -> Response {
+    let Some(board) = board(&state) else { return refused() };
+    let presented = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    match presented.and_then(|presented| board.seated(&machine, presented)) {
+        Some(seat) => Json(seat).into_response(),
+        None => refused(),
+    }
+}
+
 /// `POST /machine/jobs/{id}/log`: the next piece of the log, at most [`MAX_PIECE`] bytes.
 pub(crate) async fn log(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Response {
     let Some(board) = board(&state) else { return refused() };
@@ -145,6 +156,29 @@ mod tests {
             assert_eq!(r.status(), StatusCode::NO_CONTENT);
         }
         assert_eq!(posted.report(Duration::from_secs(1)).await, Some(report));
+    }
+
+    #[tokio::test]
+    async fn a_reused_machine_asks_for_its_seat_with_its_own_token() {
+        let board = Arc::new(Board::new(b"secret".to_vec()));
+        let posted = board.post(spec("aaaaaaa1"));
+        board.seat("148e21ea7e5089", "aaaaaaa1");
+        let app = app(board.clone());
+        let mine = board.machine_token("148e21ea7e5089");
+        let r = app.clone().oneshot(req("GET", "/machine/seats/148e21ea7e5089", Some(&mine), Body::empty())).await.expect("seat");
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.expect("body");
+        let seat: job::Seat = serde_json::from_slice(&body).expect("seat");
+        assert_eq!((seat.job.as_str(), seat.token.as_str(), seat.spec), ("aaaaaaa1", posted.token.as_str(), spec("aaaaaaa1")));
+
+        let other = board.machine_token("2c8f9a1b7d3e46");
+        for token in [None, Some("nope"), Some(other.as_str()), Some(posted.token.as_str())] {
+            let r = app.clone().oneshot(req("GET", "/machine/seats/148e21ea7e5089", token, Body::empty())).await.expect("call");
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{token:?}");
+        }
+        board.forget("aaaaaaa1");
+        let r = app.oneshot(req("GET", "/machine/seats/148e21ea7e5089", Some(&mine), Body::empty())).await.expect("call");
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "the job is over");
     }
 
     #[tokio::test]

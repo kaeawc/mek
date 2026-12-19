@@ -55,9 +55,14 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
   fetched with the job's token in git's environment, hooks off. On simee, 30 commits and 293 files apart, the move
   took 2.0 s against 5.2 s for the tarball (2026-12-19, a cloud dev container); a slot's first checkout 6.7 s. The
   job gets a `.git`. When git fails, the tarball.
-- **Between jobs** the machine is stopped, not removed. The next job updates its config (the job's environment,
-  with `skip_launch`) and starts it: the image is already on its host, and the build is warm. The rest of the
-  machine's disk starts clean every time.
+- **Between jobs** the machine is stopped, not removed, and its config names no job: only mek's address and the
+  machine's own token (`MEK_MACHINE_TOKEN`, an HMAC of its id). The next job is noted on mek's board for that
+  machine, its label goes on with Fly's metadata call, and the machine is started as it is; `mek job` asks
+  `GET /machine/seats/{machine}` which job it was started for and gets the job's token and spec in one answer.
+  Only a config that differs (a new image after a deploy, another size) is updated first, with `skip_launch`:
+  Fly applies an update before it starts the machine, 2.5 s of a 3.6 s start on simee (2026-12-19). The image is
+  already on its host, and the build is warm. The rest of the machine's disk starts clean every time. A spare is
+  moved to that config when mek starts, and started for no job then: `mek job` finds no seat and ends.
 - **Which jobs:** only the functions that build: cargo's (`check`, `coverage`, `docs`, `features`, `lint`, `test`)
   and `bazel`, whose `~/.cache` (Bazel's output base and repository cache) is the volume's `home-cache`, kept between
   jobs. An Android build also outgrows a machine's 8 GB root file system: simee's ran out of room extracting the JDK

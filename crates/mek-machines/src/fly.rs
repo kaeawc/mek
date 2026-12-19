@@ -101,6 +101,8 @@ pub struct FlyProvider<H> {
     slots: Option<std::sync::Arc<Slots>>,
     /// The spare machines, as slots with no volume of the one pool [`SPARE_POOL`].
     spares: Option<Slots>,
+    /// Where a reused machine learns its job ([`FlyProvider::with_seats`]); `None`: each job updates its config.
+    seats: Option<(std::sync::Arc<crate::board::Board>, String)>,
 }
 
 /// The pool every spare machine is a slot of.
@@ -143,7 +145,7 @@ impl<H: Http> FlyProvider<H> {
         let scheme = if token.starts_with("FlyV1 ") || token.starts_with("Bearer ") { "" } else { "Bearer " };
         let mut auth = HeaderValue::from_str(&format!("{scheme}{token}")).map_err(|_| ConfigError::Token)?;
         auth.set_sensitive(true);
-        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned(), slots: None, spares: None })
+        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned(), slots: None, spares: None, seats: None })
     }
 
     /// Keeps `count` spare machines for jobs with no slot (none when 0).
@@ -196,6 +198,25 @@ impl<H: Http> FlyProvider<H> {
         config["init"] = json!({ "entrypoint": [PREWARM], "cmd": [] });
         match self.slot_machine(name).await? {
             None => self.create(json!({ "region": self.template.region, "config": config })).await.map(Some),
+            // With seats, the spare gets a job's config now, so its first job needs no update: started for no job,
+            // `mek job` finds no seat and ends.
+            Some(m) if m.state() == State::Stopped && self.seats.is_some() => {
+                let id = MachineId(m.id.clone());
+                check_id(&id)?;
+                let config = self.seat_config(&job, (name, None), &id.0)?;
+                if seatable(&m, &config) {
+                    return Ok(None);
+                }
+                let a = self.call(Method::POST, &format!("/{id}"), Some(json!({ "config": config, "skip_launch": true }))).await?;
+                if a.status != 200 {
+                    return Err(ProviderError::Failed(format!("updating spare {id} answered {}", a.status)));
+                }
+                let a = self.start_updated(&id, &a, PREWARM_WAIT_SECS).await?;
+                if a.status != 200 {
+                    return Err(ProviderError::Failed(format!("starting spare {id} answered {}", a.status)));
+                }
+                Ok(Some(id))
+            }
             Some(m) if m.state() == State::Stopped && m.image() != Some(self.template.image.as_str()) => {
                 let id = MachineId(m.id.clone());
                 check_id(&id)?;
@@ -211,6 +232,32 @@ impl<H: Http> FlyProvider<H> {
             }
             Some(_) => Ok(None),
         }
+    }
+
+    /// Starts a reused machine (a slot or a spare) without a config update when its config is already what a job
+    /// needs: the image, the size, the volume, and an environment with no job in it, only the machine's own token
+    /// (`MEK_MACHINE_TOKEN`). `mek job` asks `board` which job it was started for (`GET /machine/seats/{id}`).
+    /// Fly applies an update before it will start the machine: 2.5 s of a 3.6 s start on simee's warm slot
+    /// (2026-12-19). The job's token stays out of the machine's config, where the app's readers could see it.
+    #[must_use]
+    pub fn with_seats(mut self, board: std::sync::Arc<crate::board::Board>, server: &str) -> Self {
+        self.seats = Some((board, server.to_owned()));
+        self
+    }
+
+    /// The config of reused machine `id` for `job`: [`Self::config`] with the job's id and token taken out of the
+    /// environment and the machine's token and mek's address put in, so the same config serves each job after it.
+    fn seat_config(&self, job: &Job, slot: (&str, Option<&str>), id: &str) -> Result<serde_json::Value, ProviderError> {
+        let Some((board, server)) = &self.seats else { return self.config(job, Some(slot)) };
+        let mut config = self.config(job, Some(slot))?;
+        if let Some(env) = config["env"].as_object_mut() {
+            for name in ["MEK_JOB", "MEK_JOB_TOKEN", "MEK_TIME_LIMIT"] {
+                env.remove(name);
+            }
+            env.insert("MEK_URL".to_owned(), json!(server));
+            env.insert("MEK_MACHINE_TOKEN".to_owned(), json!(board.machine_token(id)));
+        }
+        Ok(config)
     }
 
     /// Gives the repositories of `slots` warm slots.
@@ -363,7 +410,16 @@ impl<H: Http> FlyProvider<H> {
                 return Err(ProviderError::Refused(format!("slot machine {id} is busy")));
             }
         }
-        let update = json!({ "config": self.config(job, Some((&name, volume.as_deref())))?, "skip_launch": true });
+        let mut config = self.config(job, Some((&name, volume.as_deref())))?;
+        if let Some((board, _)) = &self.seats {
+            config = self.seat_config(job, (&name, volume.as_deref()), &id.0)?;
+            // Before the start: the machine's first question has its answer.
+            board.seat(&id.0, &job.id);
+            if seatable(&m, &config) {
+                return self.start_seated(&id, job).await;
+            }
+        }
+        let update = json!({ "config": config, "skip_launch": true });
         // With `skip_launch`, an update that got no answer started nothing.
         let a = self.call(Method::POST, &format!("/{id}"), Some(update)).await.map_err(refused)?;
         if a.status != 200 {
@@ -372,6 +428,27 @@ impl<H: Http> FlyProvider<H> {
         let a = self.start_updated(&id, &a, UPDATE_WAIT_SECS).await?;
         match a.status {
             200 => Ok(id),
+            s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("starting slot machine {id} answered {s}"))),
+            s => Err(ProviderError::Refused(format!("starting slot machine {id} answered {s}"))),
+        }
+    }
+
+    /// Starts reused machine `id`, whose config is already the job's, with no update: the job's label goes on with
+    /// Fly's metadata call, which neither updates nor restarts the machine, at the same time as the start. A label
+    /// that didn't go on is only logged: the machine runs its job, and the sweep may stop it early.
+    async fn start_seated(&self, id: &MachineId, job: &Job) -> Result<MachineId, ProviderError> {
+        let (label_path, start_path) = (format!("/{id}/metadata/{JOB_KEY}"), format!("/{id}/start"));
+        let label = self.call(Method::POST, &label_path, Some(json!({ "value": job.id })));
+        let start = self.call(Method::POST, &start_path, None);
+        let (labeled, started) = tokio::join!(label, start);
+        match labeled {
+            Ok(a) if (200..300).contains(&a.status) => {}
+            Ok(a) => tracing::warn!(machine = %id, job = %job.id, status = a.status, "the job's label didn't go on the machine"),
+            Err(e) => tracing::warn!(machine = %id, job = %job.id, error = %e, "the job's label didn't go on the machine"),
+        }
+        let a = started.map_err(refused)?;
+        match a.status {
+            200 => Ok(id.clone()),
             s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("starting slot machine {id} answered {s}"))),
             s => Err(ProviderError::Refused(format!("starting slot machine {id} answered {s}"))),
         }
@@ -538,6 +615,36 @@ impl<H: Http> List for FlyProvider<H> {
     }
 }
 
+/// Whether machine `m` already has what `config` asks for, so it can start for a job without an update: the same
+/// image, size, volume, program and environment.
+fn seatable(m: &Machine, config: &serde_json::Value) -> bool {
+    let Some(c) = m.config.as_ref() else { return false };
+    let env: Option<std::collections::BTreeMap<String, String>> = serde_json::from_value(config["env"].clone()).ok();
+    let guest = c.guest.as_ref().map(|g| (g.cpu_kind.as_str(), u64::from(g.cpus), g.memory_mb));
+    let wanted = (
+        config["guest"]["cpu_kind"].as_str().unwrap_or_default(),
+        config["guest"]["cpus"].as_u64().unwrap_or(0),
+        config["guest"]["memory_mb"].as_u64().unwrap_or(0),
+    );
+    let volume = config["mounts"][0]["volume"].as_str();
+    config["image"].as_str() == Some(c.image.as_str())
+        && guest == Some(wanted)
+        && env.as_ref() == Some(&c.env)
+        && m.volume() == volume
+        && c.init
+            .as_ref()
+            .is_some_and(|init| ["entrypoint", "cmd"].iter().all(|k| empty_as_null(&init[k]) == empty_as_null(&config["init"][k])))
+}
+
+/// A config value, with an empty list or a missing one as the same: Fly may answer either for what wasn't set.
+fn empty_as_null(v: &serde_json::Value) -> Option<&serde_json::Value> {
+    match v {
+        serde_json::Value::Null => None,
+        serde_json::Value::Array(a) if a.is_empty() => None,
+        other => Some(other),
+    }
+}
+
 /// What a call to Fly's API is, by its method and path below the app: a start's steps are named by it.
 fn step_name(method: &Method, path: &str) -> &'static str {
     let path = path.split('?').next().unwrap_or_default();
@@ -551,6 +658,7 @@ fn step_name(method: &Method, path: &str) -> &'static str {
         (Some("machines"), Some(_), Some("start")) => "start",
         (Some("machines"), Some(_), Some("wait")) => "wait",
         (Some("machines"), Some(_), Some("stop")) => "stop",
+        (Some("machines"), Some(_), Some("metadata")) => "label",
         _ => "other",
     }
 }
@@ -597,6 +705,10 @@ struct Config {
     guest: Option<Guest>,
     #[serde(default)]
     mounts: Vec<Mount>,
+    #[serde(default)]
+    env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    init: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -628,6 +740,8 @@ struct Guest {
     cpu_kind: String,
     #[serde(default)]
     cpus: u32,
+    #[serde(default)]
+    memory_mb: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1079,6 +1193,64 @@ mod tests {
         assert_eq!((warmed, failed.len()), (0, 1));
         let sent: Vec<String> = lock(&fly.sent).iter().map(|s| s.1.clone()).collect();
         assert_eq!(sent.len(), 4, "no second start: {sent:?} {failed:?}");
+    }
+
+    #[test]
+    fn a_seated_slot_starts_its_next_job_with_no_update() {
+        let (fly, _, p, _slots) = slotted();
+        let board = Arc::new(crate::board::Board::new(b"a secret of thirty-two characters".to_vec()));
+        let p = p.with_seats(board.clone(), "https://mek.example");
+        let id = "5683d920b1e08e";
+        let spec = |job: &str| crate::job::Spec {
+            id: job.to_owned(),
+            function: "lint".to_owned(),
+            source: crate::job::Source::Tarball { url: "u".to_owned(), token: "t".to_owned(), commit: "c".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
+            argv: vec!["true".to_owned()],
+            env: std::collections::BTreeMap::new(),
+            time_limit_secs: 60,
+        };
+
+        // Its config names an older job: one update, to a config with no job in it.
+        let _job2 = board.post(spec("job2"));
+        fly.answer(200, json!([slot_machine("stopped")]));
+        fly.answer(200, json!({ "id": id }));
+        fly.answer(200, json!({ "ok": true }));
+        assert_eq!(ready(p.start(&pooled("job2"))), Ok(MachineId(id.to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let config = body(&sent[1])["config"].clone();
+        let env = config["env"].as_object().expect("env");
+        assert!(!env.contains_key("MEK_JOB") && !env.contains_key("MEK_JOB_TOKEN"), "{env:?}");
+        assert_eq!(env["MEK_MACHINE_TOKEN"], json!(board.machine_token(id)));
+        assert_eq!(env["MEK_URL"], json!("https://mek.example"));
+        assert_eq!(board.seated(id, &board.machine_token(id)).map(|s| s.job), Some("job2".to_owned()));
+
+        // The next job: the config is already right, so only the label and the start.
+        board.forget("job2");
+        fly.answer(200, json!({}));
+        ready(p.stop(&MachineId(id.to_owned()))).expect("stop");
+        let _job3 = board.post(spec("job3"));
+        let mut stopped = slot_machine("stopped");
+        stopped["config"] = config;
+        fly.answer(200, stopped);
+        fly.answer(204, json!({}));
+        fly.answer(200, json!({ "ok": true }));
+        assert_eq!(ready(p.start(&pooled("job3"))), Ok(MachineId(id.to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let after: Vec<(String, String)> = sent[4..].iter().map(|s| (s.0.to_string(), s.1.clone())).collect();
+        let base = format!("https://api.machines.dev/v1/apps/simee-runners/machines/{id}");
+        assert_eq!(
+            after,
+            [
+                ("GET".to_owned(), base.clone()),
+                ("POST".to_owned(), format!("{base}/metadata/mek_job")),
+                ("POST".to_owned(), format!("{base}/start")),
+            ]
+        );
+        assert_eq!(body(&sent[5]), json!({ "value": "job3" }));
+        assert_eq!(board.seated(id, &board.machine_token(id)).map(|s| s.job), Some("job3".to_owned()));
     }
 
     #[test]
