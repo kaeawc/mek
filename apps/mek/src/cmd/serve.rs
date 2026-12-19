@@ -107,7 +107,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     let runners = runners(&clock);
     // `test({ on: "mac" })` on the tenants' own runners, through the same job routes.
-    let github_worker = match (github_worker, &machine_jobs, &runners, public_url()) {
+    let github_worker = match (github_worker, &machine_jobs, &runners, machine_url()) {
         (Some(worker), Some(board), Some(runners), Some(server)) => {
             let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
             let dispatcher = mek_machines::RunnerDispatcher::new(runners.clone(), board.clone(), ids, &server);
@@ -312,8 +312,8 @@ async fn machines(
         tracing::info!(?missing, "no machines: a pipeline's test() answers \"no machine\"");
         return Ok(None);
     };
-    let Some(server) = public_url() else {
-        tracing::warn!("no machines: neither MEK_PUBLIC_URL nor FLY_APP_NAME says where machines reach mek");
+    let Some(server) = machine_url() else {
+        tracing::warn!("no machines: none of MEK_MACHINE_URL, FLY_APP_NAME or MEK_PUBLIC_URL says where machines reach mek");
         return Ok(None);
     };
     let bookings = crate::backend::bookings_store(db)?;
@@ -410,10 +410,28 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `MEK_API_TOKENS`, for the settings routes and GitHub's check routes, when it is set and reads. A
 /// malformed one leaves them off and says why, by the entry's place, never its text: a wrong secret
 /// costs the routes, not the server.
-/// Where machines and runners reach mek: `MEK_PUBLIC_URL`, else the Fly app's own address.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Where people reach mek, for mailed links and passkeys: `MEK_PUBLIC_URL`, else the Fly app's own address.
 fn public_url() -> Option<String> {
-    let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    public_url_from(env_var)
+}
+
+fn public_url_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev")))
+}
+
+/// Where machines and runners reach mek: `MEK_MACHINE_URL`, else the Fly app's own address, else
+/// `MEK_PUBLIC_URL`. Not the public address first: that one sits behind Cloudflare Access, which answers a
+/// job's spec, log and report with a 302 to its sign-in page (2026-12-19, every runner call from 12:26 UTC).
+fn machine_url() -> Option<String> {
+    machine_url_from(env_var)
+}
+
+fn machine_url_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    var("MEK_MACHINE_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev"))).or_else(|| var("MEK_PUBLIC_URL"))
 }
 
 /// The runners on people's own computers (`/runner/claim`, #231): `MEK_RUNNER_SECRET` signs their tokens,
@@ -616,4 +634,29 @@ fn access(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::access
     };
     tracing::info!(team = %settings.team, admins = settings.admins.len(), "/, /app/ and /admin/ only for an admin signed in through Cloudflare Access");
     Some(Arc::new(mek_server::access::Access::new(settings, Box::new(source), clock.clone())))
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::{machine_url_from, public_url_from};
+
+    fn vars(set: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())
+    }
+
+    #[test]
+    fn machines_reach_the_fly_address_not_the_public_one_behind_access() {
+        let on_fly = vars(&[("MEK_PUBLIC_URL", "https://mekkee.com"), ("FLY_APP_NAME", "mek")]);
+        assert_eq!(machine_url_from(&on_fly).as_deref(), Some("https://mek.fly.dev"));
+        assert_eq!(public_url_from(&on_fly).as_deref(), Some("https://mekkee.com"));
+    }
+
+    #[test]
+    fn the_machine_address_can_be_named_and_falls_back_to_the_public_one() {
+        let named = vars(&[("MEK_MACHINE_URL", "https://m.example"), ("FLY_APP_NAME", "mek")]);
+        assert_eq!(machine_url_from(&named).as_deref(), Some("https://m.example"));
+        let off_fly = vars(&[("MEK_PUBLIC_URL", "https://mek.example")]);
+        assert_eq!(machine_url_from(&off_fly).as_deref(), Some("https://mek.example"));
+        assert_eq!(machine_url_from(vars(&[])), None);
+    }
 }

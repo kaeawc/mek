@@ -19,7 +19,8 @@ Fly has no macOS, no Windows and no nested KVM; a runner fills those gaps at no 
 
 A pipeline asks for one with `test({ on: "mac" })` (machines.md). `mek serve` offers it when it has
 the runners (`MEK_RUNNER_SECRET`, `MEK_RUNNERS`), the job routes (`MEK_MACHINE_SECRET`) and an address
-runners reach it at (`MEK_PUBLIC_URL`, or the Fly app's).
+runners reach it at (`MEK_MACHINE_URL`, else the Fly app's, else `MEK_PUBLIC_URL`: not the public
+address first, which Cloudflare Access answers with a redirect to its sign-in).
 
 ## What keeps a job in
 
