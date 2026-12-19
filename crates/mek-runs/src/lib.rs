@@ -38,6 +38,8 @@ use serde_json::Value;
 
 pub type RunId = i64;
 pub type JobId = i64;
+/// A local answer's number (see [`LocalAnswer`]).
+pub type LocalId = i64;
 
 /// The most jobs a run may have.
 pub const MAX_JOBS: usize = 40;
@@ -351,6 +353,7 @@ pub struct Call {
     machine: bool,
     inputs: Option<Inputs>,
     key: [u8; 32],
+    local: bool,
 }
 
 impl Call {
@@ -364,9 +367,53 @@ impl Call {
         }
         let text = storable(&arguments).map_err(|why| Error::Refused(format!("{function}: its arguments {why}")))?;
         let key = digest([function, &text]);
-        Ok(Call { function: function.to_owned(), arguments, machine, inputs, key })
+        Ok(Call { function: function.to_owned(), arguments, machine, inputs, key, local: false })
+    }
+
+    /// Lets the job take a [`LocalAnswer`] of its own pull request when no answer of mek's fits: for a change whose
+    /// `trust` setting resolves to `local` (mek-settings), and only for a call that would need a machine. Answers that
+    /// need none, mek gives faster itself.
+    #[must_use]
+    pub fn trusting_local(mut self) -> Call {
+        self.local = self.machine;
+        self
     }
 }
+
+/// A job's answer that a developer's own machine reported, signed (reseetz's check receipt, docs/design.md "Answers
+/// from the owner's machine"). It is for its own pull request only, never main's, and only for a call that
+/// [trusts local answers](Call::trusting_local). The store keeps the receipt it came with, as evidence.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalAnswer {
+    pub repository: Repository,
+    /// Always a pull request.
+    pub scope: Scope,
+    pub inputs: Inputs,
+    /// The Ed25519 key that signed the receipt.
+    pub signer: [u8; 32],
+    /// The signed receipt, as it came.
+    pub receipt: Vec<u8>,
+    pub answer: Answer,
+}
+
+impl LocalAnswer {
+    fn check(&self) -> Result<(), Error> {
+        self.repository.number()?;
+        if self.scope == Scope::Main {
+            return Err(Error::Refused("main's answers come from mek's machines only".to_owned()));
+        }
+        if !matches!(self.answer.outcome, Outcome::Passed | Outcome::Failed) {
+            return Err(Error::Refused(format!("a local answer has passed or failed, not {}", self.answer.outcome.as_str())));
+        }
+        if self.receipt.is_empty() || self.receipt.len() > MAX_RECEIPT {
+            return Err(Error::Refused(format!("a receipt has 1 to {MAX_RECEIPT} bytes")));
+        }
+        Ok(())
+    }
+}
+
+/// The longest receipt a [`LocalAnswer`] keeps: reseetz's limit for a check receipt.
+const MAX_RECEIPT: usize = 1_024;
 
 /// The value as JSON, if both stores can keep it. The depth comes first: the rest works by recursion.
 fn storable(value: &Value) -> Result<String, &'static str> {
@@ -427,6 +474,8 @@ pub struct Job {
     pub answer: Option<Answer>,
     /// The job that the answer was made for, if it was an earlier one.
     pub answer_from: Option<JobId>,
+    /// The local answer that this job's is, if it came from one.
+    pub local_from: Option<LocalId>,
     /// The answer is wrong: see [`Store::take_back`].
     pub taken_back: bool,
 }
@@ -438,8 +487,7 @@ pub enum Source {
     Mek,
     /// Copied from an earlier job with the same inputs.
     Reused,
-    /// Reported from a developer's own machine (the daemon, docs/design.md). No path stores this yet: local
-    /// results are not accepted until the `trust` setting is read (#46), so [`Job::source`] never returns it.
+    /// Copied from a [`LocalAnswer`]: a developer's own machine reported it, signed.
     Local,
 }
 
@@ -456,7 +504,11 @@ impl Source {
 impl Job {
     /// Where the answer came from: an earlier job's, or this run's own.
     pub fn source(&self) -> Source {
-        if self.answer_from.is_some() { Source::Reused } else { Source::Mek }
+        match (self.answer_from, self.local_from) {
+            (_, Some(_)) => Source::Local,
+            (Some(_), None) => Source::Reused,
+            (None, None) => Source::Mek,
+        }
     }
 }
 
@@ -539,6 +591,11 @@ pub trait Store: Send + Sync {
     /// the new call's inputs. Work on a machine goes on, and keeps those it began with.
     fn call<'a>(&'a self, held: Held, call: &'a Call) -> BoxFut<'a, Result<Job, Error>>;
 
+    /// Keeps a local answer for the jobs of its pull request that may use it, and returns its number. The same
+    /// answer again gets the same number and changes nothing; the same receipt with anything else is refused. A job
+    /// already called keeps waiting for its machine: only jobs called after the report take it.
+    fn report_local<'a>(&'a self, answer: &'a LocalAnswer) -> BoxFut<'a, Result<LocalId, Error>>;
+
     /// Ends the job and returns it. Two cases change less:
     ///
     /// - [`Outcome::NoAnswer`] on the first attempt only counts it: the job comes back without an answer, to be
@@ -557,7 +614,8 @@ pub trait Store: Send + Sync {
     /// Takes an answer back that was found to be wrong, given the job that has it, the first or a copy: no job gets
     /// it any more, and no open run passes with it. Returns the runs that have it, oldest first, also those that
     /// ended: their outcome stays, and whether to run them again is the caller's decision. Refuses a job that hasn't
-    /// passed, because only those answers are reused.
+    /// passed, because only those answers are reused. A job with a local answer takes back that local answer, with
+    /// every job that has it.
     fn take_back(&self, job: JobId) -> BoxFut<'_, Result<Vec<RunId>, Error>>;
 
     /// The run and its jobs, in the order of their calls.
@@ -578,6 +636,10 @@ pub trait Store: Send + Sync {
     /// every repository without one: newest first, at most [`MAX_RECENT`], each with its jobs and times as
     /// [`Store::at_head`] gives them. What mek's runs page shows.
     fn recent<'a>(&'a self, name: Option<&'a str>) -> BoxFut<'a, Result<Vec<Listed>, Error>>;
+}
+
+fn same_receipt_other_answer() -> Error {
+    Error::Refused("this receipt was reported before with another repository, pull request, inputs or answer".to_owned())
 }
 
 fn no_such_job(job: JobId) -> Error {

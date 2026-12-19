@@ -474,6 +474,18 @@ only. mek ran them itself, so it trusts nobody's laptop. Only the owner can send
 ignores or doesn't track, because if the push differs nothing is reused. It costs extra only for work that
 is never pushed, and no machine waits for the next change.
 
+### Answers from the owner's machine
+
+Where a repository's `trust` setting is `local` ([settings.md](settings.md)), `mek check` on the owner's machine
+runs a pull request's jobs there, computes each job's inputs as mek does, and sends each answer signed as a
+[reseetz](https://github.com/tinkworks/reseetz/blob/main/docs/check-receipt.md) check receipt (#46). mek keeps it
+(`mek_runs::LocalAnswer`) for that pull request only, never main, and only a job that would need a machine takes it:
+mek answers the others faster itself, and only one called after the answer came: one already waiting keeps its
+machine. Its check says "reported from a local run". From a Mac, only functions whose answer is the same on every
+system may count for a Linux job (owner, 2026-12-19); the pipeline marks which calls trust local answers by that rule: `format` and the text and shell lints,
+not `clippy`, tests or builds, whose Bazel actions are reused through grotz instead. Main still runs every job after
+the merge, and a local answer that main contradicts is taken back with every job that has it.
+
 ### Which lines an agent wrote
 
 A proposal ([#71](https://github.com/tinkworks/mek/issues/71)). mek can't see what ran on a laptop, so it

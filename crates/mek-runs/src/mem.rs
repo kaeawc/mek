@@ -1,8 +1,8 @@
 //! In-memory [`Store`], for tests: the same rules as Postgres, and nothing left after a restart.
 
 use crate::{
-    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS, MAX_RECENT, NewRun,
-    Opened, Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
+    Answer, Boot, Call, Commit, Ending, Error, Found, Held, Job, JobId, Listed, LocalAnswer, LocalId, MAX_AT_HEAD, MAX_ATTEMPTS, MAX_JOBS,
+    MAX_RECENT, NewRun, Opened, Outcome, Run, RunId, Scope, Seen, Store, Times, Timing, no_such_job, nothing_to_take_back, shown, verdict,
 };
 use mek_core::cache::BoxFut;
 use mek_core::clock::{SharedClock, lock};
@@ -33,6 +33,8 @@ struct Inner {
     runs: BTreeMap<RunId, Row>,
     jobs: i64,
     boots: i32,
+    /// Local answers, with whether each was taken back.
+    locals: BTreeMap<LocalId, (LocalAnswer, bool)>,
 }
 
 struct Row {
@@ -72,11 +74,34 @@ impl Inner {
         let runs = self.runs.values().filter(|row| row.run.about.repository.id == repository);
         let jobs = runs.flat_map(|row| row.jobs.iter().map(move |entry| (row.run.about.scope, &entry.job)));
         jobs.filter(|(whose, job)| {
-            let first = job.answer_from.is_none() && !job.taken_back;
+            let first = job.answer_from.is_none() && job.local_from.is_none() && !job.taken_back;
             job.inputs == Some(inputs) && first && (!job.machine || *whose == Scope::Main || *whose == scope)
         })
         .filter_map(|(_, job)| Some((job.id, job.answer.clone().filter(|a| a.outcome == Outcome::Passed)?)))
         .max_by_key(|(id, _)| *id)
+    }
+
+    /// The newest local answer that passed and that a job of `repository` and `scope` may use.
+    fn local(&self, call: &Call, repository: u64, scope: Scope) -> Option<(LocalId, Answer)> {
+        let inputs = call.inputs.filter(|_| call.local && scope != Scope::Main)?;
+        let fits = |(_, (local, taken_back)): &(&LocalId, &(LocalAnswer, bool))| {
+            !taken_back
+                && local.repository.id == repository
+                && local.scope == scope
+                && local.inputs == inputs
+                && local.answer.outcome == Outcome::Passed
+        };
+        self.locals.iter().rev().find(fits).map(|(id, (local, _))| (*id, local.answer.clone()))
+    }
+
+    fn report_local(&mut self, answer: &LocalAnswer) -> Result<LocalId, Error> {
+        answer.check()?;
+        if let Some((id, (known, _))) = self.locals.iter().find(|(_, (known, _))| known.receipt == answer.receipt) {
+            return if known == answer { Ok(*id) } else { Err(crate::same_receipt_other_answer()) };
+        }
+        let id = self.locals.last_key_value().map_or(1, |(id, _)| id + 1);
+        self.locals.insert(id, (answer.clone(), false));
+        Ok(id)
     }
 
     fn open(&mut self, boot: Boot, run: &NewRun, now: Option<i64>) -> Opened {
@@ -110,6 +135,10 @@ impl Inner {
             }
         }
         let (answer_from, answer) = self.answer(call, repository, scope).unzip();
+        let (local_from, answer) = match answer {
+            Some(answer) => (None, Some(answer)),
+            None => self.local(call, repository, scope).unzip(),
+        };
         let next = self.jobs + 1;
         let row = self.held(held)?;
         let n = known.unwrap_or(row.jobs.len());
@@ -123,13 +152,15 @@ impl Inner {
                 attempt: 1,
                 answer: None,
                 answer_from: None,
+                local_from: None,
                 taken_back: false,
             };
             row.jobs.push(Entry { key: call.key, called: held.epoch, job, times: Times { started_ms: now, ended_ms: None } });
         }
         let entry = &mut row.jobs[n];
         let job = &mut entry.job;
-        (job.machine, job.inputs, job.answer, job.answer_from) = (call.machine, call.inputs, answer, answer_from);
+        (job.machine, job.inputs, job.answer, job.answer_from, job.local_from) =
+            (call.machine, call.inputs, answer, answer_from, local_from);
         entry.answered(now);
         let job = entry.job.clone();
         self.jobs = self.jobs.max(job.id);
@@ -173,6 +204,20 @@ impl Inner {
         let passed = |job: &&Job| job.id == id && job.answer.as_ref().is_some_and(|a| a.outcome == Outcome::Passed);
         let job =
             self.runs.values().flat_map(|row| row.jobs.iter().map(|e| &e.job)).find(passed).ok_or_else(|| nothing_to_take_back(id))?;
+        if let Some(local) = job.local_from {
+            if let Some((_, taken_back)) = self.locals.get_mut(&local) {
+                *taken_back = true;
+            }
+            let mut runs = Vec::new();
+            for (run, row) in &mut self.runs {
+                for job in row.jobs.iter_mut().map(|e| &mut e.job).filter(|j| j.local_from == Some(local)) {
+                    job.taken_back = true;
+                    runs.push(*run);
+                }
+            }
+            runs.dedup();
+            return Ok(runs);
+        }
         let first = job.answer_from.unwrap_or(job.id);
         let mut runs = Vec::new();
         for (run, row) in &mut self.runs {
@@ -245,6 +290,10 @@ impl Store for MemStore {
 
     fn call<'a>(&'a self, held: Held, call: &'a Call) -> BoxFut<'a, Result<Job, Error>> {
         ready(lock(&self.inner).call(held, call, self.now()))
+    }
+
+    fn report_local<'a>(&'a self, answer: &'a LocalAnswer) -> BoxFut<'a, Result<LocalId, Error>> {
+        ready(lock(&self.inner).report_local(answer))
     }
 
     fn finish<'a>(&'a self, held: Held, job: JobId, attempt: i16, answer: &'a Answer) -> BoxFut<'a, Result<Job, Error>> {
