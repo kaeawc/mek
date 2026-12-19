@@ -65,6 +65,21 @@ impl Mirror {
         }
         read
     }
+
+    /// The blobs named by `ids`, in order, each if it has at most `max` bytes: one pipelined pass of the same
+    /// reader, with no round trip per file. Blocks: call it from a blocking thread.
+    pub(crate) fn blobs(&self, ids: &[&str], max: usize) -> Result<Vec<mek_git::Blob>, mek_git::Error> {
+        let mut reader = mek_core::clock::lock(&self.reader);
+        if reader.is_none() {
+            *reader = Some(self.store.reader(&self.name)?);
+        }
+        let Some(open) = reader.as_mut() else { return Err(mek_git::Error::Read("no reader".to_owned())) };
+        let read = open.read_many(ids, max);
+        if matches!(read, Err(mek_git::Error::Read(_))) {
+            *reader = None;
+        }
+        read
+    }
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, mek_git::Error> + Send + 'static) -> Result<T, mek_git::Error> {

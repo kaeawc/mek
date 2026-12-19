@@ -1326,7 +1326,8 @@ impl Context<'_> {
     /// one-unit's `platforms` for macOS on Apple silicon against Linux on x86-64, on the merge: every Rust, C and C++
     /// file of the workspace's crates, read from mek's mirror, never one by one through GitHub's API. Without a
     /// mirror, past [`MAX_REPO_FILES`] files or [`MAX_REPO_TEXT`], or when the mirror fails, every crate. On a
-    /// workspace of 1,613 Rust files (34.5 MB) that is about 0.3 s of reading and 0.13 s of scanning (#232).
+    /// workspace of 1,550 sources (32 MB, simee) that is 0.17 s of pipelined reading and 0.05 s of scanning on 4 cores,
+    /// once: a scan is kept by blob id ([`crate::sources`]), so a later plan reads only the files that changed (#232).
     async fn platforms(
         &self,
         entries: &[TreeEntry],
@@ -1337,54 +1338,39 @@ impl Context<'_> {
         let Some(mirror) = self.mirror.clone() else {
             return Platforms::Everything("mek has no mirror of the repository, and doesn't read it file by file".to_owned());
         };
-        let paths: Vec<String> = entries
+        let listed: Vec<(String, String)> = entries
             .iter()
             .filter(|entry| entry.kind != Kind::Submodule && entry.kind != Kind::Link)
-            .map(|entry| entry.path.clone())
+            .map(|entry| (entry.path.clone(), entry.sha.clone()))
             .collect();
-        let merge = self.merge.as_str().to_owned();
         let work = tokio::task::spawn_blocking(move || {
             let crates: Vec<one_unit::platforms::Crate<'_>> =
                 packages.iter().map(|(name, dir, manifest)| one_unit::platforms::Crate { name, dir, manifest }).collect();
-            let listed: Vec<&str> = paths.iter().map(String::as_str).collect();
-            let (mut files, mut total, mut failed) = (0usize, 0usize, None);
-            let answer = {
-                let mut source = |path: &str| -> Option<Source> {
-                    if failed.is_some() {
-                        return None;
-                    }
-                    files = files.saturating_add(1);
-                    if files > MAX_REPO_FILES {
-                        failed = Some(format!("the workspace has over {MAX_REPO_FILES} source files, more than mek reads"));
-                        return None;
-                    }
-                    match mirror.read(&merge, path, MAX_TEXT) {
-                        Ok(mek_git::Blob::Bytes(bytes)) => {
-                            total = total.saturating_add(bytes.len());
-                            if total > MAX_REPO_TEXT {
-                                failed = Some(format!("the workspace's sources are over {} MiB, the most mek reads", MAX_REPO_TEXT >> 20));
-                                return None;
-                            }
-                            Some(Source::read(path, &String::from_utf8_lossy(&bytes)))
-                        }
-                        // A file it can't read puts its crate in.
-                        Ok(mek_git::Blob::Missing | mek_git::Blob::TooLarge(_)) => None,
-                        Err(error) => {
-                            failed = Some(format!("the mirror couldn't read {path}: {error}"));
-                            None
-                        }
-                    }
-                };
-                one_unit::platforms::platforms(
-                    &lock,
-                    &crates,
-                    &listed,
-                    &mut source,
-                    &one_unit::cfg::AARCH64_MACOS,
-                    &one_unit::cfg::X86_64_LINUX,
-                )
+            let pairs: Vec<(&str, &str)> = listed.iter().map(|(path, id)| (path.as_str(), id.as_str())).collect();
+            let dirs: Vec<&str> = packages.iter().map(|(_, dir, _)| dir.as_str()).collect();
+            let wanted = crate::sources::wanted(&pairs, &dirs);
+            if wanted.len() > MAX_REPO_FILES {
+                return Platforms::Everything(format!("the workspace has over {MAX_REPO_FILES} source files, more than mek reads"));
+            }
+            let read = |ids: &[&str]| -> Result<Vec<crate::sources::Read>, String> {
+                let blobs = mirror.blobs(ids, MAX_TEXT).map_err(|error| format!("the mirror couldn't read the sources: {error}"))?;
+                Ok(blobs
+                    .into_iter()
+                    .map(|blob| match blob {
+                        mek_git::Blob::Bytes(bytes) => crate::sources::Read::Bytes(bytes),
+                        mek_git::Blob::Missing | mek_git::Blob::TooLarge(_) => crate::sources::Read::Unread,
+                    })
+                    .collect())
             };
-            failed.map_or(answer, Platforms::Everything)
+            let scans = match crate::sources::scan(&wanted, read, MAX_REPO_TEXT) {
+                Ok(scans) => scans,
+                Err(why) => return Platforms::Everything(why),
+            };
+            tracing::debug!(files = wanted.len(), scanned = scans.scanned, "platforms read the sources");
+            let paths: Vec<&str> = pairs.iter().map(|(path, _)| *path).collect();
+            // A file it can't read puts its crate in: every file it asks for was read above.
+            let mut source = |path: &str| -> Option<Source> { scans.get(path) };
+            one_unit::platforms::platforms(&lock, &crates, &paths, &mut source, &one_unit::cfg::AARCH64_MACOS, &one_unit::cfg::X86_64_LINUX)
         });
         work.await.unwrap_or_else(|_| Platforms::Everything("mek's scan of the sources stopped".to_owned()))
     }

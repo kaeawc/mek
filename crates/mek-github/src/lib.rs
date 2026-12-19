@@ -31,6 +31,7 @@ mod queue;
 mod red_main;
 mod scrub;
 mod settings;
+mod sources;
 mod stages;
 mod time;
 mod webhook;
