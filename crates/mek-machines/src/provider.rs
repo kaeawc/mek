@@ -20,9 +20,20 @@ pub struct Job {
     /// More of the machine's environment: how `mek job` finds mek and proves which job it is
     /// (`MEK_URL`, `MEK_JOB_TOKEN`). The token is a secret: a provider passes it on and never logs it.
     pub env: Vec<(String, String)>,
-    /// The repository (`owner/name`) whose code it runs, when a provider may give it a warm slot that
-    /// keeps that repository's build between jobs ([`crate::slots`]); `None` for a clean machine only.
-    pub pool: Option<String>,
+    /// The repository's warm slots, when a provider may give it one that keeps that repository's build
+    /// between jobs ([`crate::slots`]); `None` for a clean machine only.
+    pub pool: Option<Pool>,
+}
+
+/// The warm slots a job may run on ([`crate::slots`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pool {
+    /// The repository (`owner/name`) whose code it runs.
+    pub repo: String,
+    /// Whether it waits for a slot when every one is busy rather than take a clean machine: a job that outgrows
+    /// a machine's 8 GB root file system (a Bazel build) and would fail there. A repository with no slots
+    /// still gets a clean machine.
+    pub wait: bool,
 }
 
 /// The provider's id for a machine.

@@ -57,7 +57,9 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
   jobs. An Android build also outgrows a machine's 8 GB root file system: simee's ran out of room extracting the JDK
   on 2026-12-19. `format` and the shell and Python checks take a clean machine and leave the slots free.
 - **Busy or broken:** a job takes a free slot; with none, or when Fly refuses the slot's update or start, it gets a
-  clean machine. It never waits. A start that got no answer may be running the job, so it gets no second machine.
+  clean machine. A cargo job never waits. A `bazel` job, which a clean machine's disk can't hold, waits for a slot
+  while every one is busy (`commands::needs_room`); a repository with no slots still gives it a clean machine. A
+  start that got no answer may be running the job, so it gets no second machine.
 - **Full:** at 80% of the volume, the job drops `target/` first and builds cold once.
 - **Whose:** only the named repository's jobs use its slots, so what one job leaves is read by the next of the same
   repository. A fork never gets a machine.

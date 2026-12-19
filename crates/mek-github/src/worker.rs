@@ -1306,7 +1306,7 @@ mod tests {
         fn run(
             &self,
             _tenant: String,
-            _pool: Option<String>,
+            _pool: Option<mek_machines::provider::Pool>,
             _job: String,
             size: mek_machines::Size,
             _spec: mek_machines::job::Spec,
@@ -1320,7 +1320,7 @@ mod tests {
         fn run(
             &self,
             tenant: String,
-            _pool: Option<String>,
+            _pool: Option<mek_machines::provider::Pool>,
             _job: String,
             _size: mek_machines::Size,
             spec: mek_machines::job::Spec,
@@ -1412,7 +1412,7 @@ mod tests {
         fn run(
             &self,
             _tenant: String,
-            _pool: Option<String>,
+            _pool: Option<mek_machines::provider::Pool>,
             _job: String,
             _size: mek_machines::Size,
             _spec: mek_machines::job::Spec,
