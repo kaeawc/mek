@@ -26,6 +26,8 @@ use std::time::Duration;
 /// [`Worker::with_runs`] gives them a database.
 /// The most jobs the worker looks at at once.
 const MAX_LOOKING: usize = 16;
+/// How long a stopping worker lets the jobs it is looking at end ([`Worker::run`]).
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedClock, sleeper: S) -> (Receiver, Worker<S>) {
     let queue = Arc::new(Queue::default());
@@ -224,6 +226,11 @@ impl<S: Sleeper> Worker<S> {
         self.resume().await;
         let mut stop = std::pin::pin!(stop);
         let mut stopping = false;
+        // Once stopping, how long the jobs being looked at have to end. A run waiting on a machine may take minutes,
+        // and holding mek down for it holds every pull request's checks: its run stays open, and the next start
+        // resumes it and takes its machine's report (`resume`, mek#290).
+        let grace = tokio::time::sleep(Duration::MAX);
+        let mut grace = std::pin::pin!(grace);
         // Jobs being looked at, each to its end: a pipeline may wait minutes on a machine, and the other pull
         // requests don't wait for it.
         let mut looking = futures_util::stream::FuturesUnordered::new();
@@ -250,7 +257,15 @@ impl<S: Sleeper> Worker<S> {
                     }
                 }
                 () = self.queue.added() => {}
-                () = &mut stop, if !stopping => stopping = true,
+                () = &mut stop, if !stopping => {
+                    stopping = true;
+                    let now = tokio::time::Instant::now();
+                    grace.as_mut().reset(now.checked_add(STOP_GRACE).unwrap_or(now));
+                }
+                () = &mut grace, if stopping => {
+                    tracing::info!(busy = busy.len(), "stopping: the runs still open resume at the next start");
+                    return;
+                }
             }
         }
     }
@@ -1224,6 +1239,37 @@ mod tests {
         let body = delivery("opened", 5);
         let signature = Signature::parse(sign(&body).as_bytes()).expect("a signature");
         assert_eq!(app.receiver.receive(&signature, Some(b"pull_request"), &body), Answer::Busy);
+    }
+
+    /// A machine that never answers: the job waits as long as the test does.
+    struct Never;
+
+    impl crate::Machines for Never {
+        fn run(
+            &self,
+            _tenant: String,
+            _pool: Option<mek_machines::provider::Pool>,
+            _job: String,
+            _size: mek_machines::Size,
+            _spec: mek_machines::job::Spec,
+        ) -> crate::Running {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// A stopping worker doesn't wait for a run on a machine: it gives its jobs [`STOP_GRACE`] and returns, and
+    /// the run stays open for the next start to resume.
+    #[tokio::test(start_paused = true)]
+    async fn stopping_leaves_a_run_waiting_on_a_machine_after_its_grace() {
+        let mut app = pipeline_app("await test();", &lockfile("three"));
+        app.worker.machines = Some(Arc::new(Never));
+        app.deliver("opened");
+        let began = tokio::time::Instant::now();
+        let stop = async { tokio::time::sleep(Duration::from_secs(1)).await };
+        tokio::time::timeout(Duration::from_secs(60), app.worker.run(stop)).await.expect("the worker stopped");
+        assert_eq!(began.elapsed(), Duration::from_secs(1).saturating_add(STOP_GRACE));
+        let checks = app.github.checks();
+        assert!(!checks.iter().any(|c| c["name"] == "mek" && c["status"] == "completed"), "no verdict: {checks:?}");
     }
 
     /// Pull request 5 of [`app`], merged by GitHub as `sha(9)` into main at `sha(3)`, with `pipeline` in the merged
