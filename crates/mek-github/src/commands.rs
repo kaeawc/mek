@@ -157,7 +157,7 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
         }
         "features" => (cargo(), o.features()?, LIMIT_SECS),
         "format" => {
-            let mut argv = words(&["cargo", "fmt", "--check"]);
+            let mut argv = words(&["mek", "tool", "fmt"]);
             let files = o.paths("files")?;
             if !files.is_empty() {
                 argv = words(&["rustfmt", "--check", "--edition", "2024"]);
@@ -629,6 +629,7 @@ mod tests {
         assert_eq!(argv("shellLint", json!({"tools": ["shfmt", "yamllint"]})), "mek tool shell-lint --tool shfmt --tool yamllint");
         assert_eq!(argv("shellTest", json!({"paths": ["scripts/**/test-*.sh"]})), "mek tool shell-test scripts/**/test-*.sh");
         assert_eq!(argv("pythonTest", json!({"paths": ["clients/python/tests"]})), "mek tool python-test clients/python/tests");
+        assert_eq!(argv("format", json!({})), "mek tool fmt");
         assert_eq!(argv("format", json!({"files": ["desktop/src/main.rs"]})), "rustfmt --check --edition 2024 desktop/src/main.rs");
         assert!(run("shellLint", json!({"tools": ["bash"]})).is_err());
     }
