@@ -13,6 +13,12 @@ pipeline's calls run at once; the check is the report, with the log's end. Witho
 [hosting.md](hosting.md)) it answers "no machine", and mek is red. The worker looks at up to 16 pull requests
 at once, so one waiting on a machine holds up no other.
 
+Every machine check says where its time went, from dispatch to answer, in one line: `start` (booking and the
+provider's calls), `boot and report` (what the machine's own phases leave: its boot and the report's way back),
+`spec`, `source` (a slot's checkout or the tarball), `ready` (handing the files to `job`, a slot's cache), the
+`fetch phase`, the `command`, and `settle` (stopping the machine and settling its booking). The check's value has
+the same numbers as `phases` and `timing`.
+
 `test({ on: "mac" })` runs the same spec on the repository owner's own Mac, through a runner that asks mek for
 work ([runners.md](runners.md)): nothing is booked, as it costs mek nothing. With no runner of the owner's
 online, it answers at once with no machine. `on: "fly"` is the default.

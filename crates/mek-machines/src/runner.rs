@@ -315,14 +315,17 @@ impl RunnerDispatcher {
                 return Err(e);
             }
         };
+        let waiting = self.runners.clock.now();
         let report = posted.report(limit).await;
+        let report_ms = u64::try_from(self.runners.clock.now().saturating_duration_since(waiting).as_millis()).unwrap_or(u64::MAX);
         let (log, dropped) = self.board.log(&id).unwrap_or_default();
         self.board.forget(&id);
         // A runner that never reported is told to stop its job.
         if report.is_none() {
             let _ = provider.stop(&machine).await;
         }
-        Ok(crate::dispatch::Done { id, machine, report, log, dropped, cost: Cents(0) })
+        let timing = crate::dispatch::Timing { report_ms, ..crate::dispatch::Timing::default() };
+        Ok(crate::dispatch::Done { id, machine, report, log, dropped, cost: Cents(0), timing })
     }
 }
 

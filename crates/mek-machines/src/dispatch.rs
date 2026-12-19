@@ -65,6 +65,20 @@ pub struct Done {
     pub dropped: usize,
     /// What the booking was settled at.
     pub cost: Cents,
+    /// Where mek's own part of the time went, beside the machine's [`Report::phases`].
+    pub timing: Timing,
+}
+
+/// mek's side of a job's time, in milliseconds: with the machine's phases, every millisecond from dispatch to
+/// answer is attributed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    /// Booking the job and starting its machine: the provider's calls (for Fly, a slot's update and start).
+    pub start_ms: u64,
+    /// From the machine's start to its report: its boot, then the phases it reports, then the report's way back.
+    pub report_ms: u64,
+    /// Stopping the machine, asking what it cost and settling the booking.
+    pub settle_ms: u64,
 }
 
 /// Why a job got no machine.
@@ -139,6 +153,7 @@ impl<P: Provider> Dispatcher<P> {
 
     /// Books, posts and starts job `id`, then [`Self::finish`]es it.
     async fn start(&self, id: String, request: Request, limit: Duration) -> Result<Done, DispatchError> {
+        let starting = self.clock.now();
         let ask =
             Ask { id: id.clone(), tenant: request.tenant, job: request.job, size: request.size, time_limit: limit, now: self.clock.unix() };
         self.bookings.book(&ask).await?;
@@ -161,13 +176,19 @@ impl<P: Provider> Dispatcher<P> {
         };
         // The machine is known now; if this write fails, the sweep still finds it by its label.
         let _ = self.bookings.placed(&id, &machine.0).await;
-        Ok(self.finish(id, machine, posted, request.size, limit).await)
+        let start_ms = ms(self.clock.now().saturating_duration_since(starting));
+        let mut done = self.finish(id, machine, posted, request.size, limit).await;
+        done.timing.start_ms = start_ms;
+        Ok(done)
     }
 
     /// Waits for job `id`'s report on `machine`, stops it and settles its booking.
     async fn finish(&self, id: String, machine: MachineId, posted: Posted, size: Size, limit: Duration) -> Done {
         let started = self.clock.unix();
+        let waiting = self.clock.now();
         let report = posted.report(limit).await;
+        let report_ms = ms(self.clock.now().saturating_duration_since(waiting));
+        let settling = self.clock.now();
         let (log, dropped) = self.board.log(&id).unwrap_or_default();
         self.board.forget(&id);
         // `mek job` ends after its report and the machine removes itself; stopping is for one that didn't.
@@ -179,8 +200,13 @@ impl<P: Provider> Dispatcher<P> {
             Err(_) => size.cost(ran).unwrap_or(Cents(u64::MAX)),
         };
         let _ = self.bookings.settle(&id, cost).await;
-        Done { id, machine, report, log, dropped, cost }
+        let settle_ms = ms(self.clock.now().saturating_duration_since(settling));
+        Done { id, machine, report, log, dropped, cost, timing: Timing { start_ms: 0, report_ms, settle_ms } }
     }
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

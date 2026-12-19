@@ -84,17 +84,23 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     }
     let fetching = Instant::now();
-    let fetched = match source(&spec.source, &src, &host).await {
-        Ok(src) => match host
-            .hand_over(&a.dir, &home)
-            .and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c).and_then(|()| host.keep_home_cache(&c, &home))))
-        {
-            Ok(()) => {
-                let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
-                fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await.map(|()| src)
+    let sourced = source(&spec.source, &src, &host).await;
+    phases.source_ms = ms(fetching.elapsed());
+    let fetched = match sourced {
+        Ok(src) => {
+            let readying = Instant::now();
+            let ready = host
+                .hand_over(&a.dir, &home)
+                .and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c).and_then(|()| host.keep_home_cache(&c, &home))));
+            phases.ready_ms = ms(readying.elapsed());
+            match ready {
+                Ok(()) => {
+                    let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
+                    fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await.map(|()| src)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Err(e) => Err(e.context("the source didn't fetch")),
     };
     phases.fetch_ms = ms(fetching.elapsed());

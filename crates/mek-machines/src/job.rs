@@ -90,6 +90,12 @@ pub struct Phases {
     pub spec_ms: u64,
     /// Fetching and unpacking the source, the fetch phase, then the `prepare` commands.
     pub fetch_ms: u64,
+    /// Of `fetch_ms`, the source: a slot's checkout, or the tarball's download and unpacking.
+    #[serde(default)]
+    pub source_ms: u64,
+    /// Of `fetch_ms`, handing the files to the job's user and readying a slot's cache.
+    #[serde(default)]
+    pub ready_ms: u64,
     /// Of `fetch_ms`, restoring the cache, whether it was there or not.
     #[serde(default)]
     pub restore_ms: u64,

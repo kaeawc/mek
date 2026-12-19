@@ -589,7 +589,11 @@ fn machine_answer(function: &str, done: Result<Done, String>) -> Result<Answer, 
         "conclusion": conclusion,
         "title": title,
         "exit": done.report.as_ref().and_then(|r| r.exit),
-        "phases": {"spec_ms": phases.spec_ms, "fetch_ms": phases.fetch_ms, "run_ms": phases.run_ms},
+        "phases": {
+            "spec_ms": phases.spec_ms, "fetch_ms": phases.fetch_ms, "source_ms": phases.source_ms, "ready_ms": phases.ready_ms,
+            "run_ms": phases.run_ms,
+        },
+        "timing": {"start_ms": done.timing.start_ms, "report_ms": done.timing.report_ms, "settle_ms": done.timing.settle_ms},
         "cents": done.cost.0,
         "machine": done.machine.0,
     });
@@ -597,8 +601,32 @@ fn machine_answer(function: &str, done: Result<Done, String>) -> Result<Answer, 
     let tail = String::from_utf8_lossy(done.log.get(start..).unwrap_or_default());
     let said = done.report.as_ref().map_or("", |r| r.summary.as_str());
     let cut = if start > 0 || done.dropped > 0 { "Only the log's end is here.\n\n" } else { "" };
-    let summary = format!("{said}\n\n{cut}```\n{tail}\n```\n");
+    let time = time_line(&done.timing, done.report.as_ref().map(|r| &r.phases));
+    let summary = format!("{said}\n\n{time}\n\n{cut}```\n{tail}\n```\n");
     Answer::new(outcome, value, &summary)
+}
+
+/// Where a machine job's time went, from its dispatch to its answer, as one line of its check: mek's calls,
+/// then the machine's phases. What the machine reports leaves its boot and the report's way back, which is
+/// the rest of `report_ms`.
+fn time_line(timing: &mek_machines::dispatch::Timing, phases: Option<&machine::Phases>) -> String {
+    let secs = |ms: u64| format!("{}.{:02} s", ms / 1000, ms % 1000 / 10);
+    let mut parts = vec![format!("start {}", secs(timing.start_ms))];
+    if let Some(p) = phases {
+        let on_machine = p.spec_ms.saturating_add(p.fetch_ms).saturating_add(p.run_ms);
+        parts.push(format!("boot and report {}", secs(timing.report_ms.saturating_sub(on_machine))));
+        parts.push(format!("spec {}", secs(p.spec_ms)));
+        parts.push(format!("source {}", secs(p.source_ms)));
+        parts.push(format!("ready {}", secs(p.ready_ms)));
+        let rest = p.fetch_ms.saturating_sub(p.source_ms).saturating_sub(p.ready_ms);
+        parts.push(format!("fetch phase {}", secs(rest)));
+        parts.push(format!("command {}", secs(p.run_ms)));
+    } else {
+        parts.push(format!("waiting {}", secs(timing.report_ms)));
+    }
+    parts.push(format!("settle {}", secs(timing.settle_ms)));
+    let total = timing.start_ms.saturating_add(timing.report_ms).saturating_add(timing.settle_ms);
+    format!("Time: {} in all: {}.", secs(total), parts.join(", "))
 }
 
 /// Whether a call asked not to run: `when: false`, already refused when it wasn't a boolean.
@@ -1804,6 +1832,19 @@ fn summary(error: Option<&str>, refused: &[String], jobs: &BTreeMap<JobId, Job>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_jobs_time_line_attributes_every_millisecond() {
+        let timing = mek_machines::dispatch::Timing { start_ms: 1_234, report_ms: 6_000, settle_ms: 310 };
+        let phases =
+            machine::Phases { spec_ms: 120, fetch_ms: 3_000, source_ms: 2_100, ready_ms: 400, run_ms: 610, ..machine::Phases::default() };
+        assert_eq!(
+            time_line(&timing, Some(&phases)),
+            "Time: 7.54 s in all: start 1.23 s, boot and report 2.27 s, spec 0.12 s, source 2.10 s, ready 0.40 s, \
+             fetch phase 0.50 s, command 0.61 s, settle 0.31 s."
+        );
+        assert_eq!(time_line(&timing, None), "Time: 7.54 s in all: start 1.23 s, waiting 6.00 s, settle 0.31 s.");
+    }
 
     #[test]
     fn a_jobs_check_says_where_its_result_came_from() {
