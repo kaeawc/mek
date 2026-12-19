@@ -607,14 +607,29 @@ impl<S: Sleeper> Worker<S> {
         let github = self.github.installation(job.installation, &job.repository).await?;
         let mut posted = None;
         for _ in 0..MAX_ROUNDS {
-            let pull = github.pull(number).await?;
-            if !pull.open {
-                return Ok(posted.unwrap_or(Outcome::Closed));
+            // GitHub makes a pull request's merge commit after the push, in about a second or two, once asked for
+            // the pull request. It is asked again every [`MERGE_POLL`] rather than after the retry's 1, 2 and 4 s.
+            let mut polls = 0;
+            let (pull, found) = loop {
+                let pull = github.pull(number).await?;
+                if !pull.open {
+                    return Ok(posted.unwrap_or(Outcome::Closed));
+                }
+                if !pull.into_default {
+                    return Ok(posted.unwrap_or(Outcome::OtherTarget));
+                }
+                match files(&github, &pull).await {
+                    Err(Error::NotMerged) if polls < MERGE_POLLS => {
+                        polls = polls.saturating_add(1);
+                        self.retry.sleeper().sleep(MERGE_POLL).await;
+                    }
+                    found => break (pull, found?),
+                }
+            };
+            if polls > 0 {
+                tracing::info!(repository = %job.repository, number, polls, "waited for GitHub's merge commit");
             }
-            if !pull.into_default {
-                return Ok(posted.unwrap_or(Outcome::OtherTarget));
-            }
-            let conclusion = match files(&github, &pull).await? {
+            let conclusion = match found {
                 Files::Legacy => self.legacy(&github, &pull, receipt(job)).await?,
                 Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict, receipt(job)).await?,
                 Files::Pipeline(files) => {
@@ -784,6 +799,11 @@ impl<S: Sleeper> Worker<S> {
         ran.map(|(run, timing)| (run.id, Some(timing), early, began))
     }
 }
+
+/// How often mek asks for a pull request again while GitHub makes its merge commit, and how many times before
+/// the retry's slower steps take over: 10 s in all. Each ask is a few API calls.
+const MERGE_POLL: Duration = Duration::from_millis(250);
+const MERGE_POLLS: u32 = 40;
 
 /// When mek accepted the delivery behind `job`: where its checks' time starts. `None` for a kind that has none.
 fn receipt(job: &Job) -> Option<i64> {
@@ -1385,6 +1405,7 @@ mod tests {
                 log: b"test a::b ... ok\n".to_vec(),
                 dropped: 0,
                 cost: mek_machines::Cents(3),
+                timing: mek_machines::dispatch::Timing::default(),
             };
             Box::pin(async move { Ok(done) })
         }
@@ -1737,7 +1758,10 @@ mod tests {
         app.work().await;
         assert_eq!(app.named(), ["mek failure"]);
         assert!(app.summary("mek").starts_with("Not judged: "));
-        assert_eq!(app.worker.retry.sleeper().recorded().len(), 3, "asked four times");
+        let slept = app.worker.retry.sleeper().recorded();
+        let (polls, retries): (Vec<&Duration>, Vec<&Duration>) = slept.iter().partition(|d| **d == MERGE_POLL);
+        assert_eq!(retries.len(), 3, "four attempts: {retries:?}");
+        assert_eq!(polls.len(), 4 * MERGE_POLLS as usize, "each asks again every {MERGE_POLL:?} first");
         assert_eq!(app.github.files_read(), [] as [String; 0], "nothing ran");
 
         // A merge for an older commit of the branch isn't one.
