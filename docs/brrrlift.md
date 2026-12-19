@@ -16,10 +16,10 @@ This is research with a measured prototype: nothing is built for production. The
 - Of the gaps the issue lists, only one is real for simee: it ships as a nightly component and not in stable. The
   aarch64-apple-darwin gap isn't one (the nightly manifest has it). Unwinding is a gap: 4 tests that catch a panic fail.
 - Building upstream against a pinned stable rustc works (138 s, no patch), but only from the source tag of that
-  exact release; the neighbouring release's source fails with 93 to 147 error lines. A pin that moves is a new build
+  exact release; the neighboring release's source fails with 93 to 147 error lines. A pin that moves is a new build
   and a new matrix cell, every release.
 - Our own backend on the `cranelift-codegen` crates isn't worth weighing: cg_clif already is that, and lives in
-  rustc's own tree. *(A judgement, not a measurement.)*
+  rustc's own tree. *(A judgment, not a measurement.)*
 
 ## What was measured
 
