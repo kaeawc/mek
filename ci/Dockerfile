@@ -19,7 +19,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # stage, so BuildKit builds it beside the server. It takes Rune's `web-build.sh` and `rune` CLI from a
 # checkout of the revision app/Cargo.toml pins, which must name the same one.
 FROM rust:1.100.1-slim-bookworm AS web
-ARG RUNE_REV=abf904d277189c0c11681fec3a14cd919b852e62
+ARG RUNE_REV=85ff08c8e227c109537c6e6c2aa177ff53583ddd
 ARG WASM_BINDGEN=0.2.129
 # Python 3.11 (bookworm's) for web-build.sh; git for the Rune checkout and the app's git dependencies.
 RUN apt-get update \
