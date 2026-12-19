@@ -523,15 +523,30 @@ impl<H: Http> Provider for FlyProvider<H> {
         }
         let taken = match (self.slots.as_ref(), job.pool.as_ref()) {
             (Some(slots), Some(pool)) => match (slots.take_for(&pool.repo, &pool.kind), pool.wait) {
-                (Some(taken), _) => Some(taken),
+                (Some(taken), _) => {
+                    slots.acquired(&pool.repo, Duration::ZERO);
+                    Some(taken)
+                }
                 (None, Wait::Never) => None,
-                (None, Wait::For(patience)) => {
+                (None, Wait::For(cap)) => {
+                    // As long as a slot has usually taken to come, and a second more (`Slots::patience`).
+                    let patience = slots.patience(&pool.repo, cap);
                     tracing::info!(job = %job.id, ?patience, "every slot is busy; waiting for one, then a clean machine");
-                    tokio::time::timeout(patience, slots.take_waiting_for(&pool.repo, &pool.kind)).await.ok().flatten()
+                    let began = self.clock.now();
+                    let taken = tokio::time::timeout(patience, slots.take_waiting_for(&pool.repo, &pool.kind)).await.ok().flatten();
+                    if taken.is_some() {
+                        slots.acquired(&pool.repo, self.clock.now().saturating_duration_since(began));
+                    }
+                    taken
                 }
                 (None, Wait::Always) => {
                     tracing::info!(job = %job.id, "every slot is busy; waiting for one");
-                    slots.take_waiting_for(&pool.repo, &pool.kind).await
+                    let began = self.clock.now();
+                    let taken = slots.take_waiting_for(&pool.repo, &pool.kind).await;
+                    if taken.is_some() {
+                        slots.acquired(&pool.repo, self.clock.now().saturating_duration_since(began));
+                    }
+                    taken
                 }
             },
             _ => None,
@@ -1120,9 +1135,28 @@ mod tests {
         fly.answer(200, machine("created", json!([])));
         let began = tokio::time::Instant::now();
         p.start(&patient).await.expect("a clean machine");
-        assert_eq!(began.elapsed(), Duration::from_secs(90), "it waited its patience out");
+        assert_eq!(began.elapsed(), Duration::from_secs(90), "nothing seen yet: it waited the cap out");
         assert_eq!(lock(&fly.sent).len(), 1, "one call: the clean machine's create");
         assert_eq!(lock(&fly.sent)[0].1, "https://api.machines.dev/v1/apps/simee-runners/machines");
+        slots.release(&held, false);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_waits_a_second_over_how_long_slots_have_taken_to_come() {
+        let (fly, _, p, slots) = slotted();
+        for _ in 0..9 {
+            slots.acquired("o/r", Duration::ZERO);
+        }
+        slots.acquired("o/r", Duration::from_secs(4));
+        let held = slots.take("o/r").expect("the only slot");
+        let patient = Job {
+            pool: Some(crate::provider::Pool { repo: "o/r".to_owned(), kind: "lint".to_owned(), wait: Wait::For(Duration::from_secs(90)) }),
+            ..pooled("job3")
+        };
+        fly.answer(200, machine("created", json!([])));
+        let began = tokio::time::Instant::now();
+        p.start(&patient).await.expect("a clean machine");
+        assert_eq!(began.elapsed(), Duration::from_secs(1), "9 of 10 came at once: a clean machine after a second");
         slots.release(&held, false);
     }
 
