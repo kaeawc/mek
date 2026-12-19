@@ -57,6 +57,8 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 /// How long mek may answer that it doesn't know the job before the command is stopped: a restart lost the job,
 /// so nothing would take its report, and mek dispatches it again (mek#265). Longer than a deploy (about 2 min) and the resume at boot.
 const GONE_AFTER: Duration = Duration::from_secs(180);
+/// How long a command's last log pieces may hold up what comes after it.
+const FLUSH_WAIT: Duration = Duration::from_secs(5);
 /// How long the report waits before it is posted again.
 const REPORT_AGAIN: Duration = Duration::from_secs(5);
 
@@ -701,6 +703,8 @@ async fn run_logged(
     let mut timed_out = false;
     let mut sent = Instant::now();
     let mut gone = Gone::default();
+    // A piece of the log on its way: while mek is slow or restarting, the command's end is still seen at once.
+    let mut sending: Option<std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>> = None;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -709,21 +713,39 @@ async fn run_logged(
             timed_out = true;
             kill(&mut child);
         }
-        if sent.elapsed() >= LOG_EVERY {
-            let now = Instant::now();
-            if gone.after(send(&log, mek).await, now, GONE_AFTER) {
-                kill(&mut child);
-                let _ = child.wait();
-                anyhow::bail!("mek stopped knowing this job for {} s (a restart lost it), so it was stopped", GONE_AFTER.as_secs());
-            }
-            sent = now;
+        if sending.is_none() && sent.elapsed() >= LOG_EVERY {
+            sending = Some(Box::pin(send(&log, mek)));
+            sent = Instant::now();
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let tick = tokio::time::sleep(Duration::from_millis(100));
+        let Some(piece) = sending.as_mut() else {
+            tick.await;
+            continue;
+        };
+        tokio::select! {
+            known = piece => {
+                sending = None;
+                if gone.after(known, Instant::now(), GONE_AFTER) {
+                    kill(&mut child);
+                    let _ = child.wait();
+                    anyhow::bail!("mek stopped knowing this job for {} s (a restart lost it), so it was stopped", GONE_AFTER.as_secs());
+                }
+            }
+            () = tick => {}
+        }
     };
     for r in readers {
         let _ = r.join();
     }
-    send(&log, mek).await;
+    // The rest of the log, waited for a little: a mek that is restarting doesn't hold up the next command (a piece
+    // it can't take is dropped either way, as the report still counts).
+    let _ = tokio::time::timeout(FLUSH_WAIT, async {
+        if let Some(piece) = sending {
+            piece.await;
+        }
+        send(&log, mek).await;
+    })
+    .await;
     Ok(Ran { exit: if timed_out { None } else { status.code() }, timed_out })
 }
 
