@@ -74,9 +74,14 @@ The verdict a layer lands on is one answer for its files, made from facts mek ca
   commit: so its jobs take a machine's answer from a run of that commit with the same inputs
   (`mek_runs::Below`). Only from the layer directly below, and only from runs of its newest commit.
 
+## The app (built)
+
+The change page's Stack lists each layer with its verdict and what it reused from the layer below, then either the
+Land button (`change.land`, the same as `mek pr land`) or what holds the stack back, and the command.
+
 ## Next
 
-1. **One run of main for a landed stack, not one per layer.** When main moves while a stack waits, only jobs
-   whose inputs changed run again, once, for the top of the stack.
-2. **The app**: the change page shows its stack, each layer's verdict and which jobs were reused and from where,
-   with one Land button (`change.land`).
+**Main after a landed stack.** `ci.yml`'s pushes to main share one concurrency group that never cancels, so a
+stack landed at once runs main at most twice (the first squash, then the newest waiting one), not once per
+layer. mek's own machine jobs on main run once per merge today ([design.md](design.md#who-may-write-the-cache));
+whether to run them once for the whole stack, or to take the stack's answers as main's, is the owner's call.
