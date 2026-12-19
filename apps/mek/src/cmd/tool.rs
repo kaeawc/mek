@@ -110,22 +110,42 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
         named.iter().map(String::as_str).collect()
     };
     let scripts = if tools.iter().any(|t| matches!(*t, "shellcheck" | "shfmt")) { shell_files(root)? } else { Vec::new() };
-    let mut failed = Vec::new();
-    for tool in tools {
-        println!("== {tool}");
-        let ok = match tool {
-            "shellcheck" | "shfmt" if scripts.is_empty() => {
-                println!("no shell scripts");
-                true
-            }
-            "shellcheck" => chunked(root, &["shellcheck"], &scripts)?,
-            "shfmt" => chunked(root, &["shfmt", "-d"], &scripts)?,
-            "actionlint" => status(root, &["actionlint"])?,
-            "zizmor" => status(root, &["zizmor", "--offline", "--no-progress", ".github/workflows"])?,
-            _ => status(root, &["yamllint", "--strict", "."])?,
+    // Every tool, and every chunk of scripts, at once: each is single-threaded, and they share nothing.
+    let mut jobs: Vec<(&str, Vec<String>)> = Vec::new();
+    let chunk = scripts.len().div_ceil(parallelism()).clamp(1, CHUNK);
+    for tool in &tools {
+        let words: Vec<&str> = match *tool {
+            "shellcheck" => vec!["shellcheck"],
+            "shfmt" => vec!["shfmt", "-d"],
+            "actionlint" => vec!["actionlint"],
+            "zizmor" => vec!["zizmor", "--offline", "--no-progress", ".github/workflows"],
+            _ => vec!["yamllint", "--strict", "."],
         };
-        if !ok {
+        if matches!(*tool, "shellcheck" | "shfmt") {
+            for files in scripts.chunks(chunk) {
+                let mut argv: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+                argv.extend(files.iter().cloned());
+                jobs.push((tool, argv));
+            }
+        } else {
+            jobs.push((tool, words.iter().map(|w| (*w).to_owned()).collect()));
+        }
+    }
+    let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
+    let mut failed: Vec<&str> = Vec::new();
+    let mut said = std::collections::BTreeSet::new();
+    for ((tool, _), (ok, out)) in jobs.iter().zip(&ran) {
+        if said.insert(*tool) {
+            println!("== {tool}");
+        }
+        print!("{out}");
+        if !ok && !failed.contains(tool) {
             failed.push(tool);
+        }
+    }
+    for tool in &tools {
+        if matches!(*tool, "shellcheck" | "shfmt") && scripts.is_empty() {
+            println!("== {tool}\nno shell scripts");
         }
     }
     if failed.is_empty() {
@@ -134,6 +154,50 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
         println!("failed: {}", failed.join(", "));
         Ok(1)
     }
+}
+
+/// One command's end: whether it passed, and what it printed.
+type Ran = anyhow::Result<(bool, String)>;
+
+/// How many commands run at once: the machine's processors.
+fn parallelism() -> usize {
+    std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
+}
+
+/// Runs each command in `root`, [`parallelism`] at a time, each one's stdout and stderr kept apart from the
+/// others' so the log reads in order: whether it passed, and what it printed.
+fn parallel(root: &Path, commands: Vec<Vec<String>>) -> anyhow::Result<Vec<(bool, String)>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<Ran>>> = commands.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..parallelism().min(commands.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(argv) = commands.get(i) else { break };
+                    let ran = (|| {
+                        let (program, args) = argv.split_first().context("an empty command")?;
+                        let out = process(program)
+                            .args(args)
+                            .current_dir(root)
+                            .stdin(Stdio::null())
+                            .output()
+                            .with_context(|| format!("running {program}"))?;
+                        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                        text.push_str(&String::from_utf8_lossy(&out.stderr));
+                        Ok((out.status.success(), text))
+                    })();
+                    if let Some(slot) = results.get(i) {
+                        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ran);
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).context("a command never ran")?)
+        .collect()
 }
 
 /// The shell scripts as shfmt finds them (by extension and shebang), less what `.editorconfig` ignores.
@@ -150,16 +214,6 @@ fn shell_files(root: &Path) -> anyhow::Result<Vec<String>> {
     let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
     files.sort();
     Ok(files)
-}
-
-fn chunked(root: &Path, command: &[&str], files: &[String]) -> anyhow::Result<bool> {
-    let mut ok = true;
-    for chunk in files.chunks(CHUNK) {
-        let mut argv: Vec<&str> = command.to_vec();
-        argv.extend(chunk.iter().map(String::as_str));
-        ok &= status(root, &argv)?;
-    }
-    Ok(ok)
 }
 
 fn status(root: &Path, argv: &[&str]) -> anyhow::Result<bool> {
@@ -185,10 +239,13 @@ fn shell_test(root: &Path, patterns: &[String]) -> anyhow::Result<i32> {
         println!("mek tool shell-test: no file matches {}", patterns.join(" "));
         return Ok(2);
     }
+    // Several at once, as a repository's own runner does: each test makes its own scratch.
+    let ran = parallel(root, files.iter().map(|f| vec!["bash".to_owned(), f.clone()]).collect())?;
     let mut failed = Vec::new();
-    for file in &files {
+    for (file, (ok, out)) in files.iter().zip(&ran) {
         println!("== {file}");
-        if !status(root, &["bash", file])? {
+        print!("{out}");
+        if !ok {
             failed.push(file.as_str());
         }
     }
@@ -247,10 +304,14 @@ fn glob(pattern: &str, path: &str) -> bool {
 }
 
 fn python_test(dirs: &[String]) -> anyhow::Result<i32> {
+    let commands =
+        dirs.iter().map(|d| ["python3", "-I", "-m", "unittest", "discover", "-s", d].iter().map(|w| (*w).to_owned()).collect()).collect();
+    let ran = parallel(Path::new("."), commands)?;
     let mut failed = Vec::new();
-    for dir in dirs {
+    for (dir, (ok, out)) in dirs.iter().zip(&ran) {
         println!("== {dir}");
-        if !status(Path::new("."), &["python3", "-I", "-m", "unittest", "discover", "-s", dir])? {
+        print!("{out}");
+        if !ok {
             failed.push(dir.as_str());
         }
     }
@@ -328,19 +389,33 @@ fn features(runs: &[String]) -> anyhow::Result<i32> {
     if runs.len() < 2 {
         bail!("features compares two or more runs");
     }
+    let runs: Vec<Vec<String>> = runs
+        .iter()
+        .map(|run| serde_json::from_str(run).with_context(|| format!("--run {run:.200} is not a JSON list of strings")))
+        .collect::<anyhow::Result<_>>()?;
+    // Every unit graph at once: cargo resolves each without building, and the runs share nothing but the read-only
+    // registry. `--unit-graph` is unstable; RUSTC_BOOTSTRAP lets the pinned stable toolchain take it.
+    let graphs = std::thread::scope(|scope| {
+        let running: Vec<_> = runs
+            .iter()
+            .map(|args| {
+                scope.spawn(move || {
+                    process("cargo")
+                        .args(args)
+                        .args(["--locked", "--offline", "-Zunstable-options", "--unit-graph"])
+                        .env("RUSTC_BOOTSTRAP", "1")
+                        .stdin(Stdio::null())
+                        .output()
+                })
+            })
+            .collect();
+        running.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(std::io::Error::other("a cargo thread panicked")))).collect::<Vec<_>>()
+    });
     let mut sets = Vec::new();
-    for run in runs {
-        let args: Vec<String> = serde_json::from_str(run).with_context(|| format!("--run {run:.200} is not a JSON list of strings"))?;
-        // `--unit-graph` is unstable; RUSTC_BOOTSTRAP lets the pinned stable toolchain take it.
-        let out = process("cargo")
-            .args(&args)
-            .args(["--locked", "--offline", "-Zunstable-options", "--unit-graph"])
-            .env("RUSTC_BOOTSTRAP", "1")
-            .stderr(Stdio::inherit())
-            .output()
-            .context("running cargo")?;
+    for (args, out) in runs.iter().zip(graphs) {
+        let out = out.context("running cargo")?;
         if !out.status.success() {
-            println!("cargo {} couldn't say what it builds: {}", args.join(" "), out.status);
+            println!("cargo {} couldn't say what it builds: {}\n{}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr));
             return Ok(2);
         }
         let graph: serde_json::Value = serde_json::from_slice(&out.stdout).context("cargo's unit graph")?;
