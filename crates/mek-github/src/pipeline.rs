@@ -679,6 +679,11 @@ pub(crate) struct Context<'a> {
     pub(crate) places: BTreeMap<&'static str, Arc<dyn Machines>>,
     /// The bucket a fetch phase's cache is kept in; `None`: jobs fetch everything every time.
     pub(crate) fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
+    /// The commit each job's check goes on as soon as the job has its answer, so a quick job's check
+    /// doesn't wait for the run's slowest machine; `None` posts nothing here (the caller posts at the end).
+    pub(crate) head: Option<&'a Sha>,
+    /// The checks posted during the run, by name: the caller doesn't post them again.
+    pub(crate) posted: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// `path` below the workspace `dir`, or at the root when `dir` is empty.
@@ -745,6 +750,19 @@ impl Context<'_> {
             computed_ms: ran.computed_ms,
         };
         Ok((run, timing))
+    }
+
+    /// Posts `job`'s check now, when the run has a head to post it on. Best effort: one GitHub wouldn't
+    /// take is posted again with the rest at the end of the run.
+    async fn post_now(&self, job: &Job) {
+        let Some(head) = self.head else { return };
+        let name = check_name(job);
+        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job)).await {
+            Ok(()) => {
+                lock(&self.posted).insert(name);
+            }
+            Err(error) => tracing::warn!(check = %name, %error, "couldn't post a job's check yet: it goes with the verdict"),
+        }
     }
 
     /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so. `prepared` is
@@ -968,6 +986,9 @@ impl Context<'_> {
             }
             Ok(job) => {
                 let value = job.answer.as_ref().map_or(Value::Null, |answer| answer.value.clone());
+                if job.answer.is_some() {
+                    self.post_now(&job).await;
+                }
                 ran.jobs.insert(job.id, job);
                 Ok(value)
             }
