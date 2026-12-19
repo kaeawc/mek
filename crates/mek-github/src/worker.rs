@@ -660,6 +660,8 @@ impl<S: Sleeper> Worker<S> {
             // GitHub makes a pull request's merge commit after the push, in about a second or two, once asked for
             // the pull request. It is asked again every [`MERGE_POLL`] rather than after the retry's 1, 2 and 4 s.
             let mut polls = 0;
+            // Whether the pipeline is there, per head: asked once, not on every poll.
+            let mut known = None;
             let (pull, found) = loop {
                 let pull = github.pull(number).await?;
                 if !pull.open {
@@ -668,7 +670,7 @@ impl<S: Sleeper> Worker<S> {
                 if !pull.into_default {
                     return Ok(posted.unwrap_or(Outcome::OtherTarget));
                 }
-                match files(&github, &pull).await {
+                match files(&github, &pull, &mut known).await {
                     Err(Error::NotMerged) if polls < MERGE_POLLS => {
                         polls = polls.saturating_add(1);
                         self.retry.sleeper().sleep(MERGE_POLL).await;
@@ -902,12 +904,18 @@ async fn post_once(
 
 /// The files a pull request is tested with: GitHub's merge of it into its target's newest commit, and the pipeline in
 /// them. A fork's own pipeline is never run: the target's is.
-async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error> {
-    // A pull request's `base.sha` can lag behind the target branch once the branch moves, while
-    // GitHub's merge commit is made on the newer tip. Ask the branch for its current commit.
-    let base = github.branch_sha(&pull.base_branch).await?;
+///
+/// `known` keeps whether the pipeline is there for a head, so that polling for the merge commit asks GitHub only
+/// for the pull request: one call a poll rather than four.
+async fn files(github: &InstallationApi<'_>, pull: &Pull, known: &mut Option<(Sha, bool)>) -> Result<Files, Error> {
     let Some(merge) = &pull.merge else {
-        if !has_pipeline(github, pull, &base).await? {
+        if pull.mergeable != Some(false) && matches!(known, Some((head, true)) if *head == pull.head) {
+            return Err(Error::NotMerged);
+        }
+        // A pull request's `base.sha` can lag behind the target branch once the branch moves, while
+        // GitHub's merge commit is made on the newer tip. Ask the branch for its current commit.
+        let base = github.branch_sha(&pull.base_branch).await?;
+        if !pipeline_known(github, pull, &base, known).await? {
             return Ok(Files::Legacy);
         }
         if pull.mergeable == Some(false) {
@@ -915,9 +923,10 @@ async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error
         }
         return Err(Error::NotMerged);
     };
+    let base = github.branch_sha(&pull.base_branch).await?;
     // GitHub can still show the merge of an older commit, or into an older target.
     if github.parents(merge).await? != [base.clone(), pull.head.clone()] {
-        return if has_pipeline(github, pull, &base).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
+        return if pipeline_known(github, pull, &base, known).await? { Err(Error::NotMerged) } else { Ok(Files::Legacy) };
     }
     let at = if pull.fork { &base } else { merge };
     let file = github.file("reading the pipeline", at, pipeline::FILE, pipeline::MAX_SOURCE).await?;
@@ -926,6 +935,18 @@ async fn files(github: &InstallationApi<'_>, pull: &Pull) -> Result<Files, Error
         Some(Err(verdict)) => Files::Verdict(verdict, format!("{JUDGE} unread {merge}")),
         Some(Ok(source)) => Files::Pipeline(Pipeline { source, base, merge: merge.clone() }),
     })
+}
+
+/// [`has_pipeline`], kept in `known` for the pull request's head.
+async fn pipeline_known(github: &InstallationApi<'_>, pull: &Pull, base: &Sha, known: &mut Option<(Sha, bool)>) -> Result<bool, Error> {
+    if let Some((head, there)) = known
+        && *head == pull.head
+    {
+        return Ok(*there);
+    }
+    let there = has_pipeline(github, pull, base).await?;
+    *known = Some((pull.head.clone(), there));
+    Ok(there)
 }
 
 /// Whether the target has a pipeline, or the pull request adds one: for when there are no merged files to look in.
@@ -1992,6 +2013,8 @@ mod tests {
         assert_eq!(retries.len(), 3, "four attempts: {retries:?}");
         assert_eq!(polls.len(), 4 * MERGE_POLLS as usize, "each asks again every {MERGE_POLL:?} first");
         assert_eq!(app.github.files_read(), [] as [String; 0], "nothing ran");
+        let pipeline_reads = app.github.reads().iter().filter(|r| r.starts_with(crate::pipeline::FILE)).count();
+        assert_eq!(pipeline_reads, 5, "the pipeline is looked for once an attempt and once to give up, not on each poll");
 
         // A merge for an older commit of the branch isn't one.
         app.github.file_at(&sha(9), crate::pipeline::FILE, "await lockRules();");
