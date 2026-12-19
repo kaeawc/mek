@@ -167,3 +167,17 @@ On 2026-12-19, in a cloud dev container (x86_64), built with `docker build -f ci
 
 The test that failed reads `git ls-files`: a tarball has no `.git`. Tests that need git history wait for
 mek's own git service ([#185](https://github.com/tinkworks/mek/issues/185)), which gives a real checkout.
+
+## Spare machines
+
+A clean machine lands on whichever Fly host has room. On a host that never pulled the machine image, the pull
+takes about 20 s: 19.5 s and 19.9 s for simee's first two jobs (iad, 2026-12-19, from the machines' Fly logs).
+On a host that has an earlier `machine-<sha>` image, a newer one pulls only the changed top layer: 0.81 to 1.41 s,
+median about 1.0 s, over 8 updates of simee's slot machines the same day.
+
+So mek keeps `MEK_MACHINE_SPARES` spare machines: slots with no volume, stopped between jobs, made at start and
+moved to each new image then by running `/bin/true` on them (`FlyProvider::prewarm`). A job with no free slot
+takes a free spare (an update of its config, then a start, as a slot's), and only when every spare is busy gets
+a new machine. A spare's root filesystem is the image's again at each start: nothing of one job is left for the
+next. A stopped spare costs only its root filesystem.
+
