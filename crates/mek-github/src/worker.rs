@@ -1441,7 +1441,7 @@ mod tests {
         app.github.fork(5);
         app.deliver("opened");
         app.work().await;
-        assert!(app.github.dispatches().is_empty());
+        assert_eq!(app.github.dispatches(), Vec::<serde_json::Value>::new());
         assert!(
             app.summary(r#"mek / actions [{"workflow":"ci.yml"}]"#).contains("not a fork's"),
             "{}",

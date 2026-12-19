@@ -757,14 +757,14 @@ impl State {
                 },
             );
         }
-        if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()) {
-            if let Some(reads) = self.dispatched_reads.get_mut(&run) {
-                // In progress for one read, then ended.
-                *reads = reads.saturating_add(1);
-                let ended = if self.dispatched_conclusion.is_empty() { "success" } else { self.dispatched_conclusion.as_str() };
-                let (status, conclusion) = if *reads < 2 { ("in_progress", Value::Null) } else { ("completed", json!(ended)) };
-                return ok(&json!({"id": run, "status": status, "conclusion": conclusion}));
-            }
+        if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok())
+            && let Some(reads) = self.dispatched_reads.get_mut(&run)
+        {
+            // In progress for one read, then ended.
+            *reads = reads.saturating_add(1);
+            let ended = if self.dispatched_conclusion.is_empty() { "success" } else { self.dispatched_conclusion.as_str() };
+            let (status, conclusion) = if *reads < 2 { ("in_progress", Value::Null) } else { ("completed", json!(ended)) };
+            return ok(&json!({"id": run, "status": status, "conclusion": conclusion}));
         }
         if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()).filter(|run| self.jobs.contains_key(run)) {
             return ok(&json!({"id": run, "html_url": format!("https://github.com/{REPOSITORY}/actions/runs/{run}")}));
