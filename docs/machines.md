@@ -7,7 +7,7 @@ back (`crates/mek-machines/src/job.rs`, `apps/mek/src/cmd/job.rs`). The machine 
 ## From a pipeline
 
 `test({ workspace })` runs the merge's tests on a performance-8x machine paid for by the repository's owner:
-`rustup show` and `cargo fetch --locked` with the network, then `cargo nextest run --workspace --locked
+`rustup show` and `cargo fetch --locked` with the network (offline first, which answers on a warm slot), then `cargo nextest run --workspace --locked
 --offline --no-fail-fast` with none, for at most 30 minutes. The machine starts when the call is made, so a
 pipeline's calls run at once; the check is the report, with the log's end. Without machines (the variables in
 [hosting.md](hosting.md)) it answers "no machine", and mek is red. The worker looks at up to 16 pull requests

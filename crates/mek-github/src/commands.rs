@@ -90,12 +90,19 @@ pub(crate) fn is_machine(function: &str) -> bool {
     MACHINE.iter().any(|(name, _)| *name == function)
 }
 
+/// `cargo fetch --locked`, offline first: on a warm slot everything `Cargo.lock` names is in its cargo home, and the
+/// offline fetch answers in about 0.3 s where the online one asks the registry and every git dependency again
+/// (1.1 s on simee's slot, 2026-12-19). Anything missing, and it fetches with the network.
+fn fetch_locked() -> Vec<String> {
+    words(&["sh", "-c", "cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked"])
+}
+
 /// The command for a call of `function` with `options` (its one object, or none), or why it is refused.
 pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> Result<Command, String> {
     let empty = Map::new();
     let o = Options { function, fields: options.unwrap_or(&empty) };
     let mut env = BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]);
-    let cargo = || vec![words(&["rustup", "show"]), words(&["cargo", "fetch", "--locked"])];
+    let cargo = || vec![words(&["rustup", "show"]), fetch_locked()];
     let (prepare, argv, limit_secs) = match function {
         "test" => {
             o.env(&mut env)?;
@@ -419,7 +426,7 @@ impl Options<'_> {
             let prepare = vec![words(&["rustup", "show"]), words(&["mek", "tool", "keep-lock", "--", "cargo", "fetch"])];
             return Ok((prepare, words(&["mek", "tool", "locked"]), LIMIT_SECS));
         }
-        let mut prepare = vec![words(&["rustup", "show"]), words(&["cargo", "fetch", "--locked"])];
+        let mut prepare = vec![words(&["rustup", "show"]), fetch_locked()];
         let mut argv = match self.function {
             "lint" => words(&["cargo", "clippy", "--locked", "--offline", "--all-targets"]),
             "check" => words(&["cargo", "check", "--locked", "--offline"]),
