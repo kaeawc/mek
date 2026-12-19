@@ -7,6 +7,31 @@ use std::time::Duration;
 
 use crate::money::{Cents, Size};
 
+tokio::task_local! {
+    /// The provider's calls while a machine starts, each with what it was and how long it took in milliseconds: what
+    /// a job's `start` time is made of. Set only around [`Provider::start`] by the dispatcher.
+    pub static START_STEPS: std::cell::RefCell<Vec<(&'static str, u64)>>;
+}
+
+/// Notes a provider call of `ms` milliseconds as one of the start's steps, when a start is being timed.
+pub fn note_step(what: &'static str, ms: u64) {
+    let _ = START_STEPS.try_with(|steps| steps.borrow_mut().push((what, ms)));
+}
+
+/// The steps as one text, e.g. `get 0.12 s, update 0.80 s, start 1.20 s`; calls of the same kind are added up.
+#[must_use]
+pub fn steps_text(steps: &[(&'static str, u64)]) -> String {
+    let mut summed: Vec<(&'static str, u64)> = Vec::new();
+    for (what, ms) in steps {
+        match summed.iter_mut().find(|(w, _)| w == what) {
+            Some((_, total)) => *total = total.saturating_add(*ms),
+            None => summed.push((what, *ms)),
+        }
+    }
+    let text: Vec<String> = summed.iter().map(|(w, ms)| format!("{w} {}.{:02} s", ms / 1000, ms % 1000 / 10)).collect();
+    text.join(", ")
+}
+
 /// A job that needs a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {

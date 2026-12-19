@@ -611,7 +611,8 @@ fn machine_answer(function: &str, done: Result<Done, String>) -> Result<Answer, 
 /// the rest of `report_ms`.
 fn time_line(timing: &mek_machines::dispatch::Timing, phases: Option<&machine::Phases>) -> String {
     let secs = |ms: u64| format!("{}.{:02} s", ms / 1000, ms % 1000 / 10);
-    let mut parts = vec![format!("start {}", secs(timing.start_ms))];
+    let steps = if timing.start_steps.is_empty() { String::new() } else { format!(" ({})", timing.start_steps) };
+    let mut parts = vec![format!("start {}{steps}", secs(timing.start_ms))];
     if let Some(p) = phases {
         let on_machine = p.spec_ms.saturating_add(p.fetch_ms).saturating_add(p.run_ms);
         parts.push(format!("boot and report {}", secs(timing.report_ms.saturating_sub(on_machine))));
@@ -1835,15 +1836,21 @@ mod tests {
 
     #[test]
     fn a_machine_jobs_time_line_attributes_every_millisecond() {
-        let timing = mek_machines::dispatch::Timing { start_ms: 1_234, report_ms: 6_000, settle_ms: 310 };
+        let timing = mek_machines::dispatch::Timing {
+            start_ms: 1_234,
+            start_steps: "get 0.12 s, update 0.40 s, start 0.70 s".to_owned(),
+            report_ms: 6_000,
+            settle_ms: 310,
+        };
         let phases =
             machine::Phases { spec_ms: 120, fetch_ms: 3_000, source_ms: 2_100, ready_ms: 400, run_ms: 610, ..machine::Phases::default() };
         assert_eq!(
             time_line(&timing, Some(&phases)),
-            "Time: 7.54 s in all: start 1.23 s, boot and report 2.27 s, spec 0.12 s, source 2.10 s, ready 0.40 s, \
+            "Time: 7.54 s in all: start 1.23 s (get 0.12 s, update 0.40 s, start 0.70 s), boot and report 2.27 s, spec 0.12 s, source 2.10 s, ready 0.40 s, \
              fetch phase 0.50 s, command 0.61 s, settle 0.31 s."
         );
-        assert_eq!(time_line(&timing, None), "Time: 7.54 s in all: start 1.23 s, waiting 6.00 s, settle 0.31 s.");
+        let bare = mek_machines::dispatch::Timing { start_steps: String::new(), ..timing };
+        assert_eq!(time_line(&bare, None), "Time: 7.54 s in all: start 1.23 s, waiting 6.00 s, settle 0.31 s.");
     }
 
     #[test]
