@@ -88,6 +88,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let mut phases = Phases { spec_ms: ms(began.elapsed()), ..Phases::default() };
 
     let host = Host::here();
+    host.refusal().map_or(Ok(()), |why| Err(anyhow::anyhow!("mek job: {why}")))?;
     let (src, home) = (a.dir.join("src"), a.dir.join("home"));
     if a.clean {
         for d in [&src, &home] {
@@ -611,8 +612,14 @@ struct Ran {
 
 /// What this host lets `mek job` do to keep a command in: who it is, and which tools it has.
 struct Host {
-    /// macOS with the runner's no-network group ([`NO_NETWORK_GROUP`]) and its pf rules ([`PF_ANCHOR`]).
+    /// macOS. The logic below reads this, never the build's own platform, so its tests run anywhere.
+    mac: bool,
+    /// macOS with the runner's no-network group ([`NO_NETWORK_GROUP`]) and its pf rules ([`PF_ANCHOR`]): a
+    /// runner, whose commands only ever run in that group.
     mac_no_network: bool,
+    /// Whether sudo lets this user into [`NO_NETWORK_GROUP`] without a password. On a runner Mac where it
+    /// doesn't, the job is refused ([`Host::refusal`]): never run with the network in its place.
+    enters_no_network: bool,
     linux_root: bool,
     unshare: bool,
     /// iproute2's `ip`, to bring loopback up in the new namespace: `unshare --net` leaves it down, and a
@@ -624,14 +631,26 @@ struct Host {
 
 impl Host {
     fn here() -> Host {
+        let mac = cfg!(target_os = "macos");
+        let mac_no_network = mac && Path::new(PF_ANCHOR).is_file();
         Host {
-            mac_no_network: cfg!(target_os = "macos") && Path::new(PF_ANCHOR).is_file(),
+            mac,
+            mac_no_network,
+            enters_no_network: mac_no_network && may_enter_no_network_group(),
             linux_root: cfg!(target_os = "linux") && is_root(),
             unshare: on_path("unshare"),
             ip: on_path("ip"),
             setpriv: on_path("setpriv"),
             job_user: has_job_user(),
         }
+    }
+
+    /// Why this host must run no job at all: a runner Mac whose no-network group this user can't enter, as
+    /// when `mek job` was started as another user than the slot's (scripts/mac-runner-setup.sh).
+    fn refusal(&self) -> Option<&'static str> {
+        (self.mac_no_network && !self.enters_no_network).then_some(
+            "this Mac runs jobs in the `_meknonet` group, and sudo doesn't let this user into it: start `mek job` as a runner slot's user",
+        )
     }
 
     /// Whether commands run as the `job` user.
@@ -659,10 +678,10 @@ impl Host {
             out.extend(argv.iter().cloned());
             return (out, "mek job: the command runs in the group pf cuts off from all but loopback\n");
         }
-        if cfg!(target_os = "macos") {
+        if self.mac {
             return (
                 argv.to_vec(),
-                "mek job: the command runs with this host's network: no `_meknonet` group (scripts/mac-runner-setup.sh)\n",
+                "mek job: the command runs with this host's network: no `_meknonet` group for this user (scripts/mac-runner-setup.sh)\n",
             );
         }
         if !self.linux_root || !self.unshare {
@@ -689,7 +708,7 @@ impl Host {
     /// reaches mek and grotz. Where the command can't run as another user than `mek job`, on a Linux host where `mek
     /// job` is root, it doesn't run: nothing else here could tell its sockets from `mek job`'s.
     fn open(&self, argv: &[String]) -> Result<(Vec<String>, &'static str), &'static str> {
-        if !cfg!(target_os = "linux") || !self.linux_root {
+        if !self.linux_root {
             return Ok((argv.to_vec(), "mek job: the command runs with this host's network (a box run)\n"));
         }
         if !self.switches_user() || !self.ip {
@@ -704,7 +723,7 @@ impl Host {
     /// `127.0.0.1:`[`PROXY_PORT`] (#288): in a namespace of its own, as root, loopback comes up and the bridge starts
     /// in the background with no output; once it listens (`ready`), the command runs as `job`.
     fn proxied(&self, argv: &[String], mek: &Path, socket: &Path, ready: &Path) -> Result<(Vec<String>, &'static str), &'static str> {
-        if !cfg!(target_os = "linux") || !self.linux_root {
+        if !self.linux_root {
             return Err("a box run's listed network tier needs Linux and root, to give the command a namespace of its own");
         }
         if !self.unshare || !self.ip || !self.switches_user() {
@@ -889,6 +908,19 @@ fn is_root() -> bool {
         .ok()
         .and_then(|s| s.lines().find(|l| l.starts_with("Uid:")).map(|l| l.split_whitespace().nth(1) == Some("0")))
         .unwrap_or(false)
+}
+
+/// Whether this user may run a command in [`NO_NETWORK_GROUP`] without a password: the runner's sudo rule
+/// names each slot's user (scripts/mac-runner-setup.sh), so a Mac with the group may still not let this one in.
+#[expect(clippy::disallowed_methods, reason = "once per job, on a Mac with the group: sudo alone can tell")]
+fn may_enter_no_network_group() -> bool {
+    Command::new(SUDO)
+        .args(["-n", "-g", NO_NETWORK_GROUP, "--", "/usr/bin/true"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Whether this host has a `job` user.
@@ -1195,7 +1227,16 @@ mod tests {
         let scratch = mek_testkit::Scratch::new("home-cache");
         let (cache, home) = (scratch.path().join("cache"), scratch.path().join("home"));
         std::fs::create_dir_all(home.join(".cache/old")).expect("home");
-        let host = Host { mac_no_network: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        let host = Host {
+            mac: false,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: false,
+            unshare: false,
+            ip: false,
+            setpriv: false,
+            job_user: false,
+        };
         host.keep_home_cache(&cache, &home).expect("linked");
         std::fs::write(home.join(".cache/kept"), "x").expect("write through the link");
         assert!(cache.join(HOME_CACHE).join("kept").is_file());
@@ -1207,7 +1248,16 @@ mod tests {
     #[test]
     fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: false, setpriv: true, job_user: true };
+        let all = Host {
+            mac: false,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: true,
+            unshare: true,
+            ip: false,
+            setpriv: true,
+            job_user: true,
+        };
         let (out, note) = all.jailed(&cmd);
         assert_eq!(
             out,
@@ -1252,8 +1302,17 @@ mod tests {
     #[test]
     fn a_box_run_runs_as_job_off_flys_private_network_or_not_at_all() {
         let cmd = argv(&["cargo", "test"]);
-        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: true, setpriv: true, job_user: true };
-        if cfg!(target_os = "linux") {
+        let all = Host {
+            mac: false,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: true,
+            unshare: true,
+            ip: true,
+            setpriv: true,
+            job_user: true,
+        };
+        {
             let (out, note) = all.open(&cmd).expect("runs");
             assert_eq!(
                 out,
@@ -1279,7 +1338,16 @@ mod tests {
             _ => None,
         })
         .expect("grotz");
-        let host = Host { mac_no_network: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        let host = Host {
+            mac: false,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: false,
+            unshare: false,
+            ip: false,
+            setpriv: false,
+            job_user: false,
+        };
         bazel_rc(scratch.path(), &grotz.remote_cache("acme/app", false), &host).expect("written");
         let rc = std::fs::read_to_string(scratch.path().join(".bazelrc")).expect("an rc");
         let socket = format!("--remote_proxy=unix:{}/{}", scratch.path().display(), mek_machines::grotz::SOCKET);
@@ -1292,10 +1360,19 @@ mod tests {
     #[test]
     fn a_listed_tier_runs_as_job_with_loopback_and_the_bridge_or_not_at_all() {
         let cmd = argv(&["cargo", "fetch"]);
-        let all = Host { mac_no_network: false, linux_root: true, unshare: true, ip: true, setpriv: true, job_user: true };
+        let all = Host {
+            mac: false,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: true,
+            unshare: true,
+            ip: true,
+            setpriv: true,
+            job_user: true,
+        };
         let (mek, socket, ready) =
             (Path::new("/usr/local/bin/mek"), Path::new("/h/.mek-net/egress.sock"), Path::new("/h/.mek-net/bridge.ready"));
-        if cfg!(target_os = "linux") {
+        {
             let (out, note) = all.proxied(&cmd, mek, socket, ready).expect("runs");
             assert_eq!(
                 out,
@@ -1351,13 +1428,61 @@ mod tests {
     #[test]
     fn on_a_mac_runner_the_command_runs_in_the_group_pf_cuts_off() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let mac = Host { mac_no_network: true, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        let mac = Host {
+            mac: true,
+            mac_no_network: true,
+            enters_no_network: true,
+            linux_root: false,
+            unshare: false,
+            ip: false,
+            setpriv: false,
+            job_user: false,
+        };
+        assert_eq!(mac.refusal(), None);
         let (out, note) = mac.jailed(&cmd);
         assert_eq!(out[..6], argv(&[SUDO, "-n", "-E", "-g", NO_NETWORK_GROUP, "--"])[..]);
         assert_eq!(out[6..], cmd[..]);
         assert!(note.contains("pf"));
         // The runner already made the job its own user: prepare commands, which fetch, keep the network.
         assert_eq!(mac.as_job(&cmd), cmd);
+    }
+
+    /// A Mac that isn't a runner (a developer's own) runs the command as it is and says so, whatever the
+    /// build's own platform.
+    #[test]
+    fn on_a_mac_without_the_group_the_command_runs_as_it_is() {
+        let cmd = argv(&["cargo", "nextest", "run"]);
+        let mac = Host {
+            mac: true,
+            mac_no_network: false,
+            enters_no_network: false,
+            linux_root: false,
+            unshare: true,
+            ip: true,
+            setpriv: false,
+            job_user: false,
+        };
+        assert_eq!(mac.refusal(), None);
+        let (out, note) = mac.jailed(&cmd);
+        assert_eq!(out, cmd);
+        assert!(note.contains("this host's network"), "{note}");
+    }
+
+    /// A runner Mac whose sudo rule doesn't let this user into the group runs no job: never one with the
+    /// network in place of the group.
+    #[test]
+    fn a_runner_mac_this_user_cant_jail_refuses_the_job() {
+        let mac = Host {
+            mac: true,
+            mac_no_network: true,
+            enters_no_network: false,
+            linux_root: false,
+            unshare: false,
+            ip: false,
+            setpriv: false,
+            job_user: false,
+        };
+        assert!(mac.refusal().is_some_and(|why| why.contains("_meknonet")));
     }
 
     #[test]
