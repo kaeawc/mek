@@ -710,6 +710,8 @@ struct Ran {
     failure: Option<Error>,
     /// Machine jobs on their way, by job: started when the call is made, so a program's calls run at once.
     machines: BTreeMap<JobId, tokio::task::JoinHandle<Result<Done, String>>>,
+    /// The specs computed at the call (`bazel()`'s, with its fetch phase), by job: a second attempt runs the same.
+    prepared: BTreeMap<JobId, Spec>,
     /// Jobs answered from an earlier result.
     reused: i64,
     /// Jobs computed in this run.
@@ -972,6 +974,9 @@ impl Context<'_> {
                     ran.reused = ran.reused.saturating_add(1);
                 }
                 if job.answer.is_none() && job.machine && !when_false(&job) && !ran.machines.contains_key(&id) {
+                    if let Some(spec) = &prepared {
+                        ran.prepared.insert(id, spec.clone());
+                    }
                     let running = self.dispatch(&job, prepared);
                     ran.machines.insert(id, running);
                 }
@@ -1031,7 +1036,9 @@ impl Context<'_> {
             // with the job open, and the why of the first is lost. The store keeps the second's answer, whatever it is.
             Ok(again) if again.answer.is_none() && again.attempt > job.attempt => {
                 if again.machine {
-                    ran.machines.insert(again.id, self.dispatch(&again, None));
+                    // The same spec as the first: `bazel()`'s fetch phase isn't rebuilt from the command alone.
+                    let prepared = ran.prepared.get(&job.id).cloned();
+                    ran.machines.insert(again.id, self.dispatch(&again, prepared));
                 }
                 ran.jobs.insert(again.id, again);
                 Box::pin(self.wait(id, ran)).await

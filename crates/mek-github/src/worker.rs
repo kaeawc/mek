@@ -1443,6 +1443,25 @@ mod tests {
         assert!(!spec.argv.iter().chain(spec.prepare.iter().flatten()).any(|a| a.contains("sekrit")), "the key stays out of the command");
     }
 
+    /// A `bazel()` job with no answer the first time runs again with the same spec, fetch phase included:
+    /// the second attempt once came from the command alone and found no Bazel on the machine.
+    #[tokio::test]
+    async fn a_second_bazel_attempt_keeps_its_fetch_phase() {
+        let program = "await bazel({ targets: [\"//ondevice/android:apks\"] });";
+        let mut app = pipeline_app(program, &lockfile("three"));
+        app.github.file_at(&sha(9), ".bazelversion", "9.3.3\n");
+        app.github.file_at(&sha(9), "MODULE.bazel", "module(name = \"x\")\n");
+        let machines = Arc::new(Machined { ending: Some(mek_machines::job::Ending::Broken), specs: std::sync::Mutex::default() });
+        app.worker.machines = Some(machines.clone());
+        app.deliver("opened");
+        app.work().await;
+        let specs = mek_core::clock::lock(&machines.specs).clone();
+        assert_eq!(specs.len(), 2, "two attempts");
+        for (_, spec) in &specs {
+            assert!(spec.fetch.downloads.iter().any(|d| d.to == "bin/bazel"), "{:?}", spec.fetch);
+        }
+    }
+
     /// An `on` mek doesn't know is refused at the call; one it knows but has no machines for is red.
     #[tokio::test]
     async fn test_on_an_unknown_or_missing_place_says_so() {
