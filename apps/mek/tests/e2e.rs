@@ -1231,6 +1231,89 @@ fn mek_bin() -> std::path::PathBuf {
 }
 
 // ---------------------------------------------------------------------------------------------
+// `mek job` against a live server: the spec, the source, the log and the report.
+// ---------------------------------------------------------------------------------------------
+
+/// A server with the machine job routes and a tarball of one file at `/tarball`, and the board.
+#[expect(clippy::disallowed_methods, reason = "tar makes the tarball the job fetches")]
+async fn job_server(scratch: &mek_testkit::Scratch) -> (Server, Arc<mek_server::machine_jobs::Board>) {
+    let src = scratch.join("src/repo-abc");
+    std::fs::create_dir_all(&src).expect("dirs");
+    std::fs::write(src.join("hello.txt"), "hello from the source").expect("file");
+    let tar = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(scratch.join("src")).arg("repo-abc").output().expect("tar");
+    assert!(tar.status.success());
+    let tarball = bytes::Bytes::from(tar.stdout);
+    let board = Arc::new(mek_server::machine_jobs::Board::new(b"a secret of thirty-two characters".to_vec()));
+    let state = AppState::new(Config { machine_jobs: Some(board.clone()), ..Config::default() });
+    let app = mek_server::router(state.clone())
+        .merge(axum::Router::new().route("/tarball", axum::routing::get(move || std::future::ready(tarball.clone()))));
+    (Server::start_app(app, state, None).await, board)
+}
+
+fn job_spec(server: &Server, id: &str, argv: &[&str], limit: u64) -> mek_machines::job::Spec {
+    mek_machines::job::Spec {
+        id: id.to_owned(),
+        function: "test".to_owned(),
+        source: mek_machines::job::Source::Tarball { url: server.url("http", "/tarball"), token: "t".to_owned(), commit: "abc".to_owned() },
+        workspace: String::new(),
+        prepare: vec![vec!["touch".to_owned(), "prepared".to_owned()]],
+        argv: argv.iter().map(|s| (*s).to_owned()).collect(),
+        env: std::collections::BTreeMap::from([("GREETING".to_owned(), "hi".to_owned())]),
+        time_limit_secs: limit,
+    }
+}
+
+/// Runs the built `mek job` as a machine would, off the runtime's threads.
+async fn run_job(server: &Server, scratch: &mek_testkit::Scratch, id: &str, token: &str) -> std::process::Output {
+    let (url, dir, id, token) = (server.url("http", ""), scratch.join(format!("work-{id}")), id.to_owned(), token.to_owned());
+    #[expect(clippy::disallowed_methods, reason = "runs the built `mek job` as a machine would")]
+    let run = move || {
+        std::process::Command::new(mek_bin())
+            .args(["job", "--server", &url, "--dir"])
+            .arg(&dir)
+            .env("MEK_JOB", &id)
+            .env("MEK_JOB_TOKEN", &token)
+            .env("MEK_NOT_FOR_THE_JOB", "secret")
+            .output()
+            .expect("mek job")
+    };
+    tokio::task::spawn_blocking(run).await.expect("join")
+}
+
+/// `mek job` reads its spec, unpacks the source, runs the command with only the spec's environment,
+/// sends its output and reports how it ended, with each phase's time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_runs_its_command_on_the_source_and_reports() {
+    let scratch = mek_testkit::Scratch::new("mek-job");
+    let (server, board) = job_server(&scratch).await;
+    let script = "test -f prepared && cat hello.txt; echo \" $GREETING ${MEK_NOT_FOR_THE_JOB:-unset} ${MEK_JOB_TOKEN:-unset}\"; exit 3";
+    let posted = board.post(job_spec(&server, "aaaaaaa1", &["sh", "-c", script], 60));
+    let token = posted.token.clone();
+    let out = run_job(&server, &scratch, "aaaaaaa1", &token).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!((report.ending, report.exit), (mek_machines::job::Ending::Failed, Some(3)), "{report:?}");
+    let (log, dropped) = board.log("aaaaaaa1").expect("log");
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("hello from the source hi unset unset"), "{log}");
+    assert_eq!(dropped, 0);
+    server.shutdown().await;
+}
+
+/// A command past its time limit is killed, and the report says it timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_job_kills_a_command_past_its_limit() {
+    let scratch = mek_testkit::Scratch::new("mek-job-limit");
+    let (server, board) = job_server(&scratch).await;
+    let posted = board.post(job_spec(&server, "aaaaaaa2", &["sleep", "600"], 1));
+    let out = run_job(&server, &scratch, "aaaaaaa2", &posted.token.clone()).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!(report.ending, mek_machines::job::Ending::TimedOut, "{report:?}");
+    server.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The daemon intake. `mek daemon` against a live server with a real store, and the store contract
 // on both backends.
 // ---------------------------------------------------------------------------------------------

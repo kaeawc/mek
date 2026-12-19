@@ -1,0 +1,413 @@
+//! `mek job`: the program on a machine. It reads its job from mek (`MEK_JOB`, `MEK_JOB_TOKEN`), fetches
+//! the source, runs the job's command with no shell, sends the log in pieces as it comes and ends with
+//! one report (`mek_machines::job`). A Fly machine runs it as its command and is removed when it exits;
+//! a runner on someone's own computer (#231) runs it once per job.
+//!
+//! The command runs with a cleared environment: `PATH`, `HOME` and what the spec names. On Linux as
+//! root, it runs in a network namespace of its own with only loopback (`unshare --net`) and as the
+//! `job` user when there is one (`setpriv`), so it can't reach the network or the machine's API
+//! socket. Elsewhere it runs as it is, and the log's first line says so.
+
+use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Context as _;
+use bytes::Bytes;
+use http::{HeaderName, HeaderValue, Method, header};
+use mek_client::{ClientOptions, HttpClient};
+use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
+
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    /// mek's server. Default: `MEK_URL`, else <https://mek.fly.dev>.
+    #[arg(long, env = "MEK_URL")]
+    server: Option<String>,
+    /// The job's directory, empty or missing: the source goes in `src`, the command's `HOME` is `home`.
+    #[arg(long, default_value = "/work")]
+    dir: PathBuf,
+}
+
+/// The longest a tarball may be: simee's is 69 MB gzipped (2026-12-19), so this leaves room.
+const MAX_TARBALL: usize = 1 << 30;
+
+/// How often the log is sent while the command runs.
+const LOG_EVERY: Duration = Duration::from_secs(1);
+
+pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
+    let began = Instant::now();
+    let id = std::env::var("MEK_JOB").context("MEK_JOB names the job")?;
+    let token = std::env::var("MEK_JOB_TOKEN").context("MEK_JOB_TOKEN is the job's token")?;
+    let server = a.server.unwrap_or_else(|| "https://mek.fly.dev".to_owned());
+    let mek = Mek::new(&server, &id, &token)?;
+    let spec = mek.spec().await?;
+    let mut phases = Phases { spec_ms: ms(began.elapsed()), ..Phases::default() };
+
+    let host = Host::here();
+    let (src, home) = (a.dir.join("src"), a.dir.join("home"));
+    let fetching = Instant::now();
+    let fetched = match fetch(&spec.source, &src).await {
+        Ok(()) => match host.hand_over(&a.dir, &home) {
+            Ok(()) => prepare(&spec, &src.join(&spec.workspace), &home, &host, &mek).await,
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e.context("the source didn't fetch")),
+    };
+    phases.fetch_ms = ms(fetching.elapsed());
+    if let Err(e) = fetched {
+        let report = Report { ending: Ending::Broken, exit: None, summary: format!("{e:#}"), phases };
+        return mek.report(&report).await;
+    }
+
+    let running = Instant::now();
+    let workdir = src.join(&spec.workspace);
+    let (ending, exit, summary) = match execute(&spec, &workdir, &home, &host, &mek).await {
+        Ok(Ran { exit: Some(0), .. }) => (Ending::Passed, Some(0), format!("{} passed", spec.function)),
+        Ok(Ran { exit: Some(code), .. }) => (Ending::Failed, Some(code), format!("{} failed with exit code {code}", spec.function)),
+        Ok(Ran { timed_out: true, .. }) => {
+            (Ending::TimedOut, None, format!("{} ran past its {} s limit and was killed", spec.function, spec.time_limit_secs))
+        }
+        Ok(Ran { .. }) => (Ending::Failed, None, format!("{} ended by a signal", spec.function)),
+        Err(e) => (Ending::Broken, None, format!("{} didn't start: {e:#}", spec.function)),
+    };
+    phases.run_ms = ms(running.elapsed());
+    mek.report(&Report { ending, exit, summary, phases }).await
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// mek's machine job routes, for one job.
+struct Mek {
+    http: HttpClient,
+    base: String,
+    auth: HeaderValue,
+}
+
+impl Mek {
+    fn new(server: &str, id: &str, token: &str) -> anyhow::Result<Self> {
+        let http =
+            HttpClient::new(ClientOptions { timeout: Duration::from_secs(30), max_body: Some(1 << 20), ..ClientOptions::default() })?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("MEK_JOB_TOKEN isn't a header value")?;
+        auth.set_sensitive(true);
+        Ok(Mek { http, base: format!("{}/machine/jobs/{id}", server.trim_end_matches('/')), auth })
+    }
+
+    async fn spec(&self) -> anyhow::Result<Spec> {
+        let r = self.http.send(Method::GET, &self.base, &[(header::AUTHORIZATION, self.auth.clone())], None).await?;
+        anyhow::ensure!(r.status.is_success(), "mek answered {} for the spec", r.status);
+        Ok(r.json()?)
+    }
+
+    async fn log(&self, piece: Bytes) -> anyhow::Result<()> {
+        let url = format!("{}/log", self.base);
+        let r = self.http.send(Method::POST, &url, &[(header::AUTHORIZATION, self.auth.clone())], Some(piece)).await?;
+        anyhow::ensure!(r.status.is_success(), "mek answered {} for the log", r.status);
+        Ok(())
+    }
+
+    async fn report(&self, report: &Report) -> anyhow::Result<()> {
+        let url = format!("{}/report", self.base);
+        let headers: [(HeaderName, HeaderValue); 2] =
+            [(header::AUTHORIZATION, self.auth.clone()), (header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
+        let body = Bytes::from(serde_json::to_vec(report)?);
+        let r = self.http.send(Method::POST, &url, &headers, Some(body)).await?;
+        anyhow::ensure!(r.status.is_success(), "mek answered {} for the report", r.status);
+        Ok(())
+    }
+}
+
+/// Fetches `source` into `dir`.
+async fn fetch(source: &Source, dir: &Path) -> anyhow::Result<()> {
+    let Source::Tarball { url, token, commit } = source;
+    let http =
+        HttpClient::new(ClientOptions { timeout: Duration::from_secs(300), max_body: Some(MAX_TARBALL), ..ClientOptions::default() })?;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("the source's token isn't a header value")?;
+    auth.set_sensitive(true);
+    let mut r = http.send(Method::GET, url, &[(header::AUTHORIZATION, auth)], None).await?;
+    // GitHub's tarball route answers with a short-lived link to codeload: follow it once, without the token.
+    if r.status.is_redirection() {
+        let to = r.headers.get(header::LOCATION).and_then(|v| v.to_str().ok()).context("a redirect with no location")?.to_owned();
+        anyhow::ensure!(to.starts_with("https://"), "a redirect off https");
+        r = http.send(Method::GET, &to, &[], None).await?;
+    }
+    anyhow::ensure!(r.status.is_success(), "the tarball answered {}", r.status);
+    unpack(&r.body, dir, commit)
+}
+
+/// Unpacks a gzipped tarball into `dir`, dropping its first directory, with the system's `tar`.
+#[expect(clippy::disallowed_methods, reason = "once per job: tar unpacks the source, which no library here reads")]
+fn unpack(tarball: &[u8], dir: &Path, commit: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    anyhow::ensure!(std::fs::read_dir(dir)?.next().is_none(), "{} isn't empty", dir.display());
+    let mut tar = Command::new("tar")
+        .args(["-xzf", "-", "--strip-components=1", "--no-same-owner", "-C"])
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting tar")?;
+    tar.stdin.take().context("tar's stdin")?.write_all(tarball).context("writing to tar")?;
+    let out = tar.wait_with_output()?;
+    anyhow::ensure!(out.status.success(), "tar failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    tracing::info!(commit, bytes = tarball.len(), "unpacked");
+    Ok(())
+}
+
+/// Runs the spec's `prepare` commands in `dir`, with the network but as the job's user, each to its
+/// end; the first that fails stops the job as broken.
+async fn prepare(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<()> {
+    for argv in &spec.prepare {
+        let ran = run_logged(&host.as_job(argv), dir, &spec.env, home, "", Duration::from_secs(spec.time_limit_secs), mek).await?;
+        anyhow::ensure!(ran.exit == Some(0), "preparing with `{}` failed: {ran:?}", argv.join(" "));
+    }
+    Ok(())
+}
+
+/// How the command ended.
+#[derive(Debug, PartialEq, Eq)]
+struct Ran {
+    exit: Option<i32>,
+    timed_out: bool,
+}
+
+/// What this host lets `mek job` do to keep a command in: who it is, and which tools it has.
+struct Host {
+    linux_root: bool,
+    unshare: bool,
+    setpriv: bool,
+    job_user: bool,
+}
+
+impl Host {
+    fn here() -> Host {
+        Host {
+            linux_root: cfg!(target_os = "linux") && is_root(),
+            unshare: on_path("unshare"),
+            setpriv: on_path("setpriv"),
+            job_user: has_job_user(),
+        }
+    }
+
+    /// Whether commands run as the `job` user.
+    fn switches_user(&self) -> bool {
+        self.linux_root && self.setpriv && self.job_user
+    }
+
+    /// `argv` as the `job` user where this host can switch to it.
+    fn as_job(&self, argv: &[String]) -> Vec<String> {
+        if !self.switches_user() {
+            return argv.to_vec();
+        }
+        let mut out: Vec<String> =
+            ["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"].iter().map(|s| (*s).to_owned()).collect();
+        out.extend(argv.iter().cloned());
+        out
+    }
+
+    /// `argv` cut off from the network as far as this host allows, and a line for the log on what was done.
+    fn jailed(&self, argv: &[String]) -> (Vec<String>, &'static str) {
+        if !self.linux_root || !self.unshare {
+            return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
+        }
+        let mut out: Vec<String> = ["unshare", "--net", "--"].iter().map(|s| (*s).to_owned()).collect();
+        out.extend(self.as_job(argv));
+        let note = if self.switches_user() {
+            "mek job: the command runs as `job` with only loopback\n"
+        } else {
+            "mek job: the command runs with only loopback, as root: no `job` user here\n"
+        };
+        (out, note)
+    }
+
+    /// Gives the job's directory to the `job` user, once the source is in it.
+    #[expect(clippy::disallowed_methods, reason = "once per job: chown hands the unpacked source to the job's user")]
+    fn hand_over(&self, dir: &Path, home: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(home)?;
+        if !self.switches_user() {
+            return Ok(());
+        }
+        let out = Command::new("chown").args(["-R", "job:job"]).arg(dir).output().context("starting chown")?;
+        anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        Ok(())
+    }
+}
+
+/// Whether `program` is in a directory on `PATH`.
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+}
+
+/// Whether this process runs as root, from `/proc/self/status`.
+fn is_root() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("Uid:")).map(|l| l.split_whitespace().nth(1) == Some("0")))
+        .unwrap_or(false)
+}
+
+/// Whether this host has a `job` user.
+fn has_job_user() -> bool {
+    std::fs::read_to_string("/etc/passwd").is_ok_and(|p| p.lines().any(|l| l.starts_with("job:")))
+}
+
+/// The command's environment: `PATH`, `HOME`, the toolchains' `RUSTUP_HOME` when this process has one,
+/// `CARGO_HOME` in the job's home, and the spec's. Nothing else of this process's.
+fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String, String)> {
+    let mut env =
+        vec![("HOME".to_owned(), home.display().to_string()), ("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())];
+    for name in ["PATH", "RUSTUP_HOME"] {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.to_owned(), value));
+        }
+    }
+    env.extend(spec_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env
+}
+
+/// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
+/// output to mek as it comes.
+async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
+    let (argv, note) = host.jailed(&spec.argv);
+    run_logged(&argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek).await
+}
+
+/// Runs `argv` in `dir` with [`environment`], sending `note` and then its output
+/// to mek as it comes, and kills it after `limit`.
+#[expect(clippy::disallowed_methods, reason = "the job's commands: the children this program is for")]
+async fn run_logged(
+    argv: &[String],
+    dir: &Path,
+    env: &BTreeMap<String, String>,
+    home: &Path,
+    note: &str,
+    limit: Duration,
+    mek: &Mek,
+) -> anyhow::Result<Ran> {
+    let (program, args) = argv.split_first().context("an empty command")?;
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(environment(env, home))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {program}"))?;
+    let log = Arc::new(Mutex::new(note.as_bytes().to_vec()));
+    let readers =
+        [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as _)]
+            .into_iter()
+            .flatten()
+            .map(|mut pipe| {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 16 << 10];
+                    while let Ok(n) = pipe.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        mek_core::clock::lock(&log).extend_from_slice(&buf[..n]);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+    let deadline = Instant::now() + limit;
+    let mut timed_out = false;
+    let mut sent = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline && !timed_out {
+            timed_out = true;
+            kill(&mut child);
+        }
+        if sent.elapsed() >= LOG_EVERY {
+            send(&log, mek).await;
+            sent = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    for r in readers {
+        let _ = r.join();
+    }
+    send(&log, mek).await;
+    Ok(Ran { exit: if timed_out { None } else { status.code() }, timed_out })
+}
+
+fn kill(child: &mut Child) {
+    let _ = child.kill();
+}
+
+/// Sends what the log holds, in pieces of at most [`MAX_PIECE`]; a piece mek refuses is dropped, as
+/// the report still counts.
+async fn send(log: &Mutex<Vec<u8>>, mek: &Mek) {
+    let held = std::mem::take(&mut *mek_core::clock::lock(log));
+    for piece in held.chunks(MAX_PIECE) {
+        if let Err(e) = mek.log(Bytes::copy_from_slice(piece)).await {
+            tracing::warn!(error = %e, "a log piece wasn't taken");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
+        let cmd = argv(&["cargo", "nextest", "run"]);
+        let all = Host { linux_root: true, unshare: true, setpriv: true, job_user: true };
+        let (out, note) = all.jailed(&cmd);
+        assert_eq!(
+            out,
+            argv(&["unshare", "--net", "--", "setpriv", "--reuid=job", "--regid=job", "--init-groups", "--", "cargo", "nextest", "run"])
+        );
+        assert!(note.contains("as `job`"));
+        assert_eq!(all.as_job(&cmd)[..5], argv(&["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"])[..]);
+        let no_user = Host { job_user: false, ..all };
+        let (out, note) = no_user.jailed(&cmd);
+        assert_eq!(out, argv(&["unshare", "--net", "--", "cargo", "nextest", "run"]));
+        assert!(note.contains("as root"));
+        assert_eq!(no_user.as_job(&cmd), cmd);
+        let not_root = Host { linux_root: false, ..all };
+        let (out, note) = not_root.jailed(&cmd);
+        assert_eq!(out, cmd);
+        assert!(note.contains("this host's network"));
+    }
+
+    #[test]
+    fn the_command_sees_only_path_home_and_the_specs_variables() {
+        let env = environment(&BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]), Path::new("/work/home"));
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"HOME") && names.contains(&"CARGO_HOME") && names.contains(&"RUST_BACKTRACE"));
+        assert!(names.iter().all(|n| ["HOME", "CARGO_HOME", "PATH", "RUSTUP_HOME", "RUST_BACKTRACE"].contains(n)), "{names:?}");
+        assert!(env.contains(&("CARGO_HOME".to_owned(), "/work/home/.cargo".to_owned())));
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "tar makes the tarball the test unpacks")]
+    fn a_tarball_unpacks_without_its_top_directory_into_an_empty_dir() {
+        let scratch = mek_testkit::Scratch::new("job-unpack");
+        let src = scratch.path().join("src");
+        std::fs::create_dir_all(src.join("repo-abc/crates")).expect("dirs");
+        std::fs::write(src.join("repo-abc/crates/a.rs"), "fn main() {}").expect("file");
+        let out = Command::new("tar").args(["-czf", "-", "-C"]).arg(&src).arg("repo-abc").output().expect("tar");
+        assert!(out.status.success());
+        let dir = scratch.path().join("work");
+        unpack(&out.stdout, &dir, "abc").expect("unpack");
+        assert_eq!(std::fs::read_to_string(dir.join("crates/a.rs")).expect("read"), "fn main() {}");
+        assert!(unpack(&out.stdout, &dir, "abc").is_err(), "a second unpack into a full dir is refused");
+    }
+}

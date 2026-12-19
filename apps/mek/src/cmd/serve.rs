@@ -82,6 +82,20 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         tracing::info!("MEK_DAEMON_TOKEN is not set: the daemon routes are off, and answer 404");
         None
     };
+    let machine_jobs = match std::env::var("MEK_MACHINE_SECRET").ok().map(|v| v.trim().to_owned()) {
+        Some(secret) if secret.len() >= 32 => {
+            tracing::info!("machine job routes on /machine/jobs/*, tokens signed with MEK_MACHINE_SECRET");
+            Some(Arc::new(mek_server::machine_jobs::Board::new(secret.into_bytes())))
+        }
+        Some(_) => {
+            tracing::warn!("MEK_MACHINE_SECRET is shorter than 32 characters: the machine job routes are off, and answer 404");
+            None
+        }
+        None => {
+            tracing::info!("MEK_MACHINE_SECRET is not set: the machine job routes are off, and answer 404");
+            None
+        }
+    };
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
@@ -137,6 +151,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         runs: runs_page,
         accounts,
         app: a.app_dir.clone(),
+        machine_jobs,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.

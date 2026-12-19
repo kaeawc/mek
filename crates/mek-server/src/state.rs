@@ -51,6 +51,8 @@ pub struct Config {
     pub accounts: Option<AccountsApi>,
     /// The app's web build, served under `/app/`. `None`: those paths are a 404 (`mek serve --app-dir`).
     pub app: Option<std::path::PathBuf>,
+    /// The routes a machine's `mek job` calls (`/machine/jobs/*`, `MEK_MACHINE_SECRET`). `None`: off.
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
 }
 
 impl Default for Config {
@@ -74,6 +76,7 @@ impl Default for Config {
             runs: None,
             accounts: None,
             app: None,
+            machine_jobs: None,
         }
     }
 }
@@ -100,6 +103,7 @@ pub(crate) struct Inner {
     pub runs: Option<Arc<dyn mek_runs::Store>>,
     pub accounts: Option<AccountsApi>,
     pub app: Option<std::path::PathBuf>,
+    pub machine_jobs: Option<Arc<crate::machine_jobs::Board>>,
     pub shutting_down: AtomicBool,
     pub probe_timeout: Duration,
     pub request_timeout: Duration,
@@ -125,6 +129,7 @@ impl AppState {
             runs: cfg.runs,
             accounts: cfg.accounts,
             app: cfg.app,
+            machine_jobs: cfg.machine_jobs,
             shutting_down: AtomicBool::new(false),
             probe_timeout: cfg.probe_timeout,
             request_timeout: cfg.request_timeout,

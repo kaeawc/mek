@@ -22,6 +22,7 @@ rust_binary(
         "//crates/mek-git",
         "//crates/mek-github",
         "//crates/mek-jobs",
+        "//crates/mek-machines",
         "//crates/mek-provenance",
         "//crates/mek-runs",
         "//crates/mek-server",

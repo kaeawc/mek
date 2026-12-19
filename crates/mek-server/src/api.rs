@@ -91,6 +91,12 @@ pub fn router(state: AppState) -> Router {
                 .route("/daemon/provenance/receipts/{index}", get(provenance::receipt));
         }
     }
+    if state.0.machine_jobs.is_some() {
+        app = app
+            .route("/machine/jobs/{id}", get(crate::machine_jobs::spec))
+            .route("/machine/jobs/{id}/log", post(crate::machine_jobs::log))
+            .route("/machine/jobs/{id}/report", post(crate::machine_jobs::report));
+    }
     if state.0.checks.is_some() {
         app = app
             .route("/repos/{owner}/{repo}/commits/{ref}/check-runs", get(checks::check_runs))
