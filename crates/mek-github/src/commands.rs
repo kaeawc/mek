@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 /// The functions that need a machine, and the options each takes besides `when` and `on`.
 pub(crate) const MACHINE: &[(&str, &[&str])] = &[
+    ("bazel", &["command", "configs", "sdk", "targets", "workspace"]),
     ("check", &["cfg", "env", "features", "locked", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
     (
         "coverage",
@@ -108,6 +109,11 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
             argv.extend(o.paths("paths")?);
             (Vec::new(), argv, LIMIT_SECS)
         }
+        "bazel" => {
+            let steps = mek_machines::fetch::steps(&bazel_ask(options)?).map_err(|refused| o.refuse(&refused.to_string()))?;
+            env.extend(steps.env);
+            (steps.prepare, steps.argv, LIMIT_SECS)
+        }
         "pythonTest" => {
             let paths = o.paths("paths")?;
             if paths.is_empty() {
@@ -120,6 +126,27 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
         _ => return Err(format!("mek has no machine function {function:.100}")),
     };
     Ok(Command { prepare, argv, env, limit_secs })
+}
+
+/// `bazel()`'s options as `mek_machines::fetch` takes them: `command` (`build`, the default, or `test`),
+/// `targets`, `configs` and `sdk`. The Bazel version is the repository's `.bazelversion`, which the
+/// pipeline reads; [`mek_machines::fetch::steps`] checks the rest.
+pub(crate) fn bazel_ask(options: Option<&Map<String, Value>>) -> Result<mek_machines::fetch::BazelAsk, String> {
+    let empty = Map::new();
+    let o = Options { function: "bazel", fields: options.unwrap_or(&empty) };
+    let command = match o.fields.get("command") {
+        None => "build".to_owned(),
+        Some(Value::String(c)) if c.len() <= 16 => c.clone(),
+        Some(_) => return Err(o.refuse("`command` is `build` or `test`")),
+    };
+    let text = |s: &str| !s.is_empty() && s.len() <= 200 && !s.contains(char::is_control);
+    Ok(mek_machines::fetch::BazelAsk {
+        command,
+        targets: o.names("targets", text)?,
+        configs: o.names("configs", text)?,
+        sdk: o.names("sdk", |s| text(s) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b';' | b'.' | b'_' | b'-')))?,
+        version: String::new(),
+    })
 }
 
 fn words(w: &[&str]) -> Vec<String> {
@@ -397,6 +424,7 @@ mod tests {
             match *function {
                 "coverage" => assert!(got.expect_err("floor").contains("floor")),
                 "pythonTest" => assert!(got.expect_err("paths").contains("paths")),
+                "bazel" => assert!(got.expect_err("targets").contains("targets")),
                 _ => assert!(got.is_ok(), "{function}: {got:?}"),
             }
         }
@@ -518,6 +546,8 @@ mod tests {
         // Each option in MACHINE changes the command for some value, so none is listed and then ignored.
         let samples: &[(&str, Value)] = &[
             ("cfg", json!(["x"])),
+            ("command", json!("test")),
+            ("configs", json!(["ci"])),
             ("env", json!({"X": "1"})),
             ("features", json!(["f"])),
             ("files", json!(["a.rs"])),
@@ -529,7 +559,9 @@ mod tests {
             ("paths", json!(["t"])),
             ("profile", json!("ci")),
             ("runs", json!([{"packages": ["p"]}])),
+            ("sdk", json!(["platforms;android-37.1"])),
             ("target", json!("wasm32-unknown-unknown")),
+            ("targets", json!(["//b"])),
             ("threads", json!(4)),
             ("tools", json!(["shfmt"])),
             ("workspace", json!("w")),
@@ -543,6 +575,8 @@ mod tests {
                     json!({"floor": 1})
                 } else if *function == "pythonTest" {
                     json!({"paths": ["u"]})
+                } else if *function == "bazel" {
+                    json!({"targets": ["//a"]})
                 } else {
                     json!({})
                 };

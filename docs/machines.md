@@ -17,6 +17,22 @@ at once, so one waiting on a machine holds up no other.
 work ([runners.md](runners.md)): nothing is booked, as it costs mek nothing. With no runner of the owner's
 online, it answers at once with no machine. `on: "fly"` is the default.
 
+`bazel({ targets, command, configs, sdk, workspace })` builds (`command: "build"`, the default) or tests
+(`"test"`) Bazel targets with a [fetch phase](#the-fetch-phase): Bazel at the version `.bazelversion` names and the
+`sdk` packages, both from mek's pins, then `bazel fetch` and `bazel shutdown` with the network, then the command with
+`--nofetch` and none. Targets start with `//` or `@`, `configs` are `.bazelrc` names. Before any job is made, mek reads
+`.bazelversion`, `MODULE.bazel` and the module files it includes at the merge: a call whose Bazel or SDK package mek
+doesn't pin, or with no `MODULE.bazel`, is refused, and the verdict says why. simee's `ondevice-android` is:
+
+```js
+await bazel({
+  command: "test",
+  targets: ["//ondevice/android:apks", "//ondevice/android/protocol:tests"],
+  configs: ["android", "ci"],
+  sdk: ["build-tools;37.0.0", "platforms;android-37.1"],
+});
+```
+
 ## The image
 
 [ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`
@@ -77,7 +93,9 @@ only their own level, and main's only from main.
 object and method (AWS Signature Version 4, `crates/mek-machines/src/store.rs`, checked against AWS's own example)
 and never carries the bytes. Its variables, all needed, none with a default: `MEK_CACHE_ENDPOINT`
 (`https://<account>.r2.cloudflarestorage.com`), `MEK_CACHE_BUCKET`, `MEK_CACHE_KEY_ID`, `MEK_CACHE_SECRET`, and
-`MEK_CACHE_REGION` (default `auto`). Without them a job downloads everything every time. A pull request's level
+`MEK_CACHE_REGION` (default `auto`). Without them a job downloads everything every time. A pull request's
+level is `pr-<number>`; a merge group reads main's and writes nothing. Nothing writes main's level until mek runs
+pipelines on pushes to main. A pull request's level
 should go when it closes: a lifecycle rule on `fetch/*/*/pr-*` that expires objects after 14 days does that
 without mek asking the store anything.
 

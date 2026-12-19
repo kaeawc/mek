@@ -114,6 +114,16 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
         (worker, _, _, _) => worker,
     };
+    let github_worker = github_worker.map(|worker| match mek_machines::store::Bucket::from_env(|name| std::env::var(name).ok()) {
+        Ok(bucket) => {
+            tracing::info!(?bucket, "bazel()'s fetch phase keeps its cache in this bucket");
+            worker.with_fetch_cache(bucket)
+        }
+        Err(variable) => {
+            tracing::info!(variable, "no fetch cache bucket: bazel() jobs download everything every time");
+            worker
+        }
+    });
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
