@@ -108,8 +108,9 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         let flags = mek_machines::grotz::bazel_flags(&remote);
         spec.argv.retain(|a| !flags.contains(a));
         spec.fetch.remote_cache = None;
-        let line = format!("mek job: the remote cache at {} didn't answer ({why}): building without it\n", remote.upstream);
-        tracing::warn!(upstream = remote.upstream, why, "the remote cache didn't answer");
+        // Not the upstream's name: the log is posted where anyone reads it, and the name wakes grotz.
+        let line = format!("mek job: the remote cache didn't answer ({why}): building without it\n");
+        tracing::warn!(why, "the remote cache didn't answer");
         if let Err(e) = mek.log(Bytes::from(line)).await {
             tracing::warn!(error = %e, "a log line wasn't taken");
         }

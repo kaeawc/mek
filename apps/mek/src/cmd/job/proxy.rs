@@ -165,7 +165,7 @@ impl Forward {
         match self.client.request(req).await {
             Ok(response) => response.map(http_body_util::BodyExt::boxed),
             Err(e) => {
-                tracing::warn!(error = %e, upstream = self.authority, "the remote cache didn't answer");
+                tracing::warn!(error = %e, "the remote cache didn't answer");
                 grpc_status(UNAVAILABLE, "mek: the remote cache didn't answer")
             }
         }

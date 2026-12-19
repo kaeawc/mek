@@ -50,7 +50,8 @@ pub struct Grotz {
 
 impl std::fmt::Debug for Grotz {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Grotz").field("app", &self.app).finish_non_exhaustive()
+        // grotz keeps its app's name to itself: whoever knows it can wake the machine.
+        f.debug_struct("Grotz").finish_non_exhaustive()
     }
 }
 
@@ -104,6 +105,8 @@ mod tests {
         assert_eq!(Grotz::from_env(env(&[("GROTZ_APP", "grotz"), ("GROTZ_KEY", "a b")])), Err("GROTZ_KEY"));
         let grotz = Grotz::from_env(env(&[("GROTZ_APP", "grotz"), ("GROTZ_KEY", "sekrit")])).expect("set");
         assert!(!format!("{grotz:?}").contains("sekrit"));
+        let named = Grotz::from_env(env(&[("GROTZ_APP", "grotz-e8cd"), ("GROTZ_KEY", "k")])).expect("set");
+        assert!(!format!("{named:?}").contains("e8cd"), "nor its app's name: whoever knows it can wake grotz");
         let remote = grotz.remote_cache("acme/app", false);
         assert_eq!(remote.upstream, "grotz.flycast:8081");
         assert_eq!(remote.headers.get("x-grotz-client").map(String::as_str), Some("acme/app/mek"));
