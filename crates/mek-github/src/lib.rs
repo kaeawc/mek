@@ -35,6 +35,7 @@ mod settings;
 mod sources;
 mod stages;
 mod time;
+pub mod trust;
 mod webhook;
 mod worker;
 

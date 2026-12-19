@@ -702,6 +702,9 @@ pub(crate) struct Context<'a> {
     pub(crate) merge: &'a Sha,
     /// What the program gets as `change`.
     pub(crate) change: Value,
+    /// Whether a job of this change may take an answer from the owner's machine (the `trust` setting, mek#46): only
+    /// for a pull request from the repository itself, and only a [neutral](commands::is_neutral) function's.
+    pub(crate) trust_local: bool,
     /// Trees already listed in this run, by commit: naming inputs and doing the job list the same tree once.
     pub(crate) trees: Mutex<BTreeMap<String, Vec<TreeEntry>>>,
     /// `repo-rules.toml` as first read in this run, so naming `repoRules` inputs and checking them read it once.
@@ -1033,7 +1036,9 @@ impl Context<'_> {
         };
         let call = match checked {
             Ok(args) => match self.inputs(function, &args).await {
-                Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs).map_err(|e| e.to_string()),
+                Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs)
+                    .map(|call| if self.trust_local && commands::is_neutral(function) { call.trusting_local() } else { call })
+                    .map_err(|e| e.to_string()),
                 Err(error) => {
                     // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.
                     ran.failure.get_or_insert(error);
@@ -1191,6 +1196,14 @@ impl Context<'_> {
             // A workflow's run checks out the merge, and its copy of the workflow is the default branch's: the same
             // merge, workflow and inputs answer the same, so a run started again (mek restarted) reuses a pass.
             "actions" => Ok(Some(digest(function, arguments, &[("merge".to_owned(), self.merge.as_str().to_owned())], &[]))),
+            // A neutral function reads at most the merge's files, with tools that mek's version fixes, Rust's
+            // included through `rust-toolchain.toml`. Every file of the tree is a superset of what it reads; the
+            // machine is no fact, since the answer is the same on every one.
+            function if commands::is_neutral(function) => {
+                let entries = self.tree_entries(self.merge).await?;
+                let files: Vec<(String, Kind, String)> = entries.iter().map(|e| (e.path.clone(), e.kind, e.sha.clone())).collect();
+                Ok(Some(digest(function, arguments, &[("mek".to_owned(), MEK_VERSION.to_owned())], &files)))
+            }
             _ => Ok(None),
         }
     }

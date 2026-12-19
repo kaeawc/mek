@@ -33,6 +33,7 @@ mek-git.workspace = true
 mek-machines.workspace = true
 mek-provenance.workspace = true
 mek-runs.workspace = true
+mek-settings.workspace = true
 mek-telemetry.workspace = true
 one-unit.workspace = true
 mek-tls.workspace = true
@@ -49,6 +50,7 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+mek-settings = { workspace = true, features = ["conformance"] }
 mek-testkit.workspace = true
 tear-pbt.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
