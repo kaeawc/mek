@@ -894,7 +894,7 @@ impl Context<'_> {
             }
             // Not a pull request (a merge group): main's level is read, and nothing is written.
             None => fetch::Cache {
-                save: None,
+                put: None,
                 ..fetch::cache(bucket, &self.repository, fetch::Level::Main, &key, &planned.paths, self.clock.unix(), life)
             },
         });

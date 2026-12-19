@@ -151,10 +151,21 @@ costs downloads, never a wrong build: Bazel's repository cache is addressed by e
 fetch phase still runs after a restore and gets what the cache lacks.
 
 **The levels** follow [Who may write the cache](design.md#who-may-write-the-cache): a run of main reads and writes
-`fetch/<owner>/<repo>/main/<key>.tar.zst`; a pull request reads its own level, then main's, and writes only
-`.../pr-<n>/<key>.tar.zst`. What `bazel fetch` runs is not only mek's code: a repository's module extensions and
+`fetch/<owner>/<repo>/main/<key>`; a pull request reads its own level, then main's, and writes only
+`.../pr-<n>/<key>`. What `bazel fetch` runs is not only mek's code: a repository's module extensions and
 repository rules run in that phase, as the job's user, with no secret on the machine. What they leave reaches
 only their own level, and main's only from main.
+
+**The objects** of a level are the packed `tar.zst` cut into parts of 4 GiB, `<key>.tar.zst.0` to `.7` (one `PUT`
+each, under R2's 5 GiB for a single upload), and `<key>.manifest`, which names each part's length and is written
+last: a save cut off partway leaves no manifest, and the level counts as missing. A cache over 32 GiB packed isn't
+saved, and the log says so. simee's Android repository cache was 5.9 GB packed on 2026-12-19 (the
+`mek / bazel` check's log on simee#4428), over the single object's 4 GiB that came before.
+
+**On a warm slot** the cache's directories under `~/.cache` are the volume's, and `~/.cache/mek-fetch-key` records
+whose they are. The same key: nothing is restored or saved. Another key: nothing is restored (the fetch adds what
+that cache lacks, which beats unpacking gigabytes over it), and the save runs only when the job's level has no
+manifest yet. On a slot the parts are cut on the volume, not the 8 GB root file system.
 
 **The store** is any S3-compatible bucket, Cloudflare R2 first (no charge for traffic out). mek signs one URL per
 object and method (AWS Signature Version 4, `crates/mek-machines/src/store.rs`, checked against AWS's own example)

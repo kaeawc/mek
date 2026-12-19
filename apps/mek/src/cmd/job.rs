@@ -404,9 +404,22 @@ async fn fetch_phase(spec: &Spec, dir: &Path, t: &Tools<'_>, phases: &mut Phases
         make_private(t.scratch)?;
     }
     let restoring = Instant::now();
-    let restored = match &fetch.cache {
-        Some(cache) => fetching::restore(cache, t).await?,
-        None => None,
+    let kept = fetch.cache.as_ref().map(|cache| kept(cache, t.home));
+    let restored = match (&fetch.cache, kept) {
+        (Some(cache), Some(Kept::Nothing)) => fetching::restore(cache, t).await?,
+        (Some(_), Some(Kept::This)) => {
+            fetching::say(t, "mek job: this cache is on the slot's volume already: nothing restored\n".to_owned()).await;
+            None
+        }
+        (Some(_), Some(Kept::Other)) => {
+            fetching::say(
+                t,
+                "mek job: an earlier cache is on the slot's volume: nothing restored, the fetch adds what it lacks\n".to_owned(),
+            )
+            .await;
+            None
+        }
+        _ => None,
     };
     phases.restore_ms = ms(restoring.elapsed());
     let downloading = Instant::now();
@@ -427,12 +440,58 @@ async fn fetch_phase(spec: &Spec, dir: &Path, t: &Tools<'_>, phases: &mut Phases
     }
     phases.download_ms = ms(downloading.elapsed());
     prepare(spec, dir, t.home, t.host, t.mek).await?;
-    if let (Some(cache), None) = (&fetch.cache, restored) {
+    if let Some(cache) = &fetch.cache {
         let saving = Instant::now();
-        fetching::save(cache, t).await;
+        let save = match kept {
+            Some(Kept::This) => false,
+            // The bucket may have this key from another slot or machine: writing gigabytes again gains nothing.
+            Some(Kept::Other) => cache.put.as_ref().is_some_and(|level| !fetching::has(level, t)),
+            _ => restored.is_none(),
+        };
+        if save {
+            fetching::save(cache, t).await;
+        }
+        keep(cache, t.home);
         phases.save_ms = ms(saving.elapsed());
     }
     Ok(())
+}
+
+/// What a warm slot's volume holds of a fetch phase's cache, from the key it recorded ([`KEPT`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    /// This key's: nothing to restore or save.
+    This,
+    /// Another key's: most of what this one needs (Bazel's repository cache is by each file's SHA-256), so
+    /// the fetch gets the rest rather than a restore replacing gigabytes.
+    Other,
+    /// None, or not a slot: restore as a clean machine does.
+    Nothing,
+}
+
+/// Where a slot records the key of the cache its volume holds: in `~/.cache`, which is the volume's
+/// (`Host::keep_home_cache`), so it goes when the volume's cache does.
+const KEPT: &str = ".cache/mek-fetch-key";
+
+fn kept(cache: &mek_machines::fetch::Cache, home: &Path) -> Kept {
+    if cache.key.is_empty() || job_cache().is_none() {
+        return Kept::Nothing;
+    }
+    match std::fs::read_to_string(home.join(KEPT)) {
+        Ok(key) if key.trim() == cache.key => Kept::This,
+        Ok(_) => Kept::Other,
+        Err(_) => Kept::Nothing,
+    }
+}
+
+/// Records that the slot's volume holds `cache`'s key, after a fetch phase that ended well.
+fn keep(cache: &mek_machines::fetch::Cache, home: &Path) {
+    if cache.key.is_empty() || job_cache().is_none() {
+        return;
+    }
+    if let Err(e) = std::fs::write(home.join(KEPT), format!("{}\n", cache.key)) {
+        tracing::warn!(error = %e, "the slot's cache key wasn't recorded");
+    }
 }
 
 /// Makes `dir`, readable by this program's user only.
