@@ -1,0 +1,269 @@
+//! Runs one job on a machine and pays for it: book the tenant's money, post the spec on the
+//! [`Board`], start a machine that runs `mek job`, wait for its report, stop the machine and settle
+//! the booking at what it cost.
+//!
+//! What can go wrong, and what is left: a refused booking starts nothing; a refused start gives the
+//! booking back; a start whose outcome is unknown (the provider may have made the machine) keeps the
+//! booking open for the sweep, which finds the machine by its label. A machine that never reports is
+//! stopped at its limit and paid for.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mek_core::clock::SharedClock;
+use mek_core::idgen::IdGen;
+
+use crate::board::Board;
+use crate::bookings::{Ask, BookingError, Bookings};
+use crate::job::{Report, Spec};
+use crate::money::{Cents, Size};
+use crate::provider::{Job, MachineId, Provider, ProviderError};
+
+/// Time a machine gets beyond its command's limit: booting, fetching the source and the `prepare`
+/// commands. Paid for, so kept short.
+pub const GRACE: Duration = Duration::from_mins(5);
+
+/// What a job asks for.
+#[derive(Clone, Debug)]
+pub struct Request {
+    /// Whose limit pays.
+    pub tenant: String,
+    /// The job in mek-runs, for the booking.
+    pub job: String,
+    /// The machine.
+    pub size: Size,
+    /// The spec; its `id` is replaced by the booking's.
+    pub spec: Spec,
+}
+
+/// How a dispatched job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    /// The booking's id, which is the job's on the machine.
+    pub id: String,
+    pub machine: MachineId,
+    /// The machine's report; `None` when it never sent one before its limit.
+    pub report: Option<Report>,
+    /// The log as it came, and how many bytes past its cap were dropped.
+    pub log: Vec<u8>,
+    pub dropped: usize,
+    /// What the booking was settled at.
+    pub cost: Cents,
+}
+
+/// Why a job got no machine.
+#[derive(Debug, thiserror::Error)]
+pub enum DispatchError {
+    /// The booking was refused: the tenant's limit, no budget, or the store.
+    #[error("no booking: {0}")]
+    Booking(#[from] BookingError),
+    /// The provider refused or failed to start a machine.
+    #[error("no machine: {0}")]
+    Start(ProviderError),
+}
+
+/// Starts machines for jobs, within each tenant's budget.
+pub struct Dispatcher<P> {
+    provider: P,
+    bookings: Arc<dyn Bookings>,
+    board: Arc<Board>,
+    clock: SharedClock,
+    ids: Arc<dyn IdGen>,
+    /// The address machines reach mek at, as `MEK_URL`.
+    server: String,
+}
+
+impl<P: Provider> Dispatcher<P> {
+    /// A dispatcher whose machines call mek back at `server`.
+    pub fn new(provider: P, bookings: Arc<dyn Bookings>, board: Arc<Board>, clock: SharedClock, ids: Arc<dyn IdGen>, server: &str) -> Self {
+        Dispatcher { provider, bookings, board, clock, ids, server: server.to_owned() }
+    }
+
+    /// The provider, for the sweep.
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
+
+    /// Runs `request` on a machine, to its report or its limit.
+    pub async fn run(&self, request: Request) -> Result<Done, DispatchError> {
+        let id = self.ids.next_id();
+        let limit = Duration::from_secs(request.spec.time_limit_secs).saturating_add(GRACE);
+        let ask =
+            Ask { id: id.clone(), tenant: request.tenant, job: request.job, size: request.size, time_limit: limit, now: self.clock.unix() };
+        self.bookings.book(&ask).await?;
+        let mut spec = request.spec;
+        spec.id.clone_from(&id);
+        let posted = self.board.post(spec);
+        let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
+        let job = Job { id: id.clone(), size: request.size, time_limit: limit, env };
+        let started = self.clock.unix();
+        let machine = match self.provider.start(&job).await {
+            Ok(machine) => machine,
+            Err(error) => {
+                self.board.forget(&id);
+                if matches!(error, ProviderError::Refused(_)) {
+                    // Nothing was made: the money goes back. A failed start may have made a machine, so its
+                    // booking stays open until the sweep has stopped whatever carries this label.
+                    let _ = self.bookings.release(&id).await;
+                }
+                return Err(DispatchError::Start(error));
+            }
+        };
+        // The machine is known now; if this write fails, the sweep still finds it by its label.
+        let _ = self.bookings.placed(&id, &machine.0).await;
+        let report = posted.report(limit).await;
+        let (log, dropped) = self.board.log(&id).unwrap_or_default();
+        self.board.forget(&id);
+        // `mek job` ends after its report and the machine removes itself; stopping is for one that didn't.
+        let _ = self.provider.stop(&machine).await;
+        let ran = self.clock.unix().saturating_sub(started);
+        let cost = match self.provider.status(&machine).await {
+            Ok(status) => status.cost,
+            // Gone already: the price for the time mek saw it run, which is no less than it ran.
+            Err(_) => request.size.cost(ran).unwrap_or(Cents(u64::MAX)),
+        };
+        let _ = self.bookings.settle(&id, cost).await;
+        Ok(Done { id, machine, report, log, dropped, cost })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+
+    use mek_core::clock::Fake;
+    use mek_core::idgen::Sequence;
+
+    use super::*;
+    use crate::bookings::MemBookings;
+    use crate::fake::FakeProvider;
+    use crate::job::{Ending, Phases, Source};
+    use crate::ledger::Budget;
+    use crate::provider::List;
+
+    const T0: u64 = 1_766_000_000;
+
+    struct World {
+        clock: Arc<Fake>,
+        bookings: Arc<MemBookings>,
+        board: Arc<Board>,
+        dispatcher: Arc<Dispatcher<Arc<FakeProvider>>>,
+        provider: Arc<FakeProvider>,
+    }
+
+    impl<P: Provider> Provider for Arc<P> {
+        fn start(&self, job: &Job) -> impl Future<Output = Result<MachineId, ProviderError>> + Send {
+            (**self).start(job)
+        }
+        fn stop(&self, id: &MachineId) -> impl Future<Output = Result<(), ProviderError>> + Send {
+            (**self).stop(id)
+        }
+        fn status(&self, id: &MachineId) -> impl Future<Output = Result<crate::provider::Status, ProviderError>> + Send {
+            (**self).status(id)
+        }
+    }
+
+    async fn world(budget_cents: u64) -> World {
+        let clock = Arc::new(Fake::at_unix(T0));
+        let bookings = Arc::new(MemBookings::new());
+        bookings.set_budget("tinkworks", Budget { limit: Cents(budget_cents), server: Cents::ZERO }).await.expect("budget");
+        let board = Arc::new(Board::new(b"a secret of thirty-two characters".to_vec()));
+        let provider = Arc::new(FakeProvider::new(clock.clone()));
+        let ids: Arc<dyn IdGen> = Arc::new(Sequence::new("job"));
+        let dispatcher =
+            Dispatcher::new(provider.clone(), bookings.clone(), board.clone(), clock.clone(), Arc::new(Ids(ids)), "https://mek.example");
+        World { clock, bookings, board, dispatcher: Arc::new(dispatcher), provider }
+    }
+
+    /// Booking ids are letters and digits: `job-1` becomes `job00001`.
+    struct Ids(Arc<dyn IdGen>);
+    impl IdGen for Ids {
+        fn next_id(&self) -> String {
+            let n = self.0.next_id().trim_start_matches("job-").parse::<u32>().unwrap_or(0);
+            format!("job{n:05}")
+        }
+    }
+
+    fn request(limit_secs: u64) -> Request {
+        let spec = Spec {
+            id: String::new(),
+            function: "test".to_owned(),
+            source: Source::Tarball { url: "https://example.invalid/t".to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            argv: vec!["cargo".to_owned(), "test".to_owned()],
+            env: BTreeMap::new(),
+            time_limit_secs: limit_secs,
+        };
+        Request { tenant: "tinkworks".to_owned(), job: "run1-test".to_owned(), size: Size::PERFORMANCE_2X, spec }
+    }
+
+    fn passed() -> Report {
+        Report { ending: Ending::Passed, exit: Some(0), summary: "ok".to_owned(), phases: Phases::default() }
+    }
+
+    /// The machine: once it is running, it reads its spec, logs, waits `took` and reports.
+    async fn machine(w: &World, took: Duration, report: Option<Report>) {
+        let job = loop {
+            if let Some(listed) = w.provider.list().await.expect("list").into_iter().next() {
+                break listed.job.expect("labeled");
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(w.board.spec(&job).expect("posted").id, job);
+        assert!(w.board.append(&job, b"compiling\n"));
+        w.clock.advance(took);
+        if let Some(report) = report {
+            assert!(w.board.finish(&job, report));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_runs_to_its_report_and_pays_what_it_cost() {
+        let w = world(100).await;
+        let d = w.dispatcher.clone();
+        let run = tokio::spawn(async move { d.run(request(600)).await });
+        machine(&w, Duration::from_hours(1), Some(passed())).await;
+        let done = run.await.expect("joined").expect("dispatched");
+        assert_eq!(done.report, Some(passed()));
+        assert_eq!(done.log, b"compiling\n");
+        assert_eq!(done.cost, Cents(9), "an hour of performance-2x");
+        assert!(w.provider.running().is_empty(), "the machine is stopped");
+        assert!(w.board.spec(&done.id).is_none(), "the board forgets the job");
+        let booked = w.bookings.get(&done.id).await.expect("store").expect("booked");
+        assert_eq!((booked.closed, booked.cost, booked.machine), (true, Some(Cents(9)), Some(done.machine.0.clone())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_never_reports_is_stopped_at_its_limit_and_paid_for() {
+        let w = world(100).await;
+        let d = w.dispatcher.clone();
+        let run = tokio::spawn(async move { d.run(request(60)).await });
+        machine(&w, Duration::from_mins(6), None).await;
+        let done = run.await.expect("joined").expect("dispatched");
+        assert_eq!(done.report, None);
+        assert_eq!(w.provider.running(), Vec::<MachineId>::new());
+        assert!(w.bookings.get(&done.id).await.expect("store").expect("booked").closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn past_the_budget_no_machine_starts() {
+        let w = world(0).await;
+        let refused = w.dispatcher.run(request(600)).await;
+        assert!(matches!(refused, Err(DispatchError::Booking(BookingError::Refused(_)))), "{refused:?}");
+        assert_eq!(w.provider.list().await.expect("list"), vec![]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_start_gives_the_money_back_and_a_lost_one_keeps_it_for_the_sweep() {
+        let w = world(100).await;
+        w.provider.fail_starts(1);
+        assert!(matches!(w.dispatcher.run(request(600)).await, Err(DispatchError::Start(ProviderError::Refused(_)))));
+        assert!(w.bookings.get("job00001").await.expect("store").expect("booked").closed, "released");
+        w.provider.lose_starts(1);
+        assert!(matches!(w.dispatcher.run(request(600)).await, Err(DispatchError::Start(ProviderError::Failed(_)))));
+        assert!(!w.bookings.get("job00002").await.expect("store").expect("booked").closed, "open until the sweep");
+        assert!(w.board.spec("job00002").is_none());
+    }
+}

@@ -17,6 +17,9 @@ pub struct Job {
     /// The longest it may run: mek's program on the machine ends it then, and the booking is the
     /// size's price for this long.
     pub time_limit: Duration,
+    /// More of the machine's environment: how `mek job` finds mek and proves which job it is
+    /// (`MEK_URL`, `MEK_JOB_TOKEN`). The token is a secret: a provider passes it on and never logs it.
+    pub env: Vec<(String, String)>,
 }
 
 /// The provider's id for a machine.

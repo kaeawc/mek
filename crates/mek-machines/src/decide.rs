@@ -175,7 +175,7 @@ mod tests {
     }
 
     fn job(hours: u64) -> Job {
-        Job { id: "build".into(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_hours(hours) }
+        Job { id: "build".into(), size: Size::PERFORMANCE_8X, time_limit: Duration::from_hours(hours), env: Vec::new() }
     }
 
     fn machines(clock: &Fake) -> Machines<FakeProvider> {
@@ -218,7 +218,12 @@ mod tests {
     #[test]
     fn a_cost_too_large_to_count_runs_ci_yml() {
         let l = Ledger::new(Arc::new(january()), Budget::default());
-        let huge = Job { id: "x".into(), size: Size { name: "huge", cents_per_hour: u64::MAX }, time_limit: Duration::from_secs(u64::MAX) };
+        let huge = Job {
+            id: "x".into(),
+            size: Size { name: "huge", cents_per_hour: u64::MAX },
+            time_limit: Duration::from_secs(u64::MAX),
+            env: Vec::new(),
+        };
         assert_eq!(decide(Origin::Repository, &huge, &l), Decision::CiYml(Refusal::Overflow));
     }
 

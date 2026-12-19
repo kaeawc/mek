@@ -18,8 +18,10 @@
 //! stopped machines and traffic out (docs/design.md, "What Fly bills"), which mek does not yet
 //! count.
 
+pub mod board;
 pub mod bookings;
 pub mod decide;
+pub mod dispatch;
 pub mod fake;
 pub mod fly;
 pub mod job;
