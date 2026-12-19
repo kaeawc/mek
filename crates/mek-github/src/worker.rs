@@ -67,6 +67,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         fetch_cache: None,
         grotz: None,
         trust: None,
+        resumed: std::sync::Mutex::default(),
     };
     (receiver, worker)
 }
@@ -120,6 +121,9 @@ pub struct Worker<S> {
     grotz: Option<Arc<mek_machines::grotz::Grotz>>,
     /// Where the `trust` setting is read; `None`: no change takes an answer from the owner's machine.
     trust: Option<Arc<dyn crate::trust::Trust>>,
+    /// The runs [`Worker::resume`] took over, by repository and pull request: ended when the pull request turns
+    /// out closed, so the next start doesn't resume them again (each resume costs GitHub calls).
+    resumed: std::sync::Mutex<std::collections::HashMap<(String, u64), Vec<mek_runs::Held>>>,
 }
 
 /// What a look at a pull request came to.
@@ -313,7 +317,7 @@ impl<S: Sleeper> Worker<S> {
             }
         };
         let receipt = time::unix_ms(&*self.clock);
-        for (_, run) in found.runs {
+        for (held, run) in found.runs {
             let mek_runs::Scope::Pull(number) = run.about.scope else { continue };
             let Some(repository) = self.repositories.iter().find(|r| r.is(&run.about.repository.name)) else { continue };
             let installation = match self.github.installation_of(repository).await {
@@ -323,6 +327,7 @@ impl<S: Sleeper> Worker<S> {
                     continue;
                 }
             };
+            mek_core::clock::lock(&self.resumed).entry((repository.to_string(), number)).or_default().push(held);
             let pull = PullJob { number, push_time: None, receipt };
             let queued = self.queue.push(Job { repository: repository.clone(), kind: Kind::Pull(pull), installation });
             tracing::info!(%repository, number, run = run.id, queued, "resuming a run an earlier start left open");
@@ -428,13 +433,29 @@ impl<S: Sleeper> Worker<S> {
         let repository = &job.repository;
         let number = pull.number;
         match self.attempts(job, number).await {
-            Ok(outcome) => tracing::info!(%repository, number, ?outcome, "looked at a pull request"),
+            Ok(outcome) => {
+                tracing::info!(%repository, number, ?outcome, "looked at a pull request");
+                if matches!(outcome, Outcome::Closed | Outcome::OtherTarget) {
+                    self.end_resumed(repository, number).await;
+                }
+            }
             Err(error) => {
                 tracing::error!(%repository, number, %error, "could not check a pull request");
                 match self.give_up(job, number).await {
                     Ok(posted) => tracing::warn!(%repository, number, posted, "gave up on a pull request"),
                     Err(error) => tracing::error!(%repository, number, %error, "could not settle what the pull request shows"),
                 }
+            }
+        }
+    }
+
+    /// Ends the runs an earlier start left open for a pull request that is closed or no longer targets the default
+    /// branch: nobody needs their answer, and left open they would be resumed at every start.
+    async fn end_resumed(&self, repository: &crate::settings::Repository, number: u64) {
+        let held = mek_core::clock::lock(&self.resumed).remove(&(repository.to_string(), number)).unwrap_or_default();
+        for h in held {
+            if let Err(error) = self.runs.end(h, mek_runs::Ending::Cancelled, "The pull request was closed.").await {
+                tracing::warn!(%repository, number, %error, "couldn't end a run left open for a closed pull request");
             }
         }
     }
@@ -1653,6 +1674,28 @@ mod tests {
         worker.with_runs(store.clone()).run(std::future::ready(())).await;
         let names: Vec<String> = github.checks().iter().map(|c| c["name"].as_str().unwrap_or_default().to_owned()).collect();
         assert!(names.iter().any(|n| n == "mek"), "the verdict: {names:?}");
+        let later = store.boot().await.expect("a boot");
+        assert_eq!(store.take_over(later).await.expect("found").runs.len(), 0, "nothing is left open");
+    }
+
+    /// A run left open for a pull request that has since been closed is ended at start, so the next start doesn't
+    /// resume it again.
+    #[tokio::test]
+    async fn a_run_left_open_for_a_closed_pull_request_is_ended_at_start() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        let store = Arc::new(MemStore::default());
+        let earlier = store.boot().await.expect("a boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(5),
+            files: mek_runs::Commit::new(sha(9).as_str()).expect("a commit"),
+            head: Some(mek_runs::Commit::new(sha(2).as_str()).expect("a commit")),
+            round: 1,
+        };
+        assert!(matches!(store.open(earlier, &about).await, Ok(Opened::New(_))));
+        app.github.close(5);
+        let App { worker, .. } = app;
+        worker.with_runs(store.clone()).run(std::future::ready(())).await;
         let later = store.boot().await.expect("a boot");
         assert_eq!(store.take_over(later).await.expect("found").runs.len(), 0, "nothing is left open");
     }

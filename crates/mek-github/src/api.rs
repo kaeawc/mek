@@ -27,9 +27,11 @@ pub(crate) const MAX_ANSWER: usize = 2 << 20;
 /// [`InstallationApi::tree_entries`] may read more than [`MAX_ANSWER`].
 pub(crate) const MAX_TREE: usize = 48 << 20;
 
-/// The longest mek waits for a rate limit to end. Other pull requests wait too, but they would meet the
-/// same limit.
-pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
+/// The longest mek waits for a rate limit to end before it gives up on a pull request ("not judged"). GitHub's
+/// limit is hourly, so a wait can be minutes: on 2026-12-19 12:25 UTC it was 218 s, and 60 s gave up on every
+/// pull request instead of judging them at the reset. A newer push stops the wait (`Worker::run`), and the other
+/// pull requests are looked at meanwhile, up to `MAX_LOOKING` at once.
+pub(crate) const MAX_WAIT: Duration = Duration::from_mins(15);
 
 /// The name of the check on a commit.
 pub(crate) const CHECK: &str = "mek / Cargo.lock";
