@@ -676,7 +676,8 @@ impl State {
         let Some(head) = rest.strip_prefix("?state=open&head=").and_then(|q| q.strip_suffix("&per_page=10")) else {
             return refused(StatusCode::NOT_FOUND);
         };
-        let branch = decoded(head).split_once(':').map_or_else(String::new, |(_, branch)| branch.to_owned());
+        let owner = REPOSITORY.split('/').next().unwrap_or_default();
+        let branch = decoded(head).split_once(':').filter(|(of, _)| *of == owner).map_or_else(String::new, |(_, b)| b.to_owned());
         let listed: Vec<Value> = self
             .pulls
             .iter()

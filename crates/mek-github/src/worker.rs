@@ -92,8 +92,11 @@ const MAX_ROUNDS: usize = 3;
 /// default branch, and then a commit has one question and one answer. A pull request for another branch
 /// gets no check until it is retargeted, unless it is a layer of a stack (docs/stacks.md): its branch is on the
 /// branch of the repository's one open pull request from it, and so on down to the default branch. Then the
-/// question is the same, whether it may land there, with the layers below it. Giving each target a check of its
-/// own was the other way, but then no one name could be required.
+/// question is the same, whether it may land there, with the layers below it. One branch with a pull request into
+/// the layer below and another into the default branch has two answers on one commit, the newest on top: a stack
+/// doesn't do that. A push to a lower layer doesn't judge the ones above again; `mek pr land` holds a layer whose
+/// head doesn't have the newest head below it. Giving each target a check of its own was the other way, but then
+/// no one name could be required.
 pub struct Worker<S> {
     queue: Arc<Queue>,
     /// The repositories mek acts on: a run left open by an earlier start is resumed only for these.
