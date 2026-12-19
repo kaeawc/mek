@@ -40,5 +40,5 @@ pub use fly::{FlyProvider, Template};
 pub use ledger::{Booking, Budget, Ledger, Refusal, Spending};
 pub use money::{Cents, Month, Size};
 pub use provider::{Job, List, Listed, MachineId, Provider, ProviderError, State, Status};
-pub use runner::{RunnerProvider, Runners};
+pub use runner::{RunnerDispatcher, RunnerProvider, Runners};
 pub use sweep::{SweepError, Swept, sweep};

@@ -277,6 +277,55 @@ impl Runners {
     }
 }
 
+/// Runs jobs on runners: posts the spec on the [`Board`](crate::board::Board), queues it for the tenant's
+/// runners and waits for the report. Unlike [`Dispatcher`](crate::dispatch::Dispatcher) it books nothing:
+/// a runner costs mek nothing, so no job of one is ever refused for money.
+pub struct RunnerDispatcher {
+    runners: std::sync::Arc<Runners>,
+    board: std::sync::Arc<crate::board::Board>,
+    ids: std::sync::Arc<dyn mek_core::idgen::IdGen>,
+    /// The address `mek job` reaches mek at, as `MEK_URL`.
+    server: String,
+}
+
+impl RunnerDispatcher {
+    /// Jobs for `runners`, whose `mek job` calls mek back at `server`.
+    pub fn new(
+        runners: std::sync::Arc<Runners>,
+        board: std::sync::Arc<crate::board::Board>,
+        ids: std::sync::Arc<dyn mek_core::idgen::IdGen>,
+        server: &str,
+    ) -> Self {
+        RunnerDispatcher { runners, board, ids, server: server.to_owned() }
+    }
+
+    /// Runs `spec` on one of `tenant`'s runners, to its report or its limit and [`crate::dispatch::GRACE`].
+    pub async fn run(&self, tenant: &str, mut spec: crate::job::Spec) -> Result<crate::dispatch::Done, ProviderError> {
+        let id = self.ids.next_id();
+        let limit = Duration::from_secs(spec.time_limit_secs).saturating_add(crate::dispatch::GRACE);
+        spec.id.clone_from(&id);
+        let posted = self.board.post(spec);
+        let env = vec![("MEK_URL".to_owned(), self.server.clone()), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
+        let provider = RunnerProvider::new(self.runners.clone(), tenant);
+        let job = Job { id: id.clone(), size: crate::money::Size::OWN, time_limit: limit, env };
+        let machine = match provider.start(&job).await {
+            Ok(machine) => machine,
+            Err(e) => {
+                self.board.forget(&id);
+                return Err(e);
+            }
+        };
+        let report = posted.report(limit).await;
+        let (log, dropped) = self.board.log(&id).unwrap_or_default();
+        self.board.forget(&id);
+        // A runner that never reported is told to stop its job.
+        if report.is_none() {
+            let _ = provider.stop(&machine).await;
+        }
+        Ok(crate::dispatch::Done { id, machine, report, log, dropped, cost: Cents(0) })
+    }
+}
+
 /// The [`Provider`] for one tenant's runners: a job's machine is the job itself, named by its id.
 #[derive(Clone, Debug)]
 pub struct RunnerProvider {
@@ -441,5 +490,48 @@ mod tests {
         assert_eq!(answer.job.map(|a| a.id).as_deref(), Some("j2"));
         assert_eq!(provider.status(&MachineId("j3".to_owned())).await.expect("s").state, State::Stopped);
         assert!(matches!(provider.stop(&MachineId("nope".to_owned())).await, Err(ProviderError::Unknown(_))));
+    }
+
+    fn spec() -> crate::job::Spec {
+        crate::job::Spec {
+            id: String::new(),
+            function: "test".to_owned(),
+            source: crate::job::Source::Tarball { url: "u".to_owned(), token: "t".to_owned(), commit: "c".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            argv: vec!["true".to_owned()],
+            env: std::collections::BTreeMap::new(),
+            time_limit_secs: 60,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_job_runs_to_its_report_and_costs_nothing() {
+        let (_, runners, _) = world();
+        let board = Arc::new(crate::board::Board::new(b"jobs".to_vec()));
+        let ids = Arc::new(mek_core::idgen::Sequence::new("job"));
+        let dispatcher = Arc::new(RunnerDispatcher::new(runners.clone(), board.clone(), ids, "https://mek.example"));
+        assert!(matches!(dispatcher.run("acme", spec()).await, Err(ProviderError::Refused(_))), "no runner online");
+        let _ = runners.claim("mac", &free(0, &[]), Duration::ZERO).await;
+        let running = {
+            let dispatcher = dispatcher.clone();
+            tokio::spawn(async move { dispatcher.run("acme", spec()).await })
+        };
+        let got = runners.claim("mac", &free(1, &[]), LONG_POLL).await.job.expect("a job");
+        let token = got.env.iter().find(|(k, _)| k == "MEK_JOB_TOKEN").map(|(_, v)| v.clone()).expect("token");
+        assert!(got.env.contains(&("MEK_URL".to_owned(), "https://mek.example".to_owned())));
+        assert!(board.known(&got.id, &token));
+        assert_eq!(board.spec(&got.id).map(|s| s.id), Some(got.id.clone()));
+        board.append(&got.id, b"ok\n");
+        let report = crate::job::Report {
+            ending: crate::job::Ending::Passed,
+            exit: Some(0),
+            summary: "test passed".to_owned(),
+            phases: crate::job::Phases::default(),
+        };
+        board.finish(&got.id, report.clone());
+        let done = running.await.expect("join").expect("done");
+        assert_eq!((done.report, done.log, done.cost), (Some(report), b"ok\n".to_vec(), Cents(0)));
+        assert!(board.spec(&got.id).is_none(), "forgotten");
     }
 }

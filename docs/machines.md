@@ -13,6 +13,10 @@ pipeline's calls run at once; the check is the report, with the log's end. Witho
 [hosting.md](hosting.md)) it answers "no machine", and mek is red. The worker looks at up to 16 pull requests
 at once, so one waiting on a machine holds up no other.
 
+`test({ on: "mac" })` runs the same spec on the repository owner's own Mac, through a runner that asks mek for
+work ([runners.md](runners.md)): nothing is booked, as it costs mek nothing. With no runner of the owner's
+online, it answers at once with no machine. `on: "fly"` is the default.
+
 ## The image
 
 [ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`

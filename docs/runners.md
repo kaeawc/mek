@@ -17,6 +17,10 @@ Fly has no macOS, no Windows and no nested KVM; a runner fills those gaps at no 
   job and is refused when none of the tenant's runners has claimed in the last 90 s, so a sleeping Mac
   costs a job no time: the dispatcher answers at once. Its cost is always zero (`Size::OWN`).
 
+A pipeline asks for one with `test({ on: "mac" })` (machines.md). `mek serve` offers it when it has
+the runners (`MEK_RUNNER_SECRET`, `MEK_RUNNERS`), the job routes (`MEK_MACHINE_SECRET`) and an address
+runners reach it at (`MEK_PUBLIC_URL`, or the Fly app's).
+
 ## What keeps a job in
 
 - **Whose code.** `--repo OWNER/NAME`, repeated. The runner reads the spec before it starts anything
