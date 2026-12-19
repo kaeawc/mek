@@ -2927,3 +2927,26 @@ fn the_page_agrees_with_the_app() {
         assert!(!code.contains("Loading"), "{name}");
     }
 }
+
+/// A member who hasn't chosen their own tab list gets the org's (its `nav` setting): a session
+/// keeps no pins while they are the org's, and brings the org's back. Settings say what it is.
+#[test]
+fn a_new_member_starts_on_the_orgs_preset() {
+    let mut rt = runtime_at((1440.0, 900.0));
+    assert_eq!(rt.state.pins, org::NORTHWIND.pins());
+    assert_eq!(session::session_of(&rt.state).pins, None, "the org's own preset is not kept");
+    rt.update(|s, _| s.org = &org::FLAT);
+    let kept = session::session_of(&rt.state);
+    assert!(kept.pins.is_some(), "solo differs from tinker's team preset, so it is kept");
+    let mut fresh = runtime_at((1440.0, 900.0));
+    fresh.update(|s, tx| {
+        s.org = &org::FLAT;
+        s.restore(&mek_ux::session::Session::single("/"), tx);
+    });
+    assert_eq!(fresh.state.pins.preset_id(), Some("team"), "no pins kept: the org's");
+    rt.update(|s, _| s.org = &org::NORTHWIND);
+    rt.update(|s, tx| s.go_at(Scope::Org, "settings", tx));
+    settle(&mut rt);
+    let text: String = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("Solo: Changes, Milestones, Inbox"), "settings name the org's preset");
+}

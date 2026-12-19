@@ -39,6 +39,8 @@ pub enum Key {
     Boxes,
     /// Whether a result from the owner's own machine counts.
     Trust,
+    /// The app's tab list a new member of the tenant starts on: one of `mek_ux::nav::PRESETS`.
+    Nav,
     /// Only in tests: a setting any layer may set, to check the layers' order.
     #[cfg(test)]
     Sample,
@@ -52,15 +54,16 @@ pub enum Key {
 
 impl Key {
     #[cfg(not(test))]
-    pub const ALL: &'static [Key] = &[Key::Boxes, Key::Trust];
+    pub const ALL: &'static [Key] = &[Key::Boxes, Key::Trust, Key::Nav];
     #[cfg(test)]
-    pub const ALL: &'static [Key] = &[Key::Boxes, Key::Trust, Key::Sample, Key::Fixed, Key::Local];
+    pub const ALL: &'static [Key] = &[Key::Boxes, Key::Trust, Key::Nav, Key::Sample, Key::Fixed, Key::Local];
 
     /// The name the API, the CLI and the store use. Never `log`: the routes use that word.
     pub fn name(self) -> &'static str {
         match self {
             Key::Boxes => "boxes",
             Key::Trust => "trust",
+            Key::Nav => "nav",
             #[cfg(test)]
             Key::Sample => "sample",
             #[cfg(test)]
@@ -80,6 +83,7 @@ impl Key {
         match self {
             Key::Boxes => "Mek-Boxes",
             Key::Trust => "Mek-Trust",
+            Key::Nav => "Mek-Nav",
             #[cfg(test)]
             Key::Sample => "Mek-Sample",
             #[cfg(test)]
@@ -95,6 +99,8 @@ impl Key {
         match self {
             Key::Boxes => &["off", "maintain", "write"],
             Key::Trust => &["remote", "local"],
+            // The presets' ids, a new person's first (mek-ux's tests check they agree).
+            Key::Nav => &["solo", "team", "admin", "all"],
             #[cfg(test)]
             Key::Sample | Key::Fixed | Key::Local => &["a", "b"],
         }
@@ -107,6 +113,8 @@ impl Key {
             Key::Boxes => &[Source::Server, Source::Tenant, Source::Repository],
             // Decided in #98: a CR may set trust either way. A fork's trailers are never read (`Change::fork`).
             Key::Trust => &[Source::Server, Source::Tenant, Source::Repository, Source::Cr],
+            // Where a person starts in the app is the tenant's, not a repository's or a change's.
+            Key::Nav => &[Source::Server, Source::Tenant],
             #[cfg(test)]
             Key::Sample => &[Source::Server, Source::Tenant, Source::Repository, Source::Cr],
             #[cfg(test)]
@@ -552,7 +560,7 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "repository: stored `trsut` skipped: repository: unknown setting `trsut` (known: boxes, trust, sample, fixed, local)",
+                "repository: stored `trsut` skipped: repository: unknown setting `trsut` (known: boxes, trust, nav, sample, fixed, local)",
                 "repository: stored `sample` skipped: repository: `sample` can't be `c` (allowed: a, b)",
             ]
         );
@@ -606,7 +614,7 @@ mod tests {
         assert_eq!(l.get(Key::Sample).expect("a value").as_str(), "b");
         assert_eq!(l.warnings().len(), 1);
         assert!(l.warnings()[0].message.contains("unknown setting `Mek-Trsut`"), "{:?}", l.warnings());
-        assert!(l.warnings()[0].message.contains("known: Mek-Boxes, Mek-Trust, Mek-Sample"), "{:?}", l.warnings());
+        assert!(l.warnings()[0].message.contains("known: Mek-Boxes, Mek-Trust, Mek-Nav, Mek-Sample"), "{:?}", l.warnings());
         let l = cr("S\n\nMek-Sample: sometimes\nMek-Sample:\n");
         assert_eq!(l.get(Key::Sample), None);
         assert_eq!(l.warnings().len(), 2);

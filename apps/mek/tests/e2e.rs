@@ -2308,7 +2308,7 @@ async fn mek_settings_changes_a_repository_and_logs_who() {
     let set = ok(settings_command(&server, SETTINGS_ADMIN, &["set", "trust", "local", "--owner", "acme"]));
     assert_eq!(set, "acme: trust unset -> local; trust is local (from tenant)\n");
     let list = ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets"]));
-    assert_eq!(list, "boxes  off    server\ntrust  local  tenant\n");
+    assert_eq!(list, "boxes  off    server\ntrust  local  tenant\nnav    solo   server\n");
     let json: Value =
         serde_json::from_str(&ok(settings_command(&server, SETTINGS_READER, &["list", "-R", "acme/widgets", "--json", "settings"])))
             .expect("json");
@@ -2320,13 +2320,22 @@ async fn mek_settings_changes_a_repository_and_logs_who() {
     let bad = settings_command(&server, SETTINGS_ADMIN, &["set", "trust", "maybe", "-R", "acme/widgets"]);
     assert!(String::from_utf8_lossy(&bad.stderr).contains("can't be `maybe`"), "{bad:?}");
 
+    // Where a new member starts in the app is the tenant's to say, never a repository's.
+    let nav = settings_command(&server, SETTINGS_ADMIN, &["set", "nav", "team", "-R", "acme/widgets"]);
+    assert!(String::from_utf8_lossy(&nav.stderr).contains("can't be set here"), "{nav:?}");
+    let nav = ok(settings_command(&server, SETTINGS_ADMIN, &["set", "nav", "team", "--owner", "acme"]));
+    assert_eq!(nav, "acme: nav unset -> team; nav is team (from tenant)\n");
+    ok(settings_command(&server, SETTINGS_ADMIN, &["delete", "nav", "--owner", "acme"]));
+
     let deleted = ok(settings_command(&server, SETTINGS_ADMIN, &["delete", "trust", "--owner", "acme"]));
     assert_eq!(deleted, "acme: trust local -> unset; trust is remote (from server)\n");
     let log = ok(settings_command(&server, SETTINGS_READER, &["log", "--owner", "acme"]));
     let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<&str> = lines.into_iter().filter(|l| l.contains(" trust ")).collect();
     assert_eq!(lines.len(), 2, "{log}");
     assert!(lines.iter().all(|l| l.contains("  user:alice  acme  trust ")), "{log}");
     assert!(lines[0].ends_with("local -> unset") && lines[1].ends_with("unset -> local"), "{log}");
+    assert_eq!(log.lines().filter(|l| l.contains("  acme  nav ")).count(), 2, "{log}");
     srv.shutdown().await;
 }
 

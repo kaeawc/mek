@@ -368,7 +368,7 @@ impl State {
             }),
             tabs_more: false,
             yours_open: false,
-            pins: mek_ux::nav::Pins::default(),
+            pins: org::NORTHWIND.pins(),
             nav_more: false,
             #[cfg(test)]
             urls: Vec::new(),
