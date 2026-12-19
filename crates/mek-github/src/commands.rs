@@ -83,9 +83,20 @@ pub(crate) struct Command {
 /// hold a slot a build could use.
 const WARM: &[&str] = &["bazel", "check", "coverage", "docs", "features", "lint", "test"];
 
-/// Whether `function` builds with cargo and so may run on a warm slot.
+/// The functions whose commands read the repository's git (`git ls-files`, `git archive HEAD`, the history):
+/// shell tests do, as simee's `scripts/test-repo-rules.sh` and `scripts/ci/test-job-scope.sh` do. A clean machine's
+/// source is a tarball with no `.git`, a slot's is a checkout with one, so these wait for a slot. Until mek serves
+/// a checkout to every machine ([#185](https://github.com/tinkworks/mek/issues/185)).
+const GIT: &[&str] = &["shellTest"];
+
+/// Whether `function` reads the repository's git, and so waits for a slot's checkout.
+pub(crate) fn needs_git(function: &str) -> bool {
+    GIT.contains(&function)
+}
+
+/// Whether `function` may run on a slot: it builds with cargo, or it needs the slot's git checkout.
 pub(crate) fn warms(function: &str) -> bool {
-    WARM.contains(&function)
+    WARM.contains(&function) || needs_git(function)
 }
 
 /// The functions that outgrow a clean machine's 8 GB root file system: Bazel's output base for an Android build
@@ -769,7 +780,7 @@ mod tests {
         for f in WARM {
             assert!(is_machine(f), "{f}");
         }
-        for f in ["format", "shellLint", "shellTest", "pythonTest", "plan"] {
+        for f in ["format", "shellLint", "pythonTest", "plan"] {
             assert!(!warms(f), "{f}");
         }
         assert!(warms("lint") && warms("test") && warms("bazel"));
@@ -777,6 +788,10 @@ mod tests {
             assert!(warms(f), "{f} waits for a slot, so it must be able to take one");
         }
         assert!(needs_room("bazel") && !needs_room("test"), "cargo fits a clean machine; it doesn't wait");
+        for f in GIT {
+            assert!(is_machine(f) && warms(f), "{f} waits for a slot's checkout, so it must be able to take one");
+        }
+        assert!(needs_git("shellTest") && !needs_git("shellLint"), "shellcheck reads files, not git");
     }
 
     #[test]
