@@ -55,8 +55,10 @@ const MAX_TARBALL: usize = 1 << 30;
 /// How often the log is sent while the command runs.
 const LOG_EVERY: Duration = Duration::from_secs(1);
 /// How long mek may answer that it doesn't know the job before the command is stopped: a restart lost the job,
-/// so nothing would take its report, and mek dispatches it again (mek#265). Longer than a deploy's overlap.
-const GONE_AFTER: Duration = Duration::from_secs(60);
+/// so nothing would take its report, and mek dispatches it again (mek#265). Longer than a deploy (about 2 min) and the resume at boot.
+const GONE_AFTER: Duration = Duration::from_secs(180);
+/// How long the report waits before it is posted again.
+const REPORT_AGAIN: Duration = Duration::from_secs(5);
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let began = Instant::now();
@@ -185,9 +187,24 @@ impl Mek {
         let headers: [(HeaderName, HeaderValue); 2] =
             [(header::AUTHORIZATION, self.auth.clone()), (header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
         let body = Bytes::from(serde_json::to_vec(report)?);
-        let r = self.http.send(Method::POST, &url, &headers, Some(body)).await?;
-        anyhow::ensure!(r.status.is_success(), "mek answered {} for the report", r.status);
-        Ok(())
+        // Through a restart: mek can't be reached, or doesn't know the job until it resumes its runs and posts the
+        // spec again (mek#290). Tried again every few seconds for [`GONE_AFTER`].
+        let began = Instant::now();
+        loop {
+            let error = match self.http.send(Method::POST, &url, &headers, Some(body.clone())).await {
+                Ok(r) if r.status.is_success() => return Ok(()),
+                Ok(r) if r.status != StatusCode::NOT_FOUND && !r.status.is_server_error() => {
+                    anyhow::bail!("mek answered {} for the report", r.status)
+                }
+                Ok(r) => anyhow::anyhow!("mek answered {} for the report", r.status),
+                Err(e) => e.into(),
+            };
+            if began.elapsed() >= GONE_AFTER {
+                return Err(error);
+            }
+            tracing::warn!(error = %error, "the report wasn't taken; trying again");
+            tokio::time::sleep(REPORT_AGAIN).await;
+        }
     }
 }
 
