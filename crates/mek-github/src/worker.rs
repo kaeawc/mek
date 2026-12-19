@@ -2766,7 +2766,8 @@ mod tests {
                         const mac = p.reach.platforms.macos; \
                         if (mac.everything || mac.crates.join() !== 'api,core' || mac.why.api !== 'uses core' \
                             || mac.target !== 'aarch64-apple-darwin' || mac.against !== 'x86_64-unknown-linux-gnu' \
-                            || p.reach.crates.join() !== 'api') \
+                            || p.reach.crates.join() !== 'api' || mac.tests.api !== 'package(=api)' \
+                            || typeof mac.tests.core !== 'string') \
                           throw new Error('platforms wrong: ' + JSON.stringify(p.reach)); \
                         await lockRules({when: false});";
         let mut app = app();

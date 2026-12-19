@@ -1819,9 +1819,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "one-unit"
-version = "0.3.4"
+version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61219681b7b838477847e701f79a3e7d1f127712370b70d937e18e5b7365e0fc"
+checksum = "8d3ab00cea128ab8eefe86b364b24cbdf66d7ec1bbe0c5d763ee8a33ff6fc634"
 
 [[package]]
 name = "openssl-probe"

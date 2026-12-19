@@ -68,6 +68,10 @@ pub(crate) const TEXT_TOOLS: &[&str] = &["typos", "lychee"];
 /// The longest most commands run.
 const LIMIT_SECS: u64 = 30 * 60;
 
+/// The longest `test({ filter })`: a filterset joined from `plan`'s `reach.platforms.macos.tests` for a few dozen crates
+/// (simee's 31 macOS crates: 1,055 bytes on 2026-12-19) fits with room.
+const MAX_FILTER: usize = 8 << 10;
+
 /// Coverage builds everything instrumented and runs every test: longer.
 const COVERAGE_LIMIT_SECS: u64 = 60 * 60;
 
@@ -433,10 +437,10 @@ impl Options<'_> {
         }
         match fields.get("filter") {
             None => {}
-            Some(Value::String(f)) if !f.is_empty() && f.len() <= 500 && !f.contains(char::is_control) => {
+            Some(Value::String(f)) if !f.is_empty() && f.len() <= MAX_FILTER && !f.contains(char::is_control) => {
                 argv.extend(["-E".to_owned(), f.clone()]);
             }
-            Some(_) => return Err(self.refuse("`filter` is a nextest filterset, as one line")),
+            Some(_) => return Err(self.refuse(&format!("`filter` is a nextest filterset, as one line of at most {MAX_FILTER} bytes"))),
         }
         Ok(argv)
     }

@@ -591,8 +591,10 @@ fn reach_value(reach: &one_unit::reach::Reach, all: &[String]) -> (Value, Vec<St
 /// `reach.platforms` of `plan({ reach: true })`, as data for the program: `macos.crates` is every crate of the workspace
 /// that can behave differently on macOS (Apple silicon) than on Linux (x86-64), with its first reason in
 /// `macos.why`, or every crate when it can't tell (`macos.everything`, with `macos.reason`). A crate the change
-/// reaches whose tests need a Mac is in both `reach.crates` and `reach.platforms.macos.crates`.
-fn platforms_value(platforms: &one_unit::platforms::Platforms, all: &[String]) -> (Value, String) {
+/// reaches whose tests need a Mac is in both `reach.crates` and `reach.platforms.macos.crates`. `macos.tests` names,
+/// for each of those crates, the tests that can differ as a nextest filterset term (one-unit's `platforms::tests`), to
+/// give `test({ filter })`; a crate missing from it is every test of the crate (`package(=name)`).
+fn platforms_value(platforms: &one_unit::platforms::Platforms, tests: &BTreeMap<String, String>, all: &[String]) -> (Value, String) {
     let against = one_unit::cfg::X86_64_LINUX.triple;
     let target = one_unit::cfg::AARCH64_MACOS.triple;
     match platforms {
@@ -600,10 +602,13 @@ fn platforms_value(platforms: &one_unit::platforms::Platforms, all: &[String]) -
             let crates: Vec<&String> = found.keys().collect();
             let why: Map<String, Value> = found.iter().map(|(name, reasons)| (name.clone(), json!(reasons.first()))).collect();
             let line = format!("platforms: {} of {} crates can behave differently on macOS than on Linux", crates.len(), all.len());
-            (json!({"macos": {"target": target, "against": against, "everything": false, "crates": crates, "why": why}}), line)
+            (
+                json!({"macos": {"target": target, "against": against, "everything": false, "crates": crates, "why": why, "tests": tests}}),
+                line,
+            )
         }
         one_unit::platforms::Platforms::Everything(reason) => (
-            json!({"macos": {"target": target, "against": against, "everything": true, "reason": reason, "crates": all, "why": {}}}),
+            json!({"macos": {"target": target, "against": against, "everything": true, "reason": reason, "crates": all, "why": {}, "tests": {}}}),
             format!("platforms: every crate ({reason})"),
         ),
     }
@@ -1573,7 +1578,7 @@ impl Context<'_> {
         all.dedup();
         let everything = |why: String| {
             let (mut value, mut lines) = reach_value(&one_unit::reach::Reach::Everything(why.clone()), &all);
-            let (platforms, line) = platforms_value(&one_unit::platforms::Platforms::Everything(why), &all);
+            let (platforms, line) = platforms_value(&one_unit::platforms::Platforms::Everything(why), &BTreeMap::new(), &all);
             value["platforms"] = platforms;
             lines.push(line);
             (value, lines)
@@ -1598,8 +1603,8 @@ impl Context<'_> {
         let paths: Vec<&str> = reaching.iter().map(String::as_str).collect();
         let reach = one_unit::reach::reach(&lock, old_lock.as_deref(), &placed, &paths);
         let (mut value, mut lines) = reach_value(&reach, &all);
-        let platforms = self.platforms(&entries, lock, packages).await;
-        let (platforms, line) = platforms_value(&platforms, &all);
+        let (platforms, tests) = self.platforms(&entries, lock, packages).await;
+        let (platforms, line) = platforms_value(&platforms, &tests, &all);
         value["platforms"] = platforms;
         lines.push(line);
         Ok((value, lines))
@@ -1615,10 +1620,13 @@ impl Context<'_> {
         entries: &[TreeEntry],
         lock: String,
         packages: Vec<(String, String, String)>,
-    ) -> one_unit::platforms::Platforms {
+    ) -> (one_unit::platforms::Platforms, BTreeMap<String, String>) {
         use one_unit::platforms::{Platforms, Source};
         let Some(mirror) = self.mirror.clone() else {
-            return Platforms::Everything("mek has no mirror of the repository, and doesn't read it file by file".to_owned());
+            return (
+                Platforms::Everything("mek has no mirror of the repository, and doesn't read it file by file".to_owned()),
+                BTreeMap::new(),
+            );
         };
         let listed: Vec<(String, String)> = entries
             .iter()
@@ -1632,7 +1640,8 @@ impl Context<'_> {
             let dirs: Vec<&str> = packages.iter().map(|(_, dir, _)| dir.as_str()).collect();
             let wanted = crate::sources::wanted(&pairs, &dirs);
             if wanted.len() > MAX_REPO_FILES {
-                return Platforms::Everything(format!("the workspace has over {MAX_REPO_FILES} source files, more than mek reads"));
+                let why = format!("the workspace has over {MAX_REPO_FILES} source files, more than mek reads");
+                return (Platforms::Everything(why), BTreeMap::new());
             }
             let read = |ids: &[&str]| -> Result<Vec<crate::sources::Read>, String> {
                 let blobs = mirror.blobs(ids, MAX_TEXT).map_err(|error| format!("the mirror couldn't read the sources: {error}"))?;
@@ -1646,15 +1655,19 @@ impl Context<'_> {
             };
             let scans = match crate::sources::scan(&wanted, read, MAX_REPO_TEXT) {
                 Ok(scans) => scans,
-                Err(why) => return Platforms::Everything(why),
+                Err(why) => return (Platforms::Everything(why), BTreeMap::new()),
             };
             tracing::debug!(files = wanted.len(), scanned = scans.scanned, "platforms read the sources");
             let paths: Vec<&str> = pairs.iter().map(|(path, _)| *path).collect();
             // A file it can't read puts its crate in: every file it asks for was read above.
             let mut source = |path: &str| -> Option<Source> { scans.get(path) };
-            one_unit::platforms::platforms(&lock, &crates, &paths, &mut source, &one_unit::cfg::AARCH64_MACOS, &one_unit::cfg::X86_64_LINUX)
+            let (on, against) = (&one_unit::cfg::AARCH64_MACOS, &one_unit::cfg::X86_64_LINUX);
+            let platforms = one_unit::platforms::platforms(&lock, &crates, &paths, &mut source, on, against);
+            // The same scans again, kept by blob id: only the walk over them is repeated.
+            let tests = one_unit::platforms::tests(&lock, &crates, &paths, &mut source, on, against).unwrap_or_default();
+            (platforms, tests)
         });
-        work.await.unwrap_or_else(|_| Platforms::Everything("mek's scan of the sources stopped".to_owned()))
+        work.await.unwrap_or_else(|_| (Platforms::Everything("mek's scan of the sources stopped".to_owned()), BTreeMap::new()))
     }
 
     /// Which named checks the change needs, and why: the changed files are what a compare of the
@@ -2163,9 +2176,10 @@ mod tests {
     #[test]
     fn platforms_that_cant_tell_are_every_crate() {
         let all = ["a".to_owned(), "b".to_owned()];
-        let (value, line) = platforms_value(&one_unit::platforms::Platforms::Everything("why".to_owned()), &all);
+        let (value, line) = platforms_value(&one_unit::platforms::Platforms::Everything("why".to_owned()), &BTreeMap::new(), &all);
         assert_eq!(value["macos"]["everything"], json!(true));
         assert_eq!(value["macos"]["crates"], json!(["a", "b"]));
+        assert_eq!(value["macos"]["tests"], json!({}), "no narrower tests: each crate whole");
         assert_eq!(line, "platforms: every crate (why)");
     }
 
