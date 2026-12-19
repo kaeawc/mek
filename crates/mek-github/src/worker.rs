@@ -31,7 +31,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
     let queue = Arc::new(Queue::default());
     let receiver = Receiver {
         secret: hmac::Key::new(hmac::HMAC_SHA256, settings.webhook_secret.0.as_bytes()),
-        repositories: settings.repositories,
+        repositories: settings.repositories.clone(),
         queue: queue.clone(),
         clock: clock.clone(),
     };
@@ -48,6 +48,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
     let main_runs: Arc<dyn MainRuns> = Arc::new(MemMainRuns::default());
     let worker = Worker {
         queue,
+        repositories: settings.repositories,
         github,
         retry: Executor::new(policy, sleeper),
         judge: Judge::new(),
@@ -88,6 +89,8 @@ const MAX_ROUNDS: usize = 3;
 /// no one name could be required.
 pub struct Worker<S> {
     queue: Arc<Queue>,
+    /// The repositories mek acts on: a run left open by an earlier start is resumed only for these.
+    repositories: Vec<crate::settings::Repository>,
     github: Github,
     retry: Executor<S>,
     judge: Judge,
@@ -218,6 +221,7 @@ impl<S: Sleeper> Worker<S> {
 
     /// Works until `stop` resolves and the queue is empty. Dropped earlier, it loses what is waiting.
     pub async fn run(self, stop: impl Future<Output = ()>) {
+        self.resume().await;
         let mut stop = std::pin::pin!(stop);
         let mut stopping = false;
         // Jobs being looked at, each to its end: a pipeline may wait minutes on a machine, and the other pull
@@ -248,6 +252,38 @@ impl<S: Sleeper> Worker<S> {
                 () = self.queue.added() => {}
                 () = &mut stop, if !stopping => stopping = true,
             }
+        }
+    }
+
+    /// Takes over the pull requests' runs an earlier start of mek left open (a deploy stops mek in the middle of
+    /// runs whose machines are still working) and queues each pull request again, so its run ends without
+    /// waiting for another push. Once, at start: an idle mek asks the store nothing after this.
+    async fn resume(&self) {
+        let found = match self.boot.get_or_try_init(|| self.runs.boot()).await {
+            Ok(boot) => self.runs.take_over(*boot).await,
+            Err(error) => Err(error),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::error!(%error, "couldn't take over the runs an earlier start left open");
+                return;
+            }
+        };
+        let receipt = time::unix_ms(&*self.clock);
+        for (_, run) in found.runs {
+            let mek_runs::Scope::Pull(number) = run.about.scope else { continue };
+            let Some(repository) = self.repositories.iter().find(|r| r.is(&run.about.repository.name)) else { continue };
+            let installation = match self.github.installation_of(repository).await {
+                Ok(id) => id,
+                Err(error) => {
+                    tracing::warn!(%repository, number, %error, "couldn't find the App's installation to resume a run");
+                    continue;
+                }
+            };
+            let pull = PullJob { number, push_time: None, receipt };
+            let queued = self.queue.push(Job { repository: repository.clone(), kind: Kind::Pull(pull), installation });
+            tracing::info!(%repository, number, run = run.id, queued, "resuming a run an earlier start left open");
         }
     }
 
@@ -1318,6 +1354,29 @@ mod tests {
         assert_eq!(app.named(), ["mek / test failure", "mek failure"]);
         let summary = app.summary("mek / test");
         assert!(summary.contains("this mek has no machines"), "{summary}");
+    }
+
+    /// A run that an earlier start of mek left open (a deploy stopped it while a machine worked) is taken over
+    /// and finished when mek starts, with no new push.
+    #[tokio::test]
+    async fn a_run_left_open_by_an_earlier_start_is_finished_at_start() {
+        let app = pipeline_app("await lockRules();", &lockfile("three"));
+        let store = Arc::new(MemStore::default());
+        let earlier = store.boot().await.expect("a boot");
+        let about = NewRun {
+            repository: mek_runs::Repository { id: crate::fake::REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+            scope: Scope::Pull(5),
+            files: mek_runs::Commit::new(sha(9).as_str()).expect("a commit"),
+            head: Some(mek_runs::Commit::new(sha(2).as_str()).expect("a commit")),
+            round: 1,
+        };
+        assert!(matches!(store.open(earlier, &about).await, Ok(Opened::New(_))));
+        let App { github, worker, .. } = app;
+        worker.with_runs(store.clone()).run(std::future::ready(())).await;
+        let names: Vec<String> = github.checks().iter().map(|c| c["name"].as_str().unwrap_or_default().to_owned()).collect();
+        assert!(names.iter().any(|n| n == "mek"), "the verdict: {names:?}");
+        let later = store.boot().await.expect("a boot");
+        assert_eq!(store.take_over(later).await.expect("found").runs.len(), 0, "nothing is left open");
     }
 
     /// Machines that take their time: many turns of the scheduler before each answers "no answer".
