@@ -21,6 +21,8 @@ use http::{HeaderValue, Method, header};
 use mek_client::{ClientOptions, HttpClient};
 use serde_json::{Value, json};
 
+mod trace;
+
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
     /// Run a command on the repository's box over this working tree, e.g. `mek box run -- cargo nextest run -p x`.
@@ -59,6 +61,10 @@ pub(crate) struct RunArgs {
     /// The longest the command may run, at most 1h.
     #[arg(long, value_parser = super::duration, default_value = "30m")]
     limit: Duration,
+    /// What the command may reach: offline (loopback only), registries (HTTPS to package registries), source
+    /// (registries and git hosts) or full (the internet, never Fly's private network).
+    #[arg(long, default_value = "full")]
+    net: String,
     /// Print where the time went when the run ends.
     #[arg(long)]
     trace: bool,
@@ -238,11 +244,13 @@ async fn send_tree(a: &RunArgs, began: Instant) -> anyhow::Result<Tree> {
         bytes / 1024,
         scan.untracked
     );
-    Ok(Tree { server, token, manifest, diffed, scanned, uploaded: sent })
+    Ok(Tree { server, token, manifest, diffed, scanned, uploaded: sent, bytes })
 }
 
 /// What was sent, and how long each step took from the command's start.
 struct Tree {
+    /// The bytes of the changed files.
+    bytes: usize,
     server: String,
     token: String,
     manifest: Value,
@@ -253,7 +261,7 @@ struct Tree {
 
 async fn run_box(a: RunArgs) -> anyhow::Result<ExitCode> {
     let began = Instant::now();
-    let Tree { server, token, manifest, diffed, scanned, uploaded } = send_tree(&a, began).await?;
+    let Tree { server, token, manifest, diffed, scanned, uploaded, bytes } = send_tree(&a, began).await?;
     let http = HttpClient::new(ClientOptions { timeout: Duration::from_secs(30), max_body: Some(1 << 20), ..ClientOptions::default() })?;
     let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("the token isn't a header value")?;
     auth.set_sensitive(true);
@@ -262,6 +270,7 @@ async fn run_box(a: RunArgs) -> anyhow::Result<ExitCode> {
         "argv": a.argv,
         "size": a.size,
         "limit_secs": a.limit.as_secs(),
+        "network": a.net,
     });
     let headers = [(header::AUTHORIZATION, auth.clone()), (header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
     let r = http.send(Method::POST, &format!("{server}/api/v1/box/runs"), &headers, Some(serde_json::to_vec(&body)?.into())).await?;
@@ -297,19 +306,8 @@ async fn run_box(a: RunArgs) -> anyhow::Result<ExitCode> {
                 text("summary")
             );
             if a.trace {
-                let ms = |d: Duration| d.as_millis();
-                eprintln!(
-                    "mek box: trace: diff {} ms, scan {} ms, upload {} ms, start asked {} ms, first output {} ms, end {} ms",
-                    ms(diffed),
-                    ms(scanned.saturating_sub(diffed)),
-                    ms(uploaded.saturating_sub(scanned)),
-                    ms(asked.saturating_sub(uploaded)),
-                    first_byte.map_or_else(|| "-".to_owned(), |d| ms(d).to_string()),
-                    ms(began.elapsed())
-                );
-                if let Some(timing) = piece.get("timing").filter(|t| !t.is_null()) {
-                    eprintln!("mek box: trace: mek {timing}");
-                }
+                let local = trace::Local { diffed, scanned, uploaded, asked, first_output: first_byte, wall: began.elapsed(), bytes };
+                eprint!("{}", trace::render(&trace::tree(&local, piece.get("timing").unwrap_or(&Value::Null))));
             }
             let exit = piece.get("exit").and_then(Value::as_i64).and_then(|c| i32::try_from(c).ok());
             return Ok(match (ending.as_str(), exit) {

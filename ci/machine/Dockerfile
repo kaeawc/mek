@@ -98,6 +98,10 @@ RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
     && tar xzf "$f" -C /usr/local/bin cargo-xwin && rm "$f"
 
+# jq, which repositories' shell scripts and their tests read JSON with (simee's scripts/ci). Its own layer after the
+# others, so a warm machine pulls only this one.
+RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /mek /usr/local/bin/mek
 RUN mkdir /work
 WORKDIR /work
