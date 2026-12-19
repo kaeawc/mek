@@ -116,6 +116,16 @@ pub(crate) fn kind(function: &str, arguments: &Value) -> String {
     if options.is_empty() { function.to_owned() } else { format!("{function} {}", Value::Object(options)) }
 }
 
+/// Machine functions whose answer is the same on every system and every machine (owner, 2026-12-19): an answer
+/// from the owner's Mac counts for them when the change trusts local answers. Not `lint` (clippy reads the
+/// platform's `cfg`), tests or builds.
+const NEUTRAL: &[&str] = &["format", "shellLint", "textLint"];
+
+/// Whether `function`'s answer is the same wherever it runs.
+pub(crate) fn is_neutral(function: &str) -> bool {
+    NEUTRAL.contains(&function)
+}
+
 /// Whether `function` needs a machine.
 pub(crate) fn is_machine(function: &str) -> bool {
     MACHINE.iter().any(|(name, _)| *name == function)

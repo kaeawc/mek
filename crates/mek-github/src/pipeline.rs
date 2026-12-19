@@ -678,6 +678,29 @@ fn agree_files(text: &str) -> Option<Vec<String>> {
     Some(rules.agree.iter().flat_map(|agree| agree.at.iter().map(|at| at.file.clone())).collect())
 }
 
+/// SHA-256 of what a machine's tools come from, as this mek was built: `ci/tools.txt` and `ci/tools.sha256` (the
+/// pinned tools), the machine image's Dockerfile, packages and default toolchains, and `mek tool`'s code. mek's
+/// version stays 0.1.0 across deploys, so it can't stand for these. Read through the links in `machine/`.
+pub(crate) fn machine_tools() -> String {
+    static TOOLS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let parts: [&[u8]; 6] = [
+            include_bytes!("../machine/tools.txt"),
+            include_bytes!("../machine/tools.sha256"),
+            include_bytes!("../machine/Dockerfile"),
+            include_bytes!("../machine/packages.txt"),
+            include_bytes!("../machine/toolchains.txt"),
+            include_bytes!("../machine/tool.rs"),
+        ];
+        let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+        for part in parts {
+            context.update(&(part.len() as u64).to_be_bytes());
+            context.update(part);
+        }
+        context.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    });
+    TOOLS.clone()
+}
+
 /// [`Inputs::new`] over owned facts and files, as naming a job's inputs gathers them.
 fn digest(function: &str, arguments: &Value, facts: &[(String, String)], files: &[(String, Kind, String)]) -> Inputs {
     Inputs::new(
@@ -702,6 +725,9 @@ pub(crate) struct Context<'a> {
     pub(crate) merge: &'a Sha,
     /// What the program gets as `change`.
     pub(crate) change: Value,
+    /// Whether a job of this change may take an answer from the owner's machine (the `trust` setting, mek#46): only
+    /// for a pull request from the repository itself, and only a [neutral](commands::is_neutral) function's.
+    pub(crate) trust_local: bool,
     /// Trees already listed in this run, by commit: naming inputs and doing the job list the same tree once.
     pub(crate) trees: Mutex<BTreeMap<String, Vec<TreeEntry>>>,
     /// `repo-rules.toml` as first read in this run, so naming `repoRules` inputs and checking them read it once.
@@ -1033,7 +1059,9 @@ impl Context<'_> {
         };
         let call = match checked {
             Ok(args) => match self.inputs(function, &args).await {
-                Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs).map_err(|e| e.to_string()),
+                Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs)
+                    .map(|call| if self.trust_local && commands::is_neutral(function) { call.trusting_local() } else { call })
+                    .map_err(|e| e.to_string()),
                 Err(error) => {
                     // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.
                     ran.failure.get_or_insert(error);
@@ -1191,6 +1219,20 @@ impl Context<'_> {
             // A workflow's run checks out the merge, and its copy of the workflow is the default branch's: the same
             // merge, workflow and inputs answer the same, so a run started again (mek restarted) reuses a pass.
             "actions" => Ok(Some(digest(function, arguments, &[("merge".to_owned(), self.merge.as_str().to_owned())], &[]))),
+            // A neutral function reads at most the merge's files, with the machine's tools ([`machine_tools`]) and
+            // Rust's through `rust-toolchain.toml` (a channel such as `stable` moves by itself: pin a version to be
+            // reused). Every file of the tree is a superset of what it reads; the machine is no fact, since the
+            // answer is the same on every one. A tree too large to list has no inputs: the job runs, as before.
+            function if commands::is_neutral(function) => {
+                let entries = match self.tree_entries(self.merge).await {
+                    Ok(entries) => entries,
+                    Err(Error::Answer { .. }) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let files: Vec<(String, Kind, String)> = entries.iter().map(|e| (e.path.clone(), e.kind, e.sha.clone())).collect();
+                let facts = [("mek".to_owned(), MEK_VERSION.to_owned()), ("tools".to_owned(), machine_tools())];
+                Ok(Some(digest(function, arguments, &facts, &files)))
+            }
             _ => Ok(None),
         }
     }

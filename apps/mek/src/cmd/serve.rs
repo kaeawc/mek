@@ -57,11 +57,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let metrics = Arc::new(mek_telemetry::metrics::Metrics::new("mek", env!("CARGO_PKG_VERSION")));
     // One store for the worker that writes the runs and the routes that read them.
     let runs = crate::backend::run_store(&a.db)?;
+    // One settings store for the worker that reads `trust` and the routes that write it.
+    let settings_store = crate::backend::settings_store(&a.db)?;
     let (github, github_worker) = match github {
         Some(settings) => {
             let repositories: Vec<String> = settings.repositories().iter().map(ToString::to_string).collect();
             tracing::info!(?repositories, "GitHub App: taking deliveries at /github/webhook");
-            let (receiver, worker) = github_worker(settings, &a.db, runs.clone(), &clock, metrics.clone())?;
+            let (receiver, worker) = github_worker(settings, &a.db, runs.clone(), settings_store.clone(), &clock, metrics.clone())?;
             (Some(receiver), Some(worker))
         }
         None => (None, None),
@@ -135,10 +137,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     });
     let tokens = api_tokens();
-    let settings = match &tokens {
-        Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
-        None => None,
-    };
+    let settings = tokens.as_ref().map(|tokens| mek_server::settings::SettingsApi::new(tokens.clone(), settings_store.clone()));
     let requests = match &tokens {
         Some(tokens) => {
             tracing::info!(
@@ -268,6 +267,7 @@ fn github_worker(
     settings: mek_github::Settings,
     db: &DbArgs,
     runs: Option<Arc<dyn mek_runs::Store>>,
+    settings_store: Arc<dyn mek_settings::store::Store>,
     clock: &mek_core::clock::SharedClock,
     metrics: std::sync::Arc<mek_telemetry::metrics::Metrics>,
 ) -> anyhow::Result<(mek_github::Receiver, mek_github::Worker<mek_client::TokioSleeper>)> {
@@ -280,6 +280,8 @@ fn github_worker(
         worker = worker.with_main_runs(main_runs);
     }
     worker = worker.with_metrics(metrics);
+    // The `trust` setting decides whether a change takes answers from the owner's machine (mek#46).
+    worker = worker.with_trust(Arc::new(mek_github::trust::SettingsTrust::new(settings_store)));
     // The git mirrors (#51): on a Fly volume in production (fly.toml), off without the variable.
     if let Some(dir) = std::env::var_os("MEK_GIT_DIR").filter(|dir| !dir.is_empty()) {
         tracing::info!(dir = %std::path::Path::new(&dir).display(), "git mirrors: fetched on each push");

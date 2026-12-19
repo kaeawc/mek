@@ -1501,6 +1501,7 @@ dependencies = [
  "mek-machines",
  "mek-provenance",
  "mek-runs",
+ "mek-settings",
  "mek-telemetry",
  "mek-testkit",
  "mek-tls",

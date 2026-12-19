@@ -65,6 +65,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         places: std::collections::BTreeMap::new(),
         fetch_cache: None,
         grotz: None,
+        trust: None,
     };
     (receiver, worker)
 }
@@ -116,6 +117,8 @@ pub struct Worker<S> {
     fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
     /// grotz, `bazel()`'s remote cache over Fly's private network, when it is configured.
     grotz: Option<Arc<mek_machines::grotz::Grotz>>,
+    /// Where the `trust` setting is read; `None`: no change takes an answer from the owner's machine.
+    trust: Option<Arc<dyn crate::trust::Trust>>,
 }
 
 /// What a look at a pull request came to.
@@ -205,6 +208,13 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_grotz(mut self, grotz: mek_machines::grotz::Grotz) -> Self {
         self.grotz = Some(Arc::new(grotz));
+        self
+    }
+
+    /// Reads the `trust` setting from `trust`, so that a change that trusts local answers takes them (mek#46).
+    #[must_use]
+    pub fn with_trust(mut self, trust: Arc<dyn crate::trust::Trust>) -> Self {
+        self.trust = Some(trust);
         self
     }
 
@@ -793,7 +803,17 @@ impl<S: Sleeper> Worker<S> {
             own: subject.own,
             nap: &nap,
         };
+        let trust_local = match &self.trust {
+            Some(trust) if subject.own && subject.scope != Scope::Main => {
+                trust.local(&job.repository.to_string()).await.unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not read the trust setting: no local answer counts");
+                    false
+                })
+            }
+            _ => false,
+        };
         let context = pipeline::Context {
+            trust_local,
             workflows: Some(&workflows),
             github,
             judge: &self.judge,
@@ -1551,6 +1571,54 @@ mod tests {
             let mek_machines::job::Source::Tarball { url, commit, .. } = &spec.source;
             assert_eq!(url, &format!("https://api.github.com/repos/octo/repo/tarball/{}", sha(9)));
             assert_eq!(commit, &sha(9));
+        }
+    }
+
+    /// A [`crate::trust::Trust`] with one answer for every repository.
+    struct Trusting(bool);
+
+    impl crate::trust::Trust for Trusting {
+        fn local<'a>(&'a self, _repository: &'a str) -> mek_core::cache::BoxFut<'a, Result<bool, String>> {
+            Box::pin(std::future::ready(Ok(self.0)))
+        }
+    }
+
+    /// A pull request whose change trusts local answers takes one for `format()` (mek#46) and starts no machine for
+    /// it; without trust it starts one. The answer is for its own pull request: pull request 5's machine answer
+    /// isn't pull request 6's, though both have the same merge.
+    #[tokio::test]
+    async fn a_trusting_change_takes_a_local_answer_instead_of_a_machine() {
+        use mek_machines::job::Ending;
+        for trust in [true, false] {
+            let mut app = pipeline_app("await format();", &lockfile("three"));
+            let store = Arc::new(MemStore::default());
+            app.worker.runs = store.clone();
+            app.worker.trust = Some(Arc::new(Trusting(trust)));
+            let machines = Arc::new(Machined { ending: Some(Ending::Passed), specs: std::sync::Mutex::default() });
+            app.worker.machines = Some(machines.clone());
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(mek_core::clock::lock(&machines.specs).len(), 1, "pull request 5 ran it on a machine");
+            let recent = store.recent(None).await.expect("runs");
+            let format = recent[0].jobs.iter().map(|(job, _)| job).find(|job| job.function == "format").expect("format's job");
+            let inputs = format.inputs.expect("a neutral function has inputs");
+
+            let local = mek_runs::LocalAnswer {
+                repository: mek_runs::Repository { id: REPOSITORY_ID, name: crate::fake::REPOSITORY.to_owned() },
+                scope: Scope::Pull(6),
+                inputs,
+                signer: [7; 32],
+                receipt: vec![1, 2, 3],
+                answer: mek_runs::Answer::new(mek_runs::Outcome::Passed, serde_json::Value::Null, "Formatted.").expect("an answer"),
+            };
+            store.report_local(&local).await.expect("reported");
+            app.github.pull(6, &sha(4), &sha(3), &sha(1));
+            app.github.merge(6, &sha(9));
+            app.deliver_for("opened", 6);
+            app.work().await;
+            assert_eq!(mek_core::clock::lock(&machines.specs).len(), if trust { 1 } else { 2 }, "trust {trust}");
+            let summary = app.summary("mek / format");
+            assert_eq!(summary.contains("reported from a local run"), trust, "trust {trust}: {summary}");
         }
     }
 
