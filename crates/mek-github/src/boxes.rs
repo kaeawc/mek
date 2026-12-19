@@ -97,12 +97,22 @@ pub struct Boxes {
     machines: Arc<dyn Machines>,
     /// The repositories with a box, lowercase, and each box's volume in GB.
     repositories: BTreeMap<String, u32>,
+    /// grotz, read as a remote cache by a box run's Bazel as by `bazel()`'s (#281): never written.
+    grotz: Option<Arc<mek_machines::grotz::Grotz>>,
 }
 
 impl Boxes {
     pub(crate) fn new(github: Arc<Github>, machines: Arc<dyn Machines>, repositories: BTreeMap<String, u32>) -> Self {
         let repositories = repositories.into_iter().map(|(repo, gb)| (repo.to_ascii_lowercase(), gb)).collect();
-        Boxes { github, machines, repositories }
+        Boxes { github, machines, repositories, grotz: None }
+    }
+
+    /// Box runs read `grotz` as Bazel's remote cache, as the repository's pull requests do: through `mek job`'s
+    /// socket, with grotz's key added outside the command, and never an action result written.
+    #[must_use]
+    pub(crate) fn with_grotz(mut self, grotz: Option<Arc<mek_machines::grotz::Grotz>>) -> Self {
+        self.grotz = grotz;
+        self
     }
 
     /// Whether `repository` has a box.
@@ -148,7 +158,8 @@ impl Boxes {
         let github_error = |e: crate::api::Error| Refused::Github(request.repository.clone(), e.to_string());
         let installation = self.github.installation_of(&repository).await.map_err(github_error)?;
         let token = self.github.installation(installation, &repository).await.map_err(github_error)?.token();
-        let spec = spec(&request, token);
+        let mut spec = spec(&request, token);
+        spec.fetch.remote_cache = self.grotz.as_deref().map(|grotz| grotz.remote_cache(&request.repository.to_ascii_lowercase(), false));
         let tenant = tenant(&request.repository);
         let job = crate::machines::booking_id(&tenant, &spec);
         let pool = Pool { repo: slot(&request.repository), kind: "box".to_owned(), wait: Wait::Always };
