@@ -65,10 +65,11 @@ pub(crate) struct Command {
     pub limit_secs: u64,
 }
 
-/// The functions that build with cargo, so a warm slot's `target/` saves them time: only these take one. The rest
-/// (`format`, the shell and Python checks, `bazel`, whose cache is its own) run as fast on a clean machine, and
-/// would hold a slot a build could use.
-const WARM: &[&str] = &["check", "coverage", "docs", "features", "lint", "test"];
+/// The functions that build, so a warm slot saves them time: cargo's `target/`, and for `bazel` its output base in
+/// the slot's `~/.cache` (also more room than a machine's 8 GB root file system, which an Android build outgrows).
+/// Only these take one. The rest (`format`, the shell and Python checks) run as fast on a clean machine, and would
+/// hold a slot a build could use.
+const WARM: &[&str] = &["bazel", "check", "coverage", "docs", "features", "lint", "test"];
 
 /// Whether `function` builds with cargo and so may run on a warm slot.
 pub(crate) fn warms(function: &str) -> bool {
@@ -613,14 +614,14 @@ mod tests {
     }
 
     #[test]
-    fn only_cargo_builds_take_a_warm_slot() {
+    fn only_builds_take_a_warm_slot() {
         for f in WARM {
             assert!(is_machine(f), "{f}");
         }
-        for f in ["format", "shellLint", "shellTest", "pythonTest", "bazel", "plan"] {
+        for f in ["format", "shellLint", "shellTest", "pythonTest", "plan"] {
             assert!(!warms(f), "{f}");
         }
-        assert!(warms("lint") && warms("test"));
+        assert!(warms("lint") && warms("test") && warms("bazel"));
     }
 
     #[test]

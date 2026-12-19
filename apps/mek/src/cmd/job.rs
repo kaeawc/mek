@@ -78,7 +78,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     }
     let fetching = Instant::now();
     let fetched = match source(&spec.source, &src, &host).await {
-        Ok(src) => match host.hand_over(&a.dir, &home).and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c))) {
+        Ok(src) => match host
+            .hand_over(&a.dir, &home)
+            .and_then(|()| job_cache().map_or(Ok(()), |c| host.ready_cache(&c).and_then(|()| host.keep_home_cache(&c, &home))))
+        {
             Ok(()) => {
                 let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
                 fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await.map(|()| src)
@@ -273,6 +276,15 @@ async fn fetch_phase(spec: &Spec, dir: &Path, t: &Tools<'_>, phases: &mut Phases
     }
     if !fetch.downloads.is_empty() || restored.is_some() {
         t.host.give(t.home)?;
+        // `chown -R` doesn't follow `~/.cache` where it links to a slot's volume: what the restore put there too.
+        if let Some(cache) = &fetch.cache {
+            for p in cache.paths.iter().filter(|p| mek_machines::fetch::inside(p)) {
+                let path = t.home.join(p);
+                if path.exists() {
+                    t.host.give(&path)?;
+                }
+            }
+        }
     }
     phases.download_ms = ms(downloading.elapsed());
     prepare(spec, dir, t.home, t.host, t.mek).await?;
@@ -389,6 +401,30 @@ impl Host {
         }
     }
 
+    /// On a warm slot, the job's `~/.cache` is the slot's [`HOME_CACHE`]: what tools keep there outlives the job,
+    /// Bazel's output base above all, which also needs more room than a machine's 8 GB root file system has.
+    /// Only the link and the directory itself change hands: what is in it is `job`'s already.
+    fn keep_home_cache(&self, cache: &Path, home: &Path) -> anyhow::Result<()> {
+        let kept = cache.join(HOME_CACHE);
+        std::fs::create_dir_all(&kept).with_context(|| format!("making {}", kept.display()))?;
+        if self.switches_user() && !owned_by_job(&kept) {
+            chown_one(&kept)?;
+        }
+        let link = home.join(".cache");
+        match std::fs::symlink_metadata(&link) {
+            Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => std::fs::remove_file(&link)?,
+            Ok(_) => std::fs::remove_dir_all(&link)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", link.display()))),
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&kept, &link).with_context(|| format!("linking {}", link.display()))?;
+        if self.switches_user() {
+            chown_one(&link)?;
+        }
+        Ok(())
+    }
+
     /// Readies a warm slot's cache on a machine where this runs as root (a Fly slot's volume, [`job_cache`]):
     /// its build is dropped when the volume is over [`FULL_PERCENT`] full, the image's toolchains are copied in
     /// once, so a job installs none, and the volume's root is given to `job`. A runner's slot does this itself.
@@ -398,12 +434,13 @@ impl Host {
         }
         std::fs::create_dir_all(cache).with_context(|| format!("making {}", cache.display()))?;
         if used_percent(cache).is_some_and(|used| used >= FULL_PERCENT) {
-            let target = cache.join("target");
-            match std::fs::remove_dir_all(&target) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(anyhow::Error::new(e).context(format!("emptying {}", target.display())));
+            for built in [cache.join("target"), cache.join(HOME_CACHE)] {
+                match std::fs::remove_dir_all(&built) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(anyhow::Error::new(e).context(format!("emptying {}", built.display())));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         let rustup = cache.join("rustup");
@@ -450,6 +487,9 @@ const NO_NETWORK: &str = r#"(version 1)
 (allow network* (local ip "localhost:*"))
 (allow network* (remote ip "localhost:*"))
 "#;
+
+/// The directory on a slot's volume that is the job's `~/.cache` ([`Host::keep_home_cache`]).
+const HOME_CACHE: &str = "home-cache";
 
 /// How full a slot's volume may be before its build is dropped: a cold build once, not a full disk.
 const FULL_PERCENT: u8 = 80;
@@ -688,6 +728,21 @@ mod tests {
         assert_eq!(expand("--x=a~/b", home), "--x=a~/b");
         assert_eq!(expand("a=~/b", home), "a=~/b");
         assert_eq!(expand("build", home), "build");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_a_slot_the_homes_cache_is_the_volumes_and_stays() {
+        let scratch = mek_testkit::Scratch::new("home-cache");
+        let (cache, home) = (scratch.path().join("cache"), scratch.path().join("home"));
+        std::fs::create_dir_all(home.join(".cache/old")).expect("home");
+        let host = Host { sandbox_exec: false, linux_root: false, unshare: false, setpriv: false, job_user: false };
+        host.keep_home_cache(&cache, &home).expect("linked");
+        std::fs::write(home.join(".cache/kept"), "x").expect("write through the link");
+        assert!(cache.join(HOME_CACHE).join("kept").is_file());
+        host.keep_home_cache(&cache, &home).expect("again, for the next job");
+        assert!(home.join(".cache/kept").is_file(), "the next job sees it");
+        assert!(!cache.join(HOME_CACHE).join("old").exists(), "the home's own .cache went, not into the volume");
     }
 
     #[test]

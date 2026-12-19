@@ -52,8 +52,10 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
 - **Between jobs** the machine is stopped, not removed. The next job updates its config (the job's environment,
   with `skip_launch`) and starts it: the image is already on its host, and the build is warm. The rest of the
   machine's disk starts clean every time.
-- **Which jobs:** only the functions that build with cargo (`check`, `coverage`, `docs`, `features`, `lint`, `test`);
-  `format`, the shell and Python checks and `bazel` take a clean machine and leave the slots free.
+- **Which jobs:** only the functions that build: cargo's (`check`, `coverage`, `docs`, `features`, `lint`, `test`)
+  and `bazel`, whose `~/.cache` (Bazel's output base and repository cache) is the volume's `home-cache`, kept between
+  jobs. An Android build also outgrows a machine's 8 GB root file system: simee's ran out of room extracting the JDK
+  on 2026-12-19. `format` and the shell and Python checks take a clean machine and leave the slots free.
 - **Busy or broken:** a job takes a free slot; with none, or when Fly refuses the slot's update or start, it gets a
   clean machine. It never waits. A start that got no answer may be running the job, so it gets no second machine.
 - **Full:** at 80% of the volume, the job drops `target/` first and builds cold once.
