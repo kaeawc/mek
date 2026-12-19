@@ -57,6 +57,8 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 /// How long mek may answer that it doesn't know the job before the command is stopped: a restart lost the job,
 /// so nothing would take its report, and mek dispatches it again (mek#265). Longer than a deploy (about 2 min) and the resume at boot.
 const GONE_AFTER: Duration = Duration::from_secs(180);
+/// How often a running command is asked whether it has ended: what its end can cost the job.
+const EXIT_POLL: Duration = Duration::from_millis(10);
 /// How long a command's last log pieces may hold up what comes after it.
 const FLUSH_WAIT: Duration = Duration::from_secs(5);
 /// How long the report waits before it is posted again.
@@ -164,6 +166,9 @@ struct Mek {
     http: HttpClient,
     base: String,
     auth: HeaderValue,
+    /// Log a command left unsent ([`Flush::Later`]): the next command's log starts with it, and the report sends
+    /// what is left.
+    held: Mutex<Vec<u8>>,
 }
 
 impl Mek {
@@ -172,7 +177,7 @@ impl Mek {
             HttpClient::new(ClientOptions { timeout: Duration::from_secs(30), max_body: Some(1 << 20), ..ClientOptions::default() })?;
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("MEK_JOB_TOKEN isn't a header value")?;
         auth.set_sensitive(true);
-        Ok(Mek { http, base: format!("{}/machine/jobs/{id}", server.trim_end_matches('/')), auth })
+        Ok(Mek { http, base: format!("{}/machine/jobs/{id}", server.trim_end_matches('/')), auth, held: Mutex::default() })
     }
 
     async fn spec(&self) -> anyhow::Result<Spec> {
@@ -193,6 +198,8 @@ impl Mek {
     }
 
     async fn report(&self, report: &Report) -> anyhow::Result<()> {
+        // What a prepare command left: a broken job's log ends with the command that failed.
+        let _ = tokio::time::timeout(FLUSH_WAIT, send(&self.held, self)).await;
         // Where the job ran, too: a runner's terminal or a machine's log shows how it ended.
         tracing::info!(ending = ?report.ending, exit = ?report.exit, summary = report.summary, phases = ?report.phases, "reporting");
         let url = format!("{}/report", self.base);
@@ -344,10 +351,18 @@ fn make_private(dir: &Path) -> anyhow::Result<()> {
 /// end; the first that fails stops the job as broken.
 async fn prepare(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<()> {
     for argv in &spec.prepare {
-        let ran = run_logged(&host.as_job(argv), dir, &spec.env, home, "", Duration::from_secs(spec.time_limit_secs), mek).await?;
+        let limit = Duration::from_secs(spec.time_limit_secs);
+        let ran = run_logged(&host.as_job(argv), argv, dir, &spec.env, home, "", limit, mek, Flush::Later).await?;
         anyhow::ensure!(ran.exit == Some(0), "preparing with `{}` failed: {ran:?}", argv.join(" "));
     }
     Ok(())
+}
+
+/// Whether a command's last log is sent when it ends, or left for what comes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flush {
+    Now,
+    Later,
 }
 
 /// How the command ended.
@@ -672,21 +687,25 @@ fn job_cache() -> Option<PathBuf> {
 /// output to mek as it comes.
 async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
     let (argv, note) = host.jailed(&spec.argv);
-    run_logged(&argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek).await
+    run_logged(&argv, &spec.argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek, Flush::Now).await
 }
 
 /// Runs `argv` in `dir` with [`environment`], sending `note` and then its output
 /// to mek as it comes, and kills it after `limit`.
 #[expect(clippy::disallowed_methods, reason = "the job's commands: the children this program is for")]
+#[expect(clippy::too_many_arguments, reason = "one call for prepare, one for the command")]
 async fn run_logged(
     argv: &[String],
+    shown: &[String],
     dir: &Path,
     env: &BTreeMap<String, String>,
     home: &Path,
     note: &str,
     limit: Duration,
     mek: &Mek,
+    flush: Flush,
 ) -> anyhow::Result<Ran> {
+    let began = Instant::now();
     let argv: Vec<String> = argv.iter().map(|a| expand(a, home)).collect();
     let (program, args) = argv.split_first().context("an empty command")?;
     let mut child = Command::new(program)
@@ -699,7 +718,9 @@ async fn run_logged(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("starting {program}"))?;
-    let log = Arc::new(Mutex::new(note.as_bytes().to_vec()));
+    let mut first = std::mem::take(&mut *mek_core::clock::lock(&mek.held));
+    first.extend_from_slice(note.as_bytes());
+    let log = Arc::new(Mutex::new(first));
     let readers =
         [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as _)]
             .into_iter()
@@ -735,7 +756,7 @@ async fn run_logged(
             sending = Some(Box::pin(send(&log, mek)));
             sent = Instant::now();
         }
-        let tick = tokio::time::sleep(Duration::from_millis(100));
+        let tick = tokio::time::sleep(EXIT_POLL);
         let Some(piece) = sending.as_mut() else {
             tick.await;
             continue;
@@ -754,6 +775,18 @@ async fn run_logged(
     };
     for r in readers {
         let _ = r.join();
+    }
+    let line = format!("mek job: `{}` took {:.2} s\n", shown.join(" "), began.elapsed().as_secs_f64());
+    mek_core::clock::lock(&log).extend_from_slice(line.as_bytes());
+    if flush == Flush::Later {
+        // The next command's log, or the report, sends it: one round trip to mek fewer between commands. A piece
+        // already on its way still goes.
+        if let Some(piece) = sending {
+            let _ = tokio::time::timeout(FLUSH_WAIT, piece).await;
+        }
+        let rest = std::mem::take(&mut *mek_core::clock::lock(&log));
+        mek_core::clock::lock(&mek.held).extend_from_slice(&rest);
+        return Ok(Ran { exit: if timed_out { None } else { status.code() }, timed_out });
     }
     // The rest of the log, waited for a little: a mek that is restarting doesn't hold up the next command (a piece
     // it can't take is dropped either way, as the report still counts).

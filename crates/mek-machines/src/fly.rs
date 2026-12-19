@@ -709,6 +709,19 @@ fn check_id(id: &MachineId) -> Result<(), ProviderError> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    #[tokio::test]
+    async fn a_timed_start_notes_its_calls() {
+        let (fly, _clock, p) = provider();
+        fly.answer(200, machine("created", json!([])));
+        let steps = crate::provider::START_STEPS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                p.start(&job()).await.expect("started");
+                crate::provider::START_STEPS.with(std::cell::RefCell::take)
+            })
+            .await;
+        assert_eq!(steps.iter().map(|(w, _)| *w).collect::<Vec<_>>(), ["create"]);
+    }
+
     #[test]
     fn a_start_names_each_call_to_flys_api_by_what_it_does() {
         let cases = [
