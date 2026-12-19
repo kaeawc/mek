@@ -65,6 +65,16 @@ pub(crate) struct Command {
     pub limit_secs: u64,
 }
 
+/// The functions that build with cargo, so a warm slot's `target/` saves them time: only these take one. The rest
+/// (`format`, the shell and Python checks, `bazel`, whose cache is its own) run as fast on a clean machine, and
+/// would hold a slot a build could use.
+const WARM: &[&str] = &["check", "coverage", "docs", "features", "lint", "test"];
+
+/// Whether `function` builds with cargo and so may run on a warm slot.
+pub(crate) fn warms(function: &str) -> bool {
+    WARM.contains(&function)
+}
+
 /// Whether `function` needs a machine.
 pub(crate) fn is_machine(function: &str) -> bool {
     MACHINE.iter().any(|(name, _)| *name == function)
@@ -600,6 +610,17 @@ mod tests {
         for (function, options) in refused {
             assert!(run(function, options.clone()).is_err(), "{function} {options}");
         }
+    }
+
+    #[test]
+    fn only_cargo_builds_take_a_warm_slot() {
+        for f in WARM {
+            assert!(is_machine(f), "{f}");
+        }
+        for f in ["format", "shellLint", "shellTest", "pythonTest", "bazel", "plan"] {
+            assert!(!warms(f), "{f}");
+        }
+        assert!(warms("lint") && warms("test"));
     }
 
     #[test]
