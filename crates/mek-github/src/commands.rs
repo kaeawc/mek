@@ -25,7 +25,7 @@ pub(crate) const MACHINE: &[(&str, &[&str])] = &[
     ("pythonTest", &["paths"]),
     ("shellLint", &["tools"]),
     ("shellTest", &["paths"]),
-    ("test", &["env", "features", "filter", "ignored", "noDefaultFeatures", "packages", "profile", "threads", "workspace"]),
+    ("test", &["env", "features", "filter", "ignored", "noDefaultFeatures", "packages", "partition", "profile", "threads", "workspace"]),
 ];
 
 /// The options one entry of `coverage({ runs })` takes: a nextest run's own.
@@ -162,6 +162,7 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
             o.env(&mut env)?;
             let mut argv = words(&["cargo", "nextest", "run", "--locked", "--offline", "--no-fail-fast"]);
             argv.extend(o.nextest(o.fields)?);
+            argv.extend(o.partition()?);
             (cargo(), argv, LIMIT_SECS)
         }
         "coverage" => {
@@ -509,6 +510,19 @@ impl Options<'_> {
         Ok((prepare, argv, LIMIT_SECS))
     }
 
+    /// `partition: "m/n"`: the m-th of n shares of the tests, every n-th test from the m-th (nextest's `count:`), so
+    /// n machines run one build's tests at once, each building the same and running a share.
+    fn partition(&self) -> Result<Vec<String>, String> {
+        let Some(given) = self.fields.get("partition") else { return Ok(Vec::new()) };
+        let refuse = || self.refuse("`partition` is \"m/n\": the m-th of n shares, 1 ≤ m ≤ n ≤ 64");
+        let (m, n) = given.as_str().and_then(|p| p.split_once('/')).ok_or_else(refuse)?;
+        let (m, n): (u8, u8) = (m.parse().map_err(|_| refuse())?, n.parse().map_err(|_| refuse())?);
+        if m == 0 || m > n || n > 64 {
+            return Err(refuse());
+        }
+        Ok(vec!["--partition".to_owned(), format!("count:{m}/{n}")])
+    }
+
     fn floor(&self) -> Result<u32, String> {
         match self.fields.get("floor").and_then(Value::as_u64) {
             Some(f) if f <= 100 => Ok(u32::try_from(f).unwrap_or(100)),
@@ -554,6 +568,14 @@ mod tests {
             got,
             "cargo nextest run --locked --offline --no-fail-fast -p simee-emu-kvm --features simee/openh264,simee/hevc --cargo-profile ci --test-threads 8 --run-ignored only -E not test(notify_cost)"
         );
+        assert_eq!(
+            argv("test", json!({"partition": "2/3"})),
+            "cargo nextest run --locked --offline --no-fail-fast --workspace --partition count:2/3"
+        );
+        for bad in [json!("0/2"), json!("3/2"), json!("1/65"), json!("1"), json!("a/b"), json!(2)] {
+            assert!(run("test", json!({"partition": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(kind("test", &json!({"partition": "1/2"})), kind("test", &json!({"partition": "2/2"})), "shares are one kind");
     }
 
     #[test]
@@ -718,6 +740,7 @@ mod tests {
             ("locked", json!(true)),
             ("noDefaultFeatures", json!(true)),
             ("packages", json!(["p"])),
+            ("partition", json!("1/2")),
             ("paths", json!(["t"])),
             ("profile", json!("ci")),
             ("runs", json!([{"packages": ["p"]}])),
