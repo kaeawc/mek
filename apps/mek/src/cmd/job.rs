@@ -47,10 +47,13 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let mut phases = Phases { spec_ms: ms(began.elapsed()), ..Phases::default() };
 
     let fetching = Instant::now();
-    let fetched = fetch(&spec.source, &a.dir).await;
+    let fetched = match fetch(&spec.source, &a.dir).await {
+        Ok(()) => prepare(&spec, &a.dir.join(&spec.workspace), &mek).await,
+        Err(e) => Err(e.context("the source didn't fetch")),
+    };
     phases.fetch_ms = ms(fetching.elapsed());
     if let Err(e) = fetched {
-        let report = Report { ending: Ending::Broken, exit: None, summary: format!("the source didn't fetch: {e:#}"), phases };
+        let report = Report { ending: Ending::Broken, exit: None, summary: format!("{e:#}"), phases };
         return mek.report(&report).await;
     }
 
@@ -151,6 +154,16 @@ fn unpack(tarball: &[u8], dir: &Path, commit: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runs the spec's `prepare` commands in `dir`, with the network, each to its end; the first that
+/// fails stops the job as broken.
+async fn prepare(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<()> {
+    for argv in &spec.prepare {
+        let ran = run_logged(argv, dir, &spec.env, "", Duration::from_secs(spec.time_limit_secs), mek).await?;
+        anyhow::ensure!(ran.exit == Some(0), "preparing with `{}` failed: {ran:?}", argv.join(" "));
+    }
+    Ok(())
+}
+
 /// How the command ended.
 #[derive(Debug, PartialEq, Eq)]
 struct Ran {
@@ -200,18 +213,32 @@ fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String,
     env
 }
 
-/// Runs the spec's command in `dir`, sending its output to mek as it comes.
-#[expect(clippy::disallowed_methods, reason = "the job's command: the one child this program is for")]
+/// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
+/// output to mek as it comes.
 async fn execute(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<Ran> {
     let (argv, note) = jailed(&spec.argv, is_root(), on_path, has_job_user());
-    let (program, args) = argv.split_first().context("the spec has no command")?;
+    run_logged(&argv, dir, &spec.env, note, Duration::from_secs(spec.time_limit_secs), mek).await
+}
+
+/// Runs `argv` in `dir` with only `env` besides `PATH` and `HOME`, sending `note` and then its output
+/// to mek as it comes, and kills it after `limit`.
+#[expect(clippy::disallowed_methods, reason = "the job's commands: the children this program is for")]
+async fn run_logged(
+    argv: &[String],
+    dir: &Path,
+    env: &BTreeMap<String, String>,
+    note: &str,
+    limit: Duration,
+    mek: &Mek,
+) -> anyhow::Result<Ran> {
+    let (program, args) = argv.split_first().context("an empty command")?;
     let home = dir.parent().unwrap_or(dir).join(".mek-home");
     std::fs::create_dir_all(&home)?;
     let mut child = Command::new(program)
         .args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(environment(&spec.env, &home))
+        .envs(environment(env, &home))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -235,8 +262,9 @@ async fn execute(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<Ran> {
                 })
             })
             .collect::<Vec<_>>();
-    let deadline = Instant::now() + Duration::from_secs(spec.time_limit_secs);
+    let deadline = Instant::now() + limit;
     let mut timed_out = false;
+    let mut sent = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -245,8 +273,11 @@ async fn execute(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<Ran> {
             timed_out = true;
             kill(&mut child);
         }
-        send(&log, mek).await;
-        tokio::time::sleep(LOG_EVERY.min(Duration::from_millis(200))).await;
+        if sent.elapsed() >= LOG_EVERY {
+            send(&log, mek).await;
+            sent = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     };
     for r in readers {
         let _ = r.join();

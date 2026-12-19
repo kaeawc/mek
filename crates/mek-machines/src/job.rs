@@ -47,7 +47,12 @@ pub struct Spec {
     pub source: Source,
     /// The directory to run in, relative to the source's root; empty for the root.
     pub workspace: String,
-    /// The command and its arguments, run with no shell. mek's functions build it; no pipeline writes it.
+    /// Commands run first, with the network, to fetch what the command needs: `cargo fetch --locked`,
+    /// `bazel fetch` (#230). Each with no shell; mek's functions build them, never a pipeline.
+    #[serde(default)]
+    pub prepare: Vec<Vec<String>>,
+    /// The command and its arguments, run with no shell and no network. mek's functions build it; no
+    /// pipeline writes it.
     pub argv: Vec<String>,
     /// The command's environment, besides `PATH`, `HOME` and the toolchain's: names and values mek's
     /// functions allow.
@@ -76,7 +81,7 @@ pub enum Ending {
 pub struct Phases {
     /// From the program's start to its spec in hand.
     pub spec_ms: u64,
-    /// Fetching and unpacking the source.
+    /// Fetching and unpacking the source, then the `prepare` commands.
     pub fetch_ms: u64,
     /// The command.
     pub run_ms: u64,
@@ -141,6 +146,7 @@ mod tests {
                 commit: "abc".to_owned(),
             },
             workspace: String::new(),
+            prepare: vec![vec!["cargo".to_owned(), "fetch".to_owned(), "--locked".to_owned()]],
             argv: vec!["cargo".to_owned(), "nextest".to_owned(), "run".to_owned()],
             env: BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]),
             time_limit_secs: 1800,

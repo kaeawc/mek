@@ -176,6 +176,7 @@ mod tests {
             function: "test".to_owned(),
             source: Source::Tarball { url: "https://example.invalid/t".to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
             workspace: String::new(),
+            prepare: vec![],
             argv: vec!["true".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: 60,

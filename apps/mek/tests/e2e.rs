@@ -1256,6 +1256,7 @@ fn job_spec(server: &Server, id: &str, argv: &[&str], limit: u64) -> mek_machine
         function: "test".to_owned(),
         source: mek_machines::job::Source::Tarball { url: server.url("http", "/tarball"), token: "t".to_owned(), commit: "abc".to_owned() },
         workspace: String::new(),
+        prepare: vec![vec!["touch".to_owned(), "prepared".to_owned()]],
         argv: argv.iter().map(|s| (*s).to_owned()).collect(),
         env: std::collections::BTreeMap::from([("GREETING".to_owned(), "hi".to_owned())]),
         time_limit_secs: limit,
@@ -1285,7 +1286,7 @@ async fn run_job(server: &Server, scratch: &mek_testkit::Scratch, id: &str, toke
 async fn mek_job_runs_its_command_on_the_source_and_reports() {
     let scratch = mek_testkit::Scratch::new("mek-job");
     let (server, board) = job_server(&scratch).await;
-    let script = "cat hello.txt; echo \" $GREETING ${MEK_NOT_FOR_THE_JOB:-unset} ${MEK_JOB_TOKEN:-unset}\"; exit 3";
+    let script = "test -f prepared && cat hello.txt; echo \" $GREETING ${MEK_NOT_FOR_THE_JOB:-unset} ${MEK_JOB_TOKEN:-unset}\"; exit 3";
     let posted = board.post(job_spec(&server, "aaaaaaa1", &["sh", "-c", script], 60));
     let token = posted.token.clone();
     let out = run_job(&server, &scratch, "aaaaaaa1", &token).await;
