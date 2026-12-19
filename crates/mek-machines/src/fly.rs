@@ -369,7 +369,7 @@ impl<H: Http> FlyProvider<H> {
             }
             // A gateway that timed out or an error of Fly's own may have made the machine.
             s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("creating a machine answered {s}"))),
-            s => Err(ProviderError::Refused(format!("creating a machine answered {s}"))),
+            s => Err(ProviderError::Refused(format!("creating a machine answered {s}{}", reason(&a.body)))),
         }
     }
 
@@ -819,6 +819,16 @@ impl Machine {
     }
 }
 
+/// Fly's own words for a refusal (`{"error": "..."}`), so a check says why: printable ASCII only, at most 160
+/// characters, and nothing when the body is anything else.
+fn reason(body: &[u8]) -> String {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return String::new() };
+    let Some(error) = v.get("error").and_then(serde_json::Value::as_str) else { return String::new() };
+    let error: String = error.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(160).collect();
+    let error = error.trim();
+    if error.is_empty() { String::new() } else { format!(": {error}") }
+}
+
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ProviderError> {
     serde_json::from_slice(body).map_err(|e| ProviderError::Failed(format!("Fly's answer didn't parse: {e}")))
 }
@@ -979,7 +989,17 @@ mod tests {
         assert!(matches!(ready(p.start(&job())), Err(ProviderError::Failed(_))));
         assert!(matches!(ready(p.start(&job())), Err(ProviderError::Failed(_))));
         let refused = ready(p.start(&job()));
-        assert_eq!(refused, Err(ProviderError::Refused("creating a machine answered 422".to_owned())));
+        assert_eq!(refused, Err(ProviderError::Refused("creating a machine answered 422: invalid image".to_owned())));
+    }
+
+    #[test]
+    fn a_refusal_carries_flys_reason_only_when_it_is_plain_words() {
+        assert_eq!(reason(br#"{"error":"invalid image"}"#), ": invalid image");
+        assert_eq!(reason(br#"{"error":"  "}"#), "");
+        assert_eq!(reason(br#"{"other":"x"}"#), "");
+        assert_eq!(reason(b"<html>"), "");
+        assert_eq!(reason(br#"{"error":"a\nb\u001b[31m"}"#), ": ab[31m");
+        assert_eq!(reason(format!(r#"{{"error":"{}"}}"#, "x".repeat(500)).as_bytes()).len(), 162);
     }
 
     #[test]
