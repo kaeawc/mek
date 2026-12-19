@@ -208,7 +208,10 @@ function secondStep() {
 // After a sign-in: where `?next=` says, if it is a path on this site, else the security page.
 function done() {
   const next = new URLSearchParams(location.search).get("next");
-  if (next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\")) location.assign(next);
+  // Parsed as the browser will, so a tab or a backslash can't turn a path into another site.
+  let to = null;
+  try { to = next ? new URL(next, location.origin) : null; } catch { to = null; }
+  if (to && to.origin === location.origin) location.assign(to.pathname + to.search + to.hash);
   else go("/account/");
 }
 
@@ -289,7 +292,10 @@ async function withSudo(call, say) {
   const proved = await new Promise((resolve) => {
     const dialog = el("dialog", {});
     const msg = status();
-    const close = (ok) => { dialog.close(); dialog.remove(); resolve(ok); };
+    let proved = false;
+    const close = (ok) => { proved = ok; dialog.close(); };
+    // Every way out, Esc included, ends here.
+    dialog.addEventListener("close", () => { dialog.remove(); resolve(proved); });
     dialog.append(
       el("h2", {}, "Confirm it's you"),
       el("p", { class: "muted" }, "For the next two hours mek won't ask again."),

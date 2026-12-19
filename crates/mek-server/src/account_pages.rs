@@ -60,6 +60,42 @@ mod tests {
     }
 
     #[test]
+    fn a_next_address_is_parsed_before_it_is_followed() {
+        assert!(SCRIPT.contains("to.origin === location.origin"));
+        assert!(!SCRIPT.contains("location.assign(next)"), "a raw `next` may be another site");
+    }
+
+    #[tokio::test]
+    async fn the_router_serves_the_page_its_script_and_its_style() {
+        use crate::accounts::AccountsApi;
+        use crate::state::{AppState, Config};
+        use axum::body::Body;
+        use mek_accounts::{Accounts, MemStore, Policy};
+        use std::sync::Arc;
+        use tower::ServiceExt as _;
+        let accounts =
+            Accounts::new(Arc::new(MemStore::new()), Arc::new(mek_core::clock::Fake::default()), Policy::default()).expect("accounts");
+        let state = AppState::new(Config { accounts: Some(AccountsApi::new(Arc::new(accounts))), ..Config::default() });
+        let app = crate::router(state);
+        for (path, kind) in [
+            ("/account", "text/html; charset=utf-8"),
+            ("/account/", "text/html; charset=utf-8"),
+            ("/account/signin", "text/html; charset=utf-8"),
+            ("/account/account.js", "text/javascript; charset=utf-8"),
+            ("/account/account.css", "text/css; charset=utf-8"),
+        ] {
+            let req = axum::http::Request::get(path).body(Body::empty()).expect("request");
+            let resp = app.clone().oneshot(req).await.expect("response");
+            assert_eq!(resp.status(), axum::http::StatusCode::OK, "{path}");
+            assert_eq!(resp.headers()[header::CONTENT_TYPE], kind, "{path}");
+            assert_eq!(resp.headers()[header::CONTENT_SECURITY_POLICY], POLICY, "{path}");
+        }
+        let off = crate::router(AppState::new(Config::default()));
+        let req = axum::http::Request::get("/account/").body(Body::empty()).expect("request");
+        assert_eq!(off.oneshot(req).await.expect("response").status(), axum::http::StatusCode::NOT_FOUND, "off without MEK_ACCOUNTS");
+    }
+
+    #[test]
     fn the_script_calls_only_routes_that_exist() {
         let api = include_str!("api.rs");
         for call in SCRIPT.split("\"/api/account").skip(1) {
