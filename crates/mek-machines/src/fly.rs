@@ -106,6 +106,12 @@ pub struct FlyProvider<H> {
 /// The pool every spare machine is a slot of.
 pub const SPARE_POOL: &str = "mek/spare";
 
+/// How long a job's start waits for an update to its slot or spare machine to be applied: an update to a newer
+/// image pulls its changed layers, about 1 s; a host's first pull, about 20 s.
+const UPDATE_WAIT_SECS: u32 = 30;
+/// How long a prewarm waits for the same; nothing waits on a prewarm.
+const PREWARM_WAIT_SECS: u32 = 60;
+
 /// What a prewarm runs: nothing. Starting it pulls the image onto the spare's host, and it stops at once.
 const PREWARM: &str = "/bin/true";
 
@@ -197,7 +203,7 @@ impl<H: Http> FlyProvider<H> {
                 if a.status != 200 {
                     return Err(ProviderError::Failed(format!("updating spare {id} answered {}", a.status)));
                 }
-                let a = self.call(Method::POST, &format!("/{id}/start"), None).await?;
+                let a = self.start_updated(&id, &a, PREWARM_WAIT_SECS).await?;
                 if a.status != 200 {
                     return Err(ProviderError::Failed(format!("starting spare {id} answered {}", a.status)));
                 }
@@ -359,12 +365,34 @@ impl<H: Http> FlyProvider<H> {
         if a.status != 200 {
             return Err(ProviderError::Refused(format!("updating slot machine {id} answered {}", a.status)));
         }
-        let a = self.call(Method::POST, &format!("/{id}/start"), None).await?;
+        let a = self.start_updated(&id, &a, UPDATE_WAIT_SECS).await?;
         match a.status {
             200 => Ok(id),
             s if s >= 500 || s == 408 => Err(ProviderError::Failed(format!("starting slot machine {id} answered {s}"))),
             s => Err(ProviderError::Refused(format!("starting slot machine {id} answered {s}"))),
         }
+    }
+
+    /// Starts machine `id` after an update that answered `updated`. Fly answers 412 to a start while the update
+    /// is still being applied (a new image is pulled then, which takes seconds): this waits up to `timeout_secs`
+    /// for the updated machine to be stopped, by its new instance id, and starts it once more.
+    async fn start_updated(&self, id: &MachineId, updated: &Answer, timeout_secs: u32) -> Result<Answer, ProviderError> {
+        let start = format!("/{id}/start");
+        let a = self.call(Method::POST, &start, None).await?;
+        if a.status != 412 {
+            return Ok(a);
+        }
+        let Ok(m) = parse::<Machine>(&updated.body) else { return Ok(a) };
+        if m.instance_id.is_empty() || !m.instance_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Ok(a);
+        }
+        let wait = format!("/{id}/wait?state=stopped&timeout={timeout_secs}&instance_id={}", m.instance_id);
+        // No answer to the wait started nothing: the start's 412 stands.
+        match self.call(Method::GET, &wait, None).await {
+            Ok(w) if w.status == 200 => {}
+            _ => return Ok(a),
+        }
+        self.call(Method::POST, &start, None).await
     }
 
     /// The machine named for slot `name`, if Fly has one that isn't destroyed.
@@ -419,7 +447,10 @@ impl<H: Http> Provider for FlyProvider<H> {
                     return Ok(id);
                 }
                 // Nothing started: a clean machine instead.
-                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => slots.release(&taken, true),
+                Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
+                    tracing::warn!(job = %job.id, slot = %taken.name(), error = %e, "the slot's machine didn't start; a clean machine instead");
+                    slots.release(&taken, true);
+                }
                 Err(e) => {
                     slots.release(&taken, true);
                     return Err(e);
@@ -432,7 +463,10 @@ impl<H: Http> Provider for FlyProvider<H> {
                     spares.placed(&taken, &id.0);
                     return Ok(id);
                 }
-                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => spares.release(&taken, true),
+                Err(e @ (ProviderError::Refused(_) | ProviderError::Unknown(_))) => {
+                    tracing::warn!(job = %job.id, spare = %taken.name(), error = %e, "the spare didn't start; a clean machine instead");
+                    spares.release(&taken, true);
+                }
                 Err(e) => {
                     spares.release(&taken, true);
                     return Err(e);
@@ -950,6 +984,36 @@ mod tests {
         // All free again for jobs.
         let spares = p.spares.as_ref().expect("spares");
         assert!((0..3).all(|_| spares.take(SPARE_POOL).is_some()));
+    }
+
+    #[test]
+    fn a_start_refused_while_an_update_applies_waits_for_it_and_starts_again() {
+        let (fly, _, p) = provider();
+        let p = p.with_spares(1);
+        fly.answer(200, json!([spare(0, "stopped", "old")]));
+        fly.answer(200, json!({ "id": "4d891de2f66580", "instance_id": "01HUPD" }));
+        fly.answer(412, json!({ "error": "machine still updating" }));
+        fly.answer(200, json!({ "ok": true }));
+        fly.answer(200, json!({}));
+        let (warmed, failed) = ready(p.prewarm());
+        assert_eq!((warmed, failed.len()), (1, 0), "{failed:?}");
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(
+            sent[3].1,
+            "https://api.machines.dev/v1/apps/simee-runners/machines/4d891de2f66580/wait?state=stopped&timeout=60&instance_id=01HUPD"
+        );
+        assert_eq!(sent[4].1, "https://api.machines.dev/v1/apps/simee-runners/machines/4d891de2f66580/start");
+
+        // A wait that runs out leaves the 412: the spare stays for the next prewarm.
+        lock(&fly.sent).clear();
+        fly.answer(200, json!([spare(0, "stopped", "older")]));
+        fly.answer(200, json!({ "id": "4d891de2f66580", "instance_id": "01HUPE" }));
+        fly.answer(412, json!({}));
+        fly.answer(408, json!({}));
+        let (warmed, failed) = ready(p.prewarm());
+        assert_eq!((warmed, failed.len()), (0, 1));
+        let sent: Vec<String> = lock(&fly.sent).iter().map(|s| s.1.clone()).collect();
+        assert_eq!(sent.len(), 4, "no second start: {sent:?} {failed:?}");
     }
 
     #[test]
