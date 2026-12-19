@@ -67,6 +67,23 @@ A clean machine builds everything: a cargo workspace's own crates as well as its
   or not: Fly's $0.15 per GB, booked in the owner's budget when mek starts (`auto-mobile-oss/simee=2:100` is
   $30 of a month).
 
+Measured on simee's `lint` (`cargo clippy --all-targets -- -D warnings`, 47 crates), 2026-12-19, iad, from the
+check's own output and its times on GitHub ([simee#4427](https://github.com/auto-mobile-oss/simee/pull/4427), a
+one-line change to `mek/pull-request.js` each push):
+
+| Where it ran | clippy | Push to check |
+| --- | --- | --- |
+| A clean machine (image pull about 20 s, fetch 15 to 32 s) | about 91 s | about 2 min 8 s |
+| A slot, first job (everything built once) | 106 s | 128 s |
+| A slot, after a checkout that rewrote 11 crates' files | 25.0 s | 40 s |
+| A slot, warm (only `mek/` changed) | 0.61 s | 33 s |
+| GitHub's `linux-lint` on the same kind of push, for comparison | | about 102 s |
+
+Before [#295](https://github.com/tinkworks/mek/pull/295) every warm job re-checked all 47 crates (38 s): the
+`chown` after a checkout changed every file's ctime and owner, so git rewrote all 13,747 files and cargo saw them
+as new. With `core.checkStat=minimal` and `core.trustctime=false` the same move rewrote 284. A warm job's 33 s is
+now almost all before the command: the push reaching mek, the machine's start and the source's fetch.
+
 ## The image
 
 [ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`
