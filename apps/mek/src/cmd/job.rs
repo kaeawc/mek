@@ -26,7 +26,7 @@ pub(crate) struct Args {
     /// mek's server. Default: `MEK_URL`, else <https://mek.fly.dev>.
     #[arg(long, env = "MEK_URL")]
     server: Option<String>,
-    /// Where the source is unpacked; it must be empty or missing.
+    /// The job's directory, empty or missing: the source goes in `src`, the command's `HOME` is `home`.
     #[arg(long, default_value = "/work")]
     dir: PathBuf,
 }
@@ -46,9 +46,14 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let spec = mek.spec().await?;
     let mut phases = Phases { spec_ms: ms(began.elapsed()), ..Phases::default() };
 
+    let host = Host::here();
+    let (src, home) = (a.dir.join("src"), a.dir.join("home"));
     let fetching = Instant::now();
-    let fetched = match fetch(&spec.source, &a.dir).await {
-        Ok(()) => prepare(&spec, &a.dir.join(&spec.workspace), &mek).await,
+    let fetched = match fetch(&spec.source, &src).await {
+        Ok(()) => match host.hand_over(&a.dir, &home) {
+            Ok(()) => prepare(&spec, &src.join(&spec.workspace), &home, &host, &mek).await,
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e.context("the source didn't fetch")),
     };
     phases.fetch_ms = ms(fetching.elapsed());
@@ -58,8 +63,8 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     }
 
     let running = Instant::now();
-    let workdir = a.dir.join(&spec.workspace);
-    let (ending, exit, summary) = match execute(&spec, &workdir, &mek).await {
+    let workdir = src.join(&spec.workspace);
+    let (ending, exit, summary) = match execute(&spec, &workdir, &home, &host, &mek).await {
         Ok(Ran { exit: Some(0), .. }) => (Ending::Passed, Some(0), format!("{} passed", spec.function)),
         Ok(Ran { exit: Some(code), .. }) => (Ending::Failed, Some(code), format!("{} failed with exit code {code}", spec.function)),
         Ok(Ran { timed_out: true, .. }) => {
@@ -154,11 +159,11 @@ fn unpack(tarball: &[u8], dir: &Path, commit: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs the spec's `prepare` commands in `dir`, with the network, each to its end; the first that
-/// fails stops the job as broken.
-async fn prepare(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<()> {
+/// Runs the spec's `prepare` commands in `dir`, with the network but as the job's user, each to its
+/// end; the first that fails stops the job as broken.
+async fn prepare(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<()> {
     for argv in &spec.prepare {
-        let ran = run_logged(argv, dir, &spec.env, "", Duration::from_secs(spec.time_limit_secs), mek).await?;
+        let ran = run_logged(&host.as_job(argv), dir, &spec.env, home, "", Duration::from_secs(spec.time_limit_secs), mek).await?;
         anyhow::ensure!(ran.exit == Some(0), "preparing with `{}` failed: {ran:?}", argv.join(" "));
     }
     Ok(())
@@ -171,27 +176,74 @@ struct Ran {
     timed_out: bool,
 }
 
-/// The program and arguments that run `argv` cut off from the network, as far as this host allows,
-/// and a line for the log on what was done.
-fn jailed(argv: &[String], root: bool, have: impl Fn(&str) -> bool, job_user: bool) -> (Vec<String>, &'static str) {
-    if !cfg!(target_os = "linux") || !root || !have("unshare") {
-        return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
-    }
-    let mut out: Vec<String> = ["unshare", "--net", "--"].iter().map(|s| (*s).to_owned()).collect();
-    let note = if job_user && have("setpriv") {
-        out.extend(["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"].iter().map(|s| (*s).to_owned()));
-        "mek job: the command runs as `job` with only loopback\n"
-    } else {
-        "mek job: the command runs with only loopback, as root: no `job` user here\n"
-    };
-    out.extend(argv.iter().cloned());
-    (out, note)
+/// What this host lets `mek job` do to keep a command in: who it is, and which tools it has.
+struct Host {
+    linux_root: bool,
+    unshare: bool,
+    setpriv: bool,
+    job_user: bool,
 }
 
+impl Host {
+    fn here() -> Host {
+        Host {
+            linux_root: cfg!(target_os = "linux") && is_root(),
+            unshare: on_path("unshare"),
+            setpriv: on_path("setpriv"),
+            job_user: has_job_user(),
+        }
+    }
+
+    /// Whether commands run as the `job` user.
+    fn switches_user(&self) -> bool {
+        self.linux_root && self.setpriv && self.job_user
+    }
+
+    /// `argv` as the `job` user where this host can switch to it.
+    fn as_job(&self, argv: &[String]) -> Vec<String> {
+        if !self.switches_user() {
+            return argv.to_vec();
+        }
+        let mut out: Vec<String> =
+            ["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"].iter().map(|s| (*s).to_owned()).collect();
+        out.extend(argv.iter().cloned());
+        out
+    }
+
+    /// `argv` cut off from the network as far as this host allows, and a line for the log on what was done.
+    fn jailed(&self, argv: &[String]) -> (Vec<String>, &'static str) {
+        if !self.linux_root || !self.unshare {
+            return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
+        }
+        let mut out: Vec<String> = ["unshare", "--net", "--"].iter().map(|s| (*s).to_owned()).collect();
+        out.extend(self.as_job(argv));
+        let note = if self.switches_user() {
+            "mek job: the command runs as `job` with only loopback\n"
+        } else {
+            "mek job: the command runs with only loopback, as root: no `job` user here\n"
+        };
+        (out, note)
+    }
+
+    /// Gives the job's directory to the `job` user, once the source is in it.
+    #[expect(clippy::disallowed_methods, reason = "once per job: chown hands the unpacked source to the job's user")]
+    fn hand_over(&self, dir: &Path, home: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(home)?;
+        if !self.switches_user() {
+            return Ok(());
+        }
+        let out = Command::new("chown").args(["-R", "job:job"]).arg(dir).output().context("starting chown")?;
+        anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        Ok(())
+    }
+}
+
+/// Whether `program` is in a directory on `PATH`.
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
 }
 
+/// Whether this process runs as root, from `/proc/self/status`.
 fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -199,15 +251,20 @@ fn is_root() -> bool {
         .unwrap_or(false)
 }
 
+/// Whether this host has a `job` user.
 fn has_job_user() -> bool {
     std::fs::read_to_string("/etc/passwd").is_ok_and(|p| p.lines().any(|l| l.starts_with("job:")))
 }
 
-/// The command's environment: `PATH`, `HOME` and the spec's, nothing else of this process's.
+/// The command's environment: `PATH`, `HOME`, the toolchains' `RUSTUP_HOME` when this process has one,
+/// `CARGO_HOME` in the job's home, and the spec's. Nothing else of this process's.
 fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String, String)> {
-    let mut env = vec![("HOME".to_owned(), home.display().to_string())];
-    if let Ok(path) = std::env::var("PATH") {
-        env.push(("PATH".to_owned(), path));
+    let mut env =
+        vec![("HOME".to_owned(), home.display().to_string()), ("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())];
+    for name in ["PATH", "RUSTUP_HOME"] {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.to_owned(), value));
+        }
     }
     env.extend(spec_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env
@@ -215,30 +272,29 @@ fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String,
 
 /// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
 /// output to mek as it comes.
-async fn execute(spec: &Spec, dir: &Path, mek: &Mek) -> anyhow::Result<Ran> {
-    let (argv, note) = jailed(&spec.argv, is_root(), on_path, has_job_user());
-    run_logged(&argv, dir, &spec.env, note, Duration::from_secs(spec.time_limit_secs), mek).await
+async fn execute(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<Ran> {
+    let (argv, note) = host.jailed(&spec.argv);
+    run_logged(&argv, dir, &spec.env, home, note, Duration::from_secs(spec.time_limit_secs), mek).await
 }
 
-/// Runs `argv` in `dir` with only `env` besides `PATH` and `HOME`, sending `note` and then its output
+/// Runs `argv` in `dir` with [`environment`], sending `note` and then its output
 /// to mek as it comes, and kills it after `limit`.
 #[expect(clippy::disallowed_methods, reason = "the job's commands: the children this program is for")]
 async fn run_logged(
     argv: &[String],
     dir: &Path,
     env: &BTreeMap<String, String>,
+    home: &Path,
     note: &str,
     limit: Duration,
     mek: &Mek,
 ) -> anyhow::Result<Ran> {
     let (program, args) = argv.split_first().context("an empty command")?;
-    let home = dir.parent().unwrap_or(dir).join(".mek-home");
-    std::fs::create_dir_all(&home)?;
     let mut child = Command::new(program)
         .args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(environment(env, &home))
+        .envs(environment(env, home))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -310,42 +366,34 @@ mod tests {
     }
 
     #[test]
-    fn on_linux_as_root_the_command_gets_no_network_and_the_job_user() {
+    fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let (out, note) = jailed(&cmd, true, |_| true, true);
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                out,
-                argv(&[
-                    "unshare",
-                    "--net",
-                    "--",
-                    "setpriv",
-                    "--reuid=job",
-                    "--regid=job",
-                    "--init-groups",
-                    "--",
-                    "cargo",
-                    "nextest",
-                    "run"
-                ])
-            );
-            assert!(note.contains("as `job`"));
-            let (out, note) = jailed(&cmd, true, |p| p == "unshare", true);
-            assert_eq!(out, argv(&["unshare", "--net", "--", "cargo", "nextest", "run"]));
-            assert!(note.contains("as root"));
-        }
-        let (out, note) = jailed(&cmd, false, |_| true, true);
+        let all = Host { linux_root: true, unshare: true, setpriv: true, job_user: true };
+        let (out, note) = all.jailed(&cmd);
+        assert_eq!(
+            out,
+            argv(&["unshare", "--net", "--", "setpriv", "--reuid=job", "--regid=job", "--init-groups", "--", "cargo", "nextest", "run"])
+        );
+        assert!(note.contains("as `job`"));
+        assert_eq!(all.as_job(&cmd)[..5], argv(&["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"])[..]);
+        let no_user = Host { job_user: false, ..all };
+        let (out, note) = no_user.jailed(&cmd);
+        assert_eq!(out, argv(&["unshare", "--net", "--", "cargo", "nextest", "run"]));
+        assert!(note.contains("as root"));
+        assert_eq!(no_user.as_job(&cmd), cmd);
+        let not_root = Host { linux_root: false, ..all };
+        let (out, note) = not_root.jailed(&cmd);
         assert_eq!(out, cmd);
         assert!(note.contains("this host's network"));
     }
 
     #[test]
     fn the_command_sees_only_path_home_and_the_specs_variables() {
-        let env = environment(&BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]), Path::new("/work/.mek-home"));
+        let env = environment(&BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]), Path::new("/work/home"));
         let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-        assert!(names.contains(&"HOME") && names.contains(&"RUST_BACKTRACE"));
-        assert!(names.iter().all(|n| ["HOME", "PATH", "RUST_BACKTRACE"].contains(n)), "{names:?}");
+        assert!(names.contains(&"HOME") && names.contains(&"CARGO_HOME") && names.contains(&"RUST_BACKTRACE"));
+        assert!(names.iter().all(|n| ["HOME", "CARGO_HOME", "PATH", "RUSTUP_HOME", "RUST_BACKTRACE"].contains(n)), "{names:?}");
+        assert!(env.contains(&("CARGO_HOME".to_owned(), "/work/home/.cargo".to_owned())));
     }
 
     #[test]
