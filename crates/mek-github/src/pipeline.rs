@@ -922,6 +922,15 @@ impl Context<'_> {
             Err(error) => Err(error),
         };
         match done {
+            // "No answer" on a first attempt gives the job a second one, in this run: without it the run ends
+            // with the job open, and the why of the first is lost. The store keeps the second's answer, whatever it is.
+            Ok(again) if again.answer.is_none() && again.attempt > job.attempt => {
+                if again.machine {
+                    ran.machines.insert(again.id, self.dispatch(&again, None));
+                }
+                ran.jobs.insert(again.id, again);
+                Box::pin(self.wait(id, ran)).await
+            }
             Ok(job) => {
                 let value = job.answer.as_ref().map_or(Value::Null, |answer| answer.value.clone());
                 ran.jobs.insert(job.id, job);
