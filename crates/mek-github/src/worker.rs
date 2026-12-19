@@ -244,7 +244,7 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn boxes(&self, repositories: std::collections::BTreeMap<String, u32>) -> Option<crate::boxes::Boxes> {
         let machines = self.machines.clone()?;
-        Some(crate::boxes::Boxes::new(self.github.clone(), machines, repositories))
+        Some(crate::boxes::Boxes::new(self.github.clone(), machines, repositories).with_grotz(self.grotz.clone()))
     }
 
     pub async fn run(self, stop: impl Future<Output = ()>) {

@@ -100,10 +100,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     }
     let fetching = Instant::now();
-    let sourced = source(&spec.source, &src, &host).await;
-    let overlaying = Instant::now();
-    let sourced = with_overlay(sourced, &spec, &mek, &host).await;
-    phases.overlay_ms = ms(overlaying.elapsed());
+    let sourced = with_overlay(source(&spec.source, &src, &host).await, &spec, &mek, &host, &mut phases).await;
     phases.source_ms = ms(fetching.elapsed());
     let fetched = match sourced {
         Ok(src) => {
@@ -157,6 +154,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         },
         None => None,
     };
+    box_bazel_rc(&spec, &home, &host, &mek).await;
     let running = Instant::now();
     let workdir = src.join(&spec.workspace);
     let executed = execute(&spec, &workdir, &home, &host, &mek).await;
@@ -174,14 +172,65 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     mek.report(&Report { ending, exit, summary, phases }).await
 }
 
+/// [`bazel_rc`] for a box run with a remote cache; a failure is a line in the log, and the run goes on without it.
+/// Without one (none configured, or it didn't answer), an rc an earlier run wrote is taken away: Bazel stops a build
+/// whose remote cache doesn't answer.
+async fn box_bazel_rc(spec: &Spec, home: &Path, host: &Host, mek: &Mek) {
+    if spec.function != "box" {
+        return;
+    }
+    let written = if let Some(remote) = &spec.fetch.remote_cache {
+        bazel_rc(home, remote, host)
+    } else {
+        let path = home.join(".bazelrc");
+        let ours = std::fs::read_to_string(&path).is_ok_and(|rc| rc.starts_with(BAZEL_RC_MARK));
+        if ours { std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display())) } else { Ok(()) }
+    };
+    if let Err(e) = written {
+        let _ = mek.log(Bytes::from(format!("mek job: ~/.bazelrc: {e:#}\n"))).await;
+    }
+}
+
+/// The first line of the `~/.bazelrc` [`bazel_rc`] writes, by which a later run knows it is mek's.
+const BAZEL_RC_MARK: &str = "# mek: grotz as the remote cache";
+
+/// A box run's Bazel reads the remote cache with no flags of the developer's (#281): `~/.bazelrc`, the user's own
+/// rc file Bazel reads after the workspace's, names `mek job`'s socket. A box's home is its own, so the file is
+/// written each run, for the `job` user.
+fn bazel_rc(home: &Path, remote: &mek_machines::grotz::RemoteCache, host: &Host) -> anyhow::Result<()> {
+    let flags = mek_machines::grotz::bazel_flags(remote)
+        .iter()
+        .map(|f| f.replace(mek_machines::fetch::HOME, &format!("{}/", home.display())))
+        .collect::<Vec<_>>();
+    // `build`'s options are also test's, run's, coverage's, cquery's and aquery's; `query` takes none of them.
+    let rc = format!("build {}\n", flags.join(" "));
+    let path = home.join(".bazelrc");
+    std::fs::write(&path, format!("{BAZEL_RC_MARK}, through mek job's socket (read only)\n{rc}"))
+        .with_context(|| format!("writing {}", path.display()))?;
+    if host.switches_user() {
+        chown_one(&path)?;
+    }
+    Ok(())
+}
+
 /// A box run's working tree over the commit (#278), written as root before the files change hands, each written file
 /// then given to `job`; nothing for a job with no overlay.
-async fn with_overlay(sourced: anyhow::Result<PathBuf>, spec: &Spec, mek: &Mek, host: &Host) -> anyhow::Result<PathBuf> {
+/// Its time is `phases.overlay_ms`.
+async fn with_overlay(
+    sourced: anyhow::Result<PathBuf>,
+    spec: &Spec,
+    mek: &Mek,
+    host: &Host,
+    phases: &mut Phases,
+) -> anyhow::Result<PathBuf> {
     let src = sourced?;
     if spec.overlay.is_empty() {
         return Ok(src);
     }
-    let written = overlay::apply(&src, &spec.overlay, |hash| mek.blob(hash)).await.context("the overlay didn't apply")?;
+    let overlaying = Instant::now();
+    let written = overlay::apply(&src, &spec.overlay, |hash| mek.blob(hash)).await;
+    phases.overlay_ms = ms(overlaying.elapsed());
+    let written = written.context("the overlay didn't apply")?;
     if host.switches_user() {
         written.iter().try_for_each(|p| chown_one(p))?;
     }
@@ -1219,6 +1268,25 @@ mod tests {
         }
         let not_root = Host { linux_root: false, ..all };
         assert_eq!(not_root.open(&cmd).expect("runs").0, cmd, "not root: a developer's own host, as it is");
+    }
+
+    #[test]
+    fn a_box_runs_bazel_reads_the_remote_cache_from_its_home_rc_and_never_writes() {
+        let scratch = mek_testkit::Scratch::new("bazel-rc");
+        let grotz = mek_machines::grotz::Grotz::from_env(|name| match name {
+            "GROTZ_APP" => Some("grotz-x".to_owned()),
+            "GROTZ_KEY" => Some("a-key".to_owned()),
+            _ => None,
+        })
+        .expect("grotz");
+        let host = Host { mac_no_network: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
+        bazel_rc(scratch.path(), &grotz.remote_cache("acme/app", false), &host).expect("written");
+        let rc = std::fs::read_to_string(scratch.path().join(".bazelrc")).expect("an rc");
+        let socket = format!("--remote_proxy=unix:{}/{}", scratch.path().display(), mek_machines::grotz::SOCKET);
+        let line = rc.lines().find(|l| l.starts_with("build ")).expect("a line");
+        assert!(line.contains("--remote_cache=grpc://mek-cache") && line.contains(&socket), "{line}");
+        assert!(line.contains("--remote_upload_local_results=false"), "{line}");
+        assert!(!rc.contains("a-key") && !rc.contains("grotz-x"), "the key and the app stay with mek job");
     }
 
     #[test]
