@@ -83,8 +83,15 @@ request (mek's own word) or a pull request, and the app says their word in every
 tabs, titles, actions and the palette. They change it in their settings (the "You" menu and the palette).
 
 - The sign-up form may send `"term"` with the address and password; a sign-up for a taken address keeps
-  nobody's answer, as it changes nothing else. `GET /api/account` answers `"term": null` until the person
-  picks, and the app then opens `/app/welcome`, which asks. `POST /api/account/term` changes it.
+  nobody's answer, as it changes nothing else. If keeping it fails, the sign-up still succeeds and mails
+  its link; the answer is asked again. `GET /api/account` answers `"term": null` until the person picks;
+  `POST /api/account/term` changes it.
+- Like the verification link's write, keeping the answer is work only a new account's sign-up does, so the
+  two answers can differ in time by one write. The Argon2id hash both do dwarfs it.
+- **Not wired yet:** the app doesn't sign in (#63, step 6), so today the welcome opens only at its
+  address, `/app/welcome`, and the word it picks lasts for the window. With sign-in, the app sends the
+  sign-up's answer, opens the welcome when `term` is `null`, reads the word from `GET /api/account` and
+  posts a switch to `/api/account/term`.
 - It is a preference, not a security change: it needs no sudo mode and mails no one. It is kept in
   `mek_account_term` (migration `000018_account_term`), one row per account that picked.
 - The words are `mek_ux::term`: a new label of the app that names a change fails its test until it says

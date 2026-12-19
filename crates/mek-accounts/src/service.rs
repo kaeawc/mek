@@ -281,10 +281,13 @@ impl Accounts {
         // Both answers mail the address once, under the same limit, so neither says which it was.
         let mail = self.mails.take(account.email.as_str()).is_ok();
         let made = self.store.create(&account).await;
+        // A preference: if it isn't kept, the app asks again after sign-in, and the account still
+        // gets its verification mail.
         if made.is_ok()
             && let Some(term) = term
+            && let Err(e) = self.store.set_term(&account.id, term).await
         {
-            self.store.set_term(&account.id, term).await?;
+            tracing::warn!(account = %account.id, error = %e, "the sign-up's term wasn't kept");
         }
         match made {
             Ok(()) if mail => self.mail_verify(&account).await,
