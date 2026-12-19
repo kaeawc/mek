@@ -665,6 +665,39 @@ impl InstallationApi<'_> {
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
 
+    /// Starts `workflow` from `branch`'s copy of it, with these inputs, and answers the run it started: its id
+    /// and page (GitHub's `return_run_details`, 2026-02). It needs a token that may write to Actions.
+    pub(crate) async fn dispatch_run(
+        &self,
+        workflow: &str,
+        branch: &str,
+        inputs: serde_json::Value,
+    ) -> Result<(u64, Option<String>), Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            workflow_run_id: u64,
+            #[serde(default)]
+            html_url: Option<String>,
+        }
+        let what = "starting a workflow";
+        let path = format!("/repos/{}/actions/workflows/{}/dispatches", self.repository, encoded(workflow).replace('/', "%2F"));
+        let body = json!({"ref": branch, "inputs": inputs, "return_run_details": true});
+        let answer: Answer = read(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)?;
+        Ok((answer.workflow_run_id, answer.html_url))
+    }
+
+    /// An Actions run's status (`queued`, `in_progress`, `completed`, ...) and, once completed, its conclusion.
+    pub(crate) async fn run_state(&self, run: u64) -> Result<(String, Option<String>), Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            status: String,
+            #[serde(default)]
+            conclusion: Option<String>,
+        }
+        let answer: Answer = self.get("reading the run", &format!("/actions/runs/{run}")).await?;
+        Ok((answer.status, answer.conclusion))
+    }
+
     /// An Actions run's page on GitHub.
     pub(crate) async fn run_url(&self, run: u64) -> Result<Option<String>, Error> {
         #[derive(Deserialize)]

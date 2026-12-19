@@ -154,6 +154,8 @@ struct Subject<'a> {
     scope: Scope,
     /// What the program gets as `change`.
     change: serde_json::Value,
+    /// Whether the change comes from the repository itself, not a fork: only then does `actions()` start a workflow.
+    own: bool,
 }
 
 impl<S: Sleeper> Worker<S> {
@@ -388,6 +390,8 @@ impl<S: Sleeper> Worker<S> {
                     repository_id: repository.id,
                     scope: Scope::Main,
                     change: json!({ "number": null, "labels": [], "mergeGroup": true }),
+                    // A group can hold a fork's pull request.
+                    own: false,
                 };
                 self.pipeline(&github, job, &subject, &files, stages).await?
             }
@@ -652,6 +656,7 @@ impl<S: Sleeper> Worker<S> {
                         repository_id: pull.repository_id,
                         scope: Scope::Pull(number),
                         change: json!({ "number": number, "labels": pull.labels }),
+                        own: !pull.fork,
                     };
                     self.pipeline(&github, job, &subject, &files, stages).await?
                 }
@@ -780,7 +785,16 @@ impl<S: Sleeper> Worker<S> {
         };
         let change = subject.change.clone();
         let mirror = self.run_mirror(github, job, files).await;
+        let nap = |wait| -> futures_util::future::BoxFuture<'_, ()> { Box::pin(self.retry.sleeper().sleep(wait)) };
+        let workflows = crate::actions::Workflows {
+            github: &self.github,
+            installation: job.installation,
+            repository: &job.repository,
+            own: subject.own,
+            nap: &nap,
+        };
         let context = pipeline::Context {
+            workflows: Some(&workflows),
             github,
             judge: &self.judge,
             store: &*self.runs,
@@ -1389,6 +1403,50 @@ mod tests {
         assert_eq!(app.named(), ["mek / lockRules success", "mek success"]);
         assert_eq!(app.github.files_read(), [sha(3), sha(9)], "the target's newest commit and the merge, not the branch");
         assert!(app.summary("mek").starts_with("Passed: "), "{}", app.summary("mek"));
+    }
+
+    /// `actions()` starts the repository's workflow at the merge from the default branch, waits for the run, and
+    /// the run's conclusion is the job's.
+    #[tokio::test]
+    async fn actions_starts_a_workflow_at_the_merge_and_takes_its_conclusion() {
+        let program = r#"await actions({ workflow: "ci-dispatch.yml", inputs: { workflow: "ci", jobs: "windows" } });"#;
+        let app = pipeline_app(program, &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(
+            app.named(),
+            [r#"mek / actions [{"inputs":{"jobs":"windows","workflow":"ci"},"workflow":"ci-dispatch.yml"}] success"#, "mek success"]
+        );
+        let dispatched = app.github.dispatches();
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0]["workflow"], "ci-dispatch.yml");
+        assert_eq!(dispatched[0]["inputs"], serde_json::json!({"workflow": "ci", "jobs": "windows", "ref": sha(9)}));
+
+        let red = pipeline_app(program, &lockfile("three"));
+        red.github.conclude_dispatched("failure");
+        red.deliver("opened");
+        red.work().await;
+        assert!(red.named().iter().any(|c| c.starts_with("mek / actions") && c.ends_with(" failure")), "{:?}", red.named());
+        assert!(red.named().contains(&"mek failure".to_owned()), "{:?}", red.named());
+    }
+
+    /// A fork's pull request starts no workflow, as its code would run with the default branch's secrets: the job has
+    /// no answer, so the verdict stays red until someone runs it.
+    #[tokio::test]
+    async fn actions_starts_nothing_for_a_fork() {
+        let program = r#"await actions({ workflow: "ci.yml" });"#;
+        let app = pipeline_app(program, &lockfile("three"));
+        // A fork's pull request runs the target's pipeline.
+        app.github.file_at(&sha(3), crate::pipeline::FILE, program);
+        app.github.fork(5);
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.github.dispatches(), Vec::<serde_json::Value>::new());
+        assert!(
+            app.summary(r#"mek / actions [{"workflow":"ci.yml"}]"#).contains("not a fork's"),
+            "{}",
+            app.summary(r#"mek / actions [{"workflow":"ci.yml"}]"#)
+        );
     }
 
     /// A repository whose tree lists longer than any other answer mek reads (auto-mobile-oss/simee's is 4.3 MB) is
