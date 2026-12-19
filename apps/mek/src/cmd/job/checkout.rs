@@ -10,7 +10,10 @@
 //!
 //! The repository (`<cache>/git`) is root's alone and checked before each use, so a job can't leave a hook or a
 //! config there for the next; git runs as root with hooks off. The work tree (`<cache>/src`) is the job's: git
-//! forces it back to the commit and removes what isn't tracked, then hands it to `job` again.
+//! forces it back to the commit and removes what isn't tracked, then hands it to `job` again. git compares only
+//! size and mtime (`core.checkStat=minimal`): with its default, the hand-over's new owner made every file look
+//! changed, and on simee a warm clippy checked all 47 workspace crates again (38 s, 2026-12-19). Checked by hand
+//! on simee, 30 commits apart, after a `chown -R`: 13,747 files rewritten by default, 284 with it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -86,11 +89,18 @@ impl Git<'_> {
             .env("HOME", self.dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_COUNT", "4")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
             .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {basic}"))
             .env("GIT_CONFIG_KEY_1", "core.hooksPath")
-            .env("GIT_CONFIG_VALUE_1", "/dev/null");
+            .env("GIT_CONFIG_VALUE_1", "/dev/null")
+            // The work tree is handed to `job` after each checkout: its owner and ctime differ from what the index
+            // holds, and with git's default stat check every file would look changed and be written again, with a
+            // new time, so cargo would build every crate. Size and mtime say whether a file changed.
+            .env("GIT_CONFIG_KEY_2", "core.checkStat")
+            .env("GIT_CONFIG_VALUE_2", "minimal")
+            .env("GIT_CONFIG_KEY_3", "core.trustctime")
+            .env("GIT_CONFIG_VALUE_3", "false");
         c
     }
 
