@@ -13,7 +13,7 @@ doesn't hide a ratio of 100.
 
 - The replacement is **its own tinkworks repository**: a standalone tool that any repository can run, which mek
   calls the way it calls repo-rules and lock-rules. Its own crate and CLI, no mek internals. mek's side is one thin
-  pipeline function ([below](#mek-side)).
+  pipeline function ([below](#meks-side)).
 - Until the repository exists, the prototype lives in `crates/lintproto`, a crate that depends on nothing of mek
   ([how it moves out](#moving-lintproto-out)).
 - tinkworks wants to own a Cranelift backend ([#359](https://github.com/tinkworks/mek/issues/359)); that is not this
