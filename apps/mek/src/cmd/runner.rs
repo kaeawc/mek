@@ -186,7 +186,11 @@ async fn start(
     drop(held);
     let slots = slots.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = child.wait();
+        match child.wait() {
+            Ok(status) if status.success() => tracing::info!(job = job.id, "mek job exited"),
+            Ok(status) => tracing::warn!(job = job.id, %status, "mek job failed"),
+            Err(e) => tracing::warn!(job = job.id, error = %e, "mek job couldn't be waited on"),
+        }
         if let Some(s) = lock(&slots).get_mut(n) {
             *s = None;
         }
@@ -239,7 +243,9 @@ const PASSED: &[&str] = &["MEK_JOB", "MEK_JOB_TOKEN", "MEK_URL", "MEK_JOB_CACHE"
 fn spawn(argv: &[String], env: &BTreeMap<String, String>) -> anyhow::Result<Child> {
     let (program, args) = argv.split_first().context("an empty command")?;
     let mut cmd = Command::new(program);
-    cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    // `/`: the runner's own directory may be one the slot's user can't read, and some tools (bsdtar) open
+    // their working directory before anything else.
+    cmd.args(args).current_dir("/").env_clear().stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     for name in ["PATH", "RUSTUP_HOME", "DEVELOPER_DIR", "HOME", "RUST_LOG"] {
         if let Some(v) = std::env::var_os(name) {
             cmd.env(name, v);
