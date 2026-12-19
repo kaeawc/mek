@@ -382,6 +382,11 @@ What it does, in `mek tool clippy` on one machine and one target directory:
 
 Exit codes are the other tools': 0 passed, 1 a lint failed, 2 couldn't check (a graph or a toolchain is missing).
 
+`clippy()` is only the call: its `sets` and `packages` options and the stamp keys name targets, features, cfgs and crates,
+not clippy's flags. `mek tool clippy` is the one place that runs real clippy, so a standalone replacement (tinkworks/mek#351,
+#352, #353; its own repository, by the owner's decision of 2026-12-19) can take its place without changing a pipeline. The
+key holds the toolchain's and clippy's version, so a replacement's own version starts the stamps over.
+
 A function that needs more than one command runs `mek tool` on the machine, mek's own code (`apps/mek/src/cmd/tool.rs`),
 never a script of the repository's. Each function's command is built from its options in `crates/mek-github/src/commands.rs`.
 
