@@ -1,6 +1,6 @@
 //! The app: the files of a Rune web build (`app/`, `scripts/web-build.sh --split`), served under
-//! `/app/` only when `mek serve --app-dir` names them. Off by default, so off on Fly until the owner
-//! turns it on. Its surfaces show sample data until their operations are served (PRODUCT.md).
+//! `/app/` only when `mek serve --app-dir` names them. Off by default; the deployed image (ci/Dockerfile)
+//! builds the app and turns it on. Its surfaces show sample data until their operations are served (PRODUCT.md).
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};

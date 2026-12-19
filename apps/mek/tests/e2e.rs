@@ -961,6 +961,12 @@ fn hosting_files_agree() {
     assert_eq!((fly.matches("internal_port").count(), fly.matches("[[services").count()), (1, 0), "one public port");
     let dockerfile = fly.lines().find_map(|l| l.trim().strip_prefix("dockerfile = \"")?.strip_suffix('"')).expect("a dockerfile");
     assert!(repo_root().join(dockerfile).is_file(), "fly.toml builds {dockerfile}");
+    // The image builds the app's web build and serves it under /app/, from the Rune that app/ pins.
+    let image = repo_file(dockerfile);
+    assert!(image.contains("COPY --from=web /web /app\n") && image.contains("ENV MEK_APP_DIR=/app\n"), "the image serves the app");
+    let rune_rev = |text: &str, prefix: &str| text.lines().find_map(|l| Some(l.split_once(prefix)?.1.get(..40)?.to_owned()));
+    let pinned = rune_rev(&repo_file("app/Cargo.toml"), "rev = \"").expect("app/Cargo.toml pins Rune");
+    assert_eq!(rune_rev(&image, "ARG RUNE_REV=").as_deref(), Some(pinned.as_str()), "{dockerfile} builds the app with the Rune it pins");
     for name in ["DATABASE_URL", "DATABASE_URL_DIRECT"] {
         assert!(hosting.contains(&format!("s/^/{name}=/")), "docs/hosting.md has no command that sets {name}");
         assert!(!fly.contains(&format!("{name} =")), "{name} is a secret, not a fly.toml setting");
