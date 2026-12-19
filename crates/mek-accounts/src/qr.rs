@@ -1,11 +1,10 @@
 //! A QR code (ISO/IEC 18004) of bytes, for an authenticator app to scan the `otpauth://` link: byte mode,
-//! error correction level M, the smallest version that holds the text, and the mask with the lowest
-//! penalty. The account pages draw its modules; mek keeps nothing of it.
+//! error correction level M, the smallest version that holds the text, and a mask with a low penalty. The account pages draw its modules; mek keeps nothing of it.
 //!
 //! Written after Project Nayuki's QR Code generator (MIT), cut to what mek needs. No crate: the QR crates
 //! bring image or SVG writers mek doesn't use.
 //!
-//! Its sizes are its own, never from outside: the text's length is checked against [`MOST`] first.
+//! The text's length is checked against [`MOST`] before any arithmetic; every other size is the code's own.
 
 /// Error correction codewords in each block at level M, by version.
 const ECC_PER_BLOCK: [u8; 41] = [
@@ -33,15 +32,30 @@ pub const MOST: usize = 2331;
 /// A QR code: `size` × `size` modules, dark or light, without the quiet zone around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Qr {
-    pub version: u8,
-    pub size: usize,
-    pub mask: u8,
+    version: u8,
+    size: usize,
+    mask: u8,
     modules: Vec<bool>,
     /// Function patterns, which masks and data skip.
     function: Vec<bool>,
 }
 
 impl Qr {
+    /// Its version, 1 to 40.
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    /// Modules on a side.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The mask it is drawn with, 0 to 7.
+    pub fn mask(&self) -> u8 {
+        self.mask
+    }
+
     /// Whether the module at column `x`, row `y` is dark.
     pub fn dark(&self, x: usize, y: usize) -> bool {
         x < self.size && y < self.size && self.modules[y * self.size + x]
@@ -84,6 +98,9 @@ pub fn encode(text: &[u8]) -> Result<Qr, TooLong> {
 
 /// [`encode`], with the mask given rather than chosen.
 pub fn encode_with(text: &[u8], mask: Option<u8>) -> Result<Qr, TooLong> {
+    if text.len() > MOST {
+        return Err(TooLong(MOST));
+    }
     let version = (1..=40).find(|&v| 4 + count_bits(v) + text.len() * 8 <= data_codewords(v) * 8).ok_or(TooLong(MOST))?;
     let capacity = data_codewords(version) * 8;
     let mut bits = Bits::default();
@@ -381,7 +398,9 @@ impl Qr {
         }
     }
 
-    /// The standard's penalty: runs, 2×2 blocks, finder-like patterns, and the balance of dark modules.
+    /// The standard's penalty: runs, 2×2 blocks, finder-like patterns, and the balance of dark modules. The
+    /// finder-like rule counts only the pattern at one module a unit, not scaled runs, so the mask can
+    /// differ from another encoder's; any mask reads.
     fn penalty(&self) -> usize {
         let size = self.size;
         let mut score = 0;
