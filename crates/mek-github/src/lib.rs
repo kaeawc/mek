@@ -40,7 +40,7 @@ pub mod trust;
 mod webhook;
 mod worker;
 
-pub use api::{Error, Http, http_client};
+pub use api::{Error, Http, http_client, is_login};
 pub use bisect::{Bisected, Progress};
 pub use lock::{Conclusion, Verdict};
 pub use machines::{Machines, Running, booking_id};
