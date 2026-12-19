@@ -68,7 +68,7 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek session list\|view` | your app sessions on mek's server: where each window was, and the address that opens it, to pick up where you left off; the token is `MEK_TOKEN` |
 | `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`, `--send-redacted`, `--erk-state-dir`) |
 | `mek job` | run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`): fetch its source, run its command with no shell and no network where the host allows, send the log and the report to mek (`--server`, `--dir`) |
-| `mek tool shell-lint\|shell-test\|python-test\|coverage\|keep-lock\|locked` | on a machine: what a pipeline function runs when one command isn't enough, with only the tools mek's image pins (docs/design.md) |
+| `mek tool shell-lint\|shell-test\|python-test\|coverage\|features\|keep-lock\|locked` | on a machine: what a pipeline function runs when one command isn't enough, with only the tools mek's image pins (docs/design.md) |
 | `mek runner run\|token` | a machine you keep yourself, such as your Mac: ask mek for jobs over an outgoing connection and run each with `mek job`, as each slot's own user, only for the repositories named (`--name`, `--repo`, `--slots`, `--root`, `--user-prefix`, `--max-load`; [docs/runners.md](docs/runners.md)); print a runner's token from `MEK_RUNNER_SECRET` |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
 | `mek scaffold crate\|command <name>` | generate a new crate or subcommand (`--dry-run`; never overwrites) |

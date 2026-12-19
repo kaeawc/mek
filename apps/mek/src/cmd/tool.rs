@@ -34,6 +34,13 @@ pub(crate) enum Command {
         #[arg(long = "run", required = true)]
         runs: Vec<String>,
     },
+    /// Whether the cargo commands of each `--run` (a JSON list of cargo's arguments) build every registry
+    /// dependency with the same features: one that differs is built again, with everything above it, by the
+    /// next command on the same target directory. Reads each command's unit graph; compiles nothing.
+    Features {
+        #[arg(long = "run", required = true, num_args = 1)]
+        runs: Vec<String>,
+    },
     /// Run a command, then put `Cargo.lock` back as it was: a fetch that may rewrite a stale lockfile.
     KeepLock {
         #[arg(last = true, required = true)]
@@ -50,6 +57,7 @@ pub(crate) fn run(command: Command) -> anyhow::Result<()> {
         Command::ShellTest { patterns } => shell_test(Path::new("."), &patterns)?,
         Command::PythonTest { dirs } => python_test(&dirs)?,
         Command::Coverage { floor, runs } => coverage(floor, &runs)?,
+        Command::Features { runs } => features(&runs)?,
         Command::KeepLock { argv } => keep_lock(Path::new("Cargo.lock"), &argv)?,
         Command::Locked => {
             let status = process("cargo")
@@ -274,6 +282,89 @@ fn coverage(floor: u8, runs: &[String]) -> anyhow::Result<i32> {
     Ok(i32::from(!status(Path::new("."), &argv)?))
 }
 
+/// For each dependency unit not in the workspace, by package and target kind: the feature sets it is built with.
+type FeatureSets = std::collections::BTreeMap<(String, String), std::collections::BTreeSet<Vec<String>>>;
+
+fn feature_sets(graph: &serde_json::Value) -> anyhow::Result<FeatureSets> {
+    let units = graph.get("units").and_then(serde_json::Value::as_array).context("a unit graph has `units`")?;
+    let mut sets = FeatureSets::new();
+    for unit in units {
+        let pkg = unit.get("pkg_id").and_then(serde_json::Value::as_str).context("a unit has `pkg_id`")?;
+        if pkg.starts_with("path+file") {
+            continue;
+        }
+        let name = pkg.rsplit_once('#').map_or(pkg, |(_, name)| name).to_owned();
+        let kind = unit.pointer("/target/kind/0").and_then(serde_json::Value::as_str).unwrap_or("lib").to_owned();
+        let mut features: Vec<String> = unit
+            .get("features")
+            .and_then(serde_json::Value::as_array)
+            .map_or_else(Vec::new, |f| f.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect());
+        features.sort();
+        sets.entry((name, kind)).or_default().insert(features);
+    }
+    Ok(sets)
+}
+
+/// One line per unit both build with other features.
+fn feature_differences(base: &FeatureSets, other: &FeatureSets) -> Vec<String> {
+    let flat =
+        |sets: &std::collections::BTreeSet<Vec<String>>| sets.iter().flatten().cloned().collect::<std::collections::BTreeSet<String>>();
+    base.iter()
+        .filter_map(|(key, a)| {
+            let b = other.get(key)?;
+            if a == b {
+                return None;
+            }
+            let (a, b) = (flat(a), flat(b));
+            let only = |x: &std::collections::BTreeSet<String>, y: &std::collections::BTreeSet<String>| {
+                x.difference(y).cloned().collect::<Vec<_>>().join(", ")
+            };
+            Some(format!("  {} ({}): the first has [{}], this one [{}]", key.0, key.1, only(&a, &b), only(&b, &a)))
+        })
+        .collect()
+}
+
+fn features(runs: &[String]) -> anyhow::Result<i32> {
+    if runs.len() < 2 {
+        bail!("features compares two or more runs");
+    }
+    let mut sets = Vec::new();
+    for run in runs {
+        let args: Vec<String> = serde_json::from_str(run).with_context(|| format!("--run {run:.200} is not a JSON list of strings"))?;
+        // `--unit-graph` is unstable; RUSTC_BOOTSTRAP lets the pinned stable toolchain take it.
+        let out = process("cargo")
+            .args(&args)
+            .args(["--locked", "--offline", "-Zunstable-options", "--unit-graph"])
+            .env("RUSTC_BOOTSTRAP", "1")
+            .stderr(Stdio::inherit())
+            .output()
+            .context("running cargo")?;
+        if !out.status.success() {
+            println!("cargo {} couldn't say what it builds: {}", args.join(" "), out.status);
+            return Ok(2);
+        }
+        let graph: serde_json::Value = serde_json::from_slice(&out.stdout).context("cargo's unit graph")?;
+        sets.push((args.join(" "), feature_sets(&graph)?));
+    }
+    let (first, base) = &sets[0];
+    let mut bad = 0usize;
+    for (name, other) in &sets[1..] {
+        let lines = feature_differences(base, other);
+        if !lines.is_empty() {
+            bad = bad.saturating_add(lines.len());
+            println!("`cargo {first}` and `cargo {name}`: {} dependency units built with other features:", lines.len());
+            println!("{}", lines.join("\n"));
+        }
+    }
+    if bad == 0 {
+        println!("features: {} commands agree on every dependency's features", sets.len());
+        return Ok(0);
+    }
+    println!("\nA command that follows another on one target directory rebuilds these units and every crate above them.");
+    println!("Enable the feature on a normal dependency of a workspace crate, so every command agrees.");
+    Ok(1)
+}
+
 fn keep_lock(lock: &Path, argv: &[String]) -> anyhow::Result<i32> {
     let kept = match std::fs::read(lock) {
         Ok(bytes) => Some(bytes),
@@ -337,6 +428,23 @@ mod tests {
         let script = format!("echo made > {}", lock.display());
         assert_eq!(keep_lock(&lock, &["sh".to_owned(), "-c".to_owned(), script]).expect("ran"), 0);
         assert!(!lock.exists());
+    }
+
+    #[test]
+    fn features_name_the_units_built_two_ways() {
+        let graph = |features: &[&str]| {
+            serde_json::json!({"units": [
+                {"pkg_id": "registry+https://github.com/rust-lang/crates.io-index#num-traits@0.2.19", "target": {"kind": ["lib"]}, "features": features},
+                {"pkg_id": "path+file:///work/src/crates/a#0.1.0", "target": {"kind": ["lib"]}, "features": ["x"]},
+                {"pkg_id": "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.1", "target": {"kind": ["lib"]}, "features": ["std"]}
+            ]})
+        };
+        let a = feature_sets(&graph(&["std"])).expect("sets");
+        assert_eq!(a.len(), 2, "the workspace's own units aren't compared");
+        assert_eq!(feature_differences(&a, &feature_sets(&graph(&["std"])).expect("sets")), Vec::<String>::new());
+        let b = feature_sets(&graph(&["i128", "std"])).expect("sets");
+        assert_eq!(feature_differences(&a, &b), vec!["  num-traits@0.2.19 (lib): the first has [], this one [i128]".to_owned()]);
+        assert!(feature_sets(&serde_json::json!({})).is_err());
     }
 
     #[test]
