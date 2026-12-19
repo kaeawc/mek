@@ -89,7 +89,7 @@ pub(crate) fn bookings_store(a: &DbArgs) -> anyhow::Result<Arc<dyn mek_machines:
     require_postgres(a)?;
     #[cfg(feature = "postgres")]
     if let Some(p) = pool(a)? {
-        return Ok(Arc::new(mek_machines::bookings::pg::PgBookings::new(p)));
+        return Ok(Arc::new(mek_machines::bookings::PgBookings::new(p)));
     }
     Ok(Arc::new(mek_machines::MemBookings::new()))
 }
