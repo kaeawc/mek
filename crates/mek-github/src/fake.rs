@@ -174,6 +174,10 @@ struct State {
     jobs: BTreeMap<u64, Vec<(String, String)>>,
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
     dispatches: Vec<Value>,
+    /// The conclusion each run started with `return_run_details` ends with (`success` unless a test says), and
+    /// how many reads it is in progress for first.
+    dispatched_conclusion: String,
+    dispatched_reads: BTreeMap<u64, u32>,
     /// The tokens that may write to Issues.
     issues_tokens: Vec<String>,
     /// The pull request each merge commit came from.
@@ -217,6 +221,9 @@ struct Issue {
 
 /// The first issue's number.
 const FIRST_ISSUE: u64 = 1000;
+
+/// The first id of a run a dispatch started with `return_run_details`.
+const DISPATCHED_RUNS: u64 = 70_000;
 
 /// The App's slug, and so its bot's login.
 const APP_SLUG: &str = "mek-fake";
@@ -433,6 +440,11 @@ impl FakeGithub {
     }
 
     /// Every workflow started, oldest first, as `{workflow, ref, inputs}`.
+    /// How the runs workflows start from now on end, as GitHub's conclusion.
+    pub fn conclude_dispatched(&self, conclusion: &str) {
+        lock(&self.state).dispatched_conclusion = conclusion.to_owned();
+    }
+
     pub fn dispatches(&self) -> Vec<Value> {
         lock(&self.state).dispatches.clone()
     }
@@ -745,6 +757,15 @@ impl State {
                 },
             );
         }
+        if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()) {
+            if let Some(reads) = self.dispatched_reads.get_mut(&run) {
+                // In progress for one read, then ended.
+                *reads = reads.saturating_add(1);
+                let ended = if self.dispatched_conclusion.is_empty() { "success" } else { self.dispatched_conclusion.as_str() };
+                let (status, conclusion) = if *reads < 2 { ("in_progress", Value::Null) } else { ("completed", json!(ended)) };
+                return ok(&json!({"id": run, "status": status, "conclusion": conclusion}));
+            }
+        }
         if let Some(run) = path.strip_prefix("runs/").and_then(|run| run.parse::<u64>().ok()).filter(|run| self.jobs.contains_key(run)) {
             return ok(&json!({"id": run, "html_url": format!("https://github.com/{REPOSITORY}/actions/runs/{run}")}));
         }
@@ -758,6 +779,14 @@ impl State {
             return refused(StatusCode::FORBIDDEN);
         }
         self.dispatches.push(json!({"workflow": decoded(workflow), "ref": body["ref"], "inputs": body["inputs"]}));
+        if body["return_run_details"] == json!(true) {
+            let run = DISPATCHED_RUNS.saturating_add(u64::try_from(self.dispatched_reads.len()).unwrap_or(u64::MAX));
+            self.dispatched_reads.insert(run, 0);
+            let page = format!("https://github.com/{REPOSITORY}/actions/runs/{run}");
+            return ok(
+                &json!({"workflow_run_id": run, "run_url": format!("https://api.github.com/repos/{REPOSITORY}/actions/runs/{run}"), "html_url": page}),
+            );
+        }
         (StatusCode::NO_CONTENT, HeaderMap::new(), Vec::new())
     }
 

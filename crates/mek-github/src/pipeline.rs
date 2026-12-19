@@ -35,6 +35,12 @@ type Waiting = std::pin::Pin<
     Box<dyn std::future::Future<Output = (JobId, Instant, oneshot::Sender<Result<Value, String>>, Result<Done, String>)> + Send>,
 >;
 
+/// A wait on an `actions()` job: its id, when the wait began, where its answer goes, and the run's answer. It borrows
+/// the run's context, so it lives in the run's loop.
+type Polling<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = (JobId, Instant, oneshot::Sender<Result<Value, String>>, Result<Answer, Error>)> + Send + 'a>,
+>;
+
 /// mek's version, one of a job's inputs: its tools, and the words of its answers, are fixed by it.
 const MEK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -53,6 +59,7 @@ pub(crate) const MAX_SOURCE: usize = 64 << 10;
 /// What a pipeline may call, and the options each takes. Only the functions that need no machine are here.
 /// Every function but `plan` takes `when`; `plan`'s one object is its config, whose keys are listed here.
 const FUNCTIONS: &[(&str, &[&str])] = &[
+    ("actions", &["inputs", "when", "workflow"]),
     ("lockRules", &["allowDuplicate", "second", "stale", "warn", "when"]),
     ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
@@ -531,6 +538,7 @@ fn validate_call(function: &str, arguments: &Value) -> Result<(), String> {
     match function {
         "plan" => plan_config(arguments).map(|_| ()),
         "lockRules" => lock_options(function, arguments).map(|_| ()),
+        "actions" => crate::actions::options(options_of(arguments)).map(|_| ()),
         f if commands::is_machine(f) => {
             workspace(arguments).and_then(|_| place(arguments)).and_then(|_| commands::command(f, options_of(arguments))).map(|_| ())
         }
@@ -683,6 +691,8 @@ fn digest(function: &str, arguments: &Value, facts: &[(String, String)], files: 
 /// What a run needs from the worker.
 pub(crate) struct Context<'a> {
     pub(crate) github: &'a InstallationApi<'a>,
+    /// What `actions()` starts a repository's workflow with; `None` answers it "no answer".
+    pub(crate) workflows: Option<&'a crate::actions::Workflows<'a>>,
     pub(crate) judge: &'a Judge,
     pub(crate) store: &'a dyn Store,
     pub(crate) held: Held,
@@ -768,13 +778,20 @@ impl Context<'_> {
         // Machine jobs being waited on: their waits answer as each machine reports, while the loop goes on
         // with other calls, so a quick job's answer (and its check) never queues behind a machine.
         let mut waiting: FuturesUnordered<Waiting> = FuturesUnordered::new();
+        // `actions()` runs being waited on, the same way: a GitHub run takes minutes.
+        let mut polling: FuturesUnordered<Polling<'_>> = FuturesUnordered::new();
         // One call at a time otherwise: none of the others needs a machine.
         let outcome = loop {
             tokio::select! {
                 biased;
-                Some(call) = calls.recv() => self.answer(call, &mut ran, &mut waiting).await,
+                Some(call) = calls.recv() => self.answer(call, &mut ran, &mut waiting, &mut polling).await,
                 Some((id, started, reply, done)) = waiting.next(), if !waiting.is_empty() => {
                     let _ = reply.send(self.machine_done(id, started, done, &mut ran).await);
+                }
+                Some((id, started, reply, answer)) = polling.next(), if !polling.is_empty() => {
+                    let Some(job) = ran.jobs.get(&id).cloned() else { continue };
+                    self.count(started, &mut ran);
+                    let _ = reply.send(self.conclude(Some(id), &job, answer, &mut ran).await);
                 }
                 outcome = &mut running => break outcome,
             }
@@ -943,10 +960,27 @@ impl Context<'_> {
         Ok(files)
     }
 
-    async fn answer(&self, call: Request, ran: &mut Ran, waiting: &mut FuturesUnordered<Waiting>) {
+    async fn answer<'s>(
+        &'s self,
+        call: Request,
+        ran: &mut Ran,
+        waiting: &mut FuturesUnordered<Waiting>,
+        polling: &mut FuturesUnordered<Polling<'s>>,
+    ) {
         match call {
             Request::Start { function, arguments, reply } => {
                 let _ = reply.send(self.start(function, arguments, ran).await);
+            }
+            Request::Wait { job: Some(id), reply }
+                if ran.jobs.get(&id).is_some_and(|job| job.function == "actions" && job.answer.is_none() && !when_false(job)) =>
+            {
+                let Some(job) = ran.jobs.get(&id).cloned() else { return };
+                let started = self.clock.now();
+                self.begin(id);
+                polling.push(Box::pin(async move {
+                    let answer = self.actions(&job).await;
+                    (id, started, reply, answer)
+                }));
             }
             Request::Wait { job: Some(id), reply }
                 if ran.jobs.get(&id).is_some_and(|job| job.answer.is_none() && !when_false(job)) && ran.machines.contains_key(&id) =>
@@ -1062,6 +1096,7 @@ impl Context<'_> {
                 "plan" => self.plan(&job).await,
                 "repoRules" => self.repo_rules().await,
                 "provenance" => self.provenance().await,
+                "actions" => self.actions(&job).await,
                 f if commands::is_machine(f) => match ran.machines.remove(&job.id) {
                     Some(running) => {
                         let done = running.await.unwrap_or_else(|e| Err(format!("the machine's task ended: {e}")));
@@ -1153,6 +1188,9 @@ impl Context<'_> {
                 }
                 Ok(Some(digest(function, arguments, &facts, &slots)))
             }
+            // A workflow's run checks out the merge, and its copy of the workflow is the default branch's: the same
+            // merge, workflow and inputs answer the same, so a run started again (mek restarted) reuses a pass.
+            "actions" => Ok(Some(digest(function, arguments, &[("merge".to_owned(), self.merge.as_str().to_owned())], &[]))),
             _ => Ok(None),
         }
     }
@@ -1536,6 +1574,15 @@ impl Context<'_> {
     /// `repo-rules.toml` at the merge, checked by repo-rules on the merge's files; the base a ratchet
     /// compares with is the target's newest commit. No such file: nothing to check, so the job is
     /// skipped (neutral) and the run can still be green.
+    /// `actions()`: the repository's workflow, started at the merge and waited for (`crate::actions`).
+    async fn actions(&self, job: &Job) -> Result<Answer, Error> {
+        if let Some(workflows) = self.workflows {
+            return crate::actions::run(workflows, options_of(&job.arguments), self.merge).await;
+        }
+        let value = json!({"conclusion": "neutral", "title": "No GitHub Actions"});
+        Answer::new(Outcome::NoAnswer, value, "this mek can't start the repository's workflows").map_err(Error::Runs)
+    }
+
     async fn repo_rules(&self) -> Result<Answer, Error> {
         let failed = |title: &str, lines: &[String]| {
             let summary = findings(&[("Why", lines)]);

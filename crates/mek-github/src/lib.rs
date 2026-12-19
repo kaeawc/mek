@@ -16,6 +16,7 @@
 //! that carry them have no readable `Debug`, and no error quotes what GitHub answered.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod actions;
 mod api;
 mod bisect;
 mod commands;
