@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
+use crate::fetch::Fetch;
+
 /// The most a job's log may hold; past it, later pieces are dropped and the report says so.
 pub const MAX_LOG: usize = 8 << 20;
 
@@ -51,7 +53,12 @@ pub struct Spec {
     /// `bazel fetch` (#230). Each with no shell; mek's functions build them, never a pipeline.
     #[serde(default)]
     pub prepare: Vec<Vec<String>>,
-    /// The command and its arguments, run with no shell and no network. mek's functions build it; no
+    /// What mek's own code does with the network before `prepare`: pinned downloads, and the cache
+    /// restored before and saved after `prepare` (#230, [`crate::fetch`]).
+    #[serde(default, skip_serializing_if = "Fetch::is_empty")]
+    pub fetch: Fetch,
+    /// The command and its arguments, run with no shell and no network. In `prepare`, `argv` and `env`'s
+    /// values, a leading `~/` is the job's home ([`crate::fetch::HOME`]). mek's functions build it; no
     /// pipeline writes it.
     pub argv: Vec<String>,
     /// The command's environment, besides `PATH`, `HOME` and the toolchain's: names and values mek's
@@ -81,8 +88,17 @@ pub enum Ending {
 pub struct Phases {
     /// From the program's start to its spec in hand.
     pub spec_ms: u64,
-    /// Fetching and unpacking the source, then the `prepare` commands.
+    /// Fetching and unpacking the source, the fetch phase, then the `prepare` commands.
     pub fetch_ms: u64,
+    /// Of `fetch_ms`, restoring the cache, whether it was there or not.
+    #[serde(default)]
+    pub restore_ms: u64,
+    /// Of `fetch_ms`, the pinned downloads.
+    #[serde(default)]
+    pub download_ms: u64,
+    /// Of `fetch_ms`, saving the cache.
+    #[serde(default)]
+    pub save_ms: u64,
     /// The command.
     pub run_ms: u64,
 }
@@ -147,12 +163,14 @@ mod tests {
             },
             workspace: String::new(),
             prepare: vec![vec!["cargo".to_owned(), "fetch".to_owned(), "--locked".to_owned()]],
+            fetch: Fetch::default(),
             argv: vec!["cargo".to_owned(), "nextest".to_owned(), "run".to_owned()],
             env: BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]),
             time_limit_secs: 1800,
         };
         let json = serde_json::to_string(&spec).expect("json");
         assert!(json.contains(r#""kind":"tarball""#));
+        assert!(!json.contains(r#""fetch":"#), "a spec with no fetch phase reads as before: {json}");
         assert_eq!(serde_json::from_str::<Spec>(&json).expect("back"), spec);
         let report = Report { ending: Ending::TimedOut, exit: None, summary: "killed at 30 min".to_owned(), phases: Phases::default() };
         let json = serde_json::to_string(&report).expect("json");

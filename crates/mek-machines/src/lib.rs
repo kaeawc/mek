@@ -12,6 +12,8 @@
 //! - [`Machines`]: the three together, for one job.
 //! - [`sweep()`]: stops each machine mek started that no open intention owns, and never one it
 //!   didn't start.
+//! - [`fetch`]: a job's fetch phase (#230): pinned downloads and a cache, before an offline command;
+//!   [`store`] signs the cache's URLs for an S3-compatible bucket.
 //!
 //! What a month can bill past the limit: a machine that ran over its booking, a machine carried
 //! into the month for more than the limit leaves, and what is not booked at all, the disks of
@@ -23,11 +25,13 @@ pub mod bookings;
 pub mod decide;
 pub mod dispatch;
 pub mod fake;
+pub mod fetch;
 pub mod fly;
 pub mod job;
 pub mod ledger;
 pub mod money;
 pub mod provider;
+pub mod store;
 pub mod sweep;
 
 pub use bookings::{Ask, Booked, BookingError, Bookings, MemBookings, Spent};

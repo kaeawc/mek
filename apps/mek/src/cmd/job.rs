@@ -21,6 +21,8 @@ use http::{HeaderName, HeaderValue, Method, header};
 use mek_client::{ClientOptions, HttpClient};
 use mek_machines::job::{Ending, MAX_PIECE, Phases, Report, Source, Spec};
 
+mod fetching;
+
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// mek's server. Default: `MEK_URL`, else <https://mek.fly.dev>.
@@ -29,6 +31,10 @@ pub(crate) struct Args {
     /// The job's directory, empty or missing: the source goes in `src`, the command's `HOME` is `home`.
     #[arg(long, default_value = "/work")]
     dir: PathBuf,
+    /// A directory only this program uses, outside `--dir`: the fetch phase's signed URLs and packed
+    /// cache go here, out of the job's reach.
+    #[arg(long, default_value = "/var/tmp/mek-job")]
+    scratch: PathBuf,
 }
 
 /// The longest a tarball may be: simee's is 69 MB gzipped (2026-12-19), so this leaves room.
@@ -51,7 +57,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let fetching = Instant::now();
     let fetched = match fetch(&spec.source, &src).await {
         Ok(()) => match host.hand_over(&a.dir, &home) {
-            Ok(()) => prepare(&spec, &src.join(&spec.workspace), &home, &host, &mek).await,
+            Ok(()) => {
+                let tools = Tools { host: &host, mek: &mek, home: &home, scratch: &a.scratch };
+                fetch_phase(&spec, &src.join(&spec.workspace), &tools, &mut phases).await
+            }
             Err(e) => Err(e),
         },
         Err(e) => Err(e.context("the source didn't fetch")),
@@ -159,6 +168,56 @@ fn unpack(tarball: &[u8], dir: &Path, commit: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What the fetch phase works with.
+struct Tools<'a> {
+    host: &'a Host,
+    mek: &'a Mek,
+    home: &'a Path,
+    scratch: &'a Path,
+}
+
+/// The fetch phase and `prepare` (#230): the cache restored, the pinned downloads, the `prepare`
+/// commands, and the cache saved when nothing was restored. All with the network; the job's command
+/// runs after, without it, so nothing it does reaches the cache.
+async fn fetch_phase(spec: &Spec, dir: &Path, t: &Tools<'_>, phases: &mut Phases) -> anyhow::Result<()> {
+    let fetch = &spec.fetch;
+    if !fetch.is_empty() {
+        make_private(t.scratch)?;
+    }
+    let restoring = Instant::now();
+    let restored = match &fetch.cache {
+        Some(cache) => fetching::restore(cache, t).await?,
+        None => None,
+    };
+    phases.restore_ms = ms(restoring.elapsed());
+    let downloading = Instant::now();
+    for d in &fetch.downloads {
+        fetching::download(d, t).await.with_context(|| format!("downloading {}", d.to))?;
+    }
+    if !fetch.downloads.is_empty() || restored.is_some() {
+        t.host.give(t.home)?;
+    }
+    phases.download_ms = ms(downloading.elapsed());
+    prepare(spec, dir, t.home, t.host, t.mek).await?;
+    if let (Some(cache), None) = (&fetch.cache, restored) {
+        let saving = Instant::now();
+        fetching::save(cache, t).await;
+        phases.save_ms = ms(saving.elapsed());
+    }
+    Ok(())
+}
+
+/// Makes `dir`, readable by this program's user only.
+fn make_private(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Runs the spec's `prepare` commands in `dir`, with the network but as the job's user, each to its
 /// end; the first that fails stops the job as broken.
 async fn prepare(spec: &Spec, dir: &Path, home: &Path, host: &Host, mek: &Mek) -> anyhow::Result<()> {
@@ -225,6 +284,26 @@ impl Host {
         (out, note)
     }
 
+    /// Gives `dir` to the `job` user again, after the fetch phase put files in it as root.
+    #[expect(clippy::disallowed_methods, reason = "once per fetch phase: chown hands what it fetched to the job's user")]
+    fn give(&self, dir: &Path) -> anyhow::Result<()> {
+        if !self.switches_user() {
+            return Ok(());
+        }
+        let out = Command::new("chown").args(["-R", "job:job"]).arg(dir).output().context("starting chown")?;
+        anyhow::ensure!(out.status.success(), "chown failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        Ok(())
+    }
+
+    /// Ends every process of the `job` user, so none is left to change the files about to be cached:
+    /// a build server `prepare` started, or anything it left behind.
+    #[expect(clippy::disallowed_methods, reason = "once per saved cache: pkill ends what `prepare` left")]
+    fn end_job_processes(&self) {
+        if self.switches_user() {
+            let _ = Command::new("pkill").args(["-KILL", "-u", "job"]).status();
+        }
+    }
+
     /// Gives the job's directory to the `job` user, once the source is in it.
     #[expect(clippy::disallowed_methods, reason = "once per job: chown hands the unpacked source to the job's user")]
     fn hand_over(&self, dir: &Path, home: &Path) -> anyhow::Result<()> {
@@ -256,8 +335,9 @@ fn has_job_user() -> bool {
     std::fs::read_to_string("/etc/passwd").is_ok_and(|p| p.lines().any(|l| l.starts_with("job:")))
 }
 
-/// The command's environment: `PATH`, `HOME`, the toolchains' `RUSTUP_HOME` when this process has one,
-/// `CARGO_HOME` in the job's home, and the spec's. Nothing else of this process's.
+/// The command's environment: `PATH` with the job's `~/bin` first, `HOME`, the toolchains' `RUSTUP_HOME`
+/// when this process has one, `CARGO_HOME` in the job's home, and the spec's, with `~/` expanded.
+/// Nothing else of this process's.
 fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String, String)> {
     let mut env =
         vec![("HOME".to_owned(), home.display().to_string()), ("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())];
@@ -266,8 +346,19 @@ fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String,
             env.push((name.to_owned(), value));
         }
     }
-    env.extend(spec_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    env.extend(spec_env.iter().map(|(k, v)| (k.clone(), expand(v, home))));
+    if let Some((_, path)) = env.iter_mut().find(|(k, _)| k == "PATH") {
+        *path = format!("{}:{path}", home.join(mek_machines::fetch::BIN).display());
+    }
     env
+}
+
+/// `arg` with a leading `~/` as `home` ([`mek_machines::fetch::HOME`]).
+fn expand(arg: &str, home: &Path) -> String {
+    match arg.strip_prefix(mek_machines::fetch::HOME) {
+        Some(rest) => home.join(rest).display().to_string(),
+        None => arg.to_owned(),
+    }
 }
 
 /// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
@@ -289,6 +380,7 @@ async fn run_logged(
     limit: Duration,
     mek: &Mek,
 ) -> anyhow::Result<Ran> {
+    let argv: Vec<String> = argv.iter().map(|a| expand(a, home)).collect();
     let (program, args) = argv.split_first().context("an empty command")?;
     let mut child = Command::new(program)
         .args(args)

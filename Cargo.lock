@@ -1355,6 +1355,7 @@ dependencies = [
  "mek-tls",
  "pgmem",
  "psychoscript",
+ "ring",
  "serde_json",
  "tokio",
  "tracing",

@@ -29,7 +29,58 @@ at once, so one waiting on a machine holds up no other.
 - A `job` user (uid 1001). `mek job` starts as root, hands the source to `job`, and runs every command
   as `job`; the command also gets a network namespace with only loopback (`unshare --net`).
 
-Its layout on the machine: the source in `/work/src`, `HOME` and `CARGO_HOME` in `/work/home`.
+Its layout on the machine: the source in `/work/src`, `HOME` and `CARGO_HOME` in `/work/home`, and what
+only `mek job` reads (the fetch phase's signed URLs, a packed cache) in `/var/tmp/mek-job`, root's alone.
+
+## The fetch phase
+
+A job that needs downloads gets them before its command, with the network on, and then runs offline
+([#230](https://github.com/tinkworks/mek/issues/230), the owner's decision; `crates/mek-machines/src/fetch.rs`,
+`apps/mek/src/cmd/job/fetching.rs`). In order, all before the command:
+
+1. **Restore.** The spec's `fetch.cache` has signed `GET` URLs for the cache's levels, the job's own first. The
+   first that answers is streamed through `zstd` into the job's home; a level that is missing or breaks partway
+   leaves nothing behind.
+2. **Downloads.** Each file mek pins (`fetch::SDK`, `fetch::BAZEL`) is fetched with `curl`, checked against its
+   SHA-256, and put in the home: a program in `~/bin`, an SDK package's zip unpacked under `~/android-sdk`. One
+   already there from the cache, with the same SHA-256 beside it, is skipped. A pipeline names a package, never a
+   URL; adding one is a mek release.
+3. **`prepare`.** The spec's commands, as the job's user, with the network: for Bazel, `bazel fetch` of the job's
+   targets into the repository cache, then `bazel shutdown`, so the build's server doesn't keep this phase's
+   network.
+4. **Save.** Only when nothing was restored: every process of the job's user is ended, the cache's directories
+   are packed and put to the job's own level with a signed `PUT`. Nothing the command does afterwards reaches the
+   cache.
+
+The command then runs with only loopback, `--nofetch` for Bazel. In `prepare`, the command and the environment's
+values, a leading `~/` is the job's home.
+
+**The key** is a SHA-256 over the files that declare what is fetched (`.bazelversion`, `MODULE.bazel`, its lock,
+each `include()`d module file and `lock_file`), the downloads and the `prepare` commands. A key that misses a file
+costs downloads, never a wrong build: Bazel's repository cache is addressed by each file's own SHA-256, and the
+fetch phase still runs after a restore and gets what the cache lacks.
+
+**The levels** follow [Who may write the cache](design.md#who-may-write-the-cache): a run of main reads and writes
+`fetch/<owner>/<repo>/main/<key>.tar.zst`; a pull request reads its own level, then main's, and writes only
+`.../pr-<n>/<key>.tar.zst`. What `bazel fetch` runs is not only mek's code: a repository's module extensions and
+repository rules run in that phase, as the job's user, with no secret on the machine. What they leave reaches
+only their own level, and main's only from main.
+
+**The store** is any S3-compatible bucket, Cloudflare R2 first (no charge for traffic out). mek signs one URL per
+object and method (AWS Signature Version 4, `crates/mek-machines/src/store.rs`, checked against AWS's own example)
+and never carries the bytes. Its variables, all needed, none with a default: `MEK_CACHE_ENDPOINT`
+(`https://<account>.r2.cloudflarestorage.com`), `MEK_CACHE_BUCKET`, `MEK_CACHE_KEY_ID`, `MEK_CACHE_SECRET`, and
+`MEK_CACHE_REGION` (default `auto`). Without them a job downloads everything every time. A pull request's level
+should go when it closes: a lifecycle rule on `fetch/*/*/pr-*` that expires objects after 14 days does that
+without mek asking the store anything.
+
+**For simee's `ondevice-android`** the cache holds Bazel, two Android SDK packages and Bazel's repository
+cache. Measured on 2026-12-19 from a cloud dev container, by a `HEAD` of each artifact in
+`ondevice/android/maven_install.json` at simee bfaa080: the 262 of its 474 Maven artifacts served by Google's Maven
+are 82 MB. Not measured yet: the other 212, on Maven Central, and Robolectric's 12 `android-all-instrumented` jars
+(Central redirects to a host that container couldn't reach), Bazel, the SDK packages and the JDK Bazel fetches. A
+run of the job on a machine puts the cache's packed size and the restore, download and save times here; the
+report's `restore_ms`, `download_ms` and `save_ms` carry them.
 
 ## Measured
 

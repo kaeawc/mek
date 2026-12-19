@@ -11,9 +11,11 @@ git
 mold
 nasm
 pkg-config
+procps
 python3
 rustup
 tar
+unzip
 util-linux
 xz-utils
 zstd
