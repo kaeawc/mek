@@ -118,7 +118,7 @@ pub(crate) fn kind(function: &str, arguments: &Value) -> String {
 
 /// Machine functions whose answer is the same on every system and every machine (owner, 2026-12-19): an answer
 /// from the owner's Mac counts for them when the change trusts local answers. Not `lint` (clippy reads the
-/// platform's `cfg`), tests or builds. One per line, sorted.
+/// platform's `cfg`), tests or builds.
 const NEUTRAL: &[&str] = &["format", "shellLint", "textLint"];
 
 /// Whether `function`'s answer is the same wherever it runs.

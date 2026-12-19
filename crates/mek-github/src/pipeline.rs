@@ -678,6 +678,29 @@ fn agree_files(text: &str) -> Option<Vec<String>> {
     Some(rules.agree.iter().flat_map(|agree| agree.at.iter().map(|at| at.file.clone())).collect())
 }
 
+/// SHA-256 of what a machine's tools come from, as this mek was built: `ci/tools.txt` and `ci/tools.sha256` (the
+/// pinned tools), the machine image's Dockerfile, packages and default toolchains, and `mek tool`'s code. mek's
+/// version stays 0.1.0 across deploys, so it can't stand for these. Read through the links in `machine/`.
+pub(crate) fn machine_tools() -> String {
+    static TOOLS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let parts: [&[u8]; 6] = [
+            include_bytes!("../machine/tools.txt"),
+            include_bytes!("../machine/tools.sha256"),
+            include_bytes!("../machine/Dockerfile"),
+            include_bytes!("../machine/packages.txt"),
+            include_bytes!("../machine/toolchains.txt"),
+            include_bytes!("../machine/tool.rs"),
+        ];
+        let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+        for part in parts {
+            context.update(&(part.len() as u64).to_be_bytes());
+            context.update(part);
+        }
+        context.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    });
+    TOOLS.clone()
+}
+
 /// [`Inputs::new`] over owned facts and files, as naming a job's inputs gathers them.
 fn digest(function: &str, arguments: &Value, facts: &[(String, String)], files: &[(String, Kind, String)]) -> Inputs {
     Inputs::new(
@@ -1196,13 +1219,19 @@ impl Context<'_> {
             // A workflow's run checks out the merge, and its copy of the workflow is the default branch's: the same
             // merge, workflow and inputs answer the same, so a run started again (mek restarted) reuses a pass.
             "actions" => Ok(Some(digest(function, arguments, &[("merge".to_owned(), self.merge.as_str().to_owned())], &[]))),
-            // A neutral function reads at most the merge's files, with tools that mek's version fixes, Rust's
-            // included through `rust-toolchain.toml`. Every file of the tree is a superset of what it reads; the
-            // machine is no fact, since the answer is the same on every one.
+            // A neutral function reads at most the merge's files, with the machine's tools ([`machine_tools`]) and
+            // Rust's through `rust-toolchain.toml` (a channel such as `stable` moves by itself: pin a version to be
+            // reused). Every file of the tree is a superset of what it reads; the machine is no fact, since the
+            // answer is the same on every one. A tree too large to list has no inputs: the job runs, as before.
             function if commands::is_neutral(function) => {
-                let entries = self.tree_entries(self.merge).await?;
+                let entries = match self.tree_entries(self.merge).await {
+                    Ok(entries) => entries,
+                    Err(Error::Answer { .. }) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
                 let files: Vec<(String, Kind, String)> = entries.iter().map(|e| (e.path.clone(), e.kind, e.sha.clone())).collect();
-                Ok(Some(digest(function, arguments, &[("mek".to_owned(), MEK_VERSION.to_owned())], &files)))
+                let facts = [("mek".to_owned(), MEK_VERSION.to_owned()), ("tools".to_owned(), machine_tools())];
+                Ok(Some(digest(function, arguments, &facts, &files)))
             }
             _ => Ok(None),
         }

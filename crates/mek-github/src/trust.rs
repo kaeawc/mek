@@ -39,16 +39,22 @@ impl Trust for SettingsTrust {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mek_settings::store::MemStore;
+    use mek_settings::Key;
+    use mek_settings::store::{Actor, MemStore, Write};
+
+    async fn set(store: &MemStore, scope: Scope, value: &str) {
+        let write = Write::set(scope, Key::Trust, value, Actor::new("owner").expect("an actor"), 1).expect("a write");
+        store.write(&write).await.expect("stored");
+    }
 
     #[tokio::test]
     async fn trust_is_remote_until_a_repository_or_its_owner_says_local() {
         let store = Arc::new(MemStore::new());
         let trust = SettingsTrust::new(store.clone());
         assert_eq!(trust.local("acme/widgets").await, Ok(false), "the server's default");
-        store.insert_raw(&Scope::tenant("acme").expect("a tenant"), "trust", "local");
+        set(&store, Scope::tenant("acme").expect("a tenant"), "local").await;
         assert_eq!(trust.local("Acme/Widgets").await, Ok(true), "the tenant's, in any case");
-        store.insert_raw(&Scope::repository("acme", "widgets").expect("a repository"), "trust", "remote");
+        set(&store, Scope::repository("acme", "widgets").expect("a repository"), "remote").await;
         assert_eq!(trust.local("acme/widgets").await, Ok(false), "the repository's wins");
         assert!(trust.local("not a repository/").await.is_err());
     }
