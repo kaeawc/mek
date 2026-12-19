@@ -3,7 +3,8 @@
 The doc lints of a Rust workspace, for the crates a change reaches, with nothing rendered. It replaces two
 `cargo doc --workspace --no-deps` passes with `RUSTDOCFLAGS="-D warnings"`, one with and one without
 `--document-private-items` (auto-mobile-oss/simee's `scripts/check.sh`). The call is in
-[design.md](design.md#what-a-pipeline-can-call); `mek tool rustdoc` is what the machine runs.
+[design.md](design.md#what-a-pipeline-can-call); `mek tool rustdoc` is what the machine runs. For a laptop and pre-push, the same runner is `one-unit rustdoc <base>`
+([tinkworks/one-unit#65](https://github.com/tinkworks/one-unit/pull/65)), which also finds the crates a change reaches.
 
 ```js
 rustdoc({
