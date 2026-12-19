@@ -24,7 +24,7 @@ pub(crate) const MACHINE: &[(&str, &[&str])] = &[
     ("lint", &["cfg", "env", "features", "noDefaultFeatures", "packages", "profile", "target", "workspace"]),
     ("pythonTest", &["paths"]),
     ("shellLint", &["tools"]),
-    ("shellTest", &["paths"]),
+    ("shellTest", &["exclude", "paths"]),
     ("test", &["env", "features", "filter", "ignored", "noDefaultFeatures", "packages", "partition", "profile", "threads", "workspace"]),
 ];
 
@@ -40,7 +40,7 @@ const FEATURE_RUN_OPTIONS: &[&str] = &["features", "function", "noDefaultFeature
 pub(crate) const TARGETS: &[&str] = &["aarch64-apple-darwin", "wasm32-unknown-unknown", "x86_64-unknown-linux-gnu"];
 
 /// The tools `shellLint` runs, in order; `tools` picks some of them.
-pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
+pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint", "typos", "lychee"];
 
 /// The longest most commands run.
 const LIMIT_SECS: u64 = 30 * 60;
@@ -194,6 +194,9 @@ pub(crate) fn command(function: &str, options: Option<&Map<String, Value>>) -> R
         }
         "shellTest" => {
             let mut argv = words(&["mek", "tool", "shell-test"]);
+            for exclude in o.paths("exclude")? {
+                argv.extend(["--exclude".to_owned(), exclude]);
+            }
             argv.extend(o.paths("paths")?);
             (Vec::new(), argv, LIMIT_SECS)
         }
@@ -257,15 +260,18 @@ fn cfg_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !s.as_bytes()[0].is_ascii_digit()
 }
 
+/// An environment name: upper case, or starting so and with a lower-case part as cc's per-target names have
+/// (`CC_aarch64_apple_darwin`). The forbidden prefixes and names hold in any case.
 fn env_name(s: &str) -> bool {
+    let upper = s.to_ascii_uppercase();
     !s.is_empty()
         && s.len() <= 64
-        && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        && !s.as_bytes()[0].is_ascii_digit()
-        && !s.starts_with("CARGO")
-        && !s.starts_with("RUSTC")
-        && !s.starts_with("MEK")
-        && !FORBIDDEN_ENV.contains(&s)
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && s.as_bytes()[0].is_ascii_uppercase()
+        && !upper.starts_with("CARGO")
+        && !upper.starts_with("RUSTC")
+        && !upper.starts_with("MEK")
+        && !FORBIDDEN_ENV.contains(&upper.as_str())
 }
 
 /// A path or glob below the workspace: relative, no `.` or `..` part, and only characters a path needs.
@@ -406,7 +412,7 @@ impl Options<'_> {
         for (name, value) in fields {
             if !env_name(name) {
                 return Err(self.refuse(&format!(
-                    "`env` can't set {name:.100}: a name is upper case, and not CARGO*, RUSTC*, MEK*, PATH, HOME, RUSTFLAGS or LD_PRELOAD"
+                    "`env` can't set {name:.100}: a name starts upper case, and is not CARGO*, RUSTC*, MEK*, PATH, HOME, RUSTFLAGS or LD_PRELOAD"
                 )));
             }
             match value.as_str() {
@@ -591,6 +597,8 @@ mod tests {
         );
         assert_eq!(cmd.prepare[1], words(&["rustup", "target", "add", "aarch64-apple-darwin"]));
         assert_eq!(cmd.env.get("LIBSQLITE3_SYS_USE_PKG_CONFIG").map(String::as_str), Some("1"));
+        let cc = run("lint", json!({"env": {"CC_aarch64_apple_darwin": "clang"}})).expect("cc");
+        assert_eq!(cc.env.get("CC_aarch64_apple_darwin").map(String::as_str), Some("clang"));
     }
 
     #[test]
@@ -694,6 +702,8 @@ mod tests {
             ("test", json!({"env": {"RUSTFLAGS": "-C x"}})),
             ("test", json!({"env": {"CARGO_HOME": "/x"}})),
             ("test", json!({"env": {"lower": "x"}})),
+            ("test", json!({"env": {"Path": "/x"}})),
+            ("test", json!({"env": {"Cargo_home": "/x"}})),
             ("test", json!({"env": {"PROXY": "http://x"}})),
             ("lint", json!({"target": "riscv64gc-unknown-linux-gnu"})),
             ("lint", json!({"target": "x86_64-pc-windows-msvc"})),
@@ -733,6 +743,7 @@ mod tests {
             ("command", json!("test")),
             ("configs", json!(["ci"])),
             ("env", json!({"X": "1"})),
+            ("exclude", json!(["t/skip.sh"])),
             ("features", json!(["f"])),
             ("files", json!(["a.rs"])),
             ("filter", json!("test(a)")),

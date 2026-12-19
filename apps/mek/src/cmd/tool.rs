@@ -19,8 +19,13 @@ pub(crate) enum Command {
         #[arg(long = "tool")]
         tools: Vec<String>,
     },
-    /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`).
-    ShellTest { patterns: Vec<String> },
+    /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`),
+    /// except those an `--exclude` glob matches.
+    ShellTest {
+        patterns: Vec<String>,
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+    },
     /// `python3 -I -m unittest discover -s <dir>` for each directory.
     PythonTest {
         #[arg(required = true)]
@@ -69,7 +74,7 @@ pub(crate) enum Command {
 pub(crate) fn run(command: Command) -> anyhow::Result<()> {
     let code = match command {
         Command::ShellLint { tools } => shell_lint(Path::new("."), &tools)?,
-        Command::ShellTest { patterns } => shell_test(Path::new("."), &patterns)?,
+        Command::ShellTest { patterns, exclude } => shell_test(Path::new("."), &patterns, &exclude)?,
         Command::PythonTest { dirs } => python_test(&dirs)?,
         Command::Coverage { floor, runs } => coverage(floor, &runs)?,
         Command::Features { runs } => features(&runs)?,
@@ -103,7 +108,9 @@ fn exit_of(status: ExitStatus) -> i32 {
 }
 
 /// The shell tools, in the order they run, and whether each applies when not named.
-const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
+const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint", "typos", "lychee"];
+
+const TYPOS_CONFIGS: &[&str] = &["typos.toml", "_typos.toml", ".typos.toml"];
 
 const YAMLLINT_CONFIGS: &[&str] = &[".yamllint", ".yamllint.yml", ".yamllint.yaml"];
 
@@ -116,6 +123,8 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
     }
     let workflows = root.join(".github/workflows").is_dir();
     let yaml_config = YAMLLINT_CONFIGS.iter().any(|c| root.join(c).is_file());
+    let typos_config = TYPOS_CONFIGS.iter().any(|c| root.join(c).is_file());
+    let lychee_config = root.join("lychee.toml").is_file();
     let tools: Vec<&str> = if named.is_empty() {
         SHELL_TOOLS
             .iter()
@@ -123,6 +132,8 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
             .filter(|t| match *t {
                 "actionlint" | "zizmor" => workflows,
                 "yamllint" => yaml_config,
+                "typos" => typos_config,
+                "lychee" => lychee_config,
                 _ => true,
             })
             .collect()
@@ -139,6 +150,10 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
             "shfmt" => vec!["shfmt", "-d"],
             "actionlint" => vec!["actionlint"],
             "zizmor" => vec!["zizmor", "--offline", "--no-progress", ".github/workflows"],
+            "typos" => vec!["typos"],
+            // Offline: the job has no network, so only links within the repository are checked (lychee.toml's
+            // other settings still apply).
+            "lychee" => vec!["lychee", "--offline", "--no-progress", "."],
             _ => vec!["yamllint", "--strict", "."],
         };
         if matches!(*tool, "shellcheck" | "shfmt") {
@@ -322,12 +337,12 @@ fn status(root: &Path, argv: &[&str]) -> anyhow::Result<bool> {
 /// Directories no test lives in, and that can be large.
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
 
-fn shell_test(root: &Path, patterns: &[String]) -> anyhow::Result<i32> {
+fn shell_test(root: &Path, patterns: &[String], exclude: &[String]) -> anyhow::Result<i32> {
     let default = ["scripts/*.test.sh".to_owned()];
     let patterns = if patterns.is_empty() { &default[..] } else { patterns };
     let mut files = Vec::new();
     walk(root, root, &mut |path| {
-        if patterns.iter().any(|p| glob(p, path)) {
+        if patterns.iter().any(|p| glob(p, path)) && !exclude.iter().any(|p| glob(p, path)) {
             files.push(path.to_owned());
         }
     })?;
@@ -629,10 +644,12 @@ mod tests {
         std::fs::create_dir_all(root.join("target/scripts")).expect("dirs");
         std::fs::write(root.join("scripts/ci/test-ok.sh"), "exit 0\n").expect("write");
         std::fs::write(root.join("target/scripts/test-skipped.sh"), "exit 1\n").expect("write");
-        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 0);
+        let all = ["scripts/**/test-*.sh".to_owned()];
+        assert_eq!(shell_test(root, &all, &[]).expect("ran"), 0);
         std::fs::write(root.join("scripts/test-bad.sh"), "exit 3\n").expect("write");
-        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 1);
-        assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()]).expect("ran"), 2);
+        assert_eq!(shell_test(root, &all, &[]).expect("ran"), 1);
+        assert_eq!(shell_test(root, &all, &["scripts/test-bad.sh".to_owned()]).expect("ran"), 0);
+        assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()], &[]).expect("ran"), 2);
     }
 
     #[test]

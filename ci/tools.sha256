@@ -26,3 +26,5 @@ d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  cargo-nextest-
 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  zizmor-1.33.1-x86_64-unknown-linux-gnu.tar.gz
 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf  shfmt_v3.14.1_linux_amd64
 1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff  cargo-llvm-cov-0.9.2-x86_64-unknown-linux-gnu.tar.gz
+e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681  typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz
+1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  lychee-0.24.2-x86_64-unknown-linux-gnu.tar.gz
