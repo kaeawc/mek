@@ -48,6 +48,17 @@ pub(crate) const TARGETS: &[&str] =
 /// CI does with `XWIN_ACCEPT_LICENSE`.
 const XWIN: &str = "x86_64-pc-windows-msvc";
 
+/// What cargo-xwin keeps of the MSVC CRT and Windows SDK, relative to the job's home: `cargo xwin cache xwin` took
+/// 1,064 s of a 20-minute Windows lint on a machine without it (simee, 2026-12-19), so it goes in the fetch phase's cache.
+const XWIN_CACHE: &str = ".cache/cargo-xwin";
+
+/// The fetch phase's cache a command's `prepare` gains from, beyond the crates: the directories it keeps, relative to
+/// the job's home, and the commands that fill them, which make its key. `None` when only cargo's own downloads.
+pub(crate) fn kept(prepare: &[Vec<String>]) -> Option<(Vec<&'static str>, Vec<Vec<String>>)> {
+    let xwin = words(&["cargo", "xwin", "cache", "xwin"]);
+    prepare.contains(&xwin).then(|| (vec![XWIN_CACHE], vec![xwin]))
+}
+
 /// The tools `shellLint` runs, in order; `tools` picks some of them.
 pub(crate) const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
 
@@ -655,6 +666,7 @@ mod tests {
             "cargo xwin clippy --locked --offline --all-targets --workspace --no-default-features --target x86_64-pc-windows-msvc -- -D warnings"
         );
         assert_eq!(cmd.prepare.last(), Some(&words(&["cargo", "xwin", "cache", "xwin"])));
+        assert_eq!(kept(&cmd.prepare).map(|(paths, _)| paths), Some(vec![XWIN_CACHE]), "the SDK is kept between machines");
         assert_eq!(cmd.env.get("XWIN_ACCEPT_LICENSE").map(String::as_str), Some("1"));
         let arm = run("lint", json!({"target": "aarch64-unknown-linux-gnu"})).expect("arm");
         assert!(arm.argv.starts_with(&words(&["cargo", "clippy"])));

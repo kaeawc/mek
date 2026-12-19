@@ -2138,6 +2138,37 @@ mod tests {
         }
     }
 
+    /// A Windows lint keeps cargo-xwin's SDK in the fetch phase's cache, read from the pull request's level then
+    /// main's and written to its own; a Linux lint has nothing to keep beyond the crates.
+    #[tokio::test]
+    async fn a_windows_lint_keeps_its_sdk_in_the_fetch_cache() {
+        let program = "await lint({ target: \"x86_64-pc-windows-msvc\" }); await lint();";
+        let mut app = pipeline_app(program, &lockfile("three"));
+        let env = |name: &str| {
+            Some(
+                match name {
+                    "MEK_CACHE_ENDPOINT" => "https://acct.r2.cloudflarestorage.com",
+                    "MEK_CACHE_BUCKET" => "mek-cache",
+                    _ => "x",
+                }
+                .to_owned(),
+            )
+        };
+        app.worker.fetch_cache = Some(Arc::new(mek_machines::store::Bucket::from_env(env).expect("a bucket")));
+        let machines = Arc::new(Machined { ending: None, specs: std::sync::Mutex::default() });
+        app.worker.machines = Some(machines.clone());
+        app.deliver("opened");
+        app.work().await;
+        let specs = mek_core::clock::lock(&machines.specs).clone();
+        let windows = specs.iter().map(|(_, s)| s).find(|s| s.argv.contains(&"xwin".to_owned())).expect("the Windows lint");
+        let cache = windows.fetch.cache.as_ref().expect("a cache");
+        assert_eq!(cache.paths, [".cache/cargo-xwin"]);
+        assert_eq!(cache.levels.len(), 2, "its own level, then main's");
+        assert!(cache.put.as_ref().is_some_and(|put| put.manifest.contains("/pr-5/")), "written to its own level");
+        let linux = specs.iter().map(|(_, s)| s).find(|s| !s.argv.contains(&"xwin".to_owned())).expect("the Linux lint");
+        assert!(linux.fetch.cache.is_none());
+    }
+
     /// An `on` mek doesn't know is refused at the call; one it knows but has no machines for is red.
     #[tokio::test]
     async fn test_on_an_unknown_or_missing_place_says_so() {
