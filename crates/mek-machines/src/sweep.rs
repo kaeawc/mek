@@ -80,7 +80,7 @@ mod tests {
     use crate::provider::{Job, Provider};
 
     fn job(id: &str) -> Job {
-        Job { id: id.to_owned(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_mins(10), env: Vec::new() }
+        Job { id: id.to_owned(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_mins(10), env: Vec::new(), pool: None }
     }
 
     fn open(ids: &[&str]) -> impl FnOnce() -> std::future::Ready<Result<BTreeSet<String>, Infallible>> {

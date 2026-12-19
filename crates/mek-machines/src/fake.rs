@@ -193,7 +193,7 @@ mod tests {
     use super::*;
 
     fn job() -> Job {
-        Job { id: "j1".into(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_hours(1), env: Vec::new() }
+        Job { id: "j1".into(), size: Size::PERFORMANCE_2X, time_limit: Duration::from_hours(1), env: Vec::new(), pool: None }
     }
 
     #[test]

@@ -1459,7 +1459,13 @@ async fn mek_runner_claims_a_job_and_refuses_a_strangers_repository() {
     };
     let posted = board.post(spec);
     let env = vec![("MEK_URL".to_owned(), server.url("http", "")), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
-    let job = mek_machines::Job { id: "aaaaaaa9".to_owned(), size: mek_machines::Size::OWN, time_limit: Duration::from_secs(60), env };
+    let job = mek_machines::Job {
+        id: "aaaaaaa9".to_owned(),
+        size: mek_machines::Size::OWN,
+        time_limit: Duration::from_secs(60),
+        env,
+        pool: None,
+    };
     let provider = mek_machines::RunnerProvider::new(runners, "acme");
     provider.start(&job).await.expect("queued");
     let report = posted.report(Duration::from_secs(30)).await.expect("a report");

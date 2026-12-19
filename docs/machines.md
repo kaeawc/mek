@@ -33,6 +33,34 @@ await bazel({
 });
 ```
 
+## Warm slots
+
+A clean machine builds everything: a cargo workspace's own crates as well as its dependencies. For a repository in
+`MEK_MACHINE_SLOTS` (`owner/name=count:gb`, [hosting.md](hosting.md)), a Fly job runs on a slot instead
+([#162](https://github.com/tinkworks/mek/issues/162), `crates/mek-machines/src/slots.rs`):
+
+- **A slot** is a machine and a volume of `gb` GB of its own, in `MEK_MACHINE_REGION`, made by the slot's first job
+  and named by it (`mek_slot` in the machine's metadata, `mek_<hash>_<n>` the volume, no snapshots). The volume is
+  mounted at `/cache` and `mek job` gets `MEK_JOB_CACHE=/cache`: `CARGO_HOME`, `CARGO_TARGET_DIR` and `RUSTUP_HOME`
+  are there, as on a [runner's slot](runners.md). The first job copies the image's toolchains in.
+- **The source** is a git checkout on the volume (`/cache/src`), moved to the job's commit instead of a tarball:
+  a tarball gives every file the commit's time and cargo would rebuild every crate, a checkout rewrites only the
+  files that changed. Its repository (`/cache/git`) is root's alone, partial (blobs as a checkout needs them), and
+  fetched with the job's token in git's environment, hooks off. On simee, 30 commits and 293 files apart, the move
+  took 2.0 s against 5.2 s for the tarball (2026-12-19, a cloud dev container); a slot's first checkout 6.7 s. The
+  job gets a `.git`. When git fails, the tarball.
+- **Between jobs** the machine is stopped, not removed. The next job updates its config (the job's environment,
+  with `skip_launch`) and starts it: the image is already on its host, and the build is warm. The rest of the
+  machine's disk starts clean every time.
+- **Busy or broken:** a job takes a free slot; with none, or when Fly refuses the slot's update or start, it gets a
+  clean machine. It never waits. A start that got no answer may be running the job, so it gets no second machine.
+- **Full:** at 80% of the volume, the job drops `target/` first and builds cold once.
+- **Whose:** only the named repository's jobs use its slots, so what one job leaves is read by the next of the same
+  repository. A fork never gets a machine.
+- **Paid for:** each job its own run, from its `start` event to the `exit` after it. The volumes every month, run
+  or not: Fly's $0.15 per GB, booked in the owner's budget when mek starts (`auto-mobile-oss/simee=2:100` is
+  $30 of a month).
+
 ## The image
 
 [ci/machine/Dockerfile](../ci/machine/Dockerfile), built by each deploy and named by `MEK_MACHINE_IMAGE`

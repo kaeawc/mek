@@ -101,7 +101,7 @@ mod tests {
         let r = app.clone().oneshot(req(Some(&auth), r#"{"free":0}"#)).await.expect("claim");
         assert_eq!(r.status(), StatusCode::OK);
         let provider = RunnerProvider::new(runners, "acme");
-        let job = Job { id: "j1".to_owned(), size: Size::OWN, time_limit: Duration::from_secs(60), env: vec![] };
+        let job = Job { id: "j1".to_owned(), size: Size::OWN, time_limit: Duration::from_secs(60), env: vec![], pool: None };
         assert_eq!(provider.start(&job).await.expect("queued"), MachineId("j1".to_owned()));
         let r = app.oneshot(req(Some(&auth), r#"{"free":1,"running":[]}"#)).await.expect("claim");
         assert_eq!(r.status(), StatusCode::OK);
