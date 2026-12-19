@@ -34,11 +34,17 @@ style{display:none!important}
             kept = { chunk, html: text.slice(path.length + chunk.length + 2) };
         }
     } catch {}
-    // The variant loader.js will pick, as far as it can be told without waiting on the GPU.
-    const forced = (query.get('renderer') || '').toLowerCase();
-    let fellBack = false;
-    try { fellBack = sessionStorage.getItem('rune:gpu-fallback-webgl') === '1'; } catch {}
-    const variant = forced.startsWith('webgl') || (!forced && (fellBack || !navigator.gpu)) ? build.webgl : build.webgpu;
+    // The variant loader.js will pick, as far as it can be told without waiting on the GPU: its
+    // `?renderer=` override, its fallback marker, then the variant it picked last time here, since a
+    // browser can offer `navigator.gpu` and still have no adapter.
+    const forced = (query.get('renderer') || '').trim().toLowerCase();
+    let webgl = !navigator.gpu;
+    try {
+        webgl ||= sessionStorage.getItem('rune:gpu-fallback-webgl') === '1' || localStorage.getItem(build.key + '.variant') === 'webgl';
+    } catch {}
+    if (forced === 'webgpu') webgl = false;
+    if (forced === 'webgl' || forced === 'webgl2') webgl = true;
+    const variant = webgl ? build.webgl : build.webgpu;
     const link = (rel, href, as) => {
         const l = document.createElement('link');
         l.rel = rel;
@@ -58,7 +64,8 @@ style{display:none!important}
 <script type="module">
 import { bootRune } from './loader.js?v=<!-- mek:loader -->';
 try {
-    await bootRune();
+    const { variant } = await bootRune();
+    try { localStorage.setItem('mek.first-frame.variant', variant); } catch {}
 } catch (error) {
     const box = document.createElement('main');
     box.id = 'boot-error';
