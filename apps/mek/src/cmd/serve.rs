@@ -337,6 +337,15 @@ async fn machines(
     let entrypoint = ["/usr/local/bin/mek", "job", "--dir", "/work"].map(str::to_owned).to_vec();
     let region = var("MEK_MACHINE_REGION").unwrap_or_else(|| "iad".to_owned());
     let template = mek_machines::Template { image, region, entrypoint, cmd: Vec::new() };
+    // Stopped machines with the image on their host, for jobs with no slot: no 20 s pull on a fresh host.
+    let spares = match var("MEK_MACHINE_SPARES").map(|s| s.trim().parse::<u8>()) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => {
+            tracing::warn!("MEK_MACHINE_SPARES isn't a number from 0 to 255: no spare machines");
+            0
+        }
+    };
     let http = mek_client::HttpClient::new(mek_client::ClientOptions {
         timeout: std::time::Duration::from_secs(30),
         max_body: Some(mek_machines::fly::MAX_BODY),
@@ -344,12 +353,24 @@ async fn machines(
     })?;
     let provider = mek_machines::FlyProvider::new(http, clock.clone(), &app, &token, template)
         .map_err(|e| anyhow::anyhow!("MEK_MACHINE_APP or MEK_FLY_API_TOKEN: {e}"))?
-        .with_slots(Arc::new(mek_machines::slots::Slots::new(plans.clone())));
+        .with_slots(Arc::new(mek_machines::slots::Slots::new(plans.clone())))
+        .with_spares(spares);
     let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
     let dispatcher = mek_machines::dispatch::Dispatcher::new(provider, bookings, board, clock.clone(), ids, &server);
     let slotted: Vec<&String> = plans.keys().collect();
-    tracing::info!(app, server, ?slotted, "machines on Fly for pipelines' test()");
-    Ok(Some(Arc::new(Arc::new(dispatcher))))
+    tracing::info!(app, server, ?slotted, spares, "machines on Fly for pipelines' test()");
+    let dispatcher = Arc::new(dispatcher);
+    if spares > 0 {
+        let warming = dispatcher.clone();
+        tokio::spawn(async move {
+            let (warmed, failed) = warming.provider().prewarm().await;
+            for (spare, error) in failed {
+                tracing::warn!(spare, %error, "couldn't prewarm a spare machine");
+            }
+            tracing::info!(warmed, "spare machines prewarmed");
+        });
+    }
+    Ok(Some(Arc::new(dispatcher)))
 }
 
 /// The runner, and the client the internal route adds jobs with. They share the store, so a job

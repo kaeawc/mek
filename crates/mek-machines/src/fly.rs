@@ -11,6 +11,13 @@
 //! next job updates its config (the job's environment, with `skip_launch`) and starts it: no image to pull and a
 //! warm build. Its cost for a job is from that job's `start` event, its last, to the `exit` after it.
 //!
+//! Any other job takes a free **spare** when mek keeps some (`MEK_MACHINE_SPARES`): a machine with no volume,
+//! stopped between jobs like a slot's, whose host already has the machine image. A clean machine lands on any
+//! host, and on one that never pulled the image it waits about 20 s for it (simee, 2026-12-19); a spare's
+//! update to a newer image pulls only the changed layer, about 1 s. [`FlyProvider::prewarm`] makes the spares
+//! at start and moves them to the new image, so no job waits for either. A spare's root filesystem is the
+//! image's again at each start, so nothing of one job is left for the next.
+//!
 //! Each call is one request to `api.machines.dev`: start is a create, stop a stop, status a get
 //! (which carries the events). [`FlyProvider::machines_for`] is one list call, filtered by the
 //! job's id, for the sweep. The token goes in the `Authorization` header and nowhere else: it is
@@ -92,7 +99,15 @@ pub struct FlyProvider<H> {
     template: Template,
     api: String,
     slots: Option<std::sync::Arc<Slots>>,
+    /// The spare machines, as slots with no volume of the one pool [`SPARE_POOL`].
+    spares: Option<Slots>,
 }
+
+/// The pool every spare machine is a slot of.
+pub const SPARE_POOL: &str = "mek/spare";
+
+/// What a prewarm runs: nothing. Starting it pulls the image onto the spare's host, and it stops at once.
+const PREWARM: &str = "/bin/true";
 
 impl<H> std::fmt::Debug for FlyProvider<H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -122,7 +137,74 @@ impl<H: Http> FlyProvider<H> {
         let scheme = if token.starts_with("FlyV1 ") || token.starts_with("Bearer ") { "" } else { "Bearer " };
         let mut auth = HeaderValue::from_str(&format!("{scheme}{token}")).map_err(|_| ConfigError::Token)?;
         auth.set_sensitive(true);
-        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned(), slots: None })
+        Ok(FlyProvider { http, clock, app: app.to_owned(), auth, template, api: API.to_owned(), slots: None, spares: None })
+    }
+
+    /// Keeps `count` spare machines for jobs with no slot (none when 0).
+    #[must_use]
+    pub fn with_spares(mut self, count: u8) -> Self {
+        if count > 0 {
+            let plan = slots::Plan { count: count.min(slots::MAX_COUNT), gb: 0 };
+            self.spares = Some(Slots::new(std::iter::once((SPARE_POOL.to_owned(), plan)).collect()));
+        }
+        self
+    }
+
+    /// Makes the spares Fly doesn't have yet and moves the stopped ones to the template's image, each by starting
+    /// it on a command that does nothing: its host pulls the image now, not when a job is waiting. Best effort,
+    /// once at start: a spare that can't be made or moved is left, and a job takes it or a clean machine. Holds
+    /// every spare while it runs, so a job meanwhile gets a clean machine. Gives how many it warmed and what failed.
+    pub async fn prewarm(&self) -> (u32, Vec<(String, ProviderError)>) {
+        let Some(spares) = &self.spares else { return (0, Vec::new()) };
+        let (mut warmed, mut failed) = (0_u32, Vec::new());
+        let mut held = Vec::new();
+        while let Some(taken) = spares.take(SPARE_POOL) {
+            let name = taken.name();
+            match self.prewarm_one(&name).await {
+                Ok(Some(id)) => {
+                    spares.placed(&taken, &id.0);
+                    warmed = warmed.saturating_add(1);
+                }
+                Ok(None) => {}
+                Err(e) => failed.push((name, e)),
+            }
+            held.push(taken);
+        }
+        for taken in &held {
+            spares.release(taken, false);
+        }
+        (warmed, failed)
+    }
+
+    /// Prewarms spare `name`: `Some` with its machine when it was made or moved, `None` when it is already on the
+    /// image or busy.
+    async fn prewarm_one(&self, name: &str) -> Result<Option<MachineId>, ProviderError> {
+        let job = Job {
+            id: format!("prewarm-{name}"),
+            size: Size::PERFORMANCE_8X,
+            time_limit: Duration::from_mins(1),
+            env: Vec::new(),
+            pool: None,
+        };
+        let mut config = self.config(&job, Some((name, None)))?;
+        config["init"] = json!({ "entrypoint": [PREWARM], "cmd": [] });
+        match self.slot_machine(name).await? {
+            None => self.create(json!({ "region": self.template.region, "config": config })).await.map(Some),
+            Some(m) if m.state() == State::Stopped && m.image() != Some(self.template.image.as_str()) => {
+                let id = MachineId(m.id.clone());
+                check_id(&id)?;
+                let a = self.call(Method::POST, &format!("/{id}"), Some(json!({ "config": config, "skip_launch": true }))).await?;
+                if a.status != 200 {
+                    return Err(ProviderError::Failed(format!("updating spare {id} answered {}", a.status)));
+                }
+                let a = self.call(Method::POST, &format!("/{id}/start"), None).await?;
+                if a.status != 200 {
+                    return Err(ProviderError::Failed(format!("starting spare {id} answered {}", a.status)));
+                }
+                Ok(Some(id))
+            }
+            Some(_) => Ok(None),
+        }
     }
 
     /// Gives the repositories of `slots` warm slots.
@@ -181,12 +263,13 @@ impl<H: Http> FlyProvider<H> {
         }
     }
 
-    fn create_body(&self, job: &Job, slot: Option<(&str, &str)>) -> Result<serde_json::Value, ProviderError> {
+    fn create_body(&self, job: &Job, slot: Option<(&str, Option<&str>)>) -> Result<serde_json::Value, ProviderError> {
         Ok(json!({ "region": self.template.region, "config": self.config(job, slot)? }))
     }
 
-    /// A machine's whole config for `job`; on a slot (its name and volume id), the volume mounted and kept.
-    fn config(&self, job: &Job, slot: Option<(&str, &str)>) -> Result<serde_json::Value, ProviderError> {
+    /// A machine's whole config for `job`; on a slot (its name and volume id), kept between jobs, with the volume
+    /// mounted when it has one (a spare has none).
+    fn config(&self, job: &Job, slot: Option<(&str, Option<&str>)>) -> Result<serde_json::Value, ProviderError> {
         let guest = guest(job.size).ok_or_else(|| ProviderError::Refused(format!("no Fly size {}", job.size.name)))?;
         let mut env = serde_json::Map::new();
         for (name, value) in &job.env {
@@ -209,8 +292,10 @@ impl<H: Http> FlyProvider<H> {
         if let Some((name, volume)) = slot {
             config["auto_destroy"] = json!(false);
             config["metadata"][slots::SLOT_KEY] = json!(name);
-            config["env"]["MEK_JOB_CACHE"] = json!(slots::MOUNT);
-            config["mounts"] = json!([{ "volume": volume, "path": slots::MOUNT }]);
+            if let Some(volume) = volume {
+                config["env"]["MEK_JOB_CACHE"] = json!(slots::MOUNT);
+                config["mounts"] = json!([{ "volume": volume, "path": slots::MOUNT }]);
+            }
         }
         Ok(config)
     }
@@ -248,12 +333,18 @@ impl<H: Http> FlyProvider<H> {
             None => self.slot_machine(&name).await.map_err(refused)?,
         };
         let Some(m) = found else {
+            if taken.gb == 0 {
+                return self.create(self.create_body(job, Some((&name, None)))?).await;
+            }
             let volume = self.slot_volume(&name, taken.gb, job.size).await.map_err(refused)?;
-            return self.create(self.create_body(job, Some((&name, &volume)))?).await;
+            return self.create(self.create_body(job, Some((&name, Some(&volume))))?).await;
         };
         let id = MachineId(m.id.clone());
         check_id(&id).map_err(refused)?;
-        let volume = m.volume().ok_or_else(|| ProviderError::Refused(format!("slot machine {id} has no volume")))?.to_owned();
+        let volume = match taken.gb {
+            0 => None,
+            _ => Some(m.volume().ok_or_else(|| ProviderError::Refused(format!("slot machine {id} has no volume")))?.to_owned()),
+        };
         if m.state() != State::Stopped {
             // The last job's machine stops once `mek job` has sent its report: wait for it, a little.
             let wait = format!("/{id}/wait?state=stopped&timeout=15&instance_id={}", m.instance_id);
@@ -262,7 +353,7 @@ impl<H: Http> FlyProvider<H> {
                 return Err(ProviderError::Refused(format!("slot machine {id} is busy")));
             }
         }
-        let update = json!({ "config": self.config(job, Some((&name, &volume)))?, "skip_launch": true });
+        let update = json!({ "config": self.config(job, Some((&name, volume.as_deref())))?, "skip_launch": true });
         // With `skip_launch`, an update that got no answer started nothing.
         let a = self.call(Method::POST, &format!("/{id}"), Some(update)).await.map_err(refused)?;
         if a.status != 200 {
@@ -335,6 +426,19 @@ impl<H: Http> Provider for FlyProvider<H> {
                 }
             }
         }
+        if let Some((spares, taken)) = self.spares.as_ref().and_then(|s| Some((s, s.take(SPARE_POOL)?))) {
+            match self.start_slot(job, &taken).await {
+                Ok(id) => {
+                    spares.placed(&taken, &id.0);
+                    return Ok(id);
+                }
+                Err(ProviderError::Refused(_) | ProviderError::Unknown(_)) => spares.release(&taken, true),
+                Err(e) => {
+                    spares.release(&taken, true);
+                    return Err(e);
+                }
+            }
+        }
         self.create(self.create_body(job, None)?).await
     }
 
@@ -343,6 +447,9 @@ impl<H: Http> Provider for FlyProvider<H> {
         // A slot's machine stops itself after its job; the slot is free for the next one, which waits for it.
         if let Some((slots, taken)) = self.slots.as_ref().and_then(|s| Some((s, s.of_machine(&id.0)?))) {
             slots.release(&taken, false);
+        }
+        if let Some((spares, taken)) = self.spares.as_ref().and_then(|s| Some((s, s.of_machine(&id.0)?))) {
+            spares.release(&taken, false);
         }
         let a = self.call(Method::POST, &format!("/{id}/stop"), None).await?;
         match a.status {
@@ -416,6 +523,8 @@ struct Machine {
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     #[serde(default)]
+    image: String,
+    #[serde(default)]
     metadata: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     guest: Option<Guest>,
@@ -466,6 +575,11 @@ struct Event {
 impl Machine {
     fn metadata(&self, key: &str) -> Option<&str> {
         self.config.as_ref()?.metadata.get(key).map(String::as_str)
+    }
+
+    /// The image its config names.
+    fn image(&self) -> Option<&str> {
+        self.config.as_ref().map(|c| c.image.as_str()).filter(|i| !i.is_empty())
     }
 
     fn volume(&self) -> Option<&str> {
@@ -773,6 +887,69 @@ mod tests {
         assert_eq!(config["metadata"], json!({ "mek_job": "job1", "mek_slot": name }));
         assert_eq!(config["env"]["MEK_JOB_CACHE"], json!("/cache"));
         assert_eq!(slots.take("o/r"), None, "the slot is busy until its machine is stopped");
+    }
+
+    fn spare(n: u8, state: &str, image: &str) -> serde_json::Value {
+        json!({
+            "id": format!("4d891de2f6658{n}"), "state": state, "instance_id": "01HSPR",
+            "config": { "image": image, "metadata": { "mek_slot": slots::name(SPARE_POOL, n) } },
+        })
+    }
+
+    #[test]
+    fn a_job_with_no_slot_takes_a_spare_with_no_volume_and_a_busy_spare_means_a_new_machine() {
+        let (fly, _, p) = provider();
+        let p = p.with_spares(1);
+        // The spare's first job: no spare on Fly yet, so one is made, kept after its job, with no volume.
+        fly.answer(200, json!([]));
+        fly.answer(200, json!({ "id": "4d891de2f66587", "state": "created" }));
+        assert_eq!(ready(p.start(&job())), Ok(MachineId("4d891de2f66587".to_owned())));
+        let sent = lock(&fly.sent).clone();
+        let config = &body(&sent[1])["config"];
+        assert_eq!(config["auto_destroy"], json!(false));
+        assert_eq!(config["metadata"]["mek_slot"], json!(slots::name(SPARE_POOL, 0)));
+        assert!(config.get("mounts").is_none() && config["env"].get("MEK_JOB_CACHE").is_none(), "{config}");
+        // Busy: the next job gets a new machine, which removes itself.
+        fly.answer(200, json!({ "id": "148e21ea7e5089", "state": "created" }));
+        assert_eq!(ready(p.start(&Job { id: "run1-other".to_owned(), ..job() })), Ok(MachineId("148e21ea7e5089".to_owned())));
+        assert_eq!(body(&lock(&fly.sent)[2])["config"]["auto_destroy"], json!(true));
+        // Stopped, the spare is free again: its next job updates it and starts it.
+        fly.answer(200, json!({}));
+        ready(p.stop(&MachineId("4d891de2f66587".to_owned()))).expect("stop");
+        fly.answer(200, spare(7, "stopped", "old"));
+        fly.answer(200, json!({}));
+        fly.answer(200, json!({}));
+        assert_eq!(ready(p.start(&Job { id: "run2-linux".to_owned(), ..job() })), Ok(MachineId("4d891de2f66587".to_owned())));
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(sent[5].1, "https://api.machines.dev/v1/apps/simee-runners/machines/4d891de2f66587");
+        assert_eq!(body(&sent[5])["config"]["env"]["MEK_JOB"], json!("run2-linux"));
+        assert_eq!(sent[6].1, "https://api.machines.dev/v1/apps/simee-runners/machines/4d891de2f66587/start");
+    }
+
+    #[test]
+    fn prewarm_makes_missing_spares_moves_stopped_ones_to_the_image_and_leaves_the_rest() {
+        let (fly, _, p) = provider();
+        let p = p.with_spares(3);
+        let image = "registry.fly.io/simee-runners@sha256:ab";
+        // Spare 0 is missing; 1 is stopped on an older image; 2 is on the image already.
+        fly.answer(200, json!([]));
+        fly.answer(200, json!({ "id": "4d891de2f66580", "state": "created" }));
+        fly.answer(200, json!([spare(1, "stopped", "old")]));
+        fly.answer(200, json!({}));
+        fly.answer(200, json!({}));
+        fly.answer(200, json!([spare(2, "stopped", image)]));
+        let (warmed, failed) = ready(p.prewarm());
+        assert_eq!((warmed, failed.len()), (2, 0));
+        let sent = lock(&fly.sent).clone();
+        assert_eq!(sent.len(), 6, "{:?}", sent.iter().map(|s| &s.1).collect::<Vec<_>>());
+        let made = &body(&sent[1])["config"];
+        assert_eq!(made["init"], json!({ "entrypoint": ["/bin/true"], "cmd": [] }), "it does nothing but pull");
+        assert_eq!(made["image"], json!(image));
+        assert_eq!(body(&sent[3])["skip_launch"], json!(true));
+        assert_eq!(sent[4].1, "https://api.machines.dev/v1/apps/simee-runners/machines/4d891de2f66581/start");
+        // All free again for jobs.
+        let spares = p.spares.as_ref().expect("spares");
+        assert!((0..3).all(|_| spares.take(SPARE_POOL).is_some()));
     }
 
     #[test]
