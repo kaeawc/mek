@@ -2688,9 +2688,9 @@ dependencies = [
 
 [[package]]
 name = "repo-rules"
-version = "0.4.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e60b8bd0688baa890578b073702afad303998260928f5a6e2fcc743a603b87"
+checksum = "edd1a0e58a2a4d4237d489b6de3159260062fe0b407679d2d66e72ade64d3bbf"
 dependencies = [
  "anyhow",
  "globset",
