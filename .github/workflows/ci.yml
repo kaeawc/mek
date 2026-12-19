@@ -8,6 +8,9 @@ name: CI
 #
 # Pushes to main share one concurrency group that never cancels: while a run goes, the newest push
 # waits and replaces any older waiting one. A pull request cancels its own superseded runs.
+#
+# A lower layer of a stack that `mek pr land` lands carries `Mek-Lands-Next: #<n>`: the next layer lands
+# right after it, so its push runs nothing and the top layer's run checks them all (docs/stacks.md).
 on:
   push:
     branches: [main]
@@ -33,6 +36,8 @@ env:
 jobs:
   # Job ids are the names of checks in ci-verdict.toml: `ci` compares what they did with the plan.
   rust:
+    if: >-
+      !(github.event_name == 'push' && contains(github.event.head_commit.message, 'Mek-Lands-Next: #'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -117,6 +122,8 @@ jobs:
 
   # Nothing here compiles the workspace.
   policy:
+    if: >-
+      !(github.event_name == 'push' && contains(github.event.head_commit.message, 'Mek-Lands-Next: #'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -159,7 +166,8 @@ jobs:
   # The one check to require: red unless each check the plan needs passed. A red push to main also
   # lists the merges since the last green one, and how to find the one that broke it.
   ci:
-    if: always()
+    if: >-
+      always() && !(github.event_name == 'push' && contains(github.event.head_commit.message, 'Mek-Lands-Next: #'))
     needs: [rust, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5

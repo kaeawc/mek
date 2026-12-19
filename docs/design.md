@@ -434,7 +434,7 @@ the dependency. A pull request's own level carries such a file to its next run t
 each job would close the first way, but not a process left behind, a shared directory or the second way.
 This rule needs none of that to be right. What mek answers itself, without a machine, is shared by everyone.
 
-It costs one run of main for each merge. At about 30 seconds on 8 CPUs that is 0.3 cents, an estimate from
+It costs one run of main for each merge, or for each stack that `mek pr land` lands ([stacks.md](stacks.md)). At about 30 seconds on 8 CPUs that is 0.3 cents, an estimate from
 Fly's price until it is measured. Other pull requests get main's answers once that run is done, not before. And
 a forged answer still counts in its own pull request: that run of main is what shows it.
 

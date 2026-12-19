@@ -19,6 +19,9 @@ permissions:
 
 jobs:
   bazel:
+    # A stack's lower layer: the top layer lands right after it, and its run covers this commit (docs/stacks.md).
+    if: >-
+      !(github.event_name == 'push' && contains(github.event.head_commit.message, 'Mek-Lands-Next: #'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
