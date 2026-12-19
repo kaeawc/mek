@@ -1,0 +1,77 @@
+# Stacks: check each layer once, land them all at once
+
+A stack is pull requests on each other's branches: the bottom one on the default branch, each next one on the
+branch of the one below. The owner's direction (2026-12-19): get every layer green, then land them all at once,
+and never run a check again only because the changes are stacked or queued. Anyone can run `mek pr land`, a
+person or an agent, and mek decides it the same way every time, from its own verdict and what its tools know.
+
+## What it cost before
+
+The stack of #344 and #346 ran `ci.yml` six times where three would have done (twelve workflow runs, counting
+`bazel.yml`):
+
+| Run | Why | Needed |
+| --- | --- | --- |
+| #344 at its head | its own check | yes |
+| #346 at its first head | its own check | yes |
+| #346 after "Merge nav-defaults into nav-views" | #344 had merged main in | no: nothing of #346 changed |
+| #346 after "Merge main into nav-views" | #344 had landed | no: GitHub had moved it to main, and its green `ci` held |
+| main after #344 landed | push to main | once for the stack |
+| main after #346 landed | push to main | the same |
+
+The ruleset requires `ci` on the pull request's head and not that the branch is up to date with main, so a
+layer that GitHub moves onto main after the one below lands keeps its green check. Restacking only made new
+heads, and new heads ran everything again.
+
+## `mek pr stack` and `mek pr land` (built)
+
+- `mek pr stack N` finds N's stack through GitHub. Going down, it follows the branch each pull request is on to
+  the one open pull request with that branch, until it reaches the default branch. Going up, it follows the one
+  open pull request on the top layer's branch. A fork's branch is never a layer, and neither is a branch that
+  two pull requests share. Each layer's checks count with the checks the default branch requires, where it
+  lands, even while it is on another branch, which requires none. The checks ran on the layer's own branch: if
+  main moved since, what lands is main's newest files with the stack's, as for any pull request whose branch
+  needn't be up to date (main's own run shows it). A draft, a conflict or a rule of the branch it is on holds
+  the layer too. A layer is also checked to have the layer below's
+  head in it (GitHub's compare): if it doesn't, its checks never saw what will land under it.
+- `mek pr land N` lands every layer up to N, bottom first, or nothing. First a pure function (`plan` in
+  `crates/mek-cli/src/table/land.rs`) decides from the stack and each layer's verdict alone, so the same facts
+  always give the same answer. A property test checks that the answer is all or nothing, and the same each
+  time. Then each layer is squash-merged with `sha` set to the head that was judged, so a push in between makes
+  GitHub merge nothing. The next layer is moved onto the default branch, and the same happens to it. Nothing is
+  pushed, so no check runs again. GitHub answers 405 for a moment after a move; mek asks again, up to five
+  times, three seconds apart.
+- The verdict is `pr checks`' verdict: every check on the head passed, nothing still runs, and every required
+  check is there. Where mek's App posts its `mek` check, that check is part of the verdict, and so is
+  everything mek's verdict already holds (below).
+
+Working rule, for people and agents: don't merge the layer below, or main, into a stacked branch unless GitHub
+reports a conflict. Land with `mek pr land`.
+
+## What mek's verdict draws on
+
+The verdict a layer lands on is one answer for its files, made from facts mek can show:
+
+- **Its own jobs, reused by inputs** (`crates/mek-runs`): a job whose inputs are the same as an earlier passed
+  job's takes that answer without a machine.
+- **reseetz**: a job run on the owner's machine, signed with the reseetz key, counts for the platform-neutral
+  functions when the repository's `trust` is `local` (#321, #323).
+- **grotz**: Bazel actions that main or the owner's machine already ran are hits in grotz's action cache, so a
+  build or test job that has to run does only what changed.
+- **tot**: its classifiers give mek a score with features and a threshold, never a retry. A test named flaky
+  is shown with its evidence, and stays red.
+- **Internal checks** with no machine: `plan`, `lockRules`, `repoRules`, `provenance`.
+
+## Next
+
+1. **Judge every layer as it will land.** mek judges only pull requests into the default branch today, so a
+   layer has no `mek` check until it is moved. mek will judge layer k on the default branch with layers 1 to k
+   merged, which is the commit that landing makes as long as main doesn't move.
+2. **Share answers down a stack.** A machine's answer from a pull request is that pull request's alone
+   ([design.md](design.md#who-may-write-the-cache)), because a dependency can leave a file that a later job
+   uses. A layer whose head has the layer below's head in it runs all of that layer's code anyway, so it may
+   take that layer's answers with the same inputs: same repository only, never a fork.
+3. **One run of main for a landed stack, not one per layer.** When main moves while a stack waits, only jobs
+   whose inputs changed run again, once, for the top of the stack.
+4. **The app**: the change page shows its stack, each layer's verdict and which jobs were reused and from where,
+   with one Land button (`change.land`).

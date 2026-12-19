@@ -507,6 +507,7 @@ pub fn button(id: &'static str, p: &Pal, kind: Btn) -> El {
 pub const NAVIGATES: &[&str] = &[
     "change.diff",
     "change.list",
+    "change.stack",
     "ci.log",
     "ci.runs",
     "ci.view",

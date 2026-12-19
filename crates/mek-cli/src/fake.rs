@@ -193,7 +193,7 @@ pub(crate) mod script {
     use crate::backend::{Backend, BoxFut};
     use crate::error::Error;
     use crate::host::Repository;
-    use crate::model::{Check, Checks, Filter, Job, Quota, Run, Runs, State};
+    use crate::model::{Check, Checks, Filter, Job, Quota, Run, Runs, Stack, State};
     use crate::table::{Context, Limits};
     use crate::text::Text;
     use mek_core::clock::{Clock as _, Fake, lock};
@@ -223,6 +223,13 @@ pub(crate) mod script {
         /// The changes asked for, and what the host says to each one.
         pub(crate) changes: Arc<Mutex<Vec<String>>>,
         pub(crate) refuses: Option<Error>,
+        /// The stack every pull request is in, and the layers whose checks are red.
+        pub(crate) stack: Option<Stack>,
+        pub(crate) red: Vec<u64>,
+        /// How many merges GitHub refuses with a 405 before it takes one, as while it looks at a moved pull request.
+        pub(crate) not_yet: Mutex<usize>,
+        /// The pull requests whose merge GitHub refuses with a 409, as when a commit came after the judged one.
+        pub(crate) fails: Vec<u64>,
     }
 
     impl Script {
@@ -315,6 +322,49 @@ pub(crate) mod script {
                 skipped: self.skipped.clone(),
                 unknown: self.unknown.clone(),
             })))
+        }
+
+        fn stack<'a>(&'a self, _repo: &'a Repository, pull: u64) -> BoxFut<'a, Result<Stack, Error>> {
+            let found = self.stack.clone().filter(|s| s.layers.iter().any(|l| l.number == pull));
+            Box::pin(std::future::ready(found.ok_or(Error::NotFound { what: "reading the pull request", host: "github.com".into() })))
+        }
+
+        fn checks_into<'a>(&'a self, _repo: &'a Repository, pull: u64, into: &'a str) -> BoxFut<'a, Result<Checks, Error>> {
+            lock(&self.changes).push(format!("checks {pull} into {into}"));
+            let layer = self.stack.as_ref().and_then(|s| s.layers.iter().find(|l| l.number == pull));
+            let state = if self.red.contains(&pull) { State::Failed } else { State::Passed };
+            let check = Check { name: Text::line("ci"), state, detail: None, app: None, title: None, url: None };
+            Box::pin(std::future::ready(Ok(Checks {
+                commit: layer.map_or_else(|| Text::line(&"b".repeat(40)), |l| l.head.clone()),
+                title: Text::line("A title"),
+                checks: vec![check],
+                unfinished: vec![],
+                blocked: vec![],
+                held: vec![],
+                missing: vec![],
+                skipped: vec![],
+                unknown: vec![],
+            })))
+        }
+
+        fn retarget<'a>(&'a self, _repo: &'a Repository, pull: u64, into: &'a str) -> BoxFut<'a, Result<(), Error>> {
+            self.change(format!("retarget {pull} {into}"))
+        }
+
+        fn land<'a>(&'a self, _repo: &'a Repository, pull: u64, head: &'a str) -> BoxFut<'a, Result<Text, Error>> {
+            let mut not_yet = lock(&self.not_yet);
+            if *not_yet > 0 {
+                *not_yet -= 1;
+                let refused = Error::Status { what: "merging the pull request", host: "github.com".into(), status: 405 };
+                return Box::pin(std::future::ready(Err(refused)));
+            }
+            if self.fails.contains(&pull) {
+                let refused = Error::Status { what: "merging the pull request", host: "github.com".into(), status: 409 };
+                return Box::pin(std::future::ready(Err(refused)));
+            }
+            lock(&self.changes).push(format!("land {pull} {}", &head[..7]));
+            let done = self.refuses.clone().map_or_else(|| Ok(Text::line(&format!("{pull:0>40}"))), Err);
+            Box::pin(std::future::ready(done))
         }
 
         fn rerun<'a>(&'a self, repo: &'a Repository, run: u64, only_failed: bool) -> BoxFut<'a, Result<(), Error>> {
