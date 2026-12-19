@@ -60,6 +60,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         mirror: None,
         machines: None,
         places: std::collections::BTreeMap::new(),
+        fetch_cache: None,
     };
     (receiver, worker)
 }
@@ -105,6 +106,8 @@ pub struct Worker<S> {
     machines: Option<Arc<dyn crate::Machines>>,
     /// Where a machine function with `on` runs, by that name (`mac`).
     places: std::collections::BTreeMap<&'static str, Arc<dyn crate::Machines>>,
+    /// The bucket a fetch phase's cache is kept in (`bazel()`), when one is configured.
+    fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
 }
 
 /// What a look at a pull request came to.
@@ -178,6 +181,13 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_mirror(mut self, store: mek_git::Store) -> Self {
         self.mirror = Some(Arc::new(store));
+        self
+    }
+
+    /// Keeps the fetch phase's cache of a pipeline's `bazel()` in `bucket`.
+    #[must_use]
+    pub fn with_fetch_cache(mut self, bucket: mek_machines::store::Bucket) -> Self {
+        self.fetch_cache = Some(Arc::new(bucket));
         self
     }
 
@@ -692,6 +702,7 @@ impl<S: Sleeper> Worker<S> {
             mirror,
             machines: self.machines.clone(),
             places: self.places.clone(),
+            fetch_cache: self.fetch_cache.clone(),
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
@@ -1284,6 +1295,41 @@ mod tests {
             assert_eq!(&*mek_core::clock::lock(&fly.0), on_fly, "{options}");
             assert_eq!(&*mek_core::clock::lock(&mac.0), on_mac, "{options}");
         }
+    }
+
+    /// `bazel()` reads `.bazelversion` and the module files at the merge for its fetch phase, and refuses at
+    /// the call what mek can't run, with no job and no machine; its options are checked at the call too.
+    #[tokio::test]
+    async fn bazel_reads_the_module_files_and_refuses_an_unpinned_bazel() {
+        let program = "await bazel({ targets: [\"//ondevice/android:apks\"], configs: [\"android\"] });";
+        let mut app = pipeline_app(program, &lockfile("three"));
+        app.github.file_at(&sha(9), ".bazelversion", "0.0.1\n");
+        app.github.file_at(&sha(9), "MODULE.bazel", "module(name = \"x\")\ninclude(\"//a:b.MODULE.bazel\")\n");
+        app.github.file_at(&sha(9), "a/b.MODULE.bazel", "lock_file = \"//a:maven_install.json\",\n");
+        app.github.file_at(&sha(9), "a/maven_install.json", "{}");
+        let machines = Arc::new(Machined { ending: Some(mek_machines::job::Ending::Passed), specs: std::sync::Mutex::default() });
+        app.worker.machines = Some(machines.clone());
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek failure"], "no job for a call mek can't run");
+        assert!(app.summary("mek").contains("no pin for Bazel `0.0.1`"), "{}", app.summary("mek"));
+        assert!(mek_core::clock::lock(&machines.specs).is_empty(), "no machine for a job mek can't run");
+
+        for (call, why) in [
+            ("bazel({ targets: [\"--output_base=/\"] })", "isn't a target pattern"),
+            ("bazel({ targets: [\"//a\"], command: \"run\" })", "`build` or `test`"),
+            ("bazel({ targets: [] })", "no targets"),
+            ("bazel({ targets: [\"//a\"], on: \"mac\" })", "mek's own machines only"),
+        ] {
+            let app = pipeline_app(&format!("await {call};"), &lockfile("three"));
+            app.deliver("opened");
+            app.work().await;
+            assert!(app.summary("mek").contains(why), "{call}: {}", app.summary("mek"));
+        }
+        let app = pipeline_app("await bazel({ targets: [\"//a\"] });", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert!(app.summary("mek").contains("bazel: the repository has no "), "{}", app.summary("mek"));
     }
 
     /// An `on` mek doesn't know is refused at the call; one it knows but has no machines for is red.

@@ -274,6 +274,30 @@ pub fn bazel(ask: &BazelAsk) -> Result<Planned, Refused> {
 
 /// [`bazel()`] with the given pins.
 fn bazel_from(bazels: &[Pin], sdks: &[Pin], ask: &BazelAsk) -> Result<Planned, Refused> {
+    let steps = steps(ask)?;
+    let version = ask.version.trim();
+    let bazel = bazels.iter().find(|p| p.name == version).ok_or_else(|| Refused::Bazel(version.to_owned()))?;
+    let mut downloads = vec![bazel.download()];
+    for name in &ask.sdk {
+        let pin = sdks.iter().find(|p| p.name == name).ok_or_else(|| Refused::Sdk(name.clone()))?;
+        downloads.push(pin.download());
+    }
+    Ok(Planned { downloads, prepare: steps.prepare, argv: steps.argv, env: steps.env, paths: steps.paths })
+}
+
+/// What a Bazel job runs, without its downloads: everything but the version and the SDK packages' pins
+/// is checked here, so a pipeline's call can be refused before any file is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Steps {
+    pub prepare: Vec<Vec<String>>,
+    pub argv: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub paths: Vec<&'static str>,
+}
+
+/// The commands of a Bazel job, as [`bazel()`] runs them: `bazel fetch`, `bazel shutdown`, then the
+/// command with `--nofetch`.
+pub fn steps(ask: &BazelAsk) -> Result<Steps, Refused> {
     if !matches!(ask.command.as_str(), "build" | "test") {
         return Err(Refused::Command(ask.command.clone()));
     }
@@ -291,13 +315,6 @@ fn bazel_from(bazels: &[Pin], sdks: &[Pin], ask: &BazelAsk) -> Result<Planned, R
             return Err(Refused::Config(c.clone()));
         }
     }
-    let version = ask.version.trim();
-    let bazel = bazels.iter().find(|p| p.name == version).ok_or_else(|| Refused::Bazel(version.to_owned()))?;
-    let mut downloads = vec![bazel.download()];
-    for name in &ask.sdk {
-        let pin = sdks.iter().find(|p| p.name == name).ok_or_else(|| Refused::Sdk(name.clone()))?;
-        downloads.push(pin.download());
-    }
     let program = format!("{HOME}{BIN}/bazel");
     let common: Vec<String> =
         ask.configs.iter().map(|c| format!("--config={c}")).chain([format!("--repository_cache={HOME}{BAZEL_REPOSITORY_CACHE}")]).collect();
@@ -313,14 +330,12 @@ fn bazel_from(bazels: &[Pin], sdks: &[Pin], ask: &BazelAsk) -> Result<Planned, R
     // The flags go before `--`; with no network a fetch that was missed fails at once.
     argv.splice(2..2, ["--nofetch".to_owned()]);
     let mut env = BTreeMap::new();
-    if !ask.sdk.is_empty() {
-        env.insert("ANDROID_HOME".to_owned(), format!("{HOME}{ANDROID_HOME}"));
-    }
     let mut paths = vec![BAZEL_REPOSITORY_CACHE, BIN];
     if !ask.sdk.is_empty() {
+        env.insert("ANDROID_HOME".to_owned(), format!("{HOME}{ANDROID_HOME}"));
         paths.push(ANDROID_HOME);
     }
-    Ok(Planned { downloads, prepare, argv, env, paths })
+    Ok(Steps { prepare, argv, env, paths })
 }
 
 /// How long the fetch phase's cache URLs live: a job's whole limit, and the boot and fetch before it.

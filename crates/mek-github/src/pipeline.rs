@@ -16,6 +16,7 @@ use crate::time;
 use mek_core::clock::{Clock, lock};
 use mek_machines::Size;
 use mek_machines::dispatch::Done;
+use mek_machines::fetch;
 use mek_machines::job::{self as machine, Spec};
 use mek_runs::{Answer, Call, Ending, File as InputFile, Held, Inputs, Job, JobId, Kind, Outcome, Run, Source, Store, Timing};
 use psychoscript::{Data, DurableFunction, HostError, HostValue, Limits, ProgramOptions, Runtime};
@@ -48,6 +49,9 @@ const FUNCTIONS: &[(&str, &[&str])] = &[
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
 ];
+
+/// The most files a `bazel()` fetch phase's key reads: `MODULE.bazel` and what it includes.
+const MAX_BAZEL_FILES: usize = 32;
 
 /// The options every machine function ([`commands::MACHINE`]) takes besides its own.
 const MACHINE_OPTIONS: &[&str] = &["on", "when"];
@@ -638,6 +642,13 @@ pub(crate) struct Context<'a> {
     pub(crate) machines: Option<Arc<dyn Machines>>,
     /// Where a machine function with an `on` other than `fly` runs, by that name.
     pub(crate) places: BTreeMap<&'static str, Arc<dyn Machines>>,
+    /// The bucket a fetch phase's cache is kept in; `None`: jobs fetch everything every time.
+    pub(crate) fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
+}
+
+/// `path` below the workspace `dir`, or at the root when `dir` is empty.
+fn join(dir: &str, path: &str) -> String {
+    if dir.is_empty() { path.to_owned() } else { format!("{dir}/{path}") }
 }
 
 /// What the worker learned while the program ran.
@@ -701,8 +712,9 @@ impl Context<'_> {
         Ok((run, timing))
     }
 
-    /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so.
-    fn dispatch(&self, job: &Job) -> tokio::task::JoinHandle<Result<Done, String>> {
+    /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so. `prepared` is
+    /// its spec when the call already made it (`bazel()`'s, which reads files).
+    fn dispatch(&self, job: &Job, prepared: Option<Spec>) -> tokio::task::JoinHandle<Result<Done, String>> {
         let place = place(&job.arguments).unwrap_or_default();
         let machines = match place {
             None => self.machines.clone(),
@@ -723,15 +735,21 @@ impl Context<'_> {
         // A runner is the tenant's own: it costs mek nothing.
         let size = if place.is_some() { Size::OWN } else { Size::PERFORMANCE_8X };
         let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
-        let spec = Spec {
+        let spec = prepared.unwrap_or_else(|| self.spec(&job.function, &job.arguments, command));
+        tokio::spawn(machines.run(tenant, job.id.to_string(), size, spec))
+    }
+
+    /// A machine function's spec, from its command: the merge's tarball, in the call's workspace.
+    fn spec(&self, function: &str, arguments: &Value, command: commands::Command) -> Spec {
+        Spec {
             id: String::new(),
-            function: job.function.clone(),
+            function: function.to_owned(),
             source: machine::Source::Tarball {
                 url: format!("https://api.github.com/repos/{}/tarball/{}", self.repository, self.merge.as_str()),
                 token: self.github.token(),
                 commit: self.merge.as_str().to_owned(),
             },
-            workspace: workspace(&job.arguments).unwrap_or_default(),
+            workspace: workspace(arguments).unwrap_or_default(),
             // The network phase (the toolchain `rust-toolchain.toml` pins, the crates `Cargo.lock` names), then
             // the command with none: `commands` builds both from the call's options.
             prepare: command.prepare,
@@ -739,8 +757,71 @@ impl Context<'_> {
             argv: command.argv,
             env: command.env,
             time_limit_secs: command.limit_secs,
-        };
-        tokio::spawn(machines.run(tenant, job.id.to_string(), size, spec))
+        }
+    }
+
+    /// `bazel()`'s spec: its command with a fetch phase. It reads `.bazelversion`, `MODULE.bazel` and the module
+    /// files it includes at the merge, for Bazel's pin and the cache's key, so a call mek can't run (no pin for
+    /// its Bazel or SDK packages, no `MODULE.bazel`) is refused before any job is made of it.
+    async fn bazel_spec(&self, arguments: &Value) -> Result<Spec, String> {
+        if place(arguments)?.is_some() {
+            return Err("bazel: runs on mek's own machines only, as mek pins Bazel and the SDK for Linux".to_owned());
+        }
+        let command = commands::command("bazel", options_of(arguments))?;
+        let workspace = workspace(arguments)?;
+        let mut ask = commands::bazel_ask(options_of(arguments))?;
+        let files = self.bazel_files(&workspace).await?;
+        ask.version = files.get(&join(&workspace, ".bazelversion")).map_or_default(|v| String::from_utf8_lossy(v).trim().to_owned());
+        let planned = fetch::bazel(&ask).map_err(|refused| format!("bazel: {refused}"))?;
+        let key = fetch::key(&files, &planned.downloads, &planned.prepare);
+        let life = fetch::url_life(std::time::Duration::from_secs(command.limit_secs));
+        let cache = self.fetch_cache.as_deref().map(|bucket| match self.change.get("number").and_then(Value::as_u64) {
+            Some(number) => {
+                fetch::cache(bucket, &self.repository, fetch::Level::Pull(number), &key, &planned.paths, self.clock.unix(), life)
+            }
+            // Not a pull request (a merge group): main's level is read, and nothing is written.
+            None => fetch::Cache {
+                save: None,
+                ..fetch::cache(bucket, &self.repository, fetch::Level::Main, &key, &planned.paths, self.clock.unix(), life)
+            },
+        });
+        let mut spec = self.spec("bazel", arguments, command);
+        spec.fetch = fetch::Fetch { downloads: planned.downloads, cache };
+        Ok(spec)
+    }
+
+    /// The files at the merge that declare a Bazel fetch phase's downloads, by path from the repository's
+    /// root: `.bazelversion` and `MODULE.bazel` (both needed), `MODULE.bazel.lock`, and every file a module
+    /// file `include()`s or names as a `lock_file`, at most [`MAX_BAZEL_FILES`].
+    async fn bazel_files(&self, workspace: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        let mut files = BTreeMap::new();
+        let mut queue: Vec<(String, bool)> =
+            fetch::BAZEL_ROOT_FILES.iter().map(|f| (join(workspace, f), *f != "MODULE.bazel.lock")).collect();
+        while let Some((path, needed)) = queue.pop() {
+            if files.contains_key(&path) {
+                continue;
+            }
+            if files.len() >= MAX_BAZEL_FILES {
+                return Err(format!("bazel: more than {MAX_BAZEL_FILES} module files"));
+            }
+            let read = self
+                .file("reading a Bazel module file", self.merge, &path, MAX_TEXT)
+                .await
+                .map_err(|e| format!("bazel: reading {path}: {e}"))?;
+            let bytes = match read {
+                File::Bytes(bytes) => bytes.to_vec(),
+                File::Missing if !needed => continue,
+                File::Missing => return Err(format!("bazel: the repository has no {path}")),
+                File::TooLarge => return Err(format!("bazel: {path} is over {} MiB", MAX_TEXT >> 20)),
+            };
+            if path.ends_with("MODULE.bazel") {
+                for referenced in fetch::bazel_references(&String::from_utf8_lossy(&bytes)) {
+                    queue.push((join(workspace, &referenced), true));
+                }
+            }
+            files.insert(path, bytes);
+        }
+        Ok(files)
     }
 
     async fn answer(&self, call: Request, ran: &mut Ran) {
@@ -757,6 +838,16 @@ impl Context<'_> {
     async fn start(&self, function: &str, given: Option<Value>, ran: &mut Ran) -> Result<JobId, String> {
         let options = options_for(function);
         let checked = arguments(function, &options, given).and_then(|a| validate_call(function, &a).map(|()| a));
+        // `bazel()`'s spec reads the repository's module files: a call mek can't run is refused here, where the
+        // verdict says why.
+        let mut prepared = None;
+        let checked = match checked {
+            Ok(args) if function == "bazel" && !when_false_args(&args) => self.bazel_spec(&args).await.map(|spec| {
+                prepared = Some(spec);
+                args
+            }),
+            other => other,
+        };
         let call = match checked {
             Ok(args) => match self.inputs(function, &args).await {
                 Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs).map_err(|e| e.to_string()),
@@ -779,7 +870,7 @@ impl Context<'_> {
                     ran.reused = ran.reused.saturating_add(1);
                 }
                 if job.answer.is_none() && job.machine && !when_false(&job) && !ran.machines.contains_key(&id) {
-                    let running = self.dispatch(&job);
+                    let running = self.dispatch(&job, prepared);
                     ran.machines.insert(id, running);
                 }
                 ran.jobs.insert(id, job);
