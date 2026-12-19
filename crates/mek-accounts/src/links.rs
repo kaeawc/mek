@@ -157,7 +157,7 @@ mod tests {
         let sent = mail(&outbox).await;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].to.as_str(), "ada@example.com");
-        assert!(sent[0].text.contains("https://mek.example/app/account/verify#"), "{}", sent[0].text);
+        assert!(sent[0].text.contains("https://mek.example/account/verify#"), "{}", sent[0].text);
         assert!(!verified(&a).await);
         a.verify(&link(&sent[0])).await.expect("verify");
         assert!(verified(&a).await);
@@ -212,7 +212,7 @@ mod tests {
         a.reset_start("Ada@Example.com", NET).expect("asked");
         let sent = mail(&outbox).await;
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].text.contains("https://mek.example/app/account/reset#"), "{}", sent[0].text);
+        assert!(sent[0].text.contains("https://mek.example/account/reset#"), "{}", sent[0].text);
         let token = link(&sent[0]);
         assert!(matches!(a.reset(&token, "short").await, Err(Refused::Weak(_))));
         a.reset(&token, NEW).await.expect("the link survived the weak password");

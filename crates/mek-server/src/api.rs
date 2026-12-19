@@ -1,3 +1,4 @@
+use crate::account_pages;
 use crate::accounts;
 use crate::bodies::Unread;
 use crate::checks;
@@ -30,7 +31,12 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 /// People's accounts (`accounts`), only with `MEK_ACCOUNTS=on`.
 fn account_routes(app: Router<AppState>) -> Router<AppState> {
-    app.route("/api/account", get(accounts::current))
+    app.route("/account", get(account_pages::page))
+        .route("/account/", get(account_pages::page))
+        .route("/account/account.css", get(account_pages::style))
+        .route("/account/account.js", get(account_pages::script))
+        .route("/account/{*page}", get(account_pages::page))
+        .route("/api/account", get(accounts::current))
         .route("/api/account/2fa/off", post(accounts::two_factor_off))
         .route("/api/account/2fa/recovery", post(accounts::recovery_codes))
         .route("/api/account/2fa/totp", post(accounts::totp_start))
@@ -79,6 +85,8 @@ fn account_routes(app: Router<AppState>) -> Router<AppState> {
 ///   and `/reset`, `/term`, `/delete`, `/events`, the sessions under `/api/account/sessions`, the
 ///   passkey routes under `/api/account/passkey/` and `/api/account/passkeys`, and `GET /api/account`:
 ///   people's accounts and their session cookie, only with `MEK_ACCOUNTS=on` (`accounts`)
+/// - `GET /account/` and the pages under it: sign-up, sign-in and the security settings, over those
+///   routes, only with `MEK_ACCOUNTS=on` (`account_pages`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
 /// - `GET /app/` and `GET /app/{*path}` serve the app's web build, only with `mek serve --app-dir`

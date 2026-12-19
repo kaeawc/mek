@@ -22,8 +22,8 @@ mail is set up ([Mail](#mail)).
 5. **Devices and the security log**: every signed-in device with sign-out of one or all, every sign-in,
    failure and security change, an email for a sign-in from a new browser, and account deletion
    (migration `000020_account_security`). Built.
-6. **The app and the command line**: the sign-up, sign-in and security screens, and `mek auth login` by a
-   device code the person approves in the app (RFC 8628).
+6. **The pages and the command line**: the sign-up, sign-in and security pages ([Pages](#pages)), built;
+   and `mek auth login` by a device code the person approves on those pages (RFC 8628).
 
 ## How it is kept safe
 
@@ -105,7 +105,31 @@ mail is set up ([Mail](#mail)).
 `reset`, `term`, `passkeys/options`, `passkeys/add`, `passkeys/remove`, `passkey/challenge`,
 `passkey/signin`, `sessions/end`, `sessions/end-others` and `delete`, and `GET /api/account/passkeys`,
 `/api/account/sessions` and `/api/account/events`; the README's API table says what each answers. The
-links lead to `/app/account/verify#<token>` and `/app/account/reset#<token>`, the app's pages of step 6.
+links lead to `/account/verify#<token>` and `/account/reset#<token>`.
+
+## Pages
+
+`/account/` is mek's own pages, not the app's: one HTML page that draws sign-in, sign-up, a forgotten
+password, the mailed links and the security settings from its path, with its own script and style sheet
+(`crates/mek-server/src/account_pages/`). They aren't in the Rune app because they must work before
+anyone is signed in, and a passkey needs the browser's `navigator.credentials`, which the app can't call.
+
+- **The policy** lets the page run only its own script and style and talk only to its own origin; no
+  inline script, no library, nothing from another site, and no one may frame it. Text from the server goes
+  in as text, never as HTML (a test keeps `innerHTML` out). No `Referer` is sent.
+- **A mailed link's token** is after `#`: the page reads it, takes it out of the address bar at once, and
+  posts it. A reset link's token is kept for the tab only, so a password the rule refuses can be tried
+  again.
+- **Sudo mode**: a change that needs it asks for the password, a code or a passkey in a dialog, then runs
+  again.
+- **After sign-in** the page goes where `?next=` says, only if that is a path on mek's own site.
+- **The authenticator app** is set up from its key, shown in groups of four, or the `otpauth://` link on
+  the device that has the app; a QR code is a follow-up.
+
+**Opening them to others.** With Cloudflare Access set up as in [access.md](access.md), the application
+covers the whole domain, so only the owner reaches these pages. To let others sign up, add in Zero Trust an
+application for the paths `/account` and `/api/account` on mek's domain with a **Bypass** policy for
+**Everyone**: mek's own checks then apply, and `/`, `/app/` and `/admin/` stay the owner's.
 
 ## Change request or pull request
 
