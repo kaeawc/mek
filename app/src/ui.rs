@@ -142,6 +142,26 @@ pub fn tabs_on_top(f: Form) -> bool {
     f == Form::Phone || TABS_ON_TOP.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static TERM: std::cell::Cell<mek_ux::term::Term> = const { std::cell::Cell::new(mek_ux::term::Term::ChangeRequest) };
+}
+
+/// Sets the word for a proposed change for this frame's build: the person's ([`crate::State::term`]).
+pub fn set_term(term: mek_ux::term::Term) {
+    TERM.with(|c| c.set(term));
+}
+
+/// The word this frame says for a proposed change.
+pub fn term() -> mek_ux::term::Term {
+    TERM.with(std::cell::Cell::get)
+}
+
+/// A label of mek-ux's tables in the person's word (owner, 2026-12-19): "Changes" reads "Pull
+/// requests" to one who picked those. Every label that names a change goes through this.
+pub fn say(label: &'static str) -> &'static str {
+    term().say(label)
+}
+
 /// The height of the tab list's row at the top.
 pub const TAB_ROW_H: f32 = 48.0;
 
@@ -473,11 +493,12 @@ pub fn btn(key: String, text_label: &str, kind: Btn, p: &Pal) -> El {
 /// A button for an action of `ACTIONS`: its label, and a press that dispatches its id.
 pub fn button(id: &'static str, p: &Pal, kind: Btn) -> El {
     let a = action(id);
+    let label = say(a.label);
     let help = match a.key {
-        Some(k) => format!("{}  ·  {}  ·  {}", a.label, k, a.cli()),
-        None => format!("{}  ·  {}", a.label, a.cli()),
+        Some(k) => format!("{label}  ·  {k}  ·  {}", a.cli()),
+        None => format!("{label}  ·  {}", a.cli()),
     };
-    btn(format!("act-{id}"), a.label, kind, p).label(a.label).help(help).on_press(move |_: &mut State, tx: &mut Tx| tx.dispatch_action(id))
+    btn(format!("act-{id}"), label, kind, p).label(label).help(help).on_press(move |_: &mut State, tx: &mut Tx| tx.dispatch_action(id))
 }
 
 /// The actions on `surface`, behind one quiet "Actions" button.

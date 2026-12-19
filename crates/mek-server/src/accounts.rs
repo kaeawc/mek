@@ -26,6 +26,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mek_accounts::service::network;
 use mek_accounts::{Account, Accounts, Refused, SignIn, SignedIn};
+use mek_ux::term::Term;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -158,6 +159,27 @@ struct Credentials {
     password: String,
 }
 
+/// A sign-up: an address, a password, and the answer to its question, what the person calls a
+/// proposed change (`change-request` or `pull-request`), which they may leave for later.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SignUp {
+    email: String,
+    password: String,
+    term: Option<String>,
+}
+
+/// What the person calls a proposed change.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Pick {
+    term: String,
+}
+
+fn no_term() -> Response {
+    refuse(StatusCode::BAD_REQUEST, "malformed", "`term` is `change-request` or `pull-request`")
+}
+
 /// A code, an app's or a recovery code.
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -212,14 +234,18 @@ pub const CHALLENGE: &str = "__Host-mek_challenge";
 /// `POST /api/account/signup`.
 pub(crate) async fn sign_up(State(s): State<AppState>, request: HttpRequest) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
-    let (parts, sent) = match form::<Credentials>(request).await {
-        Ok((parts, sent)) => match credentials(sent) {
-            Some(sent) => (parts, sent),
-            None => return malformed(),
-        },
+    let (parts, sent) = match form::<SignUp>(request).await {
+        Ok((parts, sent)) => (parts, sent),
         Err(r) => return r,
     };
-    match api.accounts.sign_up(&sent.email, &sent.password, &network_of(api, &parts)).await {
+    let term = sent.term;
+    let Some(sent) = credentials(Credentials { email: sent.email, password: sent.password }) else { return malformed() };
+    let term = match term.as_deref().map(Term::parse) {
+        None => None,
+        Some(Some(t)) => Some(t),
+        Some(None) => return no_term(),
+    };
+    match api.accounts.sign_up_with(&sent.email, &sent.password, &network_of(api, &parts), term).await {
         Ok(()) => private(
             (
                 StatusCode::ACCEPTED,
@@ -424,6 +450,22 @@ pub(crate) async fn sign_out(State(s): State<AppState>, request: HttpRequest) ->
     r
 }
 
+/// `POST /api/account/term`: what the signed-in person calls a proposed change, from their settings
+/// or the question after sign-up.
+pub(crate) async fn set_term(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<Pick>(request).await {
+        Ok(got) => got,
+        Err(r) => return r,
+    };
+    let Some(term) = Term::parse(&sent.term) else { return no_term() };
+    let Some(token) = presented(&parts.headers, COOKIE) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first") };
+    match api.accounts.set_term(&token, term).await {
+        Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
 /// `GET /api/account`: the account, and its security as its person sees it.
 pub(crate) async fn current(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
@@ -433,12 +475,18 @@ pub(crate) async fn current(State(s): State<AppState>, headers: HeaderMap) -> Re
         Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "signed_out", "sign in first"),
         Err(r) => return refused(&r),
     };
+    let term = match api.accounts.term(&account).await {
+        Ok(term) => term,
+        Err(r) => return refused(&r),
+    };
     match api.accounts.security(&account, &session).await {
         Ok(sec) => {
             let mut body = shown(&account);
             body["twoFactor"] = sec.two_factor.into();
             body["recoveryCodesLeft"] = sec.recovery_left.into();
             body["sudo"] = sec.sudo.into();
+            // `null` until its person picks: the app asks then.
+            body["term"] = term.map(Term::id).into();
             private(Json(body).into_response())
         }
         Err(r) => refused(&r),
@@ -527,6 +575,34 @@ mod tests {
         assert_eq!(cookie_of(&out), "__Host-mek_session=");
         let after = send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie.clone())).await;
         assert_eq!(after.status, StatusCode::UNAUTHORIZED, "the session ended on the server, not only in the browser");
+    }
+
+    /// The sign-up's question, answered with the sign-up or after it, then changed in settings.
+    #[tokio::test]
+    async fn the_term_is_picked_at_sign_up_and_changed() {
+        let app = app();
+        let bad = r#"{"email": "ada@example.com", "password": "correct horse battery", "term": "merge request"}"#;
+        assert_eq!(send(&app, "/api/account/signup", Some(bad), browser).await.status, StatusCode::BAD_REQUEST);
+        let pr = r#"{"email": "ada@example.com", "password": "correct horse battery", "term": "pull-request"}"#;
+        assert_eq!(send(&app, "/api/account/signup", Some(pr), browser).await.status, StatusCode::ACCEPTED);
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let me = |app: axum::Router, cookie: String| async move {
+            send(&app, "/api/account", None, |b| b.header(header::COOKIE, cookie)).await.body["term"].clone()
+        };
+        assert_eq!(me(app.clone(), cookie.clone()).await, "pull-request");
+        let with = |cookie: String| move |b| browser(b).header(header::COOKIE, cookie);
+        let set = send(&app, "/api/account/term", Some(r#"{"term": "change-request"}"#), with(cookie.clone())).await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT);
+        assert_eq!(me(app.clone(), cookie.clone()).await, "change-request");
+        let wrong = send(&app, "/api/account/term", Some(r#"{"term": "pr"}"#), with(cookie.clone())).await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+        let signed_out = send(&app, "/api/account/term", Some(r#"{"term": "pull-request"}"#), browser).await;
+        assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
+
+        let grace = r#"{"email": "grace@example.com", "password": "correct horse battery"}"#;
+        assert_eq!(send(&app, "/api/account/signup", Some(grace), browser).await.status, StatusCode::ACCEPTED);
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(grace), browser).await);
+        assert_eq!(me(app.clone(), cookie).await, serde_json::Value::Null, "not asked yet: the app asks");
     }
 
     #[tokio::test]

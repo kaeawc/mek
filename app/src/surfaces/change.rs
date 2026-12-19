@@ -222,6 +222,6 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .gap(ui::sp::X4)
-        .child(ui::head(s, "Change", &format!("#{} Prorate invoices", s.number()), "change", &p))
+        .child(ui::head(s, ui::say("Change"), &format!("#{} Prorate invoices", s.number()), "change", &p))
         .child(ui::ask(s, "change", None, || ui::split(s, "change-body", main, side, 400.0, 520.0, false, &p), &p))
 }

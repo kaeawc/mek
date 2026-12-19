@@ -124,7 +124,7 @@ fn detail(s: &State, a: &Agent, p: &Pal) -> El {
         c = c.child(ui::kv("Waits on", a.waits, p));
     }
     if !a.change.is_empty() {
-        c = c.child(ui::kv("Change", a.change, p));
+        c = c.child(ui::kv(ui::say("Change"), a.change, p));
     }
     c.child(ui::kv_when("Last", ui::ago_min(a.last.1), a.last.0, p))
         .child(ui::section("agent-grant", &format!("Grant {} for {}", a.grant, a.owner), p))

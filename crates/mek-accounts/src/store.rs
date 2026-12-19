@@ -7,6 +7,7 @@ use crate::password::Hash;
 use crate::token::Digest;
 use mek_core::cache::BoxFut;
 use mek_core::clock::lock;
+use mek_ux::term::Term;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -172,6 +173,13 @@ pub trait Store: Send + Sync {
 
     /// Drops every link of `purpose` mailed for an account, as once one of them was used.
     fn drop_mail_tokens<'a>(&'a self, account: &'a str, purpose: Purpose) -> BoxFut<'a, Result<(), StoreError>>;
+
+    /// What the account calls a proposed change; `None` until its person picks (migration
+    /// `000018_account_term`).
+    fn term<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Option<Term>, StoreError>>;
+
+    /// Keeps what the account calls a proposed change, in place of any picked before.
+    fn set_term<'a>(&'a self, account: &'a str, term: Term) -> BoxFut<'a, Result<(), StoreError>>;
 }
 
 /// Accounts in memory, for tests and a server without a database: lost on a restart.
@@ -188,6 +196,7 @@ struct Mem {
     recovery: HashMap<String, Vec<Digest>>,
     challenges: HashMap<Digest, Challenge>,
     mail_tokens: HashMap<Digest, MailToken>,
+    terms: HashMap<String, Term>,
 }
 
 impl MemStore {
@@ -390,6 +399,21 @@ impl Store for MemStore {
             Ok(())
         })
     }
+
+    fn term<'a>(&'a self, account: &'a str) -> BoxFut<'a, Result<Option<Term>, StoreError>> {
+        Box::pin(async move { Ok(lock(&self.inner).terms.get(account).copied()) })
+    }
+
+    fn set_term<'a>(&'a self, account: &'a str, term: Term) -> BoxFut<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut m = lock(&self.inner);
+            if !m.accounts.contains_key(account) {
+                return Err(StoreError::Store(format!("no account {account}")));
+            }
+            m.terms.insert(account.to_owned(), term);
+            Ok(())
+        })
+    }
 }
 
 /// The store's contract, for the memory store here and Postgres in the e2e tests.
@@ -427,6 +451,21 @@ pub mod conformance {
         a_challenge_is_taken_once(store).await;
         a_mailed_link_is_taken_once_for_its_purpose(store).await;
         an_address_is_verified_once(store).await;
+        a_term_is_picked_and_changed(store).await;
+    }
+
+    /// No word until its person picks one; a new pick replaces the old, and never another account's.
+    pub async fn a_term_is_picked_and_changed(store: &dyn Store) {
+        use mek_ux::term::Term;
+        store.create(&account("t1a1", "rosalind@example.com")).await.expect("create");
+        store.create(&account("t1a2", "dorothy@example.com")).await.expect("create");
+        assert_eq!(store.term("t1a1").await.expect("read"), None);
+        store.set_term("t1a1", Term::PullRequest).await.expect("pick");
+        assert_eq!(store.term("t1a1").await.expect("read"), Some(Term::PullRequest));
+        store.set_term("t1a1", Term::ChangeRequest).await.expect("change");
+        assert_eq!(store.term("t1a1").await.expect("read"), Some(Term::ChangeRequest));
+        assert_eq!(store.term("t1a2").await.expect("read"), None, "another account's stays unpicked");
+        assert!(store.set_term("t1a9", Term::PullRequest).await.is_err(), "no account");
     }
 
     /// A link is taken once and only for what it was sent for; dropping an account's links of one

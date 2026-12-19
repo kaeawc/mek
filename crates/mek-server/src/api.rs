@@ -46,7 +46,7 @@ const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 ///   the token, never an agent's, only when `MEK_API_TOKENS` is set (`sessions`)
 /// - `POST /api/account/signup`, `/signin`, `/signin/code`, `/signout` and `/sudo`, the two-factor
 ///   routes under `/api/account/2fa/`, the mailed links' `/verify`, `/verify/resend`, `/reset/start`
-///   and `/reset`, and `GET /api/account`: people's accounts and their session cookie, only with
+///   and `/reset`, `/term`, and `GET /api/account`: people's accounts and their session cookie, only with
 ///   `MEK_ACCOUNTS=on` (`accounts`)
 /// - `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` and `.../status` answer a commit's checks in
 ///   GitHub's shapes, from mek's runs, only when `MEK_API_TOKENS` is set and there is a run store
@@ -135,6 +135,7 @@ pub fn router(state: AppState) -> Router {
             .route("/api/account/signout", post(accounts::sign_out))
             .route("/api/account/signup", post(accounts::sign_up))
             .route("/api/account/sudo", post(accounts::sudo))
+            .route("/api/account/term", post(accounts::set_term))
             .route("/api/account/verify", post(accounts::verify))
             .route("/api/account/verify/resend", post(accounts::verify_resend));
     }

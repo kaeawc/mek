@@ -143,10 +143,11 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     let p = ui::pal(s.dark(cx));
     let list = mine(s);
     let needs = list.iter().filter(|c| c.waits == Waits::You).count();
+    let term = s.term();
     let line = match needs {
-        0 => "No change waits on you.".to_string(),
-        1 => "1 change waits on you.".to_string(),
-        n => format!("{n} changes wait on you."),
+        0 => format!("No {} waits on you.", term.one()),
+        1 => format!("1 {} waits on you.", term.one()),
+        n => format!("{n} {} wait on you.", term.many()),
     };
     let sel = s.selected().min(list.len().saturating_sub(1));
     let open_n = list.iter().filter(|c| c.waits != Waits::Settled).count();
@@ -175,7 +176,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         rows = rows.child(sec);
     }
     let side = list.get(sel).map_or(col(), |c| detail(s, c, &p));
-    col().key("changes").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, "Changes", "", "changes", &p)).child(ui::ask_q(
+    col().key("changes").w_full().h_full().gap(ui::sp::X4).child(ui::head(s, ui::say("Changes"), "", "changes", &p)).child(ui::ask_q(
         s,
         "changes",
         Some(if needs > 0 { crate::choices::waiting(&line) } else { crate::choices::statement(&line, false) }),
