@@ -1320,6 +1320,41 @@ mod tests {
         assert!(summary.contains("this mek has no machines"), "{summary}");
     }
 
+    /// Machines that take their time: many turns of the scheduler before each answers "no answer".
+    #[derive(Default)]
+    struct Slow;
+
+    impl crate::Machines for Slow {
+        fn run(
+            &self,
+            _tenant: String,
+            _pool: Option<String>,
+            _job: String,
+            _size: mek_machines::Size,
+            _spec: mek_machines::job::Spec,
+        ) -> crate::Running {
+            Box::pin(async {
+                for _ in 0..1_000 {
+                    tokio::task::yield_now().await;
+                }
+                Err("slow".to_owned())
+            })
+        }
+    }
+
+    /// A quick job's check goes up while a machine job the program waited on first is still running.
+    #[tokio::test]
+    async fn a_quick_jobs_check_does_not_wait_for_a_machine() {
+        let mut app = pipeline_app("const t = test(); await Promise.all([t, lockRules()]);", &lockfile("three"));
+        app.worker.machines = Some(Arc::new(Slow));
+        app.deliver("opened");
+        app.work().await;
+        let named = app.named();
+        let at = |prefix: &str| named.iter().position(|n| n.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix} in {named:?}"));
+        assert!(at("mek / lockRules") < at("mek / test"), "{named:?}");
+        assert_eq!(named.last().map(String::as_str), Some("mek failure"), "the verdict last: {named:?}");
+    }
+
     /// `test({ on: "mac" })` runs on the tenant's runners, at no cost; no `on`, or `fly`, on mek's machines.
     #[tokio::test]
     async fn test_on_mac_runs_on_the_runners_and_fly_stays_the_default() {
