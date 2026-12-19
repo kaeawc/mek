@@ -63,11 +63,14 @@ highlight = "all"
 # Each needs a reason; remove the entry as soon as upstream converges.
 skip = [
     { crate = "getrandom@0.2", reason = "ring 0.17 uses 0.2" },
+    { crate = "hashbrown@0.14", reason = "rowan 0.18 (ra_ap_syntax, lintproto) pins 0.14; indexmap uses 0.17. Goes with lintproto when it moves to its own repository" },
     { crate = "getrandom@0.3", reason = "rand_core 0.9 (opentelemetry_sdk) uses 0.3" },
     { crate = "rand@0.9", reason = "opentelemetry_sdk 0.33 uses 0.9; tokio-postgres 0.7.18 uses 0.10 (older versions have RustSec advisories)" },
     { crate = "rand_core@0.9", reason = "same as rand@0.9" },
     { crate = "phf@0.13", reason = "tokio-postgres 0.7.19 uses 0.13; psychoscript (oxc) uses 0.14. Remove once tokio-postgres uses phf 0.14" },
     { crate = "phf_shared@0.13", reason = "same as phf@0.13" },
+    { crate = "rustc-hash@1", reason = "rowan 0.18 (ra_ap_syntax, lintproto) pins 1; oxc uses 2. Goes with lintproto when it moves out" },
+    { crate = "winnow@0.7", reason = "ra_ap_parser (lintproto) pins 0.7; toml uses 1. Goes with lintproto when it moves out" },
     { crate = "syn@2", reason = "proc-macro ecosystem mid-migration to syn 3 (serde/clap on 3; tokio-macros, thiserror, tracing on 2)" },
 ]
 

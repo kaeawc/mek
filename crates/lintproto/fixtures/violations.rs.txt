@@ -1,0 +1,100 @@
+// A library with one of each thing the prototype lints, and the same things done right. A line
+// ending in a tilde mark (two slashes, a tilde, the lint's name) is where that lint fires; no other
+// line may have a finding. The test compares the tool with the marks, and the fidelity script
+// compares real clippy with them.
+#![allow(dead_code, unused)]
+#![warn(clippy::dbg_macro, clippy::todo, clippy::unwrap_used, clippy::needless_return)]
+#![warn(clippy::redundant_field_names, clippy::too_many_arguments, clippy::type_complexity)]
+#![warn(unsafe_code)]
+
+pub struct P {
+    pub x: u8,
+}
+
+pub fn debugging(x: i32) -> i32 {
+    dbg!(x) //~ clippy::dbg_macro
+}
+
+pub fn unfinished() -> u8 {
+    todo!() //~ clippy::todo
+}
+
+pub fn unwraps(o: Option<u8>, r: Result<u8, ()>) -> u8 {
+    let a = o.unwrap(); //~ clippy::unwrap_used
+    let b = r.unwrap(); //~ clippy::unwrap_used
+    a + b + o.unwrap_or(0) + o.unwrap_or_default()
+}
+
+#[allow(clippy::unwrap_used)]
+pub fn unwrap_allowed(o: Option<u8>) -> u8 {
+    o.unwrap()
+}
+
+#[expect(clippy::unwrap_used, reason = "fixture")]
+pub fn unwrap_expected(o: Option<u8>) -> u8 {
+    o.unwrap()
+}
+
+pub fn eight(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {} //~ clippy::too_many_arguments
+
+pub fn seven(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8) {}
+
+pub trait T {
+    fn nine(&self, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8); //~ clippy::too_many_arguments
+}
+
+impl T for P {
+    fn nine(&self, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}
+}
+
+pub fn returns(x: u8) -> u8 {
+    return x; //~ clippy::needless_return
+}
+
+pub fn returns_branches(x: u8) -> u8 {
+    if x > 1 {
+        return 1; //~ clippy::needless_return
+    } else {
+        return 2; //~ clippy::needless_return
+    }
+}
+
+pub fn returns_arms(x: Option<u8>) -> u8 {
+    match x {
+        Some(v) => return v, //~ clippy::needless_return
+        None => 0,
+    }
+}
+
+pub fn early_return(x: u8) -> u8 {
+    if x > 1 {
+        return 1;
+    }
+    2
+}
+
+pub fn redundant(x: u8) -> P {
+    P { x: x } //~ clippy::redundant_field_names
+}
+
+pub fn shorthand(x: u8) -> P {
+    P { x }
+}
+
+pub fn complex(f: Vec<Vec<Box<dyn Fn(Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<Box<u8>>>>>>>) {} //~ clippy::type_complexity
+
+pub fn simple(f: Vec<Vec<u8>>, m: &std::collections::HashMap<String, Vec<u8>>) {}
+
+pub struct Field {
+    pub f: Vec<Vec<Box<dyn Fn(Vec<Vec<Vec<u8>>>) -> Vec<Vec<Vec<Box<u8>>>>>>>, //~ clippy::type_complexity
+}
+
+pub unsafe fn dangerous() {} //~ unsafe_code
+
+pub fn blocks() {
+    unsafe {} //~ unsafe_code
+}
+
+pub unsafe trait Marker {} //~ unsafe_code
+
+unsafe impl Marker for P {} //~ unsafe_code

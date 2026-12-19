@@ -21,6 +21,7 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//apps/mek:Cargo.toml",
+        "//crates/lintproto:Cargo.toml",
         "//crates/mek-accounts:Cargo.toml",
         "//crates/mek-classify:Cargo.toml",
         "//crates/mek-cli:Cargo.toml",
