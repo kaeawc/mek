@@ -158,6 +158,9 @@ pub struct Phases {
     /// Of `fetch_ms`, the source: a slot's checkout, or the tarball's download and unpacking.
     #[serde(default)]
     pub source_ms: u64,
+    /// Of `source_ms`, a box run's overlay: fetching its blobs and writing them over the source (#278).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overlay_ms: u64,
     /// Of `fetch_ms`, handing the files to the job's user and readying a slot's cache.
     #[serde(default)]
     pub ready_ms: u64,
@@ -172,6 +175,11 @@ pub struct Phases {
     pub save_ms: u64,
     /// The command.
     pub run_ms: u64,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The machine's last word on a job.

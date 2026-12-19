@@ -32,6 +32,15 @@ mek box run --size 16x-64gb --limit 45m -- cargo build --release
 5. The command line follows the log with `GET /api/v1/box/runs/{id}/log?from=N`, which waits up to
    8 s for more, and exits with the command's code (125 when the end is unknown).
 
+## Where the time goes
+
+`mek box run --trace` prints the run as a tree whose root is its wall time (#280): the command line's `diff`, `scan`,
+`upload` and `ask`, then `wait`, which holds mek's `start` (booking and the provider's calls, by kind), the `machine`
+(its report's `spec`, `fetch` with `source` and its `overlay`, `ready`, `restore`, `download`, `save`, and the
+`command`) and `settle`. Every span with children ends with an `unattributed` line, what its children don't cover:
+the machine's boot and its report's way back under `machine`, the log's way back under `wait`. So the tree always
+sums to the wall time, and a slow step shows up by name.
+
 ## Who may
 
 A developer signs in with `mek box login` (#284): GitHub's device flow for mek's App, approved on GitHub's own page.
@@ -69,6 +78,5 @@ through the daemon's blob routes, scanned with erk as the daemon's are; a box to
 volume is booked every month whether or not it is used: 100 GB is $15.
 
 Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
-own cap (today `MEK_BOX_BUDGETS`), traced
-time per phase (#280), network tiers (#288), Bazel on a box (#281), and stopping a run with Ctrl-C.
+own cap (today `MEK_BOX_BUDGETS`), network tiers (#288), Bazel on a box (#281), and stopping a run with Ctrl-C.
 No time in this page has been measured yet: #276 measures simee on a box.

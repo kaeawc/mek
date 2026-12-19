@@ -99,7 +99,10 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     }
     let fetching = Instant::now();
-    let sourced = with_overlay(source(&spec.source, &src, &host).await, &spec, &mek, &host).await;
+    let sourced = source(&spec.source, &src, &host).await;
+    let overlaying = Instant::now();
+    let sourced = with_overlay(sourced, &spec, &mek, &host).await;
+    phases.overlay_ms = ms(overlaying.elapsed());
     phases.source_ms = ms(fetching.elapsed());
     let fetched = match sourced {
         Ok(src) => {
