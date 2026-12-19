@@ -8,6 +8,9 @@ mek_library(
     crate_features = ["conformance"],
     compile_data = [
         "src/access/test-key.pk8",
+        "src/account_pages/account.css",
+        "src/account_pages/account.js",
+        "src/account_pages/page.html",
         "src/admin.html",
         "src/index.html",
     ],

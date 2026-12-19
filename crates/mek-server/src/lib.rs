@@ -5,6 +5,7 @@
 //! detected from the h2c preface in plaintext), with bounded graceful shutdown.
 
 pub mod access;
+pub mod account_pages;
 pub mod accounts;
 mod api;
 mod app;

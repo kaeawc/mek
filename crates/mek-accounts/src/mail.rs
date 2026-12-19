@@ -71,7 +71,7 @@ impl Letters {
     }
 
     fn link(&self, page: &str, token: &str) -> String {
-        format!("{}/app/account/{page}#{token}", self.base)
+        format!("{}/account/{page}#{token}", self.base)
     }
 
     fn letter(to: &Email, subject: &str, lines: &[&str], link: Option<(&str, &str)>) -> Mail {
@@ -123,7 +123,7 @@ impl Letters {
                 "Someone tried to make a mek account with this address, which already has one. Nothing changed.",
                 "If it was you and you forgot your password, reset it. If it wasn't, ignore this email.",
             ],
-            Some(("Reset your password", &format!("{}/app/account/reset", self.base))),
+            Some(("Reset your password", &format!("{}/account/reset", self.base))),
         )
     }
 
@@ -216,8 +216,8 @@ mod tests {
     #[test]
     fn a_link_carries_its_token_after_the_hash() {
         let mail = Letters::new("https://mek.example/").verify(&ada(), "tok_en-1", 24);
-        assert!(mail.text.contains("https://mek.example/app/account/verify#tok_en-1"), "{}", mail.text);
-        assert!(mail.html.contains("href=\"https://mek.example/app/account/verify#tok_en-1\""), "{}", mail.html);
+        assert!(mail.text.contains("https://mek.example/account/verify#tok_en-1"), "{}", mail.text);
+        assert!(mail.html.contains("href=\"https://mek.example/account/verify#tok_en-1\""), "{}", mail.html);
         assert!(mail.text.contains("24 hours"), "{}", mail.text);
         assert_eq!(mail.to, ada());
     }
