@@ -1,8 +1,8 @@
 //! A short label for where a session signed in from (`Firefox on macOS`), from its `User-Agent`. Only the
-//! label is kept, never the header: enough for a person to recognise their device, not to fingerprint it.
+//! label is kept, never the header: enough for a person to recognize their device, not to fingerprint it.
 #![deny(clippy::arithmetic_side_effects)]
 
-/// The label of a `User-Agent`, or `Unknown` for one it doesn't recognise.
+/// The label of a `User-Agent`, or `Unknown browser` for one it doesn't recognize.
 pub fn label(user_agent: &str) -> String {
     let ua = user_agent.get(..user_agent.len().min(512)).unwrap_or_default();
     let has = |needle: &str| ua.contains(needle);
