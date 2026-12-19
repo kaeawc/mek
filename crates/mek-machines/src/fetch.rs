@@ -122,11 +122,32 @@ pub const BAZEL_REPOSITORY_CACHE: &str = ".cache/bazel-repo";
 /// Android SDK packages for Linux on `x86_64`, by sdkmanager's name, from Google's repository
 /// (`https://dl.google.com/android/repository/repository2-3.xml`). Adding one is a mek release.
 /// One per line, sorted.
-pub const SDK: &[Pin] = &[];
+pub const SDK: &[Pin] = &[
+    Pin {
+        name: "build-tools;37.0.0",
+        url: "https://dl.google.com/android/repository/build-tools_r37_linux.zip",
+        sha256: "01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060",
+        to: "android-sdk/build-tools/37.0.0",
+        unpack: Unpack::Zip,
+    },
+    Pin {
+        name: "platforms;android-37.1",
+        url: "https://dl.google.com/android/repository/platform-37.1_r01.zip",
+        sha256: "cadf0a541847820ea3d8ffc5c192562a18376cf9ba510bf9659c772f9a442184",
+        to: "android-sdk/platforms/android-37.1",
+        unpack: Unpack::Zip,
+    },
+];
 
-/// Bazel for Linux on `x86_64`, by the version a repository's `.bazelversion` names, from Bazel's GitHub
+/// Bazel for Linux on `x86_64`, by the version a repository's `.bazelversion` names, from Bazel's own
 /// releases. Adding one is a mek release. One per line, sorted.
-pub const BAZEL: &[Pin] = &[];
+pub const BAZEL: &[Pin] = &[Pin {
+    name: "9.3.3",
+    url: "https://releases.bazel.build/9.3.3/release/bazel-9.3.3-linux-x86_64",
+    sha256: "24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334",
+    to: "bin/bazel",
+    unpack: Unpack::Executable,
+}];
 
 /// The level a cache is read from and written to (docs/design.md, "Who may write the cache").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +459,24 @@ mod tests {
         for table in [SDK, BAZEL] {
             assert!(table.windows(2).all(|w| w[0].name < w[1].name), "sorted, no duplicates");
         }
+    }
+
+    /// mek's own tables answer what simee's ondevice-android asks: Bazel 9.3.3, the 37.1 platform
+    /// and build-tools 37.0.0, each under the job's home where its tools look.
+    #[test]
+    fn the_tables_pin_what_simees_android_build_needs() {
+        let planned = bazel(&BazelAsk {
+            command: "build".to_owned(),
+            targets: s(&["//ondevice/android/..."]),
+            configs: vec![],
+            sdk: s(&["build-tools;37.0.0", "platforms;android-37.1"]),
+            version: "9.3.3".to_owned(),
+        })
+        .expect("pinned");
+        let to: Vec<&str> = planned.downloads.iter().map(|d| d.to.as_str()).collect();
+        assert!(to.contains(&"bin/bazel"), "{to:?}");
+        assert!(to.contains(&"android-sdk/build-tools/37.0.0"), "{to:?}");
+        assert!(to.contains(&"android-sdk/platforms/android-37.1"), "{to:?}");
     }
 
     /// The plan with a pin in place, as `bazel()` builds it for simee's ondevice-android.
