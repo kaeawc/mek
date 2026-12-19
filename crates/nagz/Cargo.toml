@@ -1,6 +1,6 @@
 [package]
-name = "lintproto"
-description = "Prototype of a standalone clippy replacement's syntax tier: lints on rust-analyzer's parser, with a content-hash cache (docs/lint-engine.md)."
+name = "nagz"
+description = "Prototype of a standalone clippy replacement's syntax tier: lints on rust-analyzer's parser, with a content-hash cache (docs/nagz.md)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

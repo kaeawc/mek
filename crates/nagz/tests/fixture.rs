@@ -1,7 +1,7 @@
 //! The tool against the marks in `fixtures/violations.rs.txt`, which real clippy agrees with
 //! (`scripts/lint-fidelity.sh` checks that, on a machine with the toolchain).
 
-use lintproto::{Cache, Config, Level, Lint, lint_source};
+use nagz::{Cache, Config, Level, Lint, lint_source};
 use std::collections::BTreeSet;
 
 const FIXTURE: &str = include_str!("../fixtures/violations.rs.txt");

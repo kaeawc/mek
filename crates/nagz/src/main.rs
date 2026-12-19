@@ -1,9 +1,9 @@
-//! `lintproto <root> [--cache FILE] [--threads N]`
+//! `nagz <root> [--cache FILE] [--threads N]`
 //!
 //! Lints every Rust file under `root` at the levels of its root `Cargo.toml` and prints what it
 //! finds in clippy's shape, then one line of timings on stderr.
 
-use lintproto::{Cache, Config, lint_tree};
+use nagz::{Cache, Config, lint_tree};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -41,6 +41,6 @@ fn main() {
         loaded.as_millis(),
         linted.as_millis()
     );
-    let failed = report.findings.iter().any(|(_, f)| f.level >= lintproto::Level::Deny);
+    let failed = report.findings.iter().any(|(_, f)| f.level >= nagz::Level::Deny);
     std::process::exit(i32::from(failed));
 }

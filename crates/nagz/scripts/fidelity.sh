@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run real clippy on fixtures/violations.rs.txt and compare where it fires with the marks in the
-# file (the lines the unit test expects of lintproto). Needs cargo, clippy and python3.
-#   crates/lintproto/scripts/fidelity.sh
+# file (the lines the unit test expects of nagz). Needs cargo, clippy and python3.
+#   crates/nagz/scripts/fidelity.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

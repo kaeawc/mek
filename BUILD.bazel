@@ -42,7 +42,6 @@ filegroup(
     ) + [
         "//app:Cargo.toml",
         "//apps/mek:repo_files",
-        "//crates/lintproto:repo_files",
         "//crates/mek-accounts:repo_files",
         "//crates/mek-classify:repo_files",
         "//crates/mek-cli:repo_files",
@@ -62,6 +61,7 @@ filegroup(
         "//crates/mek-testkit:repo_files",
         "//crates/mek-tls:repo_files",
         "//crates/mek-ux:repo_files",
+        "//crates/nagz:repo_files",
     ],
     visibility = ["//visibility:public"],
 )

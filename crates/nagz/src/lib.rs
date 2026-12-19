@@ -1,5 +1,5 @@
 //! The syntax tier of a clippy replacement: lints that need a parse and nothing else, run on
-//! rust-analyzer's parser, with a cache keyed by a file's bytes (docs/lint-engine.md).
+//! rust-analyzer's parser, with a cache keyed by a file's bytes (docs/nagz.md).
 //!
 //! A prototype. It answers what real clippy answers for the lints in [`Lint`] when the answer
 //! needs no types, and says where it can't: [`Lint::gap`] names what each lint gets wrong without

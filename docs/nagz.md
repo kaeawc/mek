@@ -1,4 +1,4 @@
-# A clippy replacement, as a standalone tool
+# nagz: a clippy replacement, as a standalone tool
 
 Research for [#353](https://github.com/tinkworks/mek/issues/353), part of the epic
 [#351](https://github.com/tinkworks/mek/issues/351): owner budget, CI lint in 60 s or less, preferably 1 s.
@@ -11,13 +11,16 @@ doesn't hide a ratio of 100.
 
 ## Owner decisions this follows (2026-12-19, #351 and #359)
 
-- The replacement is **its own tinkworks repository**: a standalone tool that any repository can run, which mek
-  calls the way it calls repo-rules and lock-rules. Its own crate and CLI, no mek internals. mek's side is one thin
-  pipeline function ([below](#meks-side)).
-- Until the repository exists, the prototype lives in `crates/lintproto`, a crate that depends on nothing of mek
-  ([how it moves out](#moving-lintproto-out)).
-- tinkworks wants to own a Cranelift backend ([#359](https://github.com/tinkworks/mek/issues/359)); that is not this
-  work. [Where the two share infrastructure](#what-this-shares-with-a-cranelift-backend-359).
+- The replacement is **its own tinkworks repository**, [tinkworks/nagz](https://github.com/tinkworks/nagz) (the owner
+  named it; public, empty today): a standalone tool that any repository can run, which mek calls the way it calls
+  repo-rules and lock-rules. The crate and the CLI are `nagz`, with no mek internals. mek's side is one thin pipeline
+  function ([below](#meks-side)). The worker on [#352](https://github.com/tinkworks/mek/issues/352) builds the same tool:
+  this doc is the full-rewrite track's design for it, and the two meet in nagz's tiers.
+- Until the move, the prototype lives in `crates/nagz`, a crate that depends on nothing of mek
+  ([how it moves out](#moving-nagz-out)). The move, scaffolded from tinkworks/rust-build, is its own task; nothing was
+  pushed to tinkworks/nagz for this doc.
+- tinkworks wants to own a Cranelift backend, tinkworks/brrrlift ([#359](https://github.com/tinkworks/mek/issues/359)); that is not this
+  work. [Where the two share infrastructure](#what-nagz-shares-with-brrrlift-the-cranelift-backend-359).
 
 ## The answer
 
@@ -101,7 +104,7 @@ it builds on the toolchain the repository pins with no nightly; a server keeps t
 the part clippy can't do (0.1 to 0.5 s per edit against 13 to 115 s); and the tools that need rustc already exist.
 The cost is rust-analyzer's moving API and its partial types, which is why tier 3 starts as a spike.
 
-## What this shares with a Cranelift backend (#359)
+## What nagz shares with brrrlift, the Cranelift backend (#359)
 
 A lint engine needs no code generation, so it isn't the Cranelift work and I haven't taken that on. But if tinkworks
 also ships a tool on `rustc_private` (a clippy-driver-style tool, or the Cranelift backend, which is also one),
@@ -152,24 +155,24 @@ the others, but the numbers behind it aren't mine to produce: the question is in
 
 ## The prototype
 
-`crates/lintproto`: a library and a CLI (`lintproto <root> [--cache FILE] [--threads N]`), depending on
+`crates/nagz`: a library and a CLI (`nagz <root> [--cache FILE] [--threads N]`), depending on
 `ra_ap_syntax`, `ring`, `serde`, `serde_json` and `toml`, and on nothing of mek.
 
 - Lints (8): `clippy::dbg_macro`, `clippy::todo`, `clippy::unwrap_used`, `clippy::too_many_arguments`,
   `clippy::type_complexity` (clippy's score: 10, 50 or 20 per node times the nesting, threshold 250), `clippy::needless_return`
   (in tail position, through `if`, `match` and blocks), `clippy::redundant_field_names`, and rustc's `unsafe_code`.
   They are the simee lints (`dbg_macro`, `todo`, `unwrap_used`, `unsafe_code`) and four default-group lints chosen
-  for being decidable without types. Each says [what it gets wrong](../crates/lintproto/src/lints.rs) (`Lint::gap`).
+  for being decidable without types. Each says [what it gets wrong](../crates/nagz/src/lints.rs) (`Lint::gap`).
 - Levels come from `Cargo.toml` the way cargo reads them: the root's `[workspace.lints]`, a package's own `[lints]`,
   `workspace = true`; `workspace.exclude` and a nested `[workspace]` are skipped; `#[allow]`, `#[expect]` and
   `cfg_attr(test, allow(..))` in test code are honored; `forbid` isn't lowered by an attribute.
 - Output is clippy's shape (`warning: ... --> file:line:col`, the lint's name), exit 1 on a deny or forbid.
 
-**Same findings as clippy, on the fixture.** `crates/lintproto/fixtures/violations.rs.txt` has 17 marked places and
-their clean twins. `crates/lintproto/scripts/fidelity.sh` runs real clippy on it and compares lint and line: *agree,
+**Same findings as clippy, on the fixture.** `crates/nagz/fixtures/violations.rs.txt` has 17 marked places and
+their clean twins. `crates/nagz/scripts/fidelity.sh` runs real clippy on it and compares lint and line: *agree,
 17 findings by clippy, 17 marks*. A unit test compares the tool with the same marks.
 
-**On simee** (`lintproto /workspaces/simee`), against clippy's 0 findings on a clean tree:
+**On simee** (`nagz /workspaces/simee`), against clippy's 0 findings on a clean tree:
 
 | Cause | Findings | Lint | What removes it |
 | --- | --- | --- | --- |
@@ -182,7 +185,7 @@ warn. Before the per-package levels, the crate-root allows and the `extern` fix,
 (1032 of them `unsafe_code` in simee's FFI crates, which set their own levels), so these two rules were worth 1500
 false findings. The false negatives of a clean tree can't be counted, only the fixture's.
 
-On mek itself (`lintproto .`, 269 files): 0 findings, as clippy.
+On mek itself (`nagz .`, 269 files): 0 findings, as clippy.
 
 **Time** (release build, same VM; "cold" is no cache file, with the sources in the page cache; the runs read and hash
 every file, which a push that names its changed files would skip):
@@ -217,14 +220,14 @@ there is no function and no check. It waits for the repository.
 The one-unit part, an interface hash so `plan({ reach })` stops at a dependent whose dependency's public items
 didn't change, is [tinkworks/one-unit#63](https://github.com/tinkworks/one-unit/issues/63).
 
-## Moving lintproto out
+## Moving nagz out
 
-`crates/lintproto` needs nothing of mek. To move it:
+`crates/nagz` needs nothing of mek. To move it:
 
-1. Copy `crates/lintproto` to the new repository's root; give `Cargo.toml` its own `[package]` fields in place of the
+1. Copy `crates/nagz` to the root of tinkworks/nagz (scaffolded from rust-build, whose CI, hooks and toolchain pin it takes); give `Cargo.toml` its own `[package]` fields in place of the
    `.workspace = true` keys and its own `[workspace.dependencies]` for `ra_ap_syntax`, `ring`, `serde`, `serde_json`
    and `toml` (the versions are in mek's root `Cargo.toml`); copy `[workspace.lints]` if it wants the same lints.
-2. Delete the three `deny.toml` skips that name lintproto (`hashbrown@0.14`, `rustc-hash@1`, `winnow@0.7`) from mek's
+2. Delete the three `deny.toml` skips that name nagz (`hashbrown@0.14`, `rustc-hash@1`, `winnow@0.7`) from mek's
    `deny.toml`: rowan and `ra_ap_parser` pin those versions, and mek no longer links them, until mek links the tool.
    When mek does, it links the released crate, and the skips come back with the reason.
 3. mek's `Cargo.lock` loses 23 packages, and `MODULE.bazel` and the root `BUILD.bazel` lose their lines for it. AGENTS.md has no line for it: its Map is at its byte budget.

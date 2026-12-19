@@ -24,7 +24,7 @@ impl Cache {
     #[must_use]
     pub fn key(config: &Config, bytes: &[u8]) -> String {
         let mut ctx = digest::Context::new(&digest::SHA256);
-        ctx.update(format!("lintproto {ALGORITHM} {}\n{config:?}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+        ctx.update(format!("nagz {ALGORITHM} {}\n{config:?}\n", env!("CARGO_PKG_VERSION")).as_bytes());
         ctx.update(bytes);
         let mut hex = String::with_capacity(64);
         for byte in ctx.finish().as_ref() {
