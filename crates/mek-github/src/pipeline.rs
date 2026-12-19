@@ -694,6 +694,8 @@ pub(crate) struct Context<'a> {
     pub(crate) head: Option<&'a Sha>,
     /// The checks posted during the run, by name: the caller doesn't post them again.
     pub(crate) posted: Mutex<std::collections::BTreeSet<String>>,
+    /// When each job of the run was first called, milliseconds since the Unix epoch: its check's `started_at`.
+    pub(crate) began: Mutex<BTreeMap<JobId, i64>>,
 }
 
 /// `path` below the workspace `dir`, or at the root when `dir` is empty.
@@ -775,7 +777,8 @@ impl Context<'_> {
     async fn post_now(&self, job: &Job) {
         let Some(head) = self.head else { return };
         let name = check_name(job);
-        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job)).await {
+        let began = lock(&self.began).get(&job.id).copied();
+        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job), began).await {
             Ok(()) => {
                 lock(&self.posted).insert(name);
             }
@@ -970,6 +973,7 @@ impl Context<'_> {
         match job {
             Ok(job) => {
                 let id = job.id;
+                lock(&self.began).entry(id).or_insert_with(|| time::unix_ms(self.clock));
                 if !ran.jobs.contains_key(&id) && job.answer_from.is_some() {
                     ran.reused = ran.reused.saturating_add(1);
                 }

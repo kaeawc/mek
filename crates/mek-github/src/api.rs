@@ -832,9 +832,11 @@ impl InstallationApi<'_> {
         Ok(answer.check_runs.into_iter().map(|run| (run.name, run.external_id.unwrap_or_default())).collect())
     }
 
-    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict) -> Result<(), Error> {
+    /// Posts a finished check. With `started_ms`, when its work began (milliseconds since the Unix epoch), it
+    /// carries `started_at` and `completed_at`, now, and GitHub shows how long it took.
+    pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict, started_ms: Option<i64>) -> Result<(), Error> {
         let what = "posting the check";
-        let body = json!({
+        let mut body = json!({
             "name": name,
             "head_sha": at.to_string(),
             "external_id": id,
@@ -842,6 +844,13 @@ impl InstallationApi<'_> {
             "conclusion": verdict.conclusion.as_str(),
             "output": {"title": verdict.title, "summary": verdict.summary},
         });
+        let now = crate::time::unix_ms(&*self.github.clock);
+        // 0 is a delivery restored without its time. GitHub refuses a start after the end.
+        let span = started_ms.filter(|ms| *ms > 0).map(|ms| (ms.min(now), now));
+        if let Some((started, completed)) = span.and_then(|(s, c)| Some((crate::time::rfc3339(s)?, crate::time::rfc3339(c)?))) {
+            body["started_at"] = json!(started);
+            body["completed_at"] = json!(completed);
+        }
         let path = format!("/repos/{}/check-runs", self.repository);
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
