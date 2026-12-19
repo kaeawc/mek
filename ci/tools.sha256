@@ -1,7 +1,7 @@
 228d7123924318c2c1d86dbdac773660d8234e2c3de72f3f364de470b1f79467  cargo-binstall-1.30.0-x86_64-unknown-linux-musl.tgz
 a6ecf6ba095275c13bf859566a541e820c699346250c57ea8d17b222050aaef7  cargo-binstall-1.30.0-aarch64-unknown-linux-musl.tgz
-8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  shellcheck-v0.11.0.linux.x86_64.tar.xz
-12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588  shellcheck-v0.11.0.linux.aarch64.tar.xz
+28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz
+ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491  shellcheck-v0.12.0.linux.aarch64.tar.xz
 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz
 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6  actionlint_1.7.12_linux_arm64.tar.gz
 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644  actionlint_1.7.12_darwin_amd64.tar.gz
@@ -27,3 +27,5 @@ d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  cargo-nextest-
 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf  shfmt_v3.14.1_linux_amd64
 1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff  cargo-llvm-cov-0.9.2-x86_64-unknown-linux-gnu.tar.gz
 0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85  cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz
+e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681  typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz
+1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  lychee-0.24.2-x86_64-unknown-linux-gnu.tar.gz

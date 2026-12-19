@@ -19,8 +19,19 @@ pub(crate) enum Command {
         #[arg(long = "tool")]
         tools: Vec<String>,
     },
-    /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`).
-    ShellTest { patterns: Vec<String> },
+    /// Spelling and links: `typos`, and `lychee --offline` (links within the repository; its `lychee.toml`, or
+    /// else the Markdown files). `--tool` picks some.
+    TextLint {
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+    },
+    /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`),
+    /// except those an `--exclude` glob matches.
+    ShellTest {
+        patterns: Vec<String>,
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+    },
     /// `python3 -I -m unittest discover -s <dir>` for each directory.
     PythonTest {
         #[arg(required = true)]
@@ -69,7 +80,8 @@ pub(crate) enum Command {
 pub(crate) fn run(command: Command) -> anyhow::Result<()> {
     let code = match command {
         Command::ShellLint { tools } => shell_lint(Path::new("."), &tools)?,
-        Command::ShellTest { patterns } => shell_test(Path::new("."), &patterns)?,
+        Command::TextLint { tools } => text_lint(Path::new("."), &tools)?,
+        Command::ShellTest { patterns, exclude } => shell_test(Path::new("."), &patterns, &exclude)?,
         Command::PythonTest { dirs } => python_test(&dirs)?,
         Command::Coverage { floor, runs } => coverage(floor, &runs)?,
         Command::Features { runs } => features(&runs)?,
@@ -105,6 +117,9 @@ fn exit_of(status: ExitStatus) -> i32 {
 /// The shell tools, in the order they run, and whether each applies when not named.
 const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
 
+/// The text tools, in the order they run.
+const TEXT_TOOLS: &[&str] = &["typos", "lychee"];
+
 const YAMLLINT_CONFIGS: &[&str] = &[".yamllint", ".yamllint.yml", ".yamllint.yaml"];
 
 /// The most files one shellcheck or shfmt call gets.
@@ -134,21 +149,22 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
     let mut jobs: Vec<(&str, Vec<String>)> = Vec::new();
     let chunk = scripts.len().div_ceil(parallelism()).clamp(1, CHUNK);
     for tool in &tools {
-        let words: Vec<&str> = match *tool {
-            "shellcheck" => vec!["shellcheck"],
-            "shfmt" => vec!["shfmt", "-d"],
-            "actionlint" => vec!["actionlint"],
-            "zizmor" => vec!["zizmor", "--offline", "--no-progress", ".github/workflows"],
-            _ => vec!["yamllint", "--strict", "."],
+        let owned = |w: &[&str]| -> Vec<String> { w.iter().map(|w| (*w).to_owned()).collect() };
+        let words: Vec<String> = match *tool {
+            "shellcheck" => owned(&["shellcheck"]),
+            "shfmt" => owned(&["shfmt", "-d"]),
+            "actionlint" => actionlint_argv(root)?,
+            "zizmor" => owned(&["zizmor", "--offline", "--no-progress", ".github/workflows"]),
+            _ => owned(&["yamllint", "--strict", "."]),
         };
         if matches!(*tool, "shellcheck" | "shfmt") {
             for files in scripts.chunks(chunk) {
-                let mut argv: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+                let mut argv = words.clone();
                 argv.extend(files.iter().cloned());
                 jobs.push((tool, argv));
             }
         } else {
-            jobs.push((tool, words.iter().map(|w| (*w).to_owned()).collect()));
+            jobs.push((tool, words));
         }
     }
     let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
@@ -174,6 +190,64 @@ fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
         println!("failed: {}", failed.join(", "));
         Ok(1)
     }
+}
+
+/// actionlint over the workflow files by name, with the repository's config when it has one: given no files,
+/// actionlint looks for the project through `.git`, which a source unpacked from a tarball doesn't have.
+fn actionlint_argv(root: &Path) -> anyhow::Result<Vec<String>> {
+    let mut argv = vec!["actionlint".to_owned()];
+    if let Some(config) = [".github/actionlint.yaml", ".github/actionlint.yml"].into_iter().find(|c| root.join(c).is_file()) {
+        argv.extend(["-config-file".to_owned(), config.to_owned()]);
+    }
+    let mut files: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(root.join(".github/workflows")).context("reading .github/workflows")? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if Path::new(&name).extension().is_some_and(|e| e == "yml" || e == "yaml") {
+            files.push(format!(".github/workflows/{name}"));
+        }
+    }
+    files.sort();
+    argv.extend(files);
+    Ok(argv)
+}
+
+fn text_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
+    if let Some(unknown) = named.iter().find(|t| !TEXT_TOOLS.contains(&t.as_str())) {
+        bail!("mek tool text-lint: no tool {unknown}");
+    }
+    let tools: Vec<&str> = if named.is_empty() { TEXT_TOOLS.to_vec() } else { named.iter().map(String::as_str).collect() };
+    let jobs: Vec<(&str, Vec<String>)> = tools.iter().map(|tool| (*tool, text_argv(root, tool))).collect();
+    let ran = parallel(root, jobs.iter().map(|(_, argv)| argv.clone()).collect())?;
+    let mut failed = Vec::new();
+    for ((tool, _), (ok, out)) in jobs.iter().zip(&ran) {
+        println!("== {tool}");
+        print!("{out}");
+        if !ok {
+            failed.push(*tool);
+        }
+    }
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        println!("failed: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+/// One text tool's command. lychee runs offline (the job has no network), so only links within the repository
+/// are checked; the rest of `lychee.toml` applies, and without one it reads the Markdown files.
+fn text_argv(root: &Path, tool: &str) -> Vec<String> {
+    let mut argv: Vec<&str> = match tool {
+        "typos" => vec!["typos"],
+        _ => vec!["lychee", "--offline", "--no-progress"],
+    };
+    if tool == "lychee" && !root.join("lychee.toml").is_file() {
+        argv.extend(["--extensions", "md"]);
+    }
+    if tool == "lychee" {
+        argv.push(".");
+    }
+    argv.into_iter().map(str::to_owned).collect()
 }
 
 /// One command's end: whether it passed, and what it printed.
@@ -322,12 +396,12 @@ fn status(root: &Path, argv: &[&str]) -> anyhow::Result<bool> {
 /// Directories no test lives in, and that can be large.
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
 
-fn shell_test(root: &Path, patterns: &[String]) -> anyhow::Result<i32> {
+fn shell_test(root: &Path, patterns: &[String], exclude: &[String]) -> anyhow::Result<i32> {
     let default = ["scripts/*.test.sh".to_owned()];
     let patterns = if patterns.is_empty() { &default[..] } else { patterns };
     let mut files = Vec::new();
     walk(root, root, &mut |path| {
-        if patterns.iter().any(|p| glob(p, path)) {
+        if patterns.iter().any(|p| glob(p, path)) && !exclude.iter().any(|p| glob(p, path)) {
             files.push(path.to_owned());
         }
     })?;
@@ -622,6 +696,30 @@ mod tests {
     }
 
     #[test]
+    fn text_lint_runs_lychee_offline_on_the_markdown_without_a_config() {
+        let scratch = mek_testkit::Scratch::new("tool-text-lint");
+        let root = scratch.path();
+        assert_eq!(text_argv(root, "typos"), ["typos"]);
+        assert_eq!(text_argv(root, "lychee"), ["lychee", "--offline", "--no-progress", "--extensions", "md", "."]);
+        std::fs::write(root.join("lychee.toml"), "offline = true\n").expect("write");
+        assert_eq!(text_argv(root, "lychee"), ["lychee", "--offline", "--no-progress", "."]);
+        assert!(text_lint(root, &["spell".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn actionlint_names_the_workflows_and_the_config_without_git() {
+        let scratch = mek_testkit::Scratch::new("tool-actionlint");
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("dirs");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: push\n").expect("write");
+        std::fs::write(root.join(".github/workflows/a.yaml"), "on: push\n").expect("write");
+        std::fs::write(root.join(".github/workflows/README.md"), "").expect("write");
+        assert_eq!(actionlint_argv(root).expect("argv"), ["actionlint", ".github/workflows/a.yaml", ".github/workflows/ci.yml"]);
+        std::fs::write(root.join(".github/actionlint.yaml"), "").expect("write");
+        assert_eq!(actionlint_argv(root).expect("argv")[1..3], ["-config-file", ".github/actionlint.yaml"]);
+    }
+
+    #[test]
     fn shell_test_runs_each_match_and_says_when_one_fails() {
         let scratch = mek_testkit::Scratch::new("tool-shell-test");
         let root = scratch.path();
@@ -629,10 +727,12 @@ mod tests {
         std::fs::create_dir_all(root.join("target/scripts")).expect("dirs");
         std::fs::write(root.join("scripts/ci/test-ok.sh"), "exit 0\n").expect("write");
         std::fs::write(root.join("target/scripts/test-skipped.sh"), "exit 1\n").expect("write");
-        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 0);
+        let all = ["scripts/**/test-*.sh".to_owned()];
+        assert_eq!(shell_test(root, &all, &[]).expect("ran"), 0);
         std::fs::write(root.join("scripts/test-bad.sh"), "exit 3\n").expect("write");
-        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 1);
-        assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()]).expect("ran"), 2);
+        assert_eq!(shell_test(root, &all, &[]).expect("ran"), 1);
+        assert_eq!(shell_test(root, &all, &["scripts/test-bad.sh".to_owned()]).expect("ran"), 0);
+        assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()], &[]).expect("ran"), 2);
     }
 
     #[test]

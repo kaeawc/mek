@@ -39,7 +39,7 @@ RUN mkdir -p /opt/cargo/bin && cd /tmp \
 # The tools mek's machine functions run (crates/mek-github/src/commands.rs), each in its own layer after the
 # toolchains so a new one doesn't rebuild them. Versions as ci/tools.txt pins them, checked against ci/tools.sha256
 # (a file with no line there fails the build).
-ARG SHELLCHECK=0.11.0
+ARG SHELLCHECK=0.12.0
 RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && f="shellcheck-v${SHELLCHECK}.linux.x86_64.tar.xz" \
     && curl -fsSL -o "$f" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/$f" \
@@ -69,6 +69,22 @@ RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && curl -fsSL -o "$f" "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV}/$f" \
     && sum="$(grep "^[0-9a-f]*  cargo-llvm-cov-${LLVM_COV}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
     && tar xzf "$f" -C /opt/cargo/bin cargo-llvm-cov && rm "$f"
+ARG TYPOS=1.53.0
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="typos-v${TYPOS}-x86_64-unknown-linux-musl.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/crate-ci/typos/releases/download/v${TYPOS}/$f" \
+    && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /usr/local/bin ./typos && rm "$f"
+# lychee's release names no version in its file name; tools.sha256 does.
+ARG LYCHEE=0.24.2
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="lychee-x86_64-unknown-linux-gnu.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE}/$f" \
+    && sum="$(grep "^[0-9a-f]*  lychee-${LYCHEE}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /usr/local/bin --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee && rm "$f"
+# yamllint from Ubuntu, as packages.txt's are, but in a layer of its own so adding it kept the toolchains' layer.
+RUN apt-get update && apt-get install -y --no-install-recommends yamllint && rm -rf /var/lib/apt/lists/*
+
 # The cross targets' C toolchains: gcc for aarch64-unknown-linux-gnu, and llvm (llvm-ar, clang-cl's tools) and lld for
 # cargo-xwin. A layer of their own after the toolchains, as yamllint's below, so a machine that has the image before
 # pulls only this layer, not the toolchains again.
@@ -81,8 +97,6 @@ RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
     && curl -fsSL -o "$f" "https://github.com/rust-cross/cargo-xwin/releases/download/v${XWIN}/$f" \
     && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
     && tar xzf "$f" -C /usr/local/bin cargo-xwin && rm "$f"
-# yamllint from Ubuntu, as packages.txt's are, but in a layer of its own so adding it kept the toolchains' layer.
-RUN apt-get update && apt-get install -y --no-install-recommends yamllint && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /mek /usr/local/bin/mek
 RUN mkdir /work

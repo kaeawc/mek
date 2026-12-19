@@ -9,6 +9,9 @@
 //! - `GET /api/account`: the signed-in account, or 401.
 //! - `POST /api/account/verify`, `/verify/resend`, `/reset/start` and `/reset`: the links mek mails, to
 //!   verify the address and to reset the password (docs/accounts.md).
+//! - `GET /api/account/passkeys`, `POST /api/account/passkeys/options`, `/add` and `/remove`, and
+//!   `POST /api/account/passkey/challenge` and `/signin`: passkeys; `/signin/code` and `/sudo` take one's
+//!   answer too.
 //!
 //! The session is the cookie [`COOKIE`]: `__Host-`, `Secure`, `HttpOnly`, `SameSite=Lax`, so no script
 //! reads it and no other site sends it with a change. Every `POST` needs `Content-Type:
@@ -24,7 +27,10 @@ use axum::Json;
 use axum::extract::{Request as HttpRequest, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use mek_accounts::passkeys::{Asker, CreationOptions, RequestOptions};
 use mek_accounts::service::network;
+use mek_accounts::store::Passkey;
+use mek_accounts::webauthn::{Assertion, Registration};
 use mek_accounts::{Account, Accounts, Refused, SignIn, SignedIn};
 use mek_ux::term::Term;
 use serde_json::json;
@@ -34,8 +40,8 @@ use std::sync::Arc;
 /// the whole path.
 pub const COOKIE: &str = "__Host-mek_session";
 
-/// The longest body: an address, a password at its limit in 4-byte characters, and the rest.
-const MAX_JSON: usize = 2048;
+/// The longest body: a passkey's answer, which may carry an attestation statement mek doesn't ask for.
+const MAX_JSON: usize = 16 * 1024;
 
 /// The routes' state.
 pub struct AccountsApi {
@@ -79,6 +85,9 @@ fn refused(r: &Refused) -> Response {
         Refused::NotOn => refuse(StatusCode::CONFLICT, "two_factor_off", r.to_string()),
         Refused::NoKey => refuse(StatusCode::NOT_IMPLEMENTED, "no_key", r.to_string()),
         Refused::Link => refuse(StatusCode::BAD_REQUEST, "bad_link", r.to_string()),
+        Refused::Passkey => refuse(StatusCode::UNAUTHORIZED, "passkey", r.to_string()),
+        Refused::NoPasskeys => refuse(StatusCode::NOT_IMPLEMENTED, "no_passkeys", r.to_string()),
+        Refused::TooManyPasskeys(_) => refuse(StatusCode::CONFLICT, "too_many_passkeys", r.to_string()),
         Refused::Slow(wait) => {
             let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, "slow_down", r.to_string());
             resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
@@ -184,15 +193,49 @@ fn no_term() -> Response {
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Code {
-    code: String,
+    code: Option<String>,
+    /// A passkey's answer instead of a code (`/api/account/passkey/challenge` with `"for": "code"`).
+    passkey: Option<Assertion>,
 }
 
-/// The proof sudo mode takes: a password, or a code.
+/// The proof sudo mode takes: a password, a code, or a passkey's answer.
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Proof {
     password: Option<String>,
     code: Option<String>,
+    passkey: Option<Assertion>,
+}
+
+/// A new passkey, as the browser made it, and its name.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct NewPasskey {
+    credential: Registration,
+    #[serde(default)]
+    name: String,
+}
+
+/// A passkey's answer.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Answered {
+    credential: Assertion,
+}
+
+/// One of the account's passkeys, by its id.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PasskeyId {
+    id: String,
+}
+
+/// What a passkey challenge is for.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ChallengeFor {
+    #[serde(rename = "for")]
+    purpose: String,
 }
 
 /// A mailed link's token, and for a reset the new password.
@@ -296,7 +339,12 @@ pub(crate) async fn sign_in_code(State(s): State<AppState>, request: HttpRequest
         Err(r) => return r,
     };
     let challenge = presented(&parts.headers, CHALLENGE).unwrap_or_default();
-    match api.accounts.sign_in_code(&challenge, &sent.code).await {
+    let done = match (sent.code, sent.passkey) {
+        (Some(code), None) => api.accounts.sign_in_code(&challenge, &code).await,
+        (None, Some(passkey)) => api.accounts.sign_in_passkey(&challenge, &passkey).await,
+        _ => return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"code\": \"...\"}` or `{\"passkey\": {...}}`"),
+    };
+    match done {
         Ok(signed) => signed_in(api, &signed),
         Err(r) => refused(&r),
     }
@@ -310,7 +358,12 @@ pub(crate) async fn sudo(State(s): State<AppState>, request: HttpRequest) -> Res
         Err(r) => return r,
     };
     let token = presented(&parts.headers, COOKIE).unwrap_or_default();
-    match api.accounts.sudo(&token, sent.password.as_deref(), sent.code.as_deref()).await {
+    let done = match sent.passkey {
+        Some(passkey) if sent.password.is_none() && sent.code.is_none() => api.accounts.sudo_passkey(&token, &passkey).await,
+        Some(_) => return refuse(StatusCode::BAD_REQUEST, "malformed", "send a password, a code or a passkey: one"),
+        None => api.accounts.sudo(&token, sent.password.as_deref(), sent.code.as_deref()).await,
+    };
+    match done {
         Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
         Err(r) => refused(&r),
     }
@@ -338,7 +391,10 @@ pub(crate) async fn totp_confirm(State(s): State<AppState>, request: HttpRequest
         Err(r) => return r,
     };
     let token = presented(&parts.headers, COOKIE).unwrap_or_default();
-    match api.accounts.totp_confirm(&token, &sent.code).await {
+    let Some(code) = sent.code.filter(|_| sent.passkey.is_none()) else {
+        return refuse(StatusCode::BAD_REQUEST, "malformed", "the body is `{\"code\": \"...\"}`");
+    };
+    match api.accounts.totp_confirm(&token, &code).await {
         Ok(codes) => private(Json(json!({ "recoveryCodes": codes })).into_response()),
         Err(r) => refused(&r),
     }
@@ -429,6 +485,126 @@ pub(crate) async fn reset(State(s): State<AppState>, request: HttpRequest) -> Re
     };
     match api.accounts.reset(&token, &password).await {
         Ok(()) => private(StatusCode::NO_CONTENT.into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// A passkey as the API shows it.
+fn shown_passkey(p: &Passkey) -> serde_json::Value {
+    json!({ "id": p.id, "name": p.name, "createdAt": p.created_ms, "usedAt": p.used_ms })
+}
+
+/// `PublicKeyCredentialCreationOptionsJSON`, for `navigator.credentials.create()`.
+fn creation(o: &CreationOptions) -> serde_json::Value {
+    json!({ "publicKey": {
+        "challenge": o.challenge,
+        "rp": { "id": o.rp_id, "name": "mek" },
+        "user": { "id": o.user_id, "name": o.user_name, "displayName": o.user_name },
+        "pubKeyCredParams": o.algorithms.iter().map(|alg| json!({ "type": "public-key", "alg": alg })).collect::<Vec<_>>(),
+        "timeout": o.timeout_ms,
+        "excludeCredentials": o.exclude.iter().map(|id| json!({ "type": "public-key", "id": id })).collect::<Vec<_>>(),
+        "authenticatorSelection": { "residentKey": "required", "requireResidentKey": true, "userVerification": "required" },
+        "attestation": "none",
+    }})
+}
+
+/// `PublicKeyCredentialRequestOptionsJSON`, for `navigator.credentials.get()`.
+fn request_options(o: &RequestOptions) -> serde_json::Value {
+    json!({ "publicKey": {
+        "challenge": o.challenge,
+        "rpId": o.rp_id,
+        "allowCredentials": o.allow.iter().map(|id| json!({ "type": "public-key", "id": id })).collect::<Vec<_>>(),
+        "userVerification": if o.verify { "required" } else { "preferred" },
+        "timeout": o.timeout_ms,
+    }})
+}
+
+/// `GET /api/account/passkeys`: the signed-in account's passkeys.
+pub(crate) async fn passkeys(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let token = presented(&headers, COOKIE).unwrap_or_default();
+    match api.accounts.passkeys(&token).await {
+        Ok(list) => private(Json(json!({ "passkeys": list.iter().map(shown_passkey).collect::<Vec<_>>() })).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/passkeys/options`: what the browser makes a passkey with, in sudo mode.
+pub(crate) async fn passkey_options(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, Empty {}) = match form::<Empty>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.passkey_options(&token).await {
+        Ok(options) => private(Json(creation(&options)).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/passkeys/add` with `{"credential": {...}, "name": "..."}`: the new passkey, in sudo mode.
+pub(crate) async fn passkey_add(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<NewPasskey>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.passkey_add(&token, &sent.credential, &sent.name).await {
+        Ok(p) => private((StatusCode::CREATED, Json(shown_passkey(&p))).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/passkeys/remove` with `{"id": "..."}`, in sudo mode: 204, or 404 for no such passkey.
+pub(crate) async fn passkey_remove(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<PasskeyId>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let token = presented(&parts.headers, COOKIE).unwrap_or_default();
+    match api.accounts.passkey_remove(&token, &sent.id).await {
+        Ok(true) => private(StatusCode::NO_CONTENT.into_response()),
+        Ok(false) => refuse(StatusCode::NOT_FOUND, "no_passkey", "the account has no such passkey"),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/passkey/challenge` with `{"for": "signin" | "code" | "sudo"}`: what the browser asks
+/// a passkey with: a sign-in without a password, the second step of one with (its challenge cookie), or
+/// sudo mode (the session).
+pub(crate) async fn passkey_challenge(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (parts, sent) = match form::<ChallengeFor>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    let session = presented(&parts.headers, COOKIE).unwrap_or_default();
+    let waiting = presented(&parts.headers, CHALLENGE).unwrap_or_default();
+    let network = network_of(api, &parts);
+    let asker = match sent.purpose.as_str() {
+        "signin" => Asker::Network(&network),
+        "code" => Asker::SignIn(&waiting),
+        "sudo" => Asker::Session(&session),
+        _ => return refuse(StatusCode::BAD_REQUEST, "malformed", "`for` is `signin`, `code` or `sudo`"),
+    };
+    match api.accounts.passkey_challenge(asker).await {
+        Ok(options) => private(Json(request_options(&options)).into_response()),
+        Err(r) => refused(&r),
+    }
+}
+
+/// `POST /api/account/passkey/signin` with `{"credential": {...}}`: a session, from a passkey alone.
+pub(crate) async fn passkey_sign_in(State(s): State<AppState>, request: HttpRequest) -> Response {
+    let Some(api) = &s.0.accounts else { return ApiError::not_found().into_response() };
+    let (_, sent) = match form::<Answered>(request).await {
+        Ok(ok) => ok,
+        Err(r) => return r,
+    };
+    match api.accounts.passkey_sign_in(&sent.credential).await {
+        Ok(signed) => signed_in(api, &signed),
         Err(r) => refused(&r),
     }
 }
@@ -765,6 +941,62 @@ mod tests {
         assert_eq!(send(&app, "/api/account/signin", Some(new), browser).await.status, StatusCode::OK);
         let resend = send(&app, "/api/account/verify/resend", Some("{}"), browser).await;
         assert_eq!(resend.status, StatusCode::UNAUTHORIZED, "signed out");
+    }
+
+    #[tokio::test]
+    async fn a_passkey_through_the_routes() {
+        use mek_accounts::webauthn::RelyingParty;
+        use mek_accounts::webauthn::soft::Authenticator;
+        let rp = RelyingParty::from_url(ORIGIN).expect("rp");
+        let app = app_with({
+            let rp = rp.clone();
+            move |a| a.with_relying_party(rp)
+        });
+        send(&app, "/api/account/signup", Some(ADA), browser).await;
+        let cookie = cookie_of(&send(&app, "/api/account/signin", Some(ADA), browser).await);
+        let with_cookie = |b| browser(b).header(header::COOKIE, cookie.clone());
+        let options = send(&app, "/api/account/passkeys/options", Some("{}"), with_cookie).await;
+        assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+        let public = &options.body["publicKey"];
+        assert_eq!((public["rp"]["id"].as_str(), public["attestation"].as_str()), (Some("mek.example"), Some("none")));
+        let mut auth = Authenticator::new(true, &rp);
+        let made = auth.create(public["challenge"].as_str().expect("a challenge"));
+        // As the browser's `toJSON()` makes it, with the members mek doesn't read.
+        let body = json!({ "credential": {
+            "id": made.id, "rawId": made.id, "type": "public-key", "authenticatorAttachment": "platform", "clientExtensionResults": {},
+            "response": { "clientDataJSON": made.response.client_data_json, "attestationObject": made.response.attestation_object, "transports": ["internal"] },
+        }, "name": "laptop" });
+        let added = send(&app, "/api/account/passkeys/add", Some(&body.to_string()), with_cookie).await;
+        assert_eq!((added.status, added.body["name"].as_str()), (StatusCode::CREATED, Some("laptop")), "{}", added.body);
+        let listed = send(&app, "/api/account/passkeys", None, |b| b.header(header::COOKIE, cookie.clone())).await;
+        assert_eq!(listed.body["passkeys"].as_array().map(Vec::len), Some(1), "{}", listed.body);
+
+        let challenge = send(&app, "/api/account/passkey/challenge", Some(r#"{"for": "signin"}"#), browser).await;
+        assert_eq!(challenge.body["publicKey"]["userVerification"], "required", "{}", challenge.body);
+        let a = auth.get(challenge.body["publicKey"]["challenge"].as_str().expect("a challenge"), None);
+        let body = json!({ "credential": { "id": a.id, "type": "public-key", "response": {
+            "clientDataJSON": a.response.client_data_json, "authenticatorData": a.response.authenticator_data, "signature": a.response.signature, "userHandle": null,
+        } } });
+        let signed = send(&app, "/api/account/passkey/signin", Some(&body.to_string()), browser).await;
+        assert_eq!((signed.status, signed.body["email"].as_str()), (StatusCode::OK, Some("ada@example.com")), "{}", signed.body);
+        assert!(cookie_of(&signed).starts_with(COOKIE), "a session cookie");
+        let again = send(&app, "/api/account/passkey/signin", Some(&body.to_string()), browser).await;
+        assert_eq!((again.status, again.body["error"]["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("passkey")));
+
+        let id = added.body["id"].as_str().expect("an id");
+        let removed = send(&app, "/api/account/passkeys/remove", Some(&json!({ "id": id }).to_string()), with_cookie).await;
+        assert_eq!(removed.status, StatusCode::NO_CONTENT);
+        let gone = send(&app, "/api/account/passkeys/remove", Some(&json!({ "id": id }).to_string()), with_cookie).await;
+        assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn without_a_public_address_passkeys_answer_501() {
+        let app = app();
+        let challenge = send(&app, "/api/account/passkey/challenge", Some(r#"{"for": "signin"}"#), browser).await;
+        assert_eq!(challenge.status, StatusCode::NOT_IMPLEMENTED);
+        let bad = send(&app, "/api/account/passkey/challenge", Some(r#"{"for": "other"}"#), browser).await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
