@@ -204,6 +204,86 @@ pub fn run_verdict(run: &Run) -> Verdict {
     Verdict::new(conclusion, title, run.summary.clone().unwrap_or_default())
 }
 
+/// The most a check's summary may hold: GitHub refuses a longer `output.summary`.
+const MAX_SUMMARY: usize = 65_535;
+
+/// The one check mek posts on a commit for a pipeline run (owner, 2026-12-19): the run's verdict, every job in a
+/// table, then what each job said, open when it failed and folded when it didn't. One check instead of one per job
+/// spends one GitHub write per commit; each job's own check stays in mek's API and app.
+pub(crate) fn run_verdict_with_jobs(run: &Run, jobs: &[Job]) -> Verdict {
+    let mut verdict = run_verdict(run);
+    if jobs.is_empty() {
+        return verdict;
+    }
+    let mut table = String::from("| Job | Result | |\n| --- | --- | --- |\n");
+    let (mut failed, mut folded) = (String::new(), String::new());
+    for job in jobs {
+        let name = job_name(job);
+        let shown = job_verdict(job);
+        table.push_str(&format!("| `{}` | {} | {} |\n", cell(&name), mark(shown.conclusion), cell(&shown.title)));
+        if shown.summary.is_empty() {
+            continue;
+        }
+        let is_failed = shown.conclusion == Conclusion::Failure;
+        let part = if is_failed { &mut failed } else { &mut folded };
+        part.push_str(&section_start(&name, &shown.title, is_failed));
+        part.push_str(shown.summary.trim_end());
+        part.push_str(section_end(is_failed));
+    }
+    // The table says more than the run's short list of jobs, so it takes its place.
+    let short = job_list(jobs.iter());
+    let mut summary = verdict.summary.strip_suffix(short.as_str()).unwrap_or(&verdict.summary).trim_end().to_owned();
+    if !summary.is_empty() {
+        summary.push_str("\n\n");
+    }
+    summary.push_str("## Jobs\n\n");
+    summary.push_str(&table);
+    summary.push_str(&failed);
+    summary.push_str(&folded);
+    if summary.chars().count() > MAX_SUMMARY {
+        let note = "\n\n…cut here: GitHub takes at most 65,535 characters. Every job's answer is in mek's app.";
+        let keep = MAX_SUMMARY.saturating_sub(note.chars().count());
+        summary = summary.chars().take(keep).collect::<String>() + note;
+    }
+    verdict.summary = summary;
+    verdict
+}
+
+/// A job's name in the verdict: its check's name without the verdict's.
+pub(crate) fn job_name(job: &Job) -> String {
+    let name = check_name(job);
+    name.strip_prefix(&format!("{VERDICT} / ")).map_or(name.clone(), str::to_owned)
+}
+
+/// A table cell: one line, with no `|` that would end it.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+/// A job's result in the verdict's table.
+pub(crate) fn mark(conclusion: Conclusion) -> &'static str {
+    match conclusion {
+        Conclusion::Success => "passed",
+        Conclusion::Neutral => "skipped",
+        Conclusion::Failure => "failed",
+    }
+}
+
+/// Where a job's part of the verdict's summary starts: a heading when it failed, a fold when it didn't.
+pub(crate) fn section_start(name: &str, title: &str, failed: bool) -> String {
+    if failed {
+        format!("\n### `{}`: {}\n\n", cell(name), cell(title))
+    } else {
+        let html = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        format!("\n<details><summary><code>{}</code>: {}</summary>\n\n", html(name), html(&cell(title)))
+    }
+}
+
+/// Where a job's part of the verdict's summary ends.
+pub(crate) fn section_end(failed: bool) -> &'static str {
+    if failed { "\n" } else { "\n\n</details>\n" }
+}
+
 /// A call of the program, for the worker.
 enum Request {
     Start { function: &'static str, arguments: Option<Value>, reply: oneshot::Sender<Result<JobId, String>> },
@@ -755,14 +835,6 @@ pub(crate) struct Context<'a> {
     pub(crate) fetch_cache: Option<Arc<mek_machines::store::Bucket>>,
     /// grotz, `bazel()`'s remote cache (#59); `None`: Bazel jobs build without one.
     pub(crate) grotz: Option<Arc<mek_machines::grotz::Grotz>>,
-    /// The commit each job's check goes on as soon as the job has its answer, so a quick job's check
-    /// doesn't wait for the run's slowest machine; `None` posts nothing here (the caller posts at the end).
-    pub(crate) head: Option<&'a Sha>,
-    /// The checks posted during the run, by name: the caller doesn't post them again.
-    pub(crate) posted: Mutex<std::collections::BTreeSet<String>>,
-    /// When each job's work began in this run, milliseconds since the Unix epoch: its check's `started_at`. A job
-    /// skipped or reused here did no work, and its check carries no time.
-    pub(crate) began: Mutex<BTreeMap<JobId, i64>>,
 }
 
 /// `path` below the workspace `dir`, or at the root when `dir` is empty.
@@ -844,20 +916,6 @@ impl Context<'_> {
             computed_ms: ran.computed_ms,
         };
         Ok((run, timing))
-    }
-
-    /// Posts `job`'s check now, when the run has a head to post it on. Best effort: one GitHub wouldn't
-    /// take is posted again with the rest at the end of the run.
-    async fn post_now(&self, job: &Job) {
-        let Some(head) = self.head else { return };
-        let name = check_name(job);
-        let began = lock(&self.began).get(&job.id).copied();
-        match self.github.post_check(head, &name, &external_id(&self.merge.to_string()), &job_verdict(job), began).await {
-            Ok(()) => {
-                lock(&self.posted).insert(name);
-            }
-            Err(error) => tracing::warn!(check = %name, %error, "couldn't post a job's check yet: it goes with the verdict"),
-        }
     }
 
     /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so. `prepared` is
@@ -1004,7 +1062,6 @@ impl Context<'_> {
             {
                 let Some(job) = ran.jobs.get(&id).cloned() else { return };
                 let started = self.clock.now();
-                self.begin(id);
                 polling.push(Box::pin(async move {
                     let answer = self.actions(&job).await;
                     (id, started, reply, answer)
@@ -1032,11 +1089,6 @@ impl Context<'_> {
         let answer = machine_answer(&job.function, done).map_err(Error::Runs);
         self.count(started, ran);
         self.conclude(Some(id), &job, answer, ran).await
-    }
-
-    /// Notes that `id`'s work begins now, unless it already began: its check's `started_at`.
-    fn begin(&self, id: JobId) {
-        lock(&self.began).entry(id).or_insert_with(|| time::unix_ms(self.clock));
     }
 
     /// Counts one computed job that took from `started` until now.
@@ -1086,7 +1138,6 @@ impl Context<'_> {
                     if let Some(spec) = &prepared {
                         ran.prepared.insert(id, spec.clone());
                     }
-                    self.begin(id);
                     let running = self.dispatch(&job, prepared);
                     ran.machines.insert(id, running);
                 }
@@ -1107,10 +1158,7 @@ impl Context<'_> {
     async fn wait(&self, id: Option<JobId>, ran: &mut Ran) -> Result<Value, String> {
         let Some(job) = id.and_then(|id| ran.jobs.get(&id)).cloned() else { return Err(MEK_FAILED.to_owned()) };
         if let Some(answer) = &job.answer {
-            // Answered at its call (an earlier run's answer, reused): its check goes up now too, not with the verdict.
-            if !lock(&self.posted).contains(&check_name(&job)) {
-                self.post_now(&job).await;
-            }
+            // Answered at its call (an earlier run's answer, reused).
             return Ok(answer.value.clone());
         }
         let answer = if when_false(&job) {
@@ -1119,8 +1167,6 @@ impl Context<'_> {
             Answer::new(Outcome::Skipped, value, "`when` is false, so mek did no work for this call.").map_err(Error::Runs)
         } else {
             let started = self.clock.now();
-            // A machine job began at its dispatch; this one's work begins now, not at its call.
-            self.begin(job.id);
             let answer = match job.function.as_str() {
                 "lockRules" => self.lock_rules(&job).await,
                 "plan" => self.plan(&job).await,
@@ -1162,9 +1208,6 @@ impl Context<'_> {
             }
             Ok(job) => {
                 let value = job.answer.as_ref().map_or(Value::Null, |answer| answer.value.clone());
-                if job.answer.is_some() {
-                    self.post_now(&job).await;
-                }
                 ran.jobs.insert(job.id, job);
                 Ok(value)
             }
@@ -1919,10 +1962,15 @@ fn summary(error: Option<&str>, refused: &[String], jobs: &BTreeMap<JobId, Job>)
     if jobs.is_empty() {
         out.push_str("The pipeline called for nothing, so it checked nothing.\n");
     }
-    let lines: Vec<String> =
-        jobs.values().map(|job| format!("{}: {}", job.function, job.answer.as_ref().map_or("no answer", |a| a.outcome.as_str()))).collect();
-    out.push_str(&findings(&[("Jobs", &lines)]));
+    out.push_str(&job_list(jobs.values()));
     out
+}
+
+/// The run summary's last part: each job's function and outcome.
+fn job_list<'a>(jobs: impl Iterator<Item = &'a Job>) -> String {
+    let lines: Vec<String> =
+        jobs.map(|job| format!("{}: {}", job.function, job.answer.as_ref().map_or("no answer", |a| a.outcome.as_str()))).collect();
+    findings(&[("Jobs", &lines)])
 }
 
 #[cfg(test)]
@@ -1946,6 +1994,47 @@ mod tests {
         );
         let bare = mek_machines::dispatch::Timing { start_steps: String::new(), ..timing };
         assert_eq!(time_line(&bare, None), "Time: 7.54 s in all: start 1.23 s, waiting 6.00 s, settle 0.31 s.");
+    }
+
+    #[test]
+    fn the_verdict_lists_every_job_and_stays_under_githubs_limit() {
+        let run = Run {
+            id: 1,
+            about: mek_runs::NewRun {
+                repository: mek_runs::Repository { id: 1, name: "o/r".to_owned() },
+                scope: mek_runs::Scope::Pull(5),
+                files: mek_runs::Commit::new(&"9".repeat(40)).expect("a commit"),
+                head: None,
+                round: 1,
+            },
+            outcome: Some(Outcome::Failed),
+            summary: Some("Why.\n\n".to_owned() + &job_list(std::iter::empty())),
+            timing: None,
+        };
+        let job = |id, outcome, summary: &str| Job {
+            id,
+            function: "lockRules".to_owned(),
+            arguments: json!([{ "second": format!("{id}|x") }]),
+            machine: false,
+            inputs: None,
+            attempt: 1,
+            answer: Some(Answer::new(outcome, json!(null), summary).expect("an answer")),
+            answer_from: None,
+            local_from: None,
+            taken_back: false,
+        };
+        let long = "a line of the log\n".repeat(2_000);
+        let jobs = [job(1, Outcome::Passed, "Fine."), job(2, Outcome::Failed, &long), job(3, Outcome::Failed, &long)];
+        let verdict = run_verdict_with_jobs(&run, &jobs);
+        assert_eq!(verdict.conclusion, Conclusion::Failure);
+        let summary = &verdict.summary;
+        assert!(summary.chars().count() <= MAX_SUMMARY, "{}", summary.chars().count());
+        assert!(summary.starts_with("Why.\n\n## Jobs\n\n| Job | Result | |\n"), "{summary:.200}");
+        let rows = summary.lines().filter(|line| line.starts_with("| `")).count();
+        assert_eq!(rows, 3, "a row for each job");
+        assert!(summary.contains("\\|x"), "a `|` in a name doesn't end its cell");
+        assert!(summary.find("### `").expect("a failed job's part") < summary.find("<details>").unwrap_or(usize::MAX));
+        assert!(summary.ends_with("Every job's answer is in mek's app."), "cut with a note");
     }
 
     #[test]
