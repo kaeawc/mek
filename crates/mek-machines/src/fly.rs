@@ -75,6 +75,10 @@ pub struct Template {
     pub image: String,
     /// The region, such as `iad`.
     pub region: String,
+    /// The program the machine runs, in place of the image's own `ENTRYPOINT`; empty keeps the image's.
+    /// Naming it means an image that isn't the machine image (the server's, which would serve and idle
+    /// until the job's limit) fails at once instead.
+    pub entrypoint: Vec<String>,
     /// The command, with `MEK_JOB` in its environment naming the job.
     pub cmd: Vec<String>,
 }
@@ -199,6 +203,9 @@ impl<H: Http> FlyProvider<H> {
             "env": env,
             "init": { "cmd": self.template.cmd },
         });
+        if !self.template.entrypoint.is_empty() {
+            config["init"]["entrypoint"] = json!(self.template.entrypoint);
+        }
         if let Some((name, volume)) = slot {
             config["auto_destroy"] = json!(false);
             config["metadata"][slots::SLOT_KEY] = json!(name);
@@ -571,7 +578,8 @@ mod tests {
         let template = Template {
             image: "registry.fly.io/simee-runners@sha256:ab".to_owned(),
             region: "iad".to_owned(),
-            cmd: vec!["mek".to_owned(), "job".to_owned()],
+            entrypoint: vec!["/usr/local/bin/mek".to_owned(), "job".to_owned()],
+            cmd: vec!["--dir".to_owned(), "/work".to_owned()],
         };
         let p = FlyProvider::new(fly.clone(), clock.clone(), "simee-runners", "FlyV1 fm2_secret", template).expect("config");
         (fly, clock, p)
@@ -612,6 +620,8 @@ mod tests {
         assert_eq!(body["config"]["env"]["MEK_JOB_TOKEN"], "t0ken");
         assert_eq!(body["config"]["env"]["MEK_TIME_LIMIT"], "1800");
         assert_eq!(body["config"]["guest"], json!({ "cpu_kind": "performance", "cpus": 8, "memory_mb": 16384 }));
+        // The job's program, whatever the image's own entrypoint: the server's image fails instead of serving.
+        assert_eq!(body["config"]["init"], json!({ "entrypoint": ["/usr/local/bin/mek", "job"], "cmd": ["--dir", "/work"] }));
         assert_eq!(sent.len(), 1, "one request");
     }
 
@@ -707,7 +717,7 @@ mod tests {
         let (_, clock, p) = provider();
         assert!(!format!("{p:?}").contains("fm2_secret"));
         let fly = Arc::new(Fly::default());
-        let template = Template { image: "i".to_owned(), region: "iad".to_owned(), cmd: vec![] };
+        let template = Template { image: "i".to_owned(), region: "iad".to_owned(), entrypoint: vec![], cmd: vec![] };
         let p = FlyProvider::new(fly.clone(), clock, "mek", "tok", template.clone()).expect("config").with_api("http://127.0.0.1:9/");
         fly.answer(404, json!({}));
         let _ = ready(p.status(&MachineId("abc".to_owned())));

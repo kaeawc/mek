@@ -322,7 +322,11 @@ async fn machines(
             tracing::error!(tenant, %error, "couldn't store a machine budget");
         }
     }
-    let template = mek_machines::Template { image, region: var("MEK_MACHINE_REGION").unwrap_or_else(|| "iad".to_owned()), cmd: Vec::new() };
+    // The machine image's own ENTRYPOINT (ci/machine/Dockerfile), named again: a wrong image then fails
+    // at once instead of serving until the job's limit, as the server's image did on 2026-12-19.
+    let entrypoint = ["/usr/local/bin/mek", "job", "--dir", "/work"].map(str::to_owned).to_vec();
+    let region = var("MEK_MACHINE_REGION").unwrap_or_else(|| "iad".to_owned());
+    let template = mek_machines::Template { image, region, entrypoint, cmd: Vec::new() };
     let http = mek_client::HttpClient::new(mek_client::ClientOptions {
         timeout: std::time::Duration::from_secs(30),
         max_body: Some(mek_machines::fly::MAX_BODY),
