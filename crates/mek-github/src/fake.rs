@@ -515,6 +515,12 @@ impl FakeGithub {
             && time("exp").saturating_sub(time("iat")) <= 600
     }
 
+    /// A check that would start after GitHub's now, which GitHub refuses.
+    fn starts_after_now(&self, check: &Value) -> bool {
+        let now = i64::try_from(self.clock.unix().as_millis()).unwrap_or(i64::MAX);
+        check["started_at"].as_str().is_some_and(|at| crate::time::rfc3339_ms(at).is_none_or(|ms| ms > now))
+    }
+
     /// Answers a request, or doesn't. `path` has the query.
     pub fn answer(&self, method: &Method, path: &str, headers: &HeaderMap, body: &[u8]) -> Option<Answered> {
         let bearer = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
@@ -544,6 +550,8 @@ impl FakeGithub {
             if self.is_app(&bearer) { ok(&json!({"id": APP_ID, "slug": APP_SLUG})) } else { refused(StatusCode::UNAUTHORIZED) }
         } else if !state.tokens.contains(&bearer) {
             refused(StatusCode::UNAUTHORIZED)
+        } else if *method == Method::POST && path == format!("/repos/{REPOSITORY}/check-runs") && self.starts_after_now(&body) {
+            refused(StatusCode::UNPROCESSABLE_ENTITY)
         } else if let Some(rest) = path.strip_prefix(&format!("/repos/{REPOSITORY}")) {
             state.repository(method, rest, headers, body)
         } else {

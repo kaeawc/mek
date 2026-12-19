@@ -833,10 +833,11 @@ impl InstallationApi<'_> {
     }
 
     /// Posts a finished check. With `started_ms`, when its work began (milliseconds since the Unix epoch), it
-    /// carries `started_at` and `completed_at`, now, and GitHub shows how long it took.
+    /// carries `started_at`, and GitHub shows how long it took. `completed_at` is left to GitHub: it orders
+    /// `filter=latest` by it, and the newest check must be the last posted by GitHub's clock, not mek's.
     pub(crate) async fn post_check(&self, at: &Sha, name: &str, id: &str, verdict: &Verdict, started_ms: Option<i64>) -> Result<(), Error> {
         let what = "posting the check";
-        let mut body = json!({
+        let body = json!({
             "name": name,
             "head_sha": at.to_string(),
             "external_id": id,
@@ -844,14 +845,19 @@ impl InstallationApi<'_> {
             "conclusion": verdict.conclusion.as_str(),
             "output": {"title": verdict.title, "summary": verdict.summary},
         });
-        let now = crate::time::unix_ms(&*self.github.clock);
-        // 0 is a delivery restored without its time. GitHub refuses a start after the end.
-        let span = started_ms.filter(|ms| *ms > 0).map(|ms| (ms.min(now), now));
-        if let Some((started, completed)) = span.and_then(|(s, c)| Some((crate::time::rfc3339(s)?, crate::time::rfc3339(c)?))) {
-            body["started_at"] = json!(started);
-            body["completed_at"] = json!(completed);
-        }
         let path = format!("/repos/{}/check-runs", self.repository);
+        let now = crate::time::unix_ms(&*self.github.clock);
+        // 0 is a delivery restored without its time; a start after now is mek's clock running ahead.
+        let started = started_ms.filter(|ms| *ms > 0).map(|ms| ms.min(now)).and_then(crate::time::rfc3339);
+        if let Some(started) = started {
+            let mut timed = body.clone();
+            timed["started_at"] = json!(started);
+            let answer = self.github.call(what, Method::POST, &path, &self.token, false, Some(timed)).await?;
+            // GitHub refuses a start after its own now. The check matters more than its time: post it without.
+            if answer.status != StatusCode::UNPROCESSABLE_ENTITY {
+                return success(what, &answer);
+            }
+        }
         success(what, &self.github.call(what, Method::POST, &path, &self.token, false, Some(body)).await?)
     }
 }

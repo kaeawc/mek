@@ -670,8 +670,8 @@ impl<S: Sleeper> Worker<S> {
         for ran in &jobs {
             let name = pipeline::check_name(ran);
             if !posted(&name) && !early.contains(&name) {
-                let started = began.get(&ran.id).copied().or_else(|| receipt(job));
-                github.post_check(subject.head, &name, &id, &pipeline::job_verdict(ran), started).await?;
+                // A job that did no work here (reused, or run by an earlier mek) gets no time.
+                github.post_check(subject.head, &name, &id, &pipeline::job_verdict(ran), began.get(&ran.id).copied()).await?;
             }
         }
         let verdict = pipeline::run_verdict(&run);
@@ -1426,8 +1426,8 @@ mod tests {
         }
     }
 
-    /// Every check carries when its work began and ended, so GitHub shows how long it took: the verdict from
-    /// the delivery, a job from its call.
+    /// Every check carries when its work began, so GitHub shows how long it took: the verdict from the
+    /// delivery, a job from when its work began.
     #[tokio::test]
     async fn checks_carry_when_they_began_and_ended() {
         let pem = mek_testkit::rsa_key();
@@ -1449,8 +1449,26 @@ mod tests {
         let times = |check: &serde_json::Value| (check["started_at"].clone(), check["completed_at"].clone());
         let checks = app.github.checks();
         let (received, now) = ("2023-11-14T22:13:20.000Z", "2023-11-14T22:14:50.000Z");
-        assert_eq!(times(&checks[0]), (json!(now), json!(now)), "the job began when the program called it");
-        assert_eq!(times(&checks[1]), (json!(received), json!(now)), "the verdict began with the delivery");
+        // GitHub stamps `completed_at` itself: `filter=latest` orders by it.
+        assert_eq!(times(&checks[0]), (json!(now), json!(null)), "the job began when its work did");
+        assert_eq!(times(&checks[1]), (json!(received), json!(null)), "the verdict began with the delivery");
+    }
+
+    /// A mek whose clock runs ahead of GitHub's would send a start GitHub refuses: the check goes up without it.
+    #[tokio::test]
+    async fn a_check_github_wont_time_is_posted_without_a_time() {
+        let pem = mek_testkit::rsa_key();
+        let ahead = Fake::default();
+        ahead.advance(Duration::from_secs(30));
+        let github = Arc::new(FakeGithub::new(&pem, Arc::new(Fake::default())));
+        github.lock_at(&sha(1), &lockfile("one"));
+        github.lock_at(&sha(2), &lockfile("two"));
+        github.pull(5, &sha(2), &sha(3), &sha(1));
+        let app = app_at(github, pem, Arc::new(ahead));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.checks(), [expected(2, "failure", 1)], "posted once");
+        assert_eq!(app.github.checks()[0]["started_at"], json!(null));
     }
 
     /// A quick job's check goes up while a machine job the program waited on first is still running.
@@ -1651,13 +1669,15 @@ mod tests {
         app.worker = app.worker.with_runs(store.clone());
         app.deliver("opened");
         app.work().await;
-        let first = app.github.checks();
+        let mut first = app.github.checks();
         app.github.forget_checks();
 
         let mut later = app.another();
         later.worker = later.worker.with_runs(store);
         later.deliver("opened");
         later.work().await;
+        // The later mek did no job's work, so the job's check carries no time of its own.
+        first[0].as_object_mut().expect("a check").remove("started_at");
         assert_eq!(later.github.checks(), first);
         assert_eq!(later.github.files_read().len(), 2, "no job ran again");
     }
