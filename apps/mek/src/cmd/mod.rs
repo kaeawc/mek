@@ -11,6 +11,7 @@ pub(crate) mod migrate;
 pub(crate) mod runner;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
+pub(crate) mod tool;
 
 use std::path::Path;
 

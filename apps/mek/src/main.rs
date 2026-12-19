@@ -45,6 +45,9 @@ enum Command {
     Daemon(cmd::daemon::Args),
     /// Run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`), and report it to mek.
     Job(cmd::job::Args),
+    /// On a machine: what a function runs when one command isn't enough (shell lint, coverage, ...).
+    #[command(subcommand)]
+    Tool(cmd::tool::Command),
     /// A machine you keep yourself, such as your Mac: ask mek for jobs and run each with `mek job`.
     #[command(subcommand)]
     Runner(cmd::runner::RunnerCommand),
@@ -94,6 +97,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             Command::Jobs(c) => cmd::jobs::run(c).await?,
             Command::Daemon(a) => cmd::daemon::run(a).await?,
             Command::Job(a) => cmd::job::run(a).await?,
+            Command::Tool(c) => cmd::tool::run(c)?,
             Command::Runner(c) => cmd::runner::run(c).await?,
             Command::Hook(c) => cmd::hook::run(c).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
