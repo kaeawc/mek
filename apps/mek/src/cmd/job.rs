@@ -6,7 +6,13 @@
 //! The command runs with a cleared environment: `PATH`, `HOME` and what the spec names. On Linux as
 //! root, it runs in a network namespace of its own with only loopback (`unshare --net`) and as the
 //! `job` user when there is one (`setpriv`), so it can't reach the network or the machine's API
-//! socket. Elsewhere it runs as it is, and the log's first line says so.
+//! socket. On macOS it runs under `sandbox-exec` with a profile that denies the network but loopback;
+//! a runner (`mek runner`) has already made it its own macOS user. Elsewhere it runs as it is, and the
+//! log's first line says so.
+//!
+//! A runner passes `MEK_JOB_CACHE`, a directory its slot keeps between jobs: `CARGO_HOME` and
+//! `CARGO_TARGET_DIR` go there, so a Mac builds warm as its self-hosted GitHub runner does. Only a
+//! runner of the owner's repositories sets it, so what one job leaves is read by the owner's next.
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
@@ -29,6 +35,9 @@ pub(crate) struct Args {
     /// The job's directory, empty or missing: the source goes in `src`, the command's `HOME` is `home`.
     #[arg(long, default_value = "/work")]
     dir: PathBuf,
+    /// Empty `--dir`'s `src` and `home` first: a runner reuses one directory per slot.
+    #[arg(long)]
+    clean: bool,
 }
 
 /// The longest a tarball may be: simee's is 69 MB gzipped (2026-12-19), so this leaves room.
@@ -48,6 +57,16 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
 
     let host = Host::here();
     let (src, home) = (a.dir.join("src"), a.dir.join("home"));
+    if a.clean {
+        for d in [&src, &home] {
+            match std::fs::remove_dir_all(d) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(anyhow::Error::new(e).context(format!("emptying {}", d.display())));
+                }
+                _ => {}
+            }
+        }
+    }
     let fetching = Instant::now();
     let fetched = match fetch(&spec.source, &src).await {
         Ok(()) => match host.hand_over(&a.dir, &home) {
@@ -178,6 +197,8 @@ struct Ran {
 
 /// What this host lets `mek job` do to keep a command in: who it is, and which tools it has.
 struct Host {
+    /// macOS with `/usr/bin/sandbox-exec`.
+    sandbox_exec: bool,
     linux_root: bool,
     unshare: bool,
     setpriv: bool,
@@ -187,6 +208,7 @@ struct Host {
 impl Host {
     fn here() -> Host {
         Host {
+            sandbox_exec: cfg!(target_os = "macos") && Path::new(SANDBOX_EXEC).is_file(),
             linux_root: cfg!(target_os = "linux") && is_root(),
             unshare: on_path("unshare"),
             setpriv: on_path("setpriv"),
@@ -212,6 +234,11 @@ impl Host {
 
     /// `argv` cut off from the network as far as this host allows, and a line for the log on what was done.
     fn jailed(&self, argv: &[String]) -> (Vec<String>, &'static str) {
+        if self.sandbox_exec {
+            let mut out: Vec<String> = [SANDBOX_EXEC, "-p", NO_NETWORK].iter().map(|s| (*s).to_owned()).collect();
+            out.extend(argv.iter().cloned());
+            return (out, "mek job: the command runs under sandbox-exec with only loopback\n");
+        }
         if !self.linux_root || !self.unshare {
             return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
         }
@@ -238,6 +265,20 @@ impl Host {
     }
 }
 
+/// macOS's sandbox, deprecated as a public tool but what Apple's own build tools still use.
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// The macOS profile: everything as usual, but no network except loopback and local sockets. Mach
+/// and XPC services (the simulator's, Xcode's) are not network and stay reachable.
+const NO_NETWORK: &str = r#"(version 1)
+(allow default)
+(deny network*)
+(allow network* (local unix))
+(allow network* (remote unix))
+(allow network* (local ip "localhost:*"))
+(allow network* (remote ip "localhost:*"))
+"#;
+
 /// Whether `program` is in a directory on `PATH`.
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
@@ -258,16 +299,28 @@ fn has_job_user() -> bool {
 
 /// The command's environment: `PATH`, `HOME`, the toolchains' `RUSTUP_HOME` when this process has one,
 /// `CARGO_HOME` in the job's home, and the spec's. Nothing else of this process's.
-fn environment(spec_env: &BTreeMap<String, String>, home: &Path) -> Vec<(String, String)> {
-    let mut env =
-        vec![("HOME".to_owned(), home.display().to_string()), ("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())];
-    for name in ["PATH", "RUSTUP_HOME"] {
+fn environment(spec_env: &BTreeMap<String, String>, home: &Path, cache: Option<&Path>) -> Vec<(String, String)> {
+    let mut env = vec![("HOME".to_owned(), home.display().to_string())];
+    match cache {
+        Some(cache) => {
+            env.push(("CARGO_HOME".to_owned(), cache.join("cargo").display().to_string()));
+            env.push(("CARGO_TARGET_DIR".to_owned(), cache.join("target").display().to_string()));
+        }
+        None => env.push(("CARGO_HOME".to_owned(), home.join(".cargo").display().to_string())),
+    }
+    // `DEVELOPER_DIR` picks the Xcode a Mac's jobs build with.
+    for name in ["PATH", "RUSTUP_HOME", "DEVELOPER_DIR"] {
         if let Ok(value) = std::env::var(name) {
             env.push((name.to_owned(), value));
         }
     }
     env.extend(spec_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env
+}
+
+/// The runner slot's cache, `MEK_JOB_CACHE`, when it names an absolute path.
+fn job_cache() -> Option<PathBuf> {
+    std::env::var_os("MEK_JOB_CACHE").map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// Runs the spec's command in `dir`, cut off from the network where the host allows, sending its
@@ -294,7 +347,7 @@ async fn run_logged(
         .args(args)
         .current_dir(dir)
         .env_clear()
-        .envs(environment(env, home))
+        .envs(environment(env, home, job_cache().as_deref()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -368,7 +421,7 @@ mod tests {
     #[test]
     fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let all = Host { linux_root: true, unshare: true, setpriv: true, job_user: true };
+        let all = Host { sandbox_exec: false, linux_root: true, unshare: true, setpriv: true, job_user: true };
         let (out, note) = all.jailed(&cmd);
         assert_eq!(
             out,
@@ -388,11 +441,37 @@ mod tests {
     }
 
     #[test]
+    fn on_macos_the_command_runs_in_a_sandbox_with_only_loopback() {
+        let cmd = argv(&["cargo", "nextest", "run"]);
+        let mac = Host { sandbox_exec: true, linux_root: false, unshare: false, setpriv: false, job_user: false };
+        let (out, note) = mac.jailed(&cmd);
+        assert_eq!(out[..3], argv(&[SANDBOX_EXEC, "-p", NO_NETWORK])[..]);
+        assert_eq!(out[3..], cmd[..]);
+        assert!(note.contains("sandbox-exec"));
+        assert!(NO_NETWORK.contains("(deny network*)") && NO_NETWORK.contains(r#"(remote ip "localhost:*")"#));
+        // The runner already made the job its own user: prepare commands run as they are.
+        assert_eq!(mac.as_job(&cmd), cmd);
+    }
+
+    #[test]
+    fn a_runners_cache_holds_cargos_home_and_target() {
+        let env = environment(&BTreeMap::new(), Path::new("/w/home"), Some(Path::new("/var/mek/1/cache")));
+        assert!(env.contains(&("CARGO_HOME".to_owned(), "/var/mek/1/cache/cargo".to_owned())));
+        assert!(env.contains(&("CARGO_TARGET_DIR".to_owned(), "/var/mek/1/cache/target".to_owned())));
+        let env = environment(&BTreeMap::new(), Path::new("/w/home"), None);
+        assert!(env.contains(&("CARGO_HOME".to_owned(), "/w/home/.cargo".to_owned())));
+        assert!(!env.iter().any(|(k, _)| k == "CARGO_TARGET_DIR"));
+    }
+
+    #[test]
     fn the_command_sees_only_path_home_and_the_specs_variables() {
-        let env = environment(&BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]), Path::new("/work/home"));
+        let env = environment(&BTreeMap::from([("RUST_BACKTRACE".to_owned(), "1".to_owned())]), Path::new("/work/home"), None);
         let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
         assert!(names.contains(&"HOME") && names.contains(&"CARGO_HOME") && names.contains(&"RUST_BACKTRACE"));
-        assert!(names.iter().all(|n| ["HOME", "CARGO_HOME", "PATH", "RUSTUP_HOME", "RUST_BACKTRACE"].contains(n)), "{names:?}");
+        assert!(
+            names.iter().all(|n| ["HOME", "CARGO_HOME", "PATH", "RUSTUP_HOME", "DEVELOPER_DIR", "RUST_BACKTRACE"].contains(n)),
+            "{names:?}"
+        );
         assert!(env.contains(&("CARGO_HOME".to_owned(), "/work/home/.cargo".to_owned())));
     }
 

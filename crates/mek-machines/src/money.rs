@@ -49,6 +49,8 @@ impl Size {
     pub const PERFORMANCE_2X: Size = Size { name: "performance-2x", cents_per_hour: 9 };
     /// 8 CPUs and 16 GB on Fly, `iad`, 2026-12-13.
     pub const PERFORMANCE_8X: Size = Size { name: "performance-8x", cents_per_hour: 37 };
+    /// A runner someone keeps themselves (`crate::runner`): it costs mek nothing.
+    pub const OWN: Size = Size { name: "own", cents_per_hour: 0 };
 
     /// What `time` of this size costs, a started second counted whole and a part of a cent
     /// rounded up; `None` when it doesn't fit in [`Cents`].

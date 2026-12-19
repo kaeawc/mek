@@ -16,6 +16,9 @@ database faked in its tests. [Reference](#reference), the second half, is for lo
 - A fork never gets a machine. mek answers what needs none, and GitHub's runners do the rest.
 - mek spends at most $25 a month and enforces it. At the limit it starts the repository's `ci.yml`
   on GitHub's runners instead, so its GitHub App may write to Actions.
+- Jobs that need macOS run on the owner's own Mac through a runner that asks mek for work over an
+  outgoing connection, only for the owner's repositories, each slot as its own macOS user with no
+  network (2026-12-18, #231; [runners.md](runners.md)). Windows and KVM hosts follow the same way.
 - Only the owner can read results, for now: sign-in with GitHub, one allowed account. People's own
   accounts, with an email address, a password and two-factor, are coming ([accounts.md](accounts.md)).
 

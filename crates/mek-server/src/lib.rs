@@ -17,6 +17,7 @@ pub mod machine_jobs;
 pub mod mail;
 pub mod provenance;
 pub mod requests;
+pub mod runners;
 mod runs;
 mod serve;
 pub mod sessions;

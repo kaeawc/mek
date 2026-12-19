@@ -1313,6 +1313,52 @@ async fn mek_job_kills_a_command_past_its_limit() {
     server.shutdown().await;
 }
 
+/// `mek runner` claims a job over its outgoing connection, reads the spec with the job's token, and
+/// refuses one from a repository it wasn't given: the report says so and nothing runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mek_runner_claims_a_job_and_refuses_a_strangers_repository() {
+    use mek_machines::provider::Provider as _;
+    let scratch = mek_testkit::Scratch::new("mek-runner");
+    let clock: mek_core::clock::SharedClock = Arc::new(mek_core::clock::System);
+    let board = Arc::new(mek_server::machine_jobs::Board::new(b"a secret of thirty-two characters".to_vec()));
+    let secret = b"a runner secret of 32 characters".to_vec();
+    let registry = vec![("test-mac".to_owned(), "acme".to_owned())];
+    let runners = Arc::new(mek_server::runners::Runners::new(secret.clone(), registry, clock.clone()));
+    let state = AppState::new(Config { machine_jobs: Some(board.clone()), runners: Some(runners.clone()), ..Config::default() });
+    let server = Server::start_app(mek_server::router(state.clone()), state, None).await;
+
+    let mut cmd = std::process::Command::new(mek_bin());
+    cmd.args(["runner", "run", "--name", "test-mac", "--repo", "acme/app", "--max-load", "1000", "--root"])
+        .arg(scratch.join("slots"))
+        .args(["--server", &server.url("http", "")])
+        .env("MEK_RUNNER_TOKEN", mek_machines::runner::token(&secret, "test-mac"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _runner = mek_testkit::spawn_group(&mut cmd).expect("mek runner");
+    mek_core::wait::until(&*clock, &mek_client::TokioSleeper, "the runner's first claim", mek_core::wait::Budget::TEST, || {
+        runners.online("acme").then_some(())
+    })
+    .await
+    .expect("online");
+
+    let mut spec = job_spec(&server, "aaaaaaa9", &["touch", "ran"], 60);
+    spec.source = mek_machines::job::Source::Tarball {
+        url: "https://api.github.com/repos/stranger/app/tarball/abc".to_owned(),
+        token: "t".to_owned(),
+        commit: "abc".to_owned(),
+    };
+    let posted = board.post(spec);
+    let env = vec![("MEK_URL".to_owned(), server.url("http", "")), ("MEK_JOB_TOKEN".to_owned(), posted.token.clone())];
+    let job = mek_machines::Job { id: "aaaaaaa9".to_owned(), size: mek_machines::Size::OWN, time_limit: Duration::from_secs(60), env };
+    let provider = mek_machines::RunnerProvider::new(runners, "acme");
+    provider.start(&job).await.expect("queued");
+    let report = posted.report(Duration::from_secs(30)).await.expect("a report");
+    assert_eq!(report.ending, mek_machines::job::Ending::Broken, "{report:?}");
+    assert!(report.summary.contains("stranger/app"), "{report:?}");
+    assert!(!scratch.join("slots/1/job/src/ran").exists());
+    server.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The daemon intake. `mek daemon` against a live server with a real store, and the store contract
 // on both backends.
