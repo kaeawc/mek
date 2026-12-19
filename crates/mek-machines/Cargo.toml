@@ -18,6 +18,7 @@ bytes.workspace = true
 http.workspace = true
 mek-client.workspace = true
 mek-core.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

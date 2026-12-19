@@ -21,6 +21,7 @@
 pub mod decide;
 pub mod fake;
 pub mod fly;
+pub mod job;
 pub mod ledger;
 pub mod money;
 pub mod provider;

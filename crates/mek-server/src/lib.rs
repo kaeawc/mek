@@ -13,6 +13,7 @@ pub mod checks;
 mod daemon;
 mod error;
 mod health;
+pub mod machine_jobs;
 pub mod mail;
 pub mod provenance;
 pub mod requests;
