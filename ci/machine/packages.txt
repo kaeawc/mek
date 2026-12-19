@@ -1,0 +1,19 @@
+# The system packages every mek machine has, beside Rust (docs/machines.md, the owner's choice in #164).
+# A pipeline can't install anything; a repository that needs a package asks for it here, and adding
+# one is a mek release. One per line, sorted. Ubuntu 24.04's names; the base image's digest pins them.
+build-essential
+ca-certificates
+clang
+cmake
+curl
+ffmpeg
+git
+mold
+nasm
+pkg-config
+python3
+rustup
+tar
+util-linux
+xz-utils
+zstd
