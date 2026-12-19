@@ -357,6 +357,9 @@ struct Host {
     sandbox_exec: bool,
     linux_root: bool,
     unshare: bool,
+    /// iproute2's `ip`, to bring loopback up in the new namespace: `unshare --net` leaves it down, and a
+    /// tool that talks to its own server over TCP (Bazel's client) can't reach it then.
+    ip: bool,
     setpriv: bool,
     job_user: bool,
 }
@@ -367,6 +370,7 @@ impl Host {
             sandbox_exec: cfg!(target_os = "macos") && Path::new(SANDBOX_EXEC).is_file(),
             linux_root: cfg!(target_os = "linux") && is_root(),
             unshare: on_path("unshare"),
+            ip: on_path("ip"),
             setpriv: on_path("setpriv"),
             job_user: has_job_user(),
         }
@@ -399,11 +403,16 @@ impl Host {
             return (argv.to_vec(), "mek job: the command runs with this host's network: no namespace here\n");
         }
         let mut out: Vec<String> = ["unshare", "--net", "--"].iter().map(|s| (*s).to_owned()).collect();
+        if self.ip {
+            // Still root in the namespace: up goes loopback, then the command (as `job`) replaces the shell.
+            out.extend(["sh", "-c", LOOPBACK_UP, "sh"].iter().map(|s| (*s).to_owned()));
+        }
         out.extend(self.as_job(argv));
-        let note = if self.switches_user() {
-            "mek job: the command runs as `job` with only loopback\n"
-        } else {
-            "mek job: the command runs with only loopback, as root: no `job` user here\n"
+        let note = match (self.switches_user(), self.ip) {
+            (true, true) => "mek job: the command runs as `job` with only loopback\n",
+            (false, true) => "mek job: the command runs with only loopback, as root: no `job` user here\n",
+            (true, false) => "mek job: the command runs as `job` with no network, loopback down: no `ip` here\n",
+            (false, false) => "mek job: the command runs with no network, loopback down, as root: no `ip` or `job` user here\n",
         };
         (out, note)
     }
@@ -645,6 +654,9 @@ fn expand(arg: &str, home: &Path) -> String {
     arg.to_owned()
 }
 
+/// Brings the namespace's loopback up, then runs its arguments in its place (`sh -c LOOPBACK_UP sh <argv>`).
+const LOOPBACK_UP: &str = "ip link set lo up && exec \"$@\"";
+
 /// The runner slot's cache, `MEK_JOB_CACHE`, when it names an absolute path.
 fn job_cache() -> Option<PathBuf> {
     std::env::var_os("MEK_JOB_CACHE").map(PathBuf::from).filter(|p| p.is_absolute())
@@ -812,7 +824,7 @@ mod tests {
         let scratch = mek_testkit::Scratch::new("home-cache");
         let (cache, home) = (scratch.path().join("cache"), scratch.path().join("home"));
         std::fs::create_dir_all(home.join(".cache/old")).expect("home");
-        let host = Host { sandbox_exec: false, linux_root: false, unshare: false, setpriv: false, job_user: false };
+        let host = Host { sandbox_exec: false, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
         host.keep_home_cache(&cache, &home).expect("linked");
         std::fs::write(home.join(".cache/kept"), "x").expect("write through the link");
         assert!(cache.join(HOME_CACHE).join("kept").is_file());
@@ -824,13 +836,36 @@ mod tests {
     #[test]
     fn as_root_on_linux_the_command_gets_no_network_and_the_job_user() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let all = Host { sandbox_exec: false, linux_root: true, unshare: true, setpriv: true, job_user: true };
+        let all = Host { sandbox_exec: false, linux_root: true, unshare: true, ip: false, setpriv: true, job_user: true };
         let (out, note) = all.jailed(&cmd);
         assert_eq!(
             out,
             argv(&["unshare", "--net", "--", "setpriv", "--reuid=job", "--regid=job", "--init-groups", "--", "cargo", "nextest", "run"])
         );
-        assert!(note.contains("as `job`"));
+        assert!(note.contains("as `job`") && note.contains("loopback down"));
+        let (out, note) = Host { ip: true, ..all }.jailed(&cmd);
+        assert_eq!(
+            out,
+            argv(&[
+                "unshare",
+                "--net",
+                "--",
+                "sh",
+                "-c",
+                LOOPBACK_UP,
+                "sh",
+                "setpriv",
+                "--reuid=job",
+                "--regid=job",
+                "--init-groups",
+                "--",
+                "cargo",
+                "nextest",
+                "run"
+            ]),
+            "loopback comes up as root, before the switch to `job`"
+        );
+        assert!(note.contains("only loopback"));
         assert_eq!(all.as_job(&cmd)[..5], argv(&["setpriv", "--reuid=job", "--regid=job", "--init-groups", "--"])[..]);
         let no_user = Host { job_user: false, ..all };
         let (out, note) = no_user.jailed(&cmd);
@@ -866,7 +901,7 @@ mod tests {
     #[test]
     fn on_macos_the_command_runs_in_a_sandbox_with_only_loopback() {
         let cmd = argv(&["cargo", "nextest", "run"]);
-        let mac = Host { sandbox_exec: true, linux_root: false, unshare: false, setpriv: false, job_user: false };
+        let mac = Host { sandbox_exec: true, linux_root: false, unshare: false, ip: false, setpriv: false, job_user: false };
         let (out, note) = mac.jailed(&cmd);
         assert_eq!(out[..3], argv(&[SANDBOX_EXEC, "-p", NO_NETWORK])[..]);
         assert_eq!(out[3..], cmd[..]);

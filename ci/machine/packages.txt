@@ -8,6 +8,7 @@ cmake
 curl
 ffmpeg
 git
+iproute2
 mold
 nasm
 pkg-config
