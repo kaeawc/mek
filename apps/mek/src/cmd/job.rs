@@ -96,7 +96,21 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         }
     };
 
-    // Bazel's remote cache, through a socket in the job's home (#59): it lives as long as the command.
+    // Bazel's remote cache, through a socket in the job's home (#59): it lives as long as the command. One
+    // that doesn't answer is left out, flags and all, so the job builds without it rather than not at all.
+    let mut spec = spec;
+    if let Some(remote) = spec.fetch.remote_cache.clone()
+        && let Err(why) = proxy::answers(&remote).await
+    {
+        let flags = mek_machines::grotz::bazel_flags(&remote);
+        spec.argv.retain(|a| !flags.contains(a));
+        spec.fetch.remote_cache = None;
+        let line = format!("mek job: the remote cache at {} didn't answer ({why}): building without it\n", remote.upstream);
+        tracing::warn!(upstream = remote.upstream, why, "the remote cache didn't answer");
+        if let Err(e) = mek.log(Bytes::from(line)).await {
+            tracing::warn!(error = %e, "a log line wasn't taken");
+        }
+    }
     let proxy = match &spec.fetch.remote_cache {
         Some(remote) => match proxy::serve(remote, &home.join(mek_machines::grotz::SOCKET)) {
             Ok(proxy) => Some(proxy),

@@ -96,6 +96,34 @@ pub(super) fn serve(_remote: &RemoteCache, _path: &Path) -> anyhow::Result<Proxy
     anyhow::bail!("a remote cache needs a unix socket, which this host lacks")
 }
 
+/// How long [`answers`] waits for the upstream.
+const PROBE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the upstream answers a gRPC call at all, within [`PROBE`]: `GetCapabilities` over one HTTP/2
+/// connection, with the spec's headers. Any HTTP answer counts; a refused, reset or silent connection
+/// doesn't, and says why. Bazel stops a build whose remote cache won't answer that call, so a job asks first.
+pub(super) async fn answers(remote: &RemoteCache) -> Result<(), String> {
+    let call = async {
+        let stream = tokio::net::TcpStream::connect(&remote.upstream).await.map_err(|e| format!("connecting: {e}"))?;
+        let (mut send, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await.map_err(|e| format!("HTTP/2: {e}"))?;
+        tokio::spawn(connection);
+        let mut req = Request::post(format!("http://{}/build.bazel.remote.execution.v2.Capabilities/GetCapabilities", remote.upstream))
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header(header::TE, "trailers")
+            .body(Empty::<Bytes>::new())
+            .map_err(|e| e.to_string())?;
+        for (name, value) in &remote.headers {
+            if let (Ok(name), Ok(mut value)) = (HeaderName::try_from(name.as_str()), HeaderValue::try_from(value.as_str())) {
+                value.set_sensitive(true);
+                req.headers_mut().insert(name, value);
+            }
+        }
+        send.send_request(req).await.map(|_| ()).map_err(|e| format!("the call: {e}"))
+    };
+    tokio::time::timeout(PROBE, call).await.unwrap_or_else(|_| Err(format!("no answer in {} s", PROBE.as_secs())))
+}
+
 /// Where calls go and what they carry.
 struct Forward {
     client: Client<HttpConnector, Incoming>,
@@ -225,6 +253,16 @@ mod tests {
 
         drop(proxy);
         assert!(!socket.exists(), "the socket goes with the proxy");
+    }
+
+    #[tokio::test]
+    async fn a_job_asks_whether_the_upstream_answers_before_building_with_it() {
+        let at = upstream(Arc::new(AtomicUsize::new(0))).await;
+        let up = RemoteCache { upstream: at.to_string(), headers: BTreeMap::new(), action_results: false };
+        assert_eq!(answers(&up).await, Ok(()));
+        let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr");
+        let down = RemoteCache { upstream: free.to_string(), headers: BTreeMap::new(), action_results: false };
+        assert!(answers(&down).await.is_err());
     }
 
     #[tokio::test]

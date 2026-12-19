@@ -148,7 +148,10 @@ the targets. The proxy adds `x-grotz-key` and `x-grotz-client: <owner>/<repo>/me
 job sent, so the key is in the spec's fetch phase only and never in the command's arguments, environment or log. It
 answers `UpdateActionResult` with `PERMISSION_DENIED`: a pull request reads what main's builds left and writes
 nothing. Variables, both needed, no default: `GROTZ_APP`, `GROTZ_KEY`. Without them Bazel jobs build with no remote
-cache.
+cache. Before the command, `mek job` makes one `GetCapabilities` call upstream (5 s at most): Bazel stops a
+build whose remote cache won't answer it, so when grotz doesn't, the job drops the remote flags, says so in its
+log and builds without the cache. grotz's app needs a flycast address and a plain HTTP/2 service on 8081 for
+this route (`fly ips allocate-v6 --private` on grotz's side).
 
 ## Measured
 
