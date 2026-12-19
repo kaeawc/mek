@@ -693,6 +693,7 @@ impl Context<'_> {
             workspace: workspace(&job.arguments).unwrap_or_default(),
             // The toolchain `rust-toolchain.toml` pins, then the crates `Cargo.lock` names: the network phase.
             prepare: vec![argv(&["rustup", "show"]), argv(&["cargo", "fetch", "--locked"])],
+            fetch: mek_machines::fetch::Fetch::default(),
             argv: argv(&["cargo", "nextest", "run", "--workspace", "--locked", "--offline", "--no-fail-fast"]),
             env: BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]),
             time_limit_secs: MACHINE_LIMIT_SECS,

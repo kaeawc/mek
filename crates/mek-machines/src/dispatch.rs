@@ -192,6 +192,7 @@ mod tests {
             source: Source::Tarball { url: "https://example.invalid/t".to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
             workspace: String::new(),
             prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
             argv: vec!["cargo".to_owned(), "test".to_owned()],
             env: BTreeMap::new(),
             time_limit_secs: limit_secs,
