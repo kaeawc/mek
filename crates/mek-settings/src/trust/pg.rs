@@ -13,6 +13,9 @@ use mek_db::pg::Pool;
 use mek_db::pg::tokio_postgres::{GenericClient, IsolationLevel, Transaction};
 use std::collections::BTreeMap;
 
+/// The first key of the tenant's advisory lock; the second is the tenant's `hashtext`.
+const LOCK: i32 = 1_505_733_265;
+
 pub struct PgStore {
     pool: Pool,
     clock: SharedClock,
@@ -33,7 +36,7 @@ impl PgStore {
         let mut client = self.pool.get().await.map_err(|e| failed(e.to_string()))?;
         let tx =
             client.build_transaction().isolation_level(IsolationLevel::ReadCommitted).start().await.map_err(|e| failed(e.to_string()))?;
-        tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('mek_trust:' || $1::text, 0))", &[&tenant.as_str()])
+        tx.execute("SELECT pg_advisory_xact_lock($1, hashtext($2))", &[&LOCK, &tenant.as_str()])
             .await
             .map_err(|e| failed(e.to_string()))?;
         let plan = plan(&*tx).await?;

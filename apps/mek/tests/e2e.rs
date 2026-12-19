@@ -2008,7 +2008,8 @@ async fn trust_on_test_backend() -> Option<(TestDb, mek_db::pg::Pool, Arc<mek_se
 /// Holds tenant `tenant`'s trust lock, the way a change takes it, until the transaction ends.
 #[cfg(feature = "postgres")]
 async fn hold_trust_lock(tx: &mek_db::pg::tokio_postgres::Transaction<'_>, tenant: &str) {
-    tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('mek_trust:' || $1::text, 0))", &[&tenant]).await.expect("lock");
+    // The first key is `LOCK` in mek-settings' `trust/pg.rs`.
+    tx.execute("SELECT pg_advisory_xact_lock(1505733265, hashtext($1))", &[&tenant]).await.expect("lock");
 }
 
 /// Two `found` of one tenant at once on Postgres, made to overlap on the tenant's lock: one owner.
@@ -2017,7 +2018,10 @@ async fn hold_trust_lock(tx: &mek_db::pg::tokio_postgres::Transaction<'_>, tenan
 async fn two_trust_founds_at_once_one_wins_on_test_backend() {
     use mek_settings::action::Name;
     use mek_settings::trust::{ChangeError, Level, Refused, Store};
-    let Some((_db, pool, trust, _)) = trust_on_test_backend().await else { return };
+    let Some((db, pool, trust, _)) = trust_on_test_backend().await else { return };
+    if db.skips_wait_observation("two founds waiting on the tenant's lock") {
+        return;
+    }
     let acme = Name::new("acme").expect("name");
     let mut holder = pool.get().await.expect("conn");
     let tx = holder.transaction().await.expect("tx");
@@ -2044,7 +2048,10 @@ async fn two_trust_founds_at_once_one_wins_on_test_backend() {
 async fn two_trust_undos_at_once_one_wins_on_test_backend() {
     use mek_settings::action::{Name, Principal, State, Store as _};
     use mek_settings::trust::{ChangeError, Level, Refused, Store};
-    let Some((_db, pool, trust, actions)) = trust_on_test_backend().await else { return };
+    let Some((db, pool, trust, actions)) = trust_on_test_backend().await else { return };
+    if db.skips_wait_observation("two undos waiting on the tenant's lock") {
+        return;
+    }
     let (acme, olive, sam) = (Name::new("acme").expect("name"), Name::new("olive").expect("name"), Name::new("sam").expect("name"));
     trust.found(&acme, &olive).await.expect("found");
     let change = trust.change(&acme, &Principal::person(olive.clone()), &sam, Level::Vetted).await.expect("promote");
@@ -2075,7 +2082,10 @@ async fn two_trust_undos_at_once_one_wins_on_test_backend() {
 async fn a_trust_change_and_a_plain_append_at_once_on_test_backend() {
     use mek_settings::action::{self, Action, AppendError, Name, Principal, State, Store as _};
     use mek_settings::trust::{Level, Store, VERB, target};
-    let Some((_db, pool, trust, actions)) = trust_on_test_backend().await else { return };
+    let Some((db, pool, trust, actions)) = trust_on_test_backend().await else { return };
+    if db.skips_wait_observation("a change and an append waiting on their locks") {
+        return;
+    }
     let actions = Arc::new(actions);
     let (acme, olive, sam) = (Name::new("acme").expect("name"), Name::new("olive").expect("name"), Name::new("sam").expect("name"));
     let person = Principal::person(olive.clone());
