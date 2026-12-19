@@ -1339,10 +1339,14 @@ async fn mek_job_runs_its_command_on_the_source_and_reports() {
 /// saved to the job's own level after `prepare`; the next job restores it and downloads nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mek_job_fetches_saves_its_cache_and_restores_it_next_time() {
-    use mek_machines::fetch::{Cache, Download, Fetch, Unpack};
+    use mek_machines::fetch::{Cache, Download, Fetch, Object, Unpack};
     let scratch = mek_testkit::Scratch::new("mek-job-fetch");
     let (server, board, objects) = job_server_with_bucket(&scratch).await;
     let sha = ring::digest::digest(&ring::digest::SHA256, TOOL.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let level = |name: &str| Object {
+        manifest: server.url("http", &format!("/bucket/{name}.manifest")),
+        parts: (0..mek_machines::fetch::MAX_PARTS).map(|n| server.url("http", &format!("/bucket/{name}.{n}"))).collect(),
+    };
     let fetch = Fetch {
         downloads: vec![Download {
             url: server.url("http", "/tool"),
@@ -1351,8 +1355,11 @@ async fn mek_job_fetches_saves_its_cache_and_restores_it_next_time() {
             unpack: Unpack::Executable,
         }],
         cache: Some(Cache {
-            restore: vec![server.url("http", "/bucket/pr-7"), server.url("http", "/bucket/main")],
-            save: Some(server.url("http", "/bucket/pr-7")),
+            key: "k".to_owned(),
+            levels: vec![level("pr-7"), level("main")],
+            put: Some(level("pr-7")),
+            // Small parts, so even this cache is cut into several.
+            part_bytes: 64,
             paths: vec!["bin".to_owned()],
         }),
         remote_cache: None,
@@ -1375,8 +1382,17 @@ async fn mek_job_fetches_saves_its_cache_and_restores_it_next_time() {
     assert!(log.contains("downloaded bin/tool") && log.contains("cache saved"), "{log}");
     assert!(log.contains("the tool ran\nfetched\n"), "{log}");
     assert!(log.contains("work-aaaaaaa3/home/android-sdk"), "`~/` in the environment is the job's home: {log}");
-    assert!(mek_core::clock::lock(&objects).contains_key("pr-7"), "saved to the job's own level only");
-    assert!(!mek_core::clock::lock(&objects).contains_key("main"));
+    {
+        let objects = mek_core::clock::lock(&objects);
+        assert!(objects.contains_key("pr-7.manifest") && objects.contains_key("pr-7.1"), "saved in parts to the job's own level only");
+        assert!(!objects.keys().any(|k| k.starts_with("main")));
+        let manifest = String::from_utf8_lossy(&objects["pr-7.manifest"]).into_owned();
+        let lengths = mek_machines::fetch::parse_manifest(&manifest, 64).expect("a manifest");
+        assert!(
+            lengths.len() > 1 && lengths.iter().enumerate().all(|(n, len)| objects[&format!("pr-7.{n}")].len() as u64 == *len),
+            "{manifest}"
+        );
+    }
 
     let posted = board.post(spec("aaaaaaa4"));
     let out = run_job(&server, &scratch, "aaaaaaa4", &posted.token.clone()).await;

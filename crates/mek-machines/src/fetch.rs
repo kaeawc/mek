@@ -25,10 +25,17 @@ use serde::{Deserialize, Serialize};
 use crate::store::Bucket;
 
 /// Changes when what a cache holds, or how it is packed, changes: every key changes with it.
-pub const FORMAT: u32 = 1;
+/// 2: a cache is parts and a manifest ([`Object`]).
+pub const FORMAT: u32 = 2;
 
-/// The most a saved cache may be, packed: past it, `mek job` doesn't save, and says so.
-pub const MAX_CACHE: u64 = 4 << 30;
+/// The most one part of a saved cache may be: one `PUT`, under R2's and S3's 5 GiB for a single upload.
+pub const PART_BYTES: u64 = 4 << 30;
+
+/// The most parts a cache may have: 32 GiB packed in all. Past it, `mek job` doesn't save, and says so.
+pub const MAX_PARTS: usize = 8;
+
+/// The first line of a cache's manifest; each line after it is one part's length in bytes.
+const MANIFEST: &str = "mek cache 2";
 
 /// A file to download and check before the job's `prepare` commands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,24 +60,94 @@ pub enum Unpack {
 }
 
 /// The cache of a fetch phase. Its URLs are bearer credentials: `Debug` shows how many, not what.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The fields are new names for format 2, each with a default: a `mek job` of another version reads a spec
+/// of this one as having no cache, never as broken.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cache {
-    /// Signed `GET` URLs to try in order; the first that answers is unpacked into the job's home.
-    pub restore: Vec<String>,
-    /// A signed `PUT` URL for the job's own level, used when nothing was restored.
-    pub save: Option<String>,
+    /// The fetch phase's [`key`]. A warm slot whose volume holds this key's cache already neither restores
+    /// nor saves it.
+    #[serde(default)]
+    pub key: String,
+    /// The levels to try in order; the first that answers is unpacked into the job's home.
+    #[serde(default)]
+    pub levels: Vec<Object>,
+    /// The job's own level, saved when nothing was restored.
+    #[serde(default)]
+    pub put: Option<Object>,
+    /// How long a part may be ([`PART_BYTES`]; less in tests).
+    #[serde(default = "part_bytes")]
+    pub part_bytes: u64,
     /// The directories it holds, relative to the job's home.
     pub paths: Vec<String>,
+}
+
+fn part_bytes() -> u64 {
+    PART_BYTES
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache { key: String::new(), levels: Vec::new(), put: None, part_bytes: PART_BYTES, paths: Vec::new() }
+    }
 }
 
 impl std::fmt::Debug for Cache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Cache")
-            .field("restore", &self.restore.len())
-            .field("save", &self.save.is_some())
+            .field("key", &self.key)
+            .field("levels", &self.levels.len())
+            .field("put", &self.put.is_some())
+            .field("part_bytes", &self.part_bytes)
             .field("paths", &self.paths)
             .finish()
     }
+}
+
+/// One level's cache in the bucket: the packed `tar.zst` cut into parts of at most [`Cache::part_bytes`],
+/// and a manifest naming their lengths, written last, so a level whose save broke partway has none and
+/// counts as missing. Its URLs are signed for one method each (`GET` to restore, `PUT` to save).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Object {
+    pub manifest: String,
+    /// [`MAX_PARTS`] of them: a manifest names how many hold the cache.
+    pub parts: Vec<String>,
+}
+
+impl std::fmt::Debug for Object {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Object").field("parts", &self.parts.len()).finish_non_exhaustive()
+    }
+}
+
+/// A manifest for parts of these lengths.
+#[must_use]
+pub fn manifest(parts: &[u64]) -> String {
+    let mut out = format!("{MANIFEST}\n");
+    for len in parts {
+        out.push_str(&format!("{len}\n"));
+    }
+    out
+}
+
+/// The part lengths a manifest names, refused when it isn't one, names no part or more than [`MAX_PARTS`], or
+/// a part that is empty or over `part_bytes`.
+///
+/// # Errors
+/// What is wrong with it.
+pub fn parse_manifest(text: &str, part_bytes: u64) -> Result<Vec<u64>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(MANIFEST) {
+        return Err("not a mek cache manifest".to_owned());
+    }
+    let parts = lines.map(|l| l.parse::<u64>().map_err(|_| format!("{l:?} isn't a length"))).collect::<Result<Vec<_>, _>>()?;
+    if parts.is_empty() || parts.len() > MAX_PARTS {
+        return Err(format!("{} parts, not 1 to {MAX_PARTS}", parts.len()));
+    }
+    if let Some(bad) = parts.iter().find(|&&len| len > part_bytes || len == 0) {
+        return Err(format!("a part of {bad} bytes, not 1 to {part_bytes}"));
+    }
+    Ok(parts)
 }
 
 /// The fetch phase of a job: empty for a job that needs none.
@@ -170,9 +247,16 @@ impl Level {
     }
 }
 
-/// The object a cache is stored as.
+/// The name a level's cache is stored under: its manifest is `<name>.manifest`, its parts `<name>.tar.zst.<n>`.
 pub fn object(repository: &str, level: Level, key: &str) -> String {
-    format!("fetch/{repository}/{}/{key}.tar.zst", level.name())
+    format!("fetch/{repository}/{}/{key}", level.name())
+}
+
+fn signed(bucket: &Bucket, method: &str, name: &str, now: Duration, life: Duration) -> Object {
+    Object {
+        manifest: bucket.presign(method, &format!("{name}.manifest"), now, life),
+        parts: (0..MAX_PARTS).map(|n| bucket.presign(method, &format!("{name}.tar.zst.{n}"), now, life)).collect(),
+    }
 }
 
 /// The cache for a job of `repository` at `level`, under `key`, holding `paths`, with URLs that live
@@ -183,8 +267,10 @@ pub fn cache(bucket: &Bucket, repository: &str, level: Level, key: &str, paths: 
         Level::Pull(_) => vec![level, Level::Main],
     };
     Cache {
-        restore: reads.into_iter().map(|l| bucket.presign("GET", &object(repository, l, key), now, life)).collect(),
-        save: Some(bucket.presign("PUT", &object(repository, level, key), now, life)),
+        key: key.to_owned(),
+        levels: reads.into_iter().map(|l| signed(bucket, "GET", &object(repository, l, key), now, life)).collect(),
+        put: Some(signed(bucket, "PUT", &object(repository, level, key), now, life)),
+        part_bytes: PART_BYTES,
         paths: paths.iter().map(|p| (*p).to_owned()).collect(),
     }
 }
@@ -372,6 +458,25 @@ pub fn url_life(time_limit: Duration) -> Duration {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_manifest_reads_back_and_refuses_what_isnt_one() {
+        for parts in [vec![1], vec![4 << 30, 4 << 30, 17], vec![5; MAX_PARTS]] {
+            assert_eq!(parse_manifest(&manifest(&parts), 4 << 30), Ok(parts.clone()), "{parts:?}");
+        }
+        for (text, why) in [
+            ("", "not a mek cache manifest"),
+            ("mek cache 1\n5\n", "not a mek cache manifest"),
+            ("mek cache 2\n", "0 parts"),
+            ("mek cache 2\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", "9 parts"),
+            ("mek cache 2\n11\n", "a part of 11"),
+            ("mek cache 2\n0\n", "a part of 0"),
+            ("mek cache 2\n-1\n", "isn't a length"),
+            ("mek cache 2\n18446744073709551616\n", "isn't a length"),
+        ] {
+            assert!(parse_manifest(text, 10).is_err_and(|e| e.contains(why)), "{text:?}: {:?}", parse_manifest(text, 10));
+        }
+    }
+
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| (*x).to_owned()).collect()
     }
@@ -429,12 +534,13 @@ mod tests {
         let now = Duration::from_secs(1_797_642_000);
         let life = Duration::from_secs(3600);
         let main = cache(&bucket(), "o/r", Level::Main, "k", &["bin"], now, life);
-        assert_eq!(main.restore.len(), 1);
-        assert!(main.restore[0].contains("/fetch/o/r/main/k.tar.zst?"));
-        assert!(main.save.as_deref().is_some_and(|u| u.contains("/fetch/o/r/main/k.tar.zst?")));
+        assert_eq!((main.levels.len(), main.key.as_str()), (1, "k"));
+        assert!(main.levels[0].manifest.contains("/fetch/o/r/main/k.manifest?"));
+        assert!(main.levels[0].parts.len() == MAX_PARTS && main.levels[0].parts[7].contains("/fetch/o/r/main/k.tar.zst.7?"));
+        assert!(main.put.as_ref().is_some_and(|o| o.manifest.contains("/fetch/o/r/main/k.manifest?")));
         let pull = cache(&bucket(), "o/r", Level::Pull(7), "k", &["bin"], now, life);
-        assert!(pull.restore[0].contains("/pr-7/k.tar.zst?") && pull.restore[1].contains("/main/k.tar.zst?"));
-        assert!(pull.save.as_deref().is_some_and(|u| u.contains("/pr-7/k.tar.zst?")), "a pull request never writes main's");
+        assert!(pull.levels[0].manifest.contains("/pr-7/k.manifest?") && pull.levels[1].manifest.contains("/main/k.manifest?"));
+        assert!(pull.put.as_ref().is_some_and(|o| o.parts[0].contains("/pr-7/k.tar.zst.0?")), "a pull request never writes main's");
         assert!(!format!("{pull:?}").contains("Signature"), "Debug shows no URL");
     }
 
