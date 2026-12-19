@@ -54,6 +54,15 @@ connections, KB in and out, and time open, and how many were refused.
 Not yet: `services` (hosts and ports a tenant lists in its settings), a tenant's default tier, and the shaping knobs
 (bandwidth, egress bytes, connections a second).
 
+## Bazel on a box
+
+With grotz configured (`GROTZ_APP`, `GROTZ_KEY`), a box run reads grotz as Bazel's remote cache, as the repository's
+pull requests do (#281): `mek job` serves the cache's socket (`~/.mek-cache.sock`), adding grotz's key outside the
+command, and writes `~/.bazelrc` with `build --remote_cache=grpc://mek-cache --remote_proxy=unix:...
+--remote_upload_local_results=false`, so a plain `mek box run -- bazel test //...` reads what CI and main built and
+never writes an action result. When grotz doesn't answer, or isn't configured, mek's earlier rc is taken away and
+Bazel builds without a cache. Remote execution waits on #264.
+
 ## Where the time goes
 
 `mek box run --trace` prints the run as a tree whose root is its wall time (#280): the command line's `diff`, `scan`,
@@ -100,5 +109,5 @@ through the daemon's blob routes, scanned with erk as the daemon's are; a box to
 volume is booked every month whether or not it is used: 100 GB is $15.
 
 Not yet: a box per developer (today a repository's developers share its box, one run at a time), a tenant setting its
-own cap (today `MEK_BOX_BUDGETS`), Bazel on a box (#281), and stopping a run with Ctrl-C.
+own cap (today `MEK_BOX_BUDGETS`), remote execution for Bazel (#264), and stopping a run with Ctrl-C.
 No time in this page has been measured yet: #276 measures simee on a box.
