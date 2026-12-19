@@ -90,7 +90,12 @@ const MAX_ROUNDS: usize = 3;
 /// **A check sits on a commit, not on a pull request.** Two pull requests can have the same commit and
 /// different targets, and GitHub shows the newest check of a name for both. So mek compares only with the
 /// default branch, and then a commit has one question and one answer. A pull request for another branch
-/// gets no check until it is retargeted. Giving each target a check of its own was the other way, but then
+/// gets no check until it is retargeted, unless it is a layer of a stack (docs/stacks.md): its branch is on the
+/// branch of the repository's one open pull request from it, and so on down to the default branch. Then the
+/// question is the same, whether it may land there, with the layers below it. One branch with a pull request into
+/// the layer below and another into the default branch has two answers on one commit, the newest on top: a stack
+/// doesn't do that. A push to a lower layer doesn't judge the ones above again; `mek pr land` holds a layer whose
+/// head doesn't have the newest head below it. Giving each target a check of its own was the other way, but then
 /// no one name could be required.
 pub struct Worker<S> {
     queue: Arc<Queue>,
@@ -164,6 +169,8 @@ struct Subject<'a> {
     change: serde_json::Value,
     /// Whether the change comes from the repository itself, not a fork: only then does `actions()` start a workflow.
     own: bool,
+    /// The layer below in a stack, whose machine answers its jobs may take (`mek_runs::Below`).
+    below: Option<mek_runs::Below>,
 }
 
 impl<S: Sleeper> Worker<S> {
@@ -436,6 +443,7 @@ impl<S: Sleeper> Worker<S> {
                     change: json!({ "number": null, "labels": [], "mergeGroup": true }),
                     // A group can hold a fork's pull request.
                     own: false,
+                    below: None,
                 };
                 self.pipeline(&github, job, &subject, &files, stages).await?
             }
@@ -704,20 +712,30 @@ impl<S: Sleeper> Worker<S> {
             let mut polls = 0;
             // Whether the pipeline is there, per head: asked once, not on every poll.
             let mut known = None;
-            let (pull, found) = loop {
+            // The layer below, by the branch the pull request is on: asked once, not on every poll.
+            let mut stacked: Option<(String, Option<mek_runs::Below>)> = None;
+            let (pull, found, below) = loop {
                 let pull = github.pull(number).await?;
                 if !pull.open {
                     return Ok(posted.unwrap_or(Outcome::Closed));
                 }
-                if !pull.into_default {
-                    return Ok(posted.unwrap_or(Outcome::OtherTarget));
-                }
+                let below = if pull.into_default {
+                    None
+                } else {
+                    if stacked.as_ref().is_none_or(|(on, _)| *on != pull.base_branch) {
+                        stacked = Some((pull.base_branch.clone(), layer_below(&github, &pull).await?));
+                    }
+                    match stacked.as_ref().and_then(|(_, below)| below.clone()) {
+                        Some(below) => Some(below),
+                        None => return Ok(posted.unwrap_or(Outcome::OtherTarget)),
+                    }
+                };
                 match files(&github, &pull, &mut known).await {
                     Err(Error::NotMerged) if polls < MERGE_POLLS => {
                         polls = polls.saturating_add(1);
                         self.retry.sleeper().sleep(MERGE_POLL).await;
                     }
-                    found => break (pull, found?),
+                    found => break (pull, found?, below),
                 }
             };
             if polls > 0 {
@@ -727,12 +745,15 @@ impl<S: Sleeper> Worker<S> {
                 Files::Legacy => self.legacy(&github, &pull, receipt(job)).await?,
                 Files::Verdict(verdict, id) => post_once(&github, &pull.head, VERDICT, &id, &verdict, receipt(job)).await?,
                 Files::Pipeline(files) => {
+                    // Only if GitHub's merge is onto the layer below's newest commit: that is the one whose runs count.
+                    let below = below.filter(|below| below.head.as_str() == files.base.as_str());
                     let subject = Subject {
                         head: &pull.head,
                         repository_id: pull.repository_id,
                         scope: Scope::Pull(number),
                         change: json!({ "number": number, "labels": pull.labels }),
                         own: !pull.fork,
+                        below,
                     };
                     self.pipeline(&github, job, &subject, &files, stages).await?
                 }
@@ -877,6 +898,7 @@ impl<S: Sleeper> Worker<S> {
         };
         let context = pipeline::Context {
             trust_local,
+            below: subject.below.clone(),
             workflows: Some(&workflows),
             github,
             judge: &self.judge,
@@ -973,6 +995,29 @@ async fn files(github: &InstallationApi<'_>, pull: &Pull, known: &mut Option<(Sh
         Some(Err(verdict)) => Files::Verdict(verdict, format!("{JUDGE} unread {merge}")),
         Some(Ok(source)) => Files::Pipeline(Pipeline { source, base, merge: merge.clone() }),
     })
+}
+
+/// The most pull requests below one in a stack.
+const MAX_BELOW: usize = 16;
+
+/// The layer below `pull` in a stack, if it is one: its branch is on the branch of the repository's one open pull
+/// request from that branch, and so on down to the default branch. Never for a fork's pull request.
+async fn layer_below(github: &InstallationApi<'_>, pull: &Pull) -> Result<Option<mek_runs::Below>, Error> {
+    if pull.fork {
+        return Ok(None);
+    }
+    let mut first = None;
+    let mut on = pull.base_branch.clone();
+    for _ in 0..MAX_BELOW {
+        let Some((number, head, base)) = github.open_pull_from(&on).await? else { return Ok(None) };
+        let head = mek_runs::Commit::new(head.as_str()).ok_or(Error::Answer { what: "reading the pull request below" })?;
+        first.get_or_insert(mek_runs::Below { number, head });
+        if base == pull.default_branch {
+            return Ok(first);
+        }
+        on = base;
+    }
+    Ok(None)
 }
 
 /// [`has_pipeline`], kept in `known` for the pull request's head.
@@ -1275,6 +1320,26 @@ mod tests {
         app.deliver("edited");
         app.work().await;
         assert_eq!(app.checks(), [expected(2, "failure", 1)]);
+    }
+
+    /// A layer of a stack is judged before it is moved onto the default branch: its branch is on the branch of the
+    /// one open pull request from it, which is on the default branch. A fork's pull request of the same branch
+    /// name doesn't make a stack, and a branch with no pull request from it isn't one either.
+    #[tokio::test]
+    async fn a_layer_of_a_stack_is_judged_where_it_is() {
+        for (fork, stacked) in [(false, true), (true, false)] {
+            let app = app();
+            app.github.lock_at(&sha(6), &lockfile("two"));
+            app.github.pull(6, &sha(6), &sha(1), &sha(1));
+            app.github.branch_of(6, "lower");
+            if fork {
+                app.github.fork(6);
+            }
+            app.github.pull_into("lower", 5, &sha(2), &sha(6), &sha(6));
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(app.checks().len(), usize::from(stacked), "fork below: {fork}");
+        }
     }
 
     /// Two meks work during a deploy. The slow one began before main took in a part of the branch, so its

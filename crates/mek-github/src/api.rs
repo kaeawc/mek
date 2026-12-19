@@ -145,6 +145,8 @@ pub(crate) struct Pull {
     pub(crate) open: bool,
     /// Whether it would be merged into the repository's default branch.
     pub(crate) into_default: bool,
+    /// The repository's default branch, as GitHub said now.
+    pub(crate) default_branch: String,
     pub(crate) head: Sha,
     pub(crate) base: Sha,
     /// The target branch's name. Ask GitHub's branch for its current tip: `base` can lag behind it
@@ -580,6 +582,7 @@ impl InstallationApi<'_> {
         Ok(Pull {
             open: answer.state == "open",
             into_default: answer.base.branch == answer.base.repo.default_branch,
+            default_branch: answer.base.repo.default_branch.clone(),
             head: Sha::parse(answer.head.sha, what)?,
             base: Sha::parse(answer.base.sha, what)?,
             base_branch: answer.base.branch,
@@ -589,6 +592,42 @@ impl InstallationApi<'_> {
             repository_id: answer.base.repo.id,
             labels: answer.labels.into_iter().map(|label| label.name).collect(),
         })
+    }
+
+    /// The one open pull request from a branch of this repository named `branch`, if exactly one is: its number,
+    /// newest commit and the branch it is on. A fork's never counts, whatever its branch is called.
+    pub(crate) async fn open_pull_from(&self, branch: &str) -> Result<Option<(u64, Sha, String)>, Error> {
+        #[derive(Deserialize)]
+        struct Name {
+            full_name: String,
+        }
+        #[derive(Deserialize)]
+        struct Head {
+            sha: String,
+            repo: Option<Name>,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            #[serde(rename = "ref")]
+            branch: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            number: u64,
+            head: Head,
+            base: Base,
+        }
+        let what = "finding the pull request below";
+        let owner = self.repository.to_string();
+        let owner = owner.split('/').next().unwrap_or_default();
+        let head = encoded(&format!("{owner}:{branch}"));
+        let listed: Vec<Listed> = self.get(what, &format!("/pulls?state=open&head={head}&per_page=10")).await?;
+        let own = self.repository.to_string();
+        let mut own = listed.into_iter().filter(|p| p.head.repo.as_ref().is_some_and(|r| r.full_name.eq_ignore_ascii_case(&own)));
+        match (own.next(), own.next()) {
+            (Some(one), None) => Ok(Some((one.number, Sha::parse(one.head.sha, what)?, one.base.branch))),
+            _ => Ok(None),
+        }
     }
 
     /// What `login` may do in the repository now, as GitHub's role name (`admin`, `maintain`, `write`,
