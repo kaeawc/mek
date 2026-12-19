@@ -43,6 +43,8 @@ enum Command {
     Jobs(cmd::jobs::Command),
     /// Watch a worktree and send each tracked change to mek, before the push.
     Daemon(cmd::daemon::Args),
+    /// Run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`), and report it to mek.
+    Job(cmd::job::Args),
     /// Record an agent's edits for mek's provenance log: the harness's pre and post hooks.
     #[command(subcommand)]
     Hook(cmd::hook::Command),
@@ -88,6 +90,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
             Command::Migrate(a) => cmd::migrate::run(a).await?,
             Command::Jobs(c) => cmd::jobs::run(c).await?,
             Command::Daemon(a) => cmd::daemon::run(a).await?,
+            Command::Job(a) => cmd::job::run(a).await?,
             Command::Hook(c) => cmd::hook::run(c).await?,
             Command::Inspect(a) => cmd::inspect::run(a).await?,
             Command::Cert(_) | Command::Devup(_) | Command::Scaffold(_) => {

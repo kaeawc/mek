@@ -4,6 +4,7 @@ pub(crate) mod devup;
 pub(crate) mod get;
 pub(crate) mod hook;
 pub(crate) mod inspect;
+pub(crate) mod job;
 pub(crate) mod jobs;
 pub(crate) mod loadgen;
 pub(crate) mod migrate;

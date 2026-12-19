@@ -55,6 +55,7 @@ mek-db.workspace = true
 mek-git.workspace = true
 mek-github.workspace = true
 mek-jobs.workspace = true
+mek-machines.workspace = true
 mek-provenance.workspace = true
 mek-runs.workspace = true
 mek-server.workspace = true

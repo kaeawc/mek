@@ -1345,6 +1345,7 @@ dependencies = [
  "mek-git",
  "mek-github",
  "mek-jobs",
+ "mek-machines",
  "mek-provenance",
  "mek-runs",
  "mek-server",
