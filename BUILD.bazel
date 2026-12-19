@@ -61,7 +61,6 @@ filegroup(
         "//crates/mek-testkit:repo_files",
         "//crates/mek-tls:repo_files",
         "//crates/mek-ux:repo_files",
-        "//crates/nagz:repo_files",
     ],
     visibility = ["//visibility:public"],
 )

@@ -16,8 +16,7 @@ doesn't hide a ratio of 100.
   repo-rules and lock-rules. The crate and the CLI are `nagz`, with no mek internals. mek's side is one thin pipeline
   function ([below](#meks-side)). The worker on [#352](https://github.com/tinkworks/mek/issues/352) builds the same tool:
   this doc is the full-rewrite track's design for it, and the two meet in nagz's tiers.
-- Until the move, the prototype lives in `crates/nagz`, a crate that depends on nothing of mek
-  ([how it moves out](#moving-nagz-out)). The move, scaffolded from tinkworks/rust-build, is its own task; nothing was
+- The prototype moved to [tinkworks/nagz](https://github.com/tinkworks/nagz) ([how it moved](#moving-nagz-out)); it was `crates/nagz` here, a crate that depends on nothing of mek. The move, scaffolded from tinkworks/rust-build, is its own task; nothing was
   pushed to tinkworks/nagz for this doc.
 - tinkworks wants to own a Cranelift backend, tinkworks/brrrlift ([#359](https://github.com/tinkworks/mek/issues/359)); that is not this
   work. [Where the two share infrastructure](#what-nagz-shares-with-brrrlift-the-cranelift-backend-359).
@@ -155,21 +154,21 @@ the others, but the numbers behind it aren't mine to produce: the question is in
 
 ## The prototype
 
-`crates/nagz`: a library and a CLI (`nagz <root> [--cache FILE] [--threads N]`), depending on
+[tinkworks/nagz](https://github.com/tinkworks/nagz) (it was `crates/nagz` in mek): a library and a CLI (`nagz <root> [--cache FILE] [--threads N]`), depending on
 `ra_ap_syntax`, `ring`, `serde`, `serde_json` and `toml`, and on nothing of mek.
 
 - Lints (8): `clippy::dbg_macro`, `clippy::todo`, `clippy::unwrap_used`, `clippy::too_many_arguments`,
   `clippy::type_complexity` (clippy's score: 10, 50 or 20 per node times the nesting, threshold 250), `clippy::needless_return`
   (in tail position, through `if`, `match` and blocks), `clippy::redundant_field_names`, and rustc's `unsafe_code`.
   They are the simee lints (`dbg_macro`, `todo`, `unwrap_used`, `unsafe_code`) and four default-group lints chosen
-  for being decidable without types. Each says [what it gets wrong](../crates/nagz/src/lints.rs) (`Lint::gap`).
+  for being decidable without types. Each says [what it gets wrong](https://github.com/tinkworks/nagz/blob/main/src/lints.rs) (`Lint::gap`).
 - Levels come from `Cargo.toml` the way cargo reads them: the root's `[workspace.lints]`, a package's own `[lints]`,
   `workspace = true`; `workspace.exclude` and a nested `[workspace]` are skipped; `#[allow]`, `#[expect]` and
   `cfg_attr(test, allow(..))` in test code are honored; `forbid` isn't lowered by an attribute.
 - Output is clippy's shape (`warning: ... --> file:line:col`, the lint's name), exit 1 on a deny or forbid.
 
-**Same findings as clippy, on the fixture.** `crates/nagz/fixtures/violations.rs.txt` has 17 marked places and
-their clean twins. `crates/nagz/scripts/fidelity.sh` runs real clippy on it and compares lint and line: *agree,
+**Same findings as clippy, on the fixture.** `fixtures/violations.rs.txt` has 17 marked places and
+their clean twins. `scripts/fidelity.sh` runs real clippy on it and compares lint and line: *agree,
 17 findings by clippy, 17 marks*. A unit test compares the tool with the same marks.
 
 **On simee** (`nagz /workspaces/simee`), against clippy's 0 findings on a clean tree:
@@ -222,24 +221,22 @@ didn't change, is [tinkworks/one-unit#63](https://github.com/tinkworks/one-unit/
 
 ## Moving nagz out
 
-`crates/nagz` needs nothing of mek. To move it:
-
-1. Copy `crates/nagz` to the root of tinkworks/nagz (scaffolded from rust-build, whose CI, hooks and toolchain pin it takes); give `Cargo.toml` its own `[package]` fields in place of the
-   `.workspace = true` keys and its own `[workspace.dependencies]` for `ra_ap_syntax`, `ring`, `serde`, `serde_json`
-   and `toml` (the versions are in mek's root `Cargo.toml`); copy `[workspace.lints]` if it wants the same lints.
-2. Delete the three `deny.toml` skips that name nagz (`hashbrown@0.14`, `rustc-hash@1`, `winnow@0.7`) from mek's
-   `deny.toml`: rowan and `ra_ap_parser` pin those versions, and mek no longer links them, until mek links the tool.
-   When mek does, it links the released crate, and the skips come back with the reason.
-3. mek's `Cargo.lock` loses 23 packages, and `MODULE.bazel` and the root `BUILD.bazel` lose their lines for it. AGENTS.md has no line for it: its Map is at its byte budget.
-
-Nothing in mek imports it, so nothing else changes.
+Done ([#364](https://github.com/tinkworks/mek/issues/364)): the crate is at the root of
+[tinkworks/nagz](https://github.com/tinkworks/nagz), scaffolded from rust-build, with its own `deny.toml` (the three skips for hashbrown, rustc-hash
+and winnow came with it), its own CI and a parity scoreboard that runs nagz and real clippy over a pinned corpus
+(the fixtures, and simee at a pinned commit; its README has the last numbers). mek lost the crate, the three skips, its
+`MODULE.bazel` and `BUILD.bazel` entries, the `ra_ap_syntax` workspace dependency and 24 packages of `Cargo.lock` (the crate and its 23 dependencies).
+Nothing in mek imports it. When mek links the tool, it links the released crate, and the skips come back with the reason.
+The work from here (tier 2, the tier 3 spike, every lint) is in that repository's issues, measured against clippy by its
+scoreboard: the owner's decision of 2026-12-19 is to keep iterating until nagz matches clippy and to trade no coverage for
+speed ([#363](https://github.com/tinkworks/mek/issues/363)).
 
 ## Follow-ups
 
 [#363](https://github.com/tinkworks/mek/issues/363) the owner's decision on coverage against speed;
 [#364](https://github.com/tinkworks/mek/issues/364) the repository and the move;
-[#365](https://github.com/tinkworks/mek/issues/365) tier 2, the module tree and `cfg`;
-[#366](https://github.com/tinkworks/mek/issues/366) the tier 3 spike;
+[tinkworks/nagz#2](https://github.com/tinkworks/nagz/issues/2) tier 2, the module tree and `cfg` (was [#365](https://github.com/tinkworks/mek/issues/365));
+[tinkworks/nagz#3](https://github.com/tinkworks/nagz/issues/3) the tier 3 spike (was [#366](https://github.com/tinkworks/mek/issues/366));
 [#367](https://github.com/tinkworks/mek/issues/367) mek's `lint()`;
 [tinkworks/one-unit#63](https://github.com/tinkworks/one-unit/issues/63) the interface hash.
 
