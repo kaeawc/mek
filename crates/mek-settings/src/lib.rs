@@ -12,6 +12,8 @@
 //!
 //! [`action`] is the action log every write goes in: who acted, for whom, and how to undo it, with the
 //! irreversible exceptions asked twice and a wait an admin can override.
+//!
+//! [`vouch`] records vouches and reports per project, for its maintainers to read.
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
@@ -19,6 +21,7 @@ use std::fmt;
 
 pub mod action;
 pub mod store;
+pub mod vouch;
 
 /// What a trailer's name starts with.
 const TRAILER_PREFIX: &str = "mek-";
