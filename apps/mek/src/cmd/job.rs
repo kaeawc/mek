@@ -175,13 +175,18 @@ async fn source(source: &Source, dir: &Path, host: &Host) -> anyhow::Result<Path
     Ok(dir.to_path_buf())
 }
 
+/// The tarball request's headers: GitHub's API refuses a request with no `User-Agent` (403).
+fn tarball_headers(auth: HeaderValue) -> [(HeaderName, HeaderValue); 2] {
+    [(header::AUTHORIZATION, auth), (header::USER_AGENT, HeaderValue::from_static("mek"))]
+}
+
 async fn fetch(source: &Source, dir: &Path) -> anyhow::Result<()> {
     let Source::Tarball { url, token, commit } = source;
     let http =
         HttpClient::new(ClientOptions { timeout: Duration::from_secs(300), max_body: Some(MAX_TARBALL), ..ClientOptions::default() })?;
     let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("the source's token isn't a header value")?;
     auth.set_sensitive(true);
-    let mut r = http.send(Method::GET, url, &[(header::AUTHORIZATION, auth)], None).await?;
+    let mut r = http.send(Method::GET, url, &tarball_headers(auth), None).await?;
     // GitHub's tarball route answers with a short-lived link to codeload: follow it once, without the token.
     if r.status.is_redirection() {
         let to = r.headers.get(header::LOCATION).and_then(|v| v.to_str().ok()).context("a redirect with no location")?.to_owned();
@@ -655,6 +660,13 @@ mod tests {
         let (out, note) = not_root.jailed(&cmd);
         assert_eq!(out, cmd);
         assert!(note.contains("this host's network"));
+    }
+
+    #[test]
+    fn the_tarball_request_names_its_agent() {
+        let headers = tarball_headers(HeaderValue::from_static("Bearer t"));
+        assert!(headers.iter().any(|(k, v)| k == header::USER_AGENT && v == "mek"));
+        assert!(headers.iter().any(|(k, _)| k == header::AUTHORIZATION));
     }
 
     #[test]
