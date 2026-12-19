@@ -24,6 +24,7 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("lockRules", &["when", "warn", "allowDuplicate", "second"]),
     ("publicApi", &["when"]),
     ("repoRules", &["when"]),
+    ("rustdoc", &["when", "features", "target", "noDefaultFeatures", "cfg", "env", "packages", "profile", "workspace", "runs"]),
     ("shellLint", &["when"]),
     ("shellTest", &["when", "paths"]),
     ("test", &["when", "features", "noDefaultFeatures", "packages", "env", "profile", "threads", "ignored", "filter", "workspace"]),
@@ -67,7 +68,8 @@ fn value_of(name: &str, key: &str, value: &Value) -> Result<(), String> {
                 })
         }
         "noDefaultFeatures" => value.is_boolean(),
-        "packages" => strings(&crate_name),
+        // An empty list is the workspace, as in mek: `packages: p.reach.crates` when no crate is reached.
+        "packages" => value.as_array().is_some_and(Vec::is_empty) || strings(&crate_name),
         "profile" => value
             .as_str()
             .is_some_and(|p| named(p, |c| c.is_ascii_lowercase(), |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')),
@@ -418,6 +420,9 @@ async fn simees_linux_jobs_run_as_mek_calls() {
             r#""cfg":["simee_no_apple_sdk"],"env":{"LIBSQLITE3_SYS_USE_PKG_CONFIG":"1"},"noDefaultFeatures":true,"profile":"ci","target":"aarch64-apple-darwin""#,
         ),
         ("lint", r#""workspace":"desktop""#),
+        // The doc lints of the crates the change reaches, on Linux and for the Mac.
+        ("rustdoc", r#""packages":["simee","simee-core"],"profile":"ci""#),
+        ("rustdoc", r#""target":"aarch64-apple-darwin""#),
         ("lint", r#""target":"x86_64-pc-windows-msvc""#),
         ("check", r#""packages":["simee-core","simee-body"],"target":"wasm32-unknown-unknown""#),
     ] {
@@ -438,7 +443,7 @@ async fn simee_compiles_nothing_when_no_crate_is_reached() {
     mek.until("all 18 jobs are known", |jobs| jobs.len() == 18).await;
     let begun = mek.begun();
     assert_eq!(begun.len(), 7, "{begun:#?}");
-    assert!(!begun.iter().any(|key| ["lint ", "docs ", "test ", "check "].iter().any(|name| key.starts_with(name))), "{begun:#?}");
+    assert!(!begun.iter().any(|key| ["lint ", "rustdoc ", "test ", "check "].iter().any(|name| key.starts_with(name))), "{begun:#?}");
     mek.finish(true, |_| true);
     assert!(mek.green(&run.await.expect("the run")));
 }
