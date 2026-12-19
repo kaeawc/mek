@@ -18,6 +18,8 @@ use crate::job::{self, MAX_LOG, Report, Spec};
 pub struct Board {
     secret: Vec<u8>,
     jobs: Mutex<HashMap<String, Entry>>,
+    /// Which job each reused machine was started for, by machine id ([`Board::seat`]).
+    seats: Mutex<HashMap<String, String>>,
 }
 
 struct Entry {
@@ -54,7 +56,7 @@ impl Posted {
 impl Board {
     /// A board whose tokens are HMACs under `secret`.
     pub fn new(secret: Vec<u8>) -> Self {
-        Board { secret, jobs: Mutex::default() }
+        Board { secret, jobs: Mutex::default(), seats: Mutex::default() }
     }
 
     /// Posts `spec` for a machine to take, replacing a job with the same id.
@@ -105,8 +107,71 @@ impl Board {
         lock(&self.jobs).get(id).map(|e| (e.log.clone(), e.dropped))
     }
 
-    /// Forgets job `id`: its machine's later calls are refused.
+    /// Forgets job `id`: its machine's later calls are refused, and a machine seated for it is no longer.
     pub fn forget(&self, id: &str) {
         lock(&self.jobs).remove(id);
+        lock(&self.seats).retain(|_, job| job != id);
+    }
+
+    /// The token reused machine `machine` keeps in its config ([`job::machine_token`]).
+    #[must_use]
+    pub fn machine_token(&self, machine: &str) -> String {
+        job::machine_token(&self.secret, machine)
+    }
+
+    /// Notes that machine `machine` is started for job `job`: what it is told when it asks ([`Board::seated`]).
+    /// Before the machine starts, so its first question has the answer.
+    pub fn seat(&self, machine: &str, job: &str) {
+        lock(&self.seats).insert(machine.to_owned(), job.to_owned());
+    }
+
+    /// The job machine `machine` was started for, when `presented` is its token and that job is here. The
+    /// token is checked first, in constant time; a wrong token, a machine with no seat and a seat whose job
+    /// is gone all answer `None`.
+    pub fn seated(&self, machine: &str, presented: &str) -> Option<job::Seat> {
+        if !job::verify_machine(&self.secret, machine, presented) {
+            return None;
+        }
+        let id = lock(&self.seats).get(machine).cloned()?;
+        let spec = self.spec(&id)?;
+        Some(job::Seat { token: job::token(&self.secret, &id), job: id, spec })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::job::Source;
+
+    fn spec(id: &str) -> Spec {
+        Spec {
+            id: id.to_owned(),
+            function: "lint".to_owned(),
+            source: Source::Tarball { url: "https://example.invalid/t".to_owned(), token: "t".to_owned(), commit: "abc".to_owned() },
+            workspace: String::new(),
+            prepare: vec![],
+            fetch: crate::fetch::Fetch::default(),
+            argv: vec!["true".to_owned()],
+            env: BTreeMap::new(),
+            time_limit_secs: 60,
+        }
+    }
+
+    #[test]
+    fn a_seated_machine_learns_its_job_with_its_own_token_only() {
+        let board = Board::new(b"a secret of thirty-two characters".to_vec());
+        let posted = board.post(spec("job1"));
+        let token = board.machine_token("m1");
+        assert_eq!(board.seated("m1", &token), None, "no seat yet");
+        board.seat("m1", "job1");
+        let seat = board.seated("m1", &token).expect("seated");
+        assert_eq!((seat.job.as_str(), seat.token.as_str(), seat.spec.id.as_str()), ("job1", posted.token.as_str(), "job1"));
+        assert_eq!(board.seated("m1", &board.machine_token("m2")), None, "another machine's token");
+        assert_eq!(board.seated("m1", &posted.token), None, "the job's own token isn't the machine's");
+        assert!(!board.known("machine:m1", &token) || board.spec("machine:m1").is_none(), "a machine token opens no job");
+        board.forget("job1");
+        assert_eq!(board.seated("m1", &token), None, "the job is gone, and its seat with it");
     }
 }

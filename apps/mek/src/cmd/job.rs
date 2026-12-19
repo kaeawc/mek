@@ -66,11 +66,23 @@ const REPORT_AGAIN: Duration = Duration::from_secs(5);
 
 pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let began = Instant::now();
-    let id = std::env::var("MEK_JOB").context("MEK_JOB names the job")?;
-    let token = std::env::var("MEK_JOB_TOKEN").context("MEK_JOB_TOKEN is the job's token")?;
     let server = a.server.unwrap_or_else(|| "https://mek.fly.dev".to_owned());
-    let mek = Mek::new(&server, &id, &token)?;
-    let spec = mek.spec().await?;
+    let (mek, spec) = if let Ok(id) = std::env::var("MEK_JOB") {
+        let token = std::env::var("MEK_JOB_TOKEN").context("MEK_JOB_TOKEN is the job's token")?;
+        let mek = Mek::new(&server, &id, &token)?;
+        let spec = mek.spec().await?;
+        (mek, spec)
+    } else {
+        // A reused machine: its config names no job, and mek says which one it was started for.
+        let machine = std::env::var("FLY_MACHINE_ID").context("MEK_JOB, or FLY_MACHINE_ID on a reused machine, names the job")?;
+        let token = std::env::var("MEK_MACHINE_TOKEN").context("MEK_MACHINE_TOKEN is the machine's token")?;
+        let Some(seat) = seat(&server, &machine, &token).await? else {
+            // Started for no job, as a spare is to pull a new image: nothing to do.
+            tracing::info!(machine, "mek has no job for this machine");
+            return Ok(());
+        };
+        (Mek::new(&server, &seat.job, &seat.token)?, seat.spec)
+    };
     let mut phases = Phases { spec_ms: ms(began.elapsed()), ..Phases::default() };
 
     let host = Host::here();
@@ -155,6 +167,31 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     phases.run_ms = ms(running.elapsed());
     mek.report(&Report { ending, exit, summary, phases }).await
+}
+
+/// How long a reused machine asks again for a job mek doesn't name yet: mek names it before the start, so only a
+/// machine started for no job waits this out.
+const SEAT_WAIT: Duration = Duration::from_secs(3);
+
+/// The job reused machine `machine` was started for, its token and its spec (`GET /machine/seats/{machine}`).
+/// `None` when mek names none within [`SEAT_WAIT`].
+async fn seat(server: &str, machine: &str, token: &str) -> anyhow::Result<Option<mek_machines::job::Seat>> {
+    let http = HttpClient::new(ClientOptions { timeout: Duration::from_secs(30), max_body: Some(1 << 20), ..ClientOptions::default() })?;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).context("MEK_MACHINE_TOKEN isn't a header value")?;
+    auth.set_sensitive(true);
+    let url = format!("{}/machine/seats/{machine}", server.trim_end_matches('/'));
+    let began = Instant::now();
+    loop {
+        let r = http.send(Method::GET, &url, &[(header::AUTHORIZATION, auth.clone())], None).await?;
+        if r.status.is_success() {
+            return Ok(Some(r.json()?));
+        }
+        anyhow::ensure!(r.status == StatusCode::NOT_FOUND, "mek answered {} for the machine's job", r.status);
+        if began.elapsed() >= SEAT_WAIT {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 fn ms(d: Duration) -> u64 {

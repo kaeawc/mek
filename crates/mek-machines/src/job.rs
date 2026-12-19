@@ -127,6 +127,28 @@ pub fn token(secret: &[u8], id: &str) -> String {
     tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A machine's token: what a reused machine (a warm slot or a spare) keeps in its config, so that it can ask mek
+/// which job it was started for ([`Seat`]) without a config update before each job. It opens only that question,
+/// for that machine. The `machine:` prefix keeps it from ever being a job's token.
+#[must_use]
+pub fn machine_token(secret: &[u8], machine: &str) -> String {
+    token(secret, &format!("machine:{machine}"))
+}
+
+/// Whether `presented` is machine `machine`'s token under `secret`, compared in constant time.
+#[must_use]
+pub fn verify_machine(secret: &[u8], machine: &str, presented: &str) -> bool {
+    verify(secret, &format!("machine:{machine}"), presented)
+}
+
+/// What mek answers a reused machine that asks for its job: the job, its token and its spec, in one round trip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    pub job: String,
+    pub token: String,
+    pub spec: Spec,
+}
+
 /// Whether `presented` is job `id`'s token under `secret`, compared in constant time.
 pub fn verify(secret: &[u8], id: &str, presented: &str) -> bool {
     let Some(tag) = unhex(presented) else { return false };

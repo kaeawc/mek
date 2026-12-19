@@ -130,6 +130,8 @@ impl<P: Provider> Dispatcher<P> {
                         match self.provider.status(&machine).await {
                             Ok(status) if matches!(status.state, State::Starting | State::Running) => {
                                 let posted = self.board.post(Spec { id: id.clone(), ..request.spec });
+                                // A reused machine that asks again after the restart finds its job.
+                                self.board.seat(&machine.0, &id);
                                 return Ok(self.finish(id, machine, posted, request.size, limit).await);
                             }
                             Ok(status) => {
