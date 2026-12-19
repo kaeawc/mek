@@ -1271,6 +1271,7 @@ mod tests {
             app.work().await;
             assert_eq!(app.named(), [check, verdict], "{ending:?}");
             let specs = mek_core::clock::lock(&machines.specs);
+            assert_eq!(specs.len(), if ending.is_none() { 2 } else { 1 }, "no answer is tried once more: {ending:?}");
             let (tenant, spec) = &specs[0];
             assert_eq!((tenant.as_str(), spec.workspace.as_str(), spec.function.as_str()), ("octo", "crates/a", "test"));
             assert!(spec.argv.contains(&"--offline".to_owned()), "{:?}", spec.argv);
@@ -1280,11 +1281,27 @@ mod tests {
         }
     }
 
+    /// When a machine job gets no answer twice, its check says why instead of "the run ended before this job did".
+    #[tokio::test]
+    async fn a_machine_job_without_an_answer_says_why() {
+        let app = pipeline_app("await test();", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named(), ["mek / test failure", "mek failure"]);
+        let summary = app.summary("mek / test");
+        assert!(summary.contains("this mek has no machines"), "{summary}");
+    }
+
     /// `test({ on: "mac" })` runs on the tenant's runners, at no cost; no `on`, or `fly`, on mek's machines.
     #[tokio::test]
     async fn test_on_mac_runs_on_the_runners_and_fly_stays_the_default() {
         let cases: [(&str, &[&str], &[&str]); 3] =
-            [("{}", &["performance-8x"], &[]), ("{ on: \"fly\" }", &["performance-8x"], &[]), ("{ on: \"mac\" }", &[], &["own"])];
+            // Twice each: `Counted` gives no answer, and a job with none gets a second attempt in the run.
+            [
+                ("{}", &["performance-8x", "performance-8x"], &[]),
+                ("{ on: \"fly\" }", &["performance-8x", "performance-8x"], &[]),
+                ("{ on: \"mac\" }", &[], &["own", "own"]),
+            ];
         for (options, on_fly, on_mac) in cases {
             let mut app = pipeline_app(&format!("await test({options});"), &lockfile("three"));
             let (fly, mac) = (Arc::new(Counted::default()), Arc::new(Counted::default()));
