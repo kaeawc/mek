@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compare syntax-lint with what clippy reports on the same tree, per lint.
+"""Compare nagz with what clippy reports on the same tree, per lint.
 
-    compare.py <tree> <target-dir> <clippy.json> <syntax-lint.out> [-v]
+    compare.py <tree> <target-dir> <clippy.json> <nagz.out> [-v]
 
 <tree>              the checkout both ran on
 <target-dir>        the cargo target directory of clippy's run (its dep-info says which files it compiled)
 <clippy.json>       `cargo clippy --message-format=json -- --force-warn clippy::<lint>..` (--force-warn reports a site
                     an `#[allow]` covers too)
-<syntax-lint.out>   `syntax-lint --ignore-suppressions .` run from <tree>
+<nagz.out>   `nagz --ignore-suppressions .` run from <tree>
 
 A site is (lint, file, line). Only files clippy compiled count, so code behind a `cfg` or feature this build left out
 is not held against either side; the extra sites it holds are listed as "extra" and counted apart.

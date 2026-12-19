@@ -1,5 +1,5 @@
 [package]
-name = "syntax-lint"
+name = "nagz"
 description = "The clippy lints that need no type check, run on a file's syntax: unwrap_used, dbg_macro, todo, too_many_arguments, type_complexity."
 version.workspace = true
 edition.workspace = true
@@ -14,7 +14,7 @@ publish.workspace = true
 doctest = false
 
 [[bin]]
-name = "syntax-lint"
+name = "nagz"
 path = "src/main.rs"
 
 # Nothing of mek's is used here: this crate moves to a repository of its own by copying the directory and writing

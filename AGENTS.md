@@ -141,7 +141,7 @@ The only paths that may use `unsafe`; a new one: docs/unsafe-boundaries.md.
 - `crates/mek-ux` — the app's surfaces and actions as data.
 - `crates/mek-settings` — settings: server default, per-tenant and per-repository values with an audit log, `Mek-*` trailers, action log and undo (docs/settings.md).
 - `crates/mek-server` — axum routers, public and internal (`api.rs`), the static page, serve loop, probes.
-- `crates/syntax-lint` — clippy lints, syntax only.
+- `crates/nagz` — clippy lints, syntax only.
 - `crates/mek-telemetry` — logs, OpenTelemetry (feature `otel`), Prometheus metrics.
 - `crates/mek-testkit` — test support (dev-dependency only): `Scratch`, `spawn_group`.
 - `crates/mek-tls` — rustls (ring) configs, self-signed certs, key file permissions.

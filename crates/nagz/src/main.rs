@@ -1,4 +1,4 @@
-//! `syntax-lint [--lint NAME].. [--ignore-suppressions] [--cache FILE] [PATH]..`
+//! `nagz [--lint NAME].. [--ignore-suppressions] [--cache FILE] [PATH]..`
 //!
 //! Exit 0: nothing found. 1: a finding. 2: no Rust file under the paths.
 
@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use syntax_lint::tree::{Cache, check_files, rust_files};
-use syntax_lint::{Config, Lint};
+use nagz::tree::{Cache, check_files, rust_files};
+use nagz::{Config, Lint};
 
 #[derive(Parser)]
 #[command(version, about = "The clippy lints that need no type check, run on each Rust file's syntax")]
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
     match run(Args::parse()) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("syntax-lint: {message}");
+            eprintln!("nagz: {message}");
             ExitCode::from(2)
         }
     }
@@ -68,7 +68,7 @@ fn run(args: Args) -> Result<u8, String> {
         && let Err(e) = cache.save(file)
     {
         // A cache is a shortcut: the answer stands without it.
-        eprintln!("syntax-lint: not saving {}: {e}", file.display());
+        eprintln!("nagz: not saving {}: {e}", file.display());
     }
     let mut total = 0_usize;
     for (path, found) in &report.findings {

@@ -13,7 +13,7 @@ are wall clock from the shell, three runs each unless said. Nothing here is an e
 ## What was found
 
 1. **A tool that parses syntax only runs the whole of simee in 1.5 s on 4 cores, one file in 10 ms, and a
-   changed file with a warm cache in 0.1 s.** It is a prototype, [`crates/syntax-lint`](../crates/syntax-lint):
+   changed file with a warm cache in 0.1 s.** It is a prototype, [`crates/nagz`](../crates/nagz):
    six lints, the three that simee configures (`unwrap_used`, `dbg_macro`, `todo`) and three it suppresses or
    that failed in CI (`too_many_arguments`, `type_complexity`, `byte_char_slices`). Against clippy on the same
    tree it reports 3,906 of clippy's 3,907 `unwrap_used` sites, all 37 `too_many_arguments` and all 3
@@ -34,15 +34,14 @@ are wall clock from the shell, three runs each unless said. Nothing here is an e
    run, 32 s (7%) is native code generation (build scripts and the proc macros they build); clippy's own units
    only type-check. Note for [#359](https://github.com/tinkworks/mek/issues/359).
 
-**Recommended:** one standalone syntax-tier tool in its own repository, which mek links like repo-rules. The
-full-rewrite track already has that repository's first crate in [#369](https://github.com/tinkworks/mek/pull/369)
-(`nagz`, issues [#363](https://github.com/tinkworks/mek/issues/363) to
-[#367](https://github.com/tinkworks/mek/issues/367)); this track's prototype is a second one, so it should be
-folded into it, not grown beside it ([follow-ups](#follow-ups)). Grow that tool by the early-pass lints in order
-of how often they fail, keep real clippy for the type tier on the crates a change reaches (#341), and add the
-interface skip in one-unit (tinkworks/one-unit#63). **Whether a pull request may be gated on the syntax tier alone,
-with clippy on main, trades 376 lints for time; that is the owner's call, already asked in
-[#363](https://github.com/tinkworks/mek/issues/363).** The census and the CI replay above are its numbers.
+**Recommended, and decided.** The owner's decision on [#363](https://github.com/tinkworks/mek/issues/363): keep
+iterating on [tinkworks/nagz](https://github.com/tinkworks/nagz) until it matches clippy, with no coverage traded
+for speed. So nothing here proposes to drop a lint: a lint that needs rustc is work for a later tier, and
+[the census](#lint-census) (also as [`census.json`](clippy-small-tools/census.json), one object per lint) orders
+the parity work. In that order: the syntax tier first, the 38 early-pass lints, starting with the ones that fire
+or fail on simee; then the lints with no type query found; then the type tier. Real clippy on the crates a change
+reaches (#341) stays the gate until nagz is at parity, and the interface skip in one-unit (tinkworks/one-unit#63)
+is worth a fifth of a wide change's time, not more.
 
 ## Lint census
 
@@ -116,6 +115,18 @@ sites, 152 `unwrap_used`, 45 `too_many_arguments`, 6 `type_complexity`, 2 `unnec
 reports a site whatever covers it, found 3,907 `unwrap_used`, 37 `too_many_arguments` and 3 `type_complexity`
 sites on Linux, and no `dbg_macro` or `todo`.
 
+**Every default lint, run under `--force-warn`** (all five default groups plus `unwrap_used`, `dbg_macro` and `todo`,
+`cargo clippy --all-targets --profile ci --message-format=json`, 85.8 s warm; distinct file and line): only 8 lints
+report anything on simee on Linux. `unwrap_used` 3,907, `too_many_arguments` 37, `type_complexity` 3,
+`missing_transmute_annotations` 2, and 1 each of `manual_unwrap_or`, `question_mark` and `unnecessary_cast`;
+`self_assignment` reports 1,134 more, all in `apps/simee/src` from derive-generated code whose own `#[allow]`
+`--force-warn` overrides, so it is counted apart. The other 484 default lints have no site on this tree, so simee
+can score parity for 7 of them and fixtures must do it for the rest, as nagz's scoreboard does.
+[`census.json`](clippy-small-tools/census.json) holds this per lint, for the scoreboard: `lint`, `group`, `pass`,
+`tier`, `simee_sites`, `ci_failed_runs` (of the 600), `suppression_sites`, `in_prototype`, plus rustc and rustdoc
+lints with their `ci_failed_runs`. `missing_transmute_annotations`, `manual_unwrap_or`, `question_mark` and
+`unnecessary_cast` are late lints with a type query: later-tier work, not dropped.
+
 ## Real clippy on simee
 
 `cargo clippy --locked --all-targets --profile ci -- -D warnings`, simee's first Linux lint step. The six sets
@@ -154,14 +165,14 @@ of the dependents, which cargo does not do (a comment-only edit still re-checks 
 (The last row is a subset of the first three.) Code generation is on the lint path only for what must run on
 the host, and a warm run has none of it.
 
-## The prototype: `syntax-lint`
+## The prototype: `nagz` (the staging copy)
 
-[`crates/syntax-lint`](../crates/syntax-lint): `syn` (without macros, printing or `proc-macro`) parses each file;
+[`crates/nagz`](../crates/nagz): `syn` (without macros, printing or `proc-macro`) parses each file;
 one walk reports the lints. Nothing of mek's is used, per the owner's decision of 2026-12-19, and it is a
-workspace member only until its repository exists ([moving it out](#moving-it-out-and-the-other-prototype)).
+workspace member only until it moves ([what moves](#what-moves-to-tinkworksnagz)).
 
 ```
-syntax-lint [--lint NAME].. [--ignore-suppressions] [--cache FILE] [--too-many-arguments N] [--type-complexity N] [PATH]..
+nagz [--lint NAME].. [--ignore-suppressions] [--cache FILE] [--too-many-arguments N] [--type-complexity N] [PATH]..
 ```
 
 Exit 0 nothing found, 1 findings, 2 nothing to check. A finding is `path:line:column: error: clippy::name`.
@@ -183,7 +194,7 @@ Exit 0 nothing found, 1 findings, 2 nothing to check. A finding is `path:line:co
 
 ### Times
 
-`target/release/syntax-lint` on simee's root workspace (`apps crates xtask`: 1,624 files), files already in the
+`target/release/nagz` on simee's root workspace (`apps crates xtask`: 1,624 files), files already in the
 OS page cache:
 
 | run | min (s) | median (s) | max (s) |
@@ -205,10 +216,10 @@ A lexer in place of `syn` would be faster; it would lose the structure that `too
 Clippy 1.99.1 on the same tree with `--all-targets --profile ci --message-format=json -- --force-warn
 clippy::unwrap_used --force-warn clippy::dbg_macro --force-warn clippy::todo --force-warn
 clippy::too_many_arguments --force-warn clippy::type_complexity` (98.99 s warm; `--force-warn` reports a site
-an `#[allow]` covers), against `syntax-lint --ignore-suppressions .`, compared by lint, file and line, over the
+an `#[allow]` covers), against `nagz --ignore-suppressions .`, compared by lint, file and line, over the
 1,557 files clippy compiled ([`clippy-small-tools/compare.py`](clippy-small-tools/compare.py)):
 
-| lint | clippy sites | syntax-lint | both | missed | extra |
+| lint | clippy sites | nagz | both | missed | extra |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `unwrap_used` | 3,907 | 3,983 | 3,906 | 1 | 77 |
 | `too_many_arguments` | 37 | 37 | 37 | 0 | 0 |
@@ -232,14 +243,14 @@ an `#[allow]` covers), against `syntax-lint --ignore-suppressions .`, compared b
 **Seeded.** Eight violations appended to `sim-aap`: one for each of the six lints, a `len() == 0` and a `&Vec`
 parameter. Clippy took 4.9 s and failed `lib` and `lib test`; its first 20 lines of output named `unwrap_used`,
 `dbg_macro`, `todo`, `too_many_arguments`, `byte_char_slices`, `len_zero` (which needs types) and the unused
-variables of the seeded functions (`type_complexity` was past the 20 lines I read; run alone, clippy reports it too). `syntax-lint` reported the six in 0.03 s.
+variables of the seeded functions (`type_complexity` was past the 20 lines I read; run alone, clippy reports it too). `nagz` reported the six in 0.03 s.
 
 ### Coverage report
 
 | tool | lints | CI failures it would have caught (3 in 600 runs) | `allow` sites in the tree | time per change |
 | --- | --- | --- | --- | --- |
-| `syntax-lint` today | 6 of 492 default, plus `unwrap_used`, `dbg_macro` and `todo` from simee's settings | 2 of 3 | 203 of 210 | 0.01 to 0.1 s; 1.5 s for the whole tree |
-| `syntax-lint` with the module tree and the other early passes | 6 + 38 = 44 | 3 of 3 | 203 of 210 | about the same |
+| `nagz` today | 6 of 492 default, plus `unwrap_used`, `dbg_macro` and `todo` from simee's settings | 2 of 3 | 203 of 210 | 0.01 to 0.1 s; 1.5 s for the whole tree |
+| `nagz` with the module tree and the other early passes | 6 + 38 = 44 | 3 of 3 | 203 of 210 | about the same |
 | clippy on the crates a change reaches (#341) | all | 3 of 3 | 210 of 210 | 1 s to 111 s here |
 
 ## Persistent analysis
@@ -265,33 +276,36 @@ again: cargo does not do that (27 re-checks for a comment), and the saving on `s
 (above). The reach plan (`plan({ reach })`) already says which crates a change touches; the skip needs a hash of
 a crate's public interface next to it, which is the one-unit part ([issue](#follow-ups)).
 
-## Moving it out, and the other prototype
+## What moves to tinkworks/nagz
 
-The owner decided on 2026-12-19 that the replacement is a standalone tool in its own tinkworks repository,
-which mek calls as it calls repo-rules and lock-rules. `crates/syntax-lint` uses no mek crate, has its own
-`main`, and keeps its tests inside the crate (its own scratch directory, no `mek_testkit`). To move it:
+Nothing is pushed to [tinkworks/nagz](https://github.com/tinkworks/nagz) from here: the move is its own task, on
+the repository scaffolded from rust-build. `crates/nagz` here is the staging copy. It uses no mek crate, has its
+own `main`, and keeps its tests inside the crate (its own scratch directory, no `mek_testkit`). The full-rewrite
+track's crate of the same name ([#369](https://github.com/tinkworks/mek/pull/369), now moving there as
+tinkworks/nagz#4) is on `ra_ap_syntax`, with levels read from `Cargo.toml`; this one is on `syn`. The lints do not
+drop in as text, because the syntax trees differ, so what moves is:
 
-1. Copy `crates/syntax-lint` to the new repository's root.
-2. In its `Cargo.toml`, write each `workspace = true` out: `clap`, `proc-macro2` (with `span-locations`), `ring`,
-   `serde`, `serde_json`, `syn` (with `full`, `parsing`, `visit`), and the `[workspace.package]` fields and
-   `[workspace.lints]` it inherits.
-3. Delete the directory here, its lines in `MODULE.bazel` and `BUILD.bazel`, and its line in AGENTS.md.
+1. **The lints' rules and tests**, to be ported onto its tree: `type_complexity` as clippy scores it (`impl
+   Trait` as a parameter is a named type, in a return it is walked), `byte_char_slices`, `unwrap_err` with
+   `unwrap`, the reporting position clippy uses (the start of the whole expression for a method call), and 30
+   tests that say each.
+2. **Suppression through the module tree and `cfg_attr(test, ..)`**, which took the default run on simee from 719
+   findings to 0 (clippy: 0). It is [tinkworks/nagz#2](https://github.com/tinkworks/nagz/issues/2)'s first test:
+   #369 reported 79 extra findings from the same two causes. `src/tree.rs` has it (`module_parents`,
+   `inherited`).
+3. **The comparison with clippy's `--force-warn`** (`compare.py`) and **the census** (`census.py`,
+   `census.tsv`, `census.json`), for its parity scoreboard.
 
-**Two prototypes of one tier.** The full-rewrite track's `crates/nagz` ([#369](https://github.com/tinkworks/mek/pull/369),
-not merged when this was written) is the same syntax tier on `ra_ap_syntax`, with levels read from `Cargo.toml`
-and 8 lints. They agree on what a syntax tool is and what it costs: 0.3 s with a warm cache and 1.6 s cold on
-the same tree and VM size. What this one has that it did not, as #369 reports 79 extra findings on simee where
-clippy has none, [#365](https://github.com/tinkworks/mek/issues/365)'s first test: suppression through the module
-tree and `cfg_attr(test, ..)`, which takes the default run from 719 findings to 0 here, and the comparison with
-clippy's `--force-warn` per lint and line. What it lacks is `Cargo.toml` levels. There should be one tool, so the
-lints, tests and comparison here are for porting into it, and this crate is to be deleted when that is done.
+What this copy lacks and nagz has: levels from `Cargo.toml`, `unsafe_code`, `needless_return`,
+`redundant_field_names`, a fixture checked against real clippy. When the port is done, `crates/nagz` here is
+deleted with its lines in `MODULE.bazel`, `BUILD.bazel` and AGENTS.md; its dependencies (`clap`, `proc-macro2`
+with `span-locations`, `ring`, `serde`, `serde_json`, `syn` with `full`, `parsing`, `visit`) are written out in
+nagz's own `Cargo.toml`.
 
 ## Follow-ups
 
-Already filed by the full-rewrite track and not repeated: the repository ([#364](https://github.com/tinkworks/mek/issues/364)),
-the module tree and `cfg` ([#365](https://github.com/tinkworks/mek/issues/365)), mek's function
-([#367](https://github.com/tinkworks/mek/issues/367)), which lints may wait ([#363](https://github.com/tinkworks/mek/issues/363)),
-the interface skip (tinkworks/one-unit#63). This track's numbers are in comments on them.
-
-New: the early-pass lints to build next, by how often they fail, and folding this prototype into `nagz`
-(links in the pull request).
+Already filed and not repeated: tinkworks/nagz#2 (module tree and `cfg`), tinkworks/nagz#3 (type tier spike),
+[#367](https://github.com/tinkworks/mek/issues/367) (mek's function), one-unit#63 (interface skip). This track's
+numbers are in comments on them. New: the early-pass lints, ordered by the census
+([#373](https://github.com/tinkworks/mek/issues/373)), and the port above
+([#374](https://github.com/tinkworks/mek/issues/374)).
