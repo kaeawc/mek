@@ -484,10 +484,12 @@ mek answers the others faster itself, and only one called after the answer came:
 machine. Its check says "reported from a local run". From a Mac, only functions whose answer is the same on every
 system may count for a Linux job (owner, 2026-12-19); the pipeline marks which calls trust local answers by that rule
 (`commands::NEUTRAL`). Those functions are named by every file of the merge and mek's version, with no machine as a
-fact, so the owner's machine computes the same inputs as mek does. The worker reads `trust` for each pull request
-from the repository itself (`mek_github::trust`); a CR's own `Mek-Trust` trailer is not read there yet: `format` and the text and shell lints,
-not `clippy`, tests or builds, whose Bazel actions are reused through grotz instead. Main still runs every job after
-the merge, and a local answer that main contradicts is taken back with every job that has it.
+fact, so the owner's machine computes the same inputs as mek does: `format` and the text and shell lints, not
+`clippy`, tests or builds, whose Bazel actions are reused through grotz instead. The worker reads `trust` for each
+pull request from the repository itself (`mek_github::trust`); a CR's own `Mek-Trust` trailer is not read there yet.
+Receipts arrive on `POST /daemon/local/{owner}/{repo}/pulls/{number}` (`mek_server::local`), and count only when
+signed by a key in `MEK_LOCAL_SIGNERS`, which lists the owner's own keys (hosting.md). Main still runs every job
+after the merge, and a local answer that main contradicts is taken back with every job that has it.
 
 ### Which lines an agent wrote
 

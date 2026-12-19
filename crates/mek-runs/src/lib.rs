@@ -308,6 +308,16 @@ pub struct File<'a> {
 pub struct Inputs([u8; 32]);
 
 impl Inputs {
+    /// Inputs that were named elsewhere, such as on the owner's machine by this same code, by their digest.
+    pub fn from_digest(digest: [u8; 32]) -> Inputs {
+        Inputs(digest)
+    }
+
+    /// The digest.
+    pub fn digest(&self) -> [u8; 32] {
+        self.0
+    }
+
     /// `files` are all that the job can see, in any order: also what a link points to, and nothing that isn't
     /// there. `facts` is everything else that the answer depends on, by name and in any order:
     ///

@@ -1605,6 +1605,7 @@ dependencies = [
  "mek-testkit",
  "mek-tls",
  "mek-ux",
+ "reseetz-receipt",
  "ring",
  "serde",
  "serde_json",
@@ -2704,6 +2705,15 @@ dependencies = [
  "regex",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "reseetz-receipt"
+version = "0.1.0"
+source = "git+https://github.com/tinkworks/reseetz?rev=88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d#88ba03dbd8a78abff8104120bbb3aebf9d9d8e3d"
+dependencies = [
+ "ring",
+ "thiserror",
 ]
 
 [[package]]

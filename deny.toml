@@ -84,4 +84,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # tear (property and model tests, dev-dependency only) is published from git, not crates.io.
-allow-git = ["https://github.com/anomalyco/tear"]
+# reseetz's check receipts (mek-server) come from git until reseetz publishes them.
+allow-git = [
+    "https://github.com/anomalyco/tear",
+    "https://github.com/tinkworks/reseetz",
+]

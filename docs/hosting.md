@@ -54,6 +54,7 @@ secrets. None has a default that has to be kept secret. The GitHub App's are [be
 | `MEK_MACHINE_SLOTS` | warm slots: `owner/name=count:gb` separated by commas (`auto-mobile-oss/simee=2:100`); their volumes are booked in the owner's budget every month ([machines.md](machines.md#warm-slots)) | every job gets a clean machine |
 | `MEK_MACHINE_SPARES` | how many stopped machines with no volume mek keeps for jobs with no slot, with the machine image already on their host; made and moved to each new image at start ([machines.md](machines.md#spare-machines)) | a job with no slot gets a new machine, and on a host that never pulled the image waits about 20 s for it |
 | `MEK_PROVENANCE_KEY` | the provenance log's signing key, base64 PKCS#8 Ed25519 (`mek hook keygen --key <file>` writes one); a secret, no default | the provenance routes are off, and the boot log names `MEK_PROVENANCE_KEY` |
+| `MEK_LOCAL_SIGNERS` | the Ed25519 public keys, 64 hex digits each, separated by commas, whose reseetz check receipts count as a job's answer from the owner's machine ([design.md](design.md#answers-from-the-owners-machine)); not a secret. Needs `MEK_DAEMON_TOKEN` and `DATABASE_URL` | `/daemon/local/*` is off; a malformed list, or one without the other two, is named in the boot log |
 | `MEK_PROVENANCE_NOTARIES` | comma-separated hex public keys of the notaries whose provider proofs count | none: every record is logged as unproven |
 | `MEK_API_TOKENS` | the settings API's bearer tokens: entries separated by commas or newlines, each `PRINCIPAL TENANT GRANT TOKEN` ([settings.md](settings.md#who-may-change-them)); a secret, no default | the settings routes are off, and the boot log names `MEK_API_TOKENS`; a malformed entry is named by its place, never its text |
 | `MEK_ACCOUNTS` | `on` serves sign-up and sign-in ([accounts.md](accounts.md)); not a secret. Leave it unset until the `MEK_MAIL_*` variables below are set | the `/api/account*` routes are off, and the boot log names `MEK_ACCOUNTS` |
@@ -382,6 +383,18 @@ share its rate limit.
   earlier checkpoint (docs/verification/provenance.md, "Who witnesses").
 - **The key.** Rotating `MEK_PROVENANCE_KEY` starts checkpoints under a new key; receipts signed with
   the old one still verify with the old public key, which `GET /daemon/provenance/checkpoint` showed.
+
+## Answers from the owner's machine
+
+`mek check` sends each job it ran on the owner's machine to `POST /daemon/local/{owner}/{repo}/pulls/{number}`, as
+a reseetz check receipt ([its format](https://github.com/tinkworks/reseetz/blob/main/docs/check-receipt.md)). The route
+is off unless `MEK_DAEMON_TOKEN`, `MEK_LOCAL_SIGNERS` and `DATABASE_URL` are set, and asks for the daemon token and
+shares its rate limit. Before anything is stored: the receipt's size (1 KiB at most), its strict format and
+signature, a key `MEK_LOCAL_SIGNERS` lists (403 otherwise), the repository in the path being the receipt's, and mek
+having seen a run of that repository. A receipt is kept in `mek_run_local` for that pull request; only a job of a
+repository whose `trust` is `local`, and only a platform-neutral one, takes it. To turn it on for a repository: set
+`MEK_LOCAL_SIGNERS` to the key `mek check` signs with, then `trust` to `local` for that repository
+([settings.md](settings.md)).
 
 ## Git mirrors
 
