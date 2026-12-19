@@ -185,3 +185,12 @@ fn a_person_changes_their_pins() {
     assert!(!every.is_pinned("billing") && every.is_pinned("changes"));
     assert!(!pinnable().any(|c| matches!(c, "org" | "repo" | "dir" | "change" | "review" | "ci" | "files")));
 }
+
+/// The tenant's `nav` setting names a preset, and its default is a new person's: the presets and
+/// the setting's choices agree, in the same order.
+#[test]
+fn the_nav_setting_names_the_presets() {
+    let ids: Vec<&str> = nav::PRESETS.iter().map(|p| p.id).collect();
+    assert_eq!(mek_settings::Key::Nav.choices(), ids.as_slice());
+    assert_eq!(nav::Pins::default().preset_id(), Some(ids[0]));
+}

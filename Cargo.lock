@@ -1670,6 +1670,7 @@ name = "mek-ux"
 version = "0.1.0"
 dependencies = [
  "mek-cli",
+ "mek-settings",
  "serde",
  "serde_json",
  "tear-pbt",
