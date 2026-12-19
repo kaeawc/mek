@@ -140,6 +140,8 @@ impl Mek {
     }
 
     async fn report(&self, report: &Report) -> anyhow::Result<()> {
+        // Where the job ran, too: a runner's terminal or a machine's log shows how it ended.
+        tracing::info!(ending = ?report.ending, exit = ?report.exit, summary = report.summary, phases = ?report.phases, "reporting");
         let url = format!("{}/report", self.base);
         let headers: [(HeaderName, HeaderValue); 2] =
             [(header::AUTHORIZATION, self.auth.clone()), (header::CONTENT_TYPE, HeaderValue::from_static("application/json"))];
