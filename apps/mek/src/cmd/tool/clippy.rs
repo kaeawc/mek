@@ -147,7 +147,14 @@ fn parse_graph(v: &Value) -> anyhow::Result<Graph> {
             pkg: text("/pkg_id"),
             target,
             mode: text("/mode"),
-            profile: unit.get("profile").map_or_else(String::new, Value::to_string),
+            // `split_debuginfo` defaults per target and changes no lint.
+            profile: unit.get("profile").map_or_else(String::new, |p| {
+                let mut p = p.clone();
+                if let Some(fields) = p.as_object_mut() {
+                    fields.remove("split_debuginfo");
+                }
+                p.to_string()
+            }),
             features,
             host: unit.get("platform").is_none_or(Value::is_null),
             deps,
