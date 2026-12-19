@@ -540,7 +540,7 @@ fn with_mail(accounts: mek_accounts::Accounts, public: Option<&str>) -> mek_acco
 }
 
 /// `POST /daemon/local/*`: answers from the owner's machine, as reseetz check receipts signed by a key in
-/// `MEK_LOCAL_SIGNERS` (Ed25519 public keys in hex, separated by commas). It needs the daemon's token and a run store;
+/// `MEK_LOCAL_SIGNERS` (`name=key` entries, Ed25519 public keys in hex, separated by commas): the owner's and their agents'. It needs the daemon's token and a run store;
 /// without either, or with a malformed list, the route stays off and answers 404.
 fn local_intake(daemon: bool, runs: Option<&Arc<dyn mek_runs::Store>>) -> Option<mek_server::local::LocalIntake> {
     let text = std::env::var("MEK_LOCAL_SIGNERS").ok().filter(|v| !v.trim().is_empty());
@@ -549,7 +549,9 @@ fn local_intake(daemon: bool, runs: Option<&Arc<dyn mek_runs::Store>>) -> Option
         return None;
     };
     let Some(signers) = mek_server::local::LocalIntake::parse_signers(&text).filter(|keys| !keys.is_empty()) else {
-        tracing::warn!("MEK_LOCAL_SIGNERS is not a list of 64-digit hex keys: /daemon/local/* is off, and answers 404");
+        tracing::warn!(
+            "MEK_LOCAL_SIGNERS is not a list of name=key entries with 64-digit hex keys and no name or key twice: /daemon/local/* is off, and answers 404"
+        );
         return None;
     };
     let (true, Some(runs)) = (daemon, runs) else {

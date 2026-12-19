@@ -19,21 +19,30 @@ use reseetz_receipt::check::{CheckReceipt, MAX_CHECK_RECEIPT_BYTES};
 use serde_json::json;
 use std::sync::Arc;
 
+/// A key whose check receipts count, and whose it is: the owner (`owner`) or one of their agents (owner,
+/// 2026-12-19). The name is shown in the job's check, so it is a short word: `a-z`, `0-9` and `-`, at most 32.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signer {
+    pub name: String,
+    pub key: [u8; 32],
+}
+
 /// The keys whose check receipts count, and where answers are kept.
 pub struct LocalIntake {
-    signers: Vec<[u8; 32]>,
+    signers: Vec<Signer>,
     runs: Arc<dyn mek_runs::Store>,
 }
 
 impl LocalIntake {
-    /// `signers` are Ed25519 public keys. With none, nothing would ever count: that is `None` at the caller.
-    pub fn new(signers: Vec<[u8; 32]>, runs: Arc<dyn mek_runs::Store>) -> Self {
+    /// With no signer, nothing would ever count: that is `None` at the caller.
+    pub fn new(signers: Vec<Signer>, runs: Arc<dyn mek_runs::Store>) -> Self {
         LocalIntake { signers, runs }
     }
 
-    /// Public keys as 64 hex digits, separated by commas or white space. `None` if any isn't one.
-    pub fn parse_signers(text: &str) -> Option<Vec<[u8; 32]>> {
-        let one = |hex: &str| -> Option<[u8; 32]> {
+    /// Entries separated by commas or white space, each `name=key` or a bare key (named `owner`); a key is an
+    /// Ed25519 public key as exactly 64 hex digits. `None` if any entry isn't one, or a name or key comes twice.
+    pub fn parse_signers(text: &str) -> Option<Vec<Signer>> {
+        let key = |hex: &str| -> Option<[u8; 32]> {
             // Exactly 64 hex digits: no sign, no odd digit read as a byte of its own.
             if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
@@ -42,7 +51,18 @@ impl LocalIntake {
                 hex.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
             bytes?.try_into().ok()
         };
-        text.split(|c: char| c == ',' || c.is_whitespace()).filter(|part| !part.is_empty()).map(one).collect()
+        let good_name =
+            |name: &str| (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let one = |entry: &str| -> Option<Signer> {
+            let (name, hex) = entry.split_once('=').unwrap_or(("owner", entry));
+            good_name(name).then_some(())?;
+            Some(Signer { name: name.to_owned(), key: key(hex)? })
+        };
+        let signers: Vec<Signer> =
+            text.split(|c: char| c == ',' || c.is_whitespace()).filter(|part| !part.is_empty()).map(one).collect::<Option<_>>()?;
+        let names: std::collections::BTreeSet<&str> = signers.iter().map(|s| s.name.as_str()).collect();
+        let keys: std::collections::BTreeSet<[u8; 32]> = signers.iter().map(|s| s.key).collect();
+        (names.len() == signers.len() && keys.len() == signers.len()).then_some(signers)
     }
 }
 
@@ -72,10 +92,10 @@ pub(crate) async fn report(
         Err(reseetz_receipt::Error::BadSignature) => return daemon::unprocessable("the signature doesn't verify with the receipt's key"),
         Err(error) => return daemon::malformed(format!("not a check receipt: {error}")),
     };
-    if !intake.signers.contains(&receipt.signer) {
+    let Some(signer) = intake.signers.iter().find(|signer| signer.key == receipt.signer) else {
         return ApiError::new(StatusCode::FORBIDDEN, "unknown_signer", "the receipt's key isn't one whose answers count here")
             .into_response();
-    }
+    };
     let name = format!("{owner}/{repo}").to_ascii_lowercase();
     if receipt.body.repository != name {
         return daemon::unprocessable(format!("the receipt is for {}, not {name}", receipt.body.repository));
@@ -92,8 +112,8 @@ pub(crate) async fn report(
     };
     let (outcome, said) = if receipt.body.passed() { (mek_runs::Outcome::Passed, "passed") } else { (mek_runs::Outcome::Failed, "failed") };
     let seconds = receipt.body.elapsed_ns / 1_000_000_000;
-    let summary = format!("`{}` {said} on the owner's machine in {seconds} s.", receipt.body.check);
-    let value = json!({"local": true, "check": receipt.body.check});
+    let summary = format!("`{}` {said} on a machine of {}'s in {seconds} s.", receipt.body.check, signer.name);
+    let value = json!({"local": true, "check": receipt.body.check, "signer": signer.name});
     let answer = match mek_runs::Answer::new(outcome, value, &summary) {
         Ok(answer) => answer,
         Err(error) => return daemon::malformed(error.to_string()),
@@ -175,7 +195,7 @@ mod tests {
         let Opened::New(held) = runs.open(boot, &about).await.expect("open") else { panic!("a new run") };
         let store = Arc::new(crate::unpushed::MemUnpushed::new());
         let daemon = Daemon::new(DaemonToken::new("secret".into()), store, clock.clone());
-        let local = LocalIntake::new(vec![key(1).1], runs.clone());
+        let local = LocalIntake::new(vec![Signer { name: "owner".into(), key: key(1).1 }], runs.clone());
         let state = AppState::new(Config { daemon: Some(daemon), local: Some(local), clock, ..Config::default() });
         (crate::router(state), runs, held)
     }
@@ -207,7 +227,7 @@ mod tests {
         assert_eq!(job.source(), Source::Local);
         let answer = job.answer.expect("an answer");
         assert_eq!(answer.outcome, mek_runs::Outcome::Passed);
-        assert_eq!(answer.summary, "`format` passed on the owner's machine in 3 s.");
+        assert_eq!(answer.summary, "`format` passed on a machine of owner's in 3 s.");
     }
 
     #[tokio::test]
@@ -271,14 +291,21 @@ mod tests {
     }
 
     #[test]
-    fn signers_are_hex_keys_separated_by_commas_or_space() {
+    fn signers_are_named_hex_keys_separated_by_commas_or_space() {
         let (a, b) = (key(1).1, key(2).1);
         let hex = |k: [u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(LocalIntake::parse_signers(&format!("{}, {}\n", hex(a), hex(b))), Some(vec![a, b]));
+        let signer = |name: &str, key| Signer { name: name.to_owned(), key };
+        let both = LocalIntake::parse_signers(&format!("{}, agent-1={}\n", hex(a), hex(b)));
+        assert_eq!(both, Some(vec![signer("owner", a), signer("agent-1", b)]));
         assert_eq!(LocalIntake::parse_signers(""), Some(vec![]));
         let odd = &hex(a)[1..];
         let signed = format!("+{}", &hex(a)[1..]);
-        for bad in ["zz", "abc", &hex(a)[2..], odd, &signed, &format!("{}00", hex(a)), "é"] {
+        let twice = format!("{} x={}", hex(a), hex(a));
+        let same_name = format!("x={} x={}", hex(a), hex(b));
+        let upper = format!("Agent={}", hex(a));
+        let empty = format!("={}", hex(a));
+        let long = format!("{}={}", "a".repeat(33), hex(a));
+        for bad in ["zz", "abc", &hex(a)[2..], odd, &signed, &format!("{}00", hex(a)), "é", &twice, &same_name, &upper, &empty, &long] {
             assert_eq!(LocalIntake::parse_signers(bad), None, "{bad}");
         }
     }
