@@ -104,6 +104,16 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         (worker, _) => worker,
     };
     let runners = runners(&clock);
+    // `test({ on: "mac" })` on the tenants' own runners, through the same job routes.
+    let github_worker = match (github_worker, &machine_jobs, &runners, public_url()) {
+        (Some(worker), Some(board), Some(runners), Some(server)) => {
+            let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
+            let dispatcher = mek_machines::RunnerDispatcher::new(runners.clone(), board.clone(), ids, &server);
+            tracing::info!(server, "runners for pipelines' test({{ on: \"mac\" }})");
+            Some(worker.with_machines_on("mac", Arc::new(Arc::new(dispatcher))))
+        }
+        (worker, _, _, _) => worker,
+    };
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
@@ -278,7 +288,7 @@ async fn machines(
         tracing::info!(?missing, "no machines: a pipeline's test() answers \"no machine\"");
         return Ok(None);
     };
-    let Some(server) = var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev"))) else {
+    let Some(server) = public_url() else {
         tracing::warn!("no machines: neither MEK_PUBLIC_URL nor FLY_APP_NAME says where machines reach mek");
         return Ok(None);
     };
@@ -339,6 +349,12 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `MEK_API_TOKENS`, for the settings routes and GitHub's check routes, when it is set and reads. A
 /// malformed one leaves them off and says why, by the entry's place, never its text: a wrong secret
 /// costs the routes, not the server.
+/// Where machines and runners reach mek: `MEK_PUBLIC_URL`, else the Fly app's own address.
+fn public_url() -> Option<String> {
+    let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev")))
+}
+
 /// The runners on people's own computers (`/runner/claim`, #231): `MEK_RUNNER_SECRET` signs their tokens,
 /// `MEK_RUNNERS` names each and its tenant (`name=tenant,...`). Off unless both are set and well formed.
 fn runners(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::runners::Runners>> {

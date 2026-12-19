@@ -46,7 +46,7 @@ const FUNCTIONS: &[(&str, &[&str])] = &[
     ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
-    ("test", &["when", "workspace"]),
+    ("test", &["on", "when", "workspace"]),
 ];
 
 /// The functions that need a machine: they run only where `mek serve` has [`Machines`].
@@ -478,10 +478,25 @@ fn validate_call(function: &str, arguments: &Value) -> Result<(), String> {
     match function {
         "plan" => plan_config(arguments).map(|_| ()),
         "lockRules" => lock_options(function, arguments).map(|_| ()),
-        "test" => workspace(arguments).map(|_| ()),
+        "test" => workspace(arguments).and_then(|_| place(arguments)).map(|_| ()),
         _ => Ok(()),
     }
 }
+
+/// Where a machine function runs, its `on`: [`PLACES`]' names; `None` for Fly, mek's own machines.
+fn place(arguments: &Value) -> Result<Option<&'static str>, String> {
+    let Some(given) = options_of(arguments).and_then(|fields| fields.get("on")) else { return Ok(None) };
+    let Some(on) = given.as_str() else { return Err("`on` is where the job runs, as a string".to_owned()) };
+    match PLACES.iter().find(|p| **p == on) {
+        Some(&"fly") => Ok(None),
+        Some(p) => Ok(Some(*p)),
+        None => Err(format!("`on` is one of {}, not {on:?}", PLACES.join(", "))),
+    }
+}
+
+/// Where a machine function may run: `fly`, mek's machines (the default), or `mac`, the tenant's own Mac
+/// through a runner (docs/runners.md).
+pub const PLACES: &[&str] = &["fly", "mac"];
 
 /// A machine function's `workspace`: a directory below the repository's root, or the root.
 fn workspace(arguments: &Value) -> Result<String, String> {
@@ -614,6 +629,8 @@ pub(crate) struct Context<'a> {
     pub(crate) mirror: Option<crate::mirrored::Mirror>,
     /// Where machine functions run; `None` answers them "no machine".
     pub(crate) machines: Option<Arc<dyn Machines>>,
+    /// Where a machine function with an `on` other than `fly` runs, by that name.
+    pub(crate) places: BTreeMap<&'static str, Arc<dyn Machines>>,
 }
 
 /// What the worker learned while the program ran.
@@ -678,9 +695,20 @@ impl Context<'_> {
 
     /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so.
     fn dispatch(&self, job: &Job) -> tokio::task::JoinHandle<Result<Done, String>> {
-        let Some(machines) = self.machines.clone() else {
-            return tokio::spawn(async { Err("this mek has no machines".to_owned()) });
+        let place = place(&job.arguments).unwrap_or_default();
+        let machines = match place {
+            None => self.machines.clone(),
+            Some(p) => self.places.get(p).cloned(),
         };
+        let Some(machines) = machines else {
+            let why = match place {
+                None => "this mek has no machines".to_owned(),
+                Some(p) => format!("this mek has no `{p}` machines"),
+            };
+            return tokio::spawn(async move { Err(why) });
+        };
+        // A runner is the tenant's own: it costs mek nothing.
+        let size = if place.is_some() { Size::OWN } else { Size::PERFORMANCE_8X };
         let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
         let spec = Spec {
             id: String::new(),
@@ -697,7 +725,7 @@ impl Context<'_> {
             env: BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]),
             time_limit_secs: MACHINE_LIMIT_SECS,
         };
-        tokio::spawn(machines.run(tenant, job.id.to_string(), Size::PERFORMANCE_8X, spec))
+        tokio::spawn(machines.run(tenant, job.id.to_string(), size, spec))
     }
 
     async fn answer(&self, call: Request, ran: &mut Ran) {

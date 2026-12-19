@@ -39,7 +39,7 @@ pub use api::{Error, Http, http_client};
 pub use bisect::{Bisected, Progress};
 pub use lock::{Conclusion, Verdict};
 pub use machines::{Machines, Running};
-pub use pipeline::{VERDICT, check_name, external_id, job_verdict, run_verdict};
+pub use pipeline::{PLACES, VERDICT, check_name, external_id, job_verdict, run_verdict};
 pub use provenance::{Logged, ProvenanceLog};
 pub use red_main::{Cause, RedMain, Reported};
 pub use settings::{Repository, Settings, SettingsError};
