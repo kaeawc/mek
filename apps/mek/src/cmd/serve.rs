@@ -103,6 +103,17 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         },
         (worker, _) => worker,
     };
+    let runners = runners(&clock);
+    // `test({ on: "mac" })` on the tenants' own runners, through the same job routes.
+    let github_worker = match (github_worker, &machine_jobs, &runners, public_url()) {
+        (Some(worker), Some(board), Some(runners), Some(server)) => {
+            let ids: Arc<dyn mek_core::idgen::IdGen> = Arc::new(mek_core::idgen::Random::default());
+            let dispatcher = mek_machines::RunnerDispatcher::new(runners.clone(), board.clone(), ids, &server);
+            tracing::info!(server, "runners for pipelines' test({{ on: \"mac\" }})");
+            Some(worker.with_machines_on("mac", Arc::new(Arc::new(dispatcher))))
+        }
+        (worker, _, _, _) => worker,
+    };
     let tokens = api_tokens();
     let settings = match &tokens {
         Some(tokens) => Some(mek_server::settings::SettingsApi::new(tokens.clone(), crate::backend::settings_store(&a.db)?)),
@@ -159,6 +170,7 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
         accounts,
         app: a.app_dir.clone(),
         machine_jobs,
+        runners,
         ..Default::default()
     });
     // Once, at boot: the health check never asks the database, so a wrong URL has to fail here.
@@ -276,7 +288,7 @@ async fn machines(
         tracing::info!(?missing, "no machines: a pipeline's test() answers \"no machine\"");
         return Ok(None);
     };
-    let Some(server) = var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev"))) else {
+    let Some(server) = public_url() else {
         tracing::warn!("no machines: neither MEK_PUBLIC_URL nor FLY_APP_NAME says where machines reach mek");
         return Ok(None);
     };
@@ -337,6 +349,44 @@ async fn serve_internal(listener: tokio::net::TcpListener, state: mek_server::Ap
 /// `MEK_API_TOKENS`, for the settings routes and GitHub's check routes, when it is set and reads. A
 /// malformed one leaves them off and says why, by the entry's place, never its text: a wrong secret
 /// costs the routes, not the server.
+/// Where machines and runners reach mek: `MEK_PUBLIC_URL`, else the Fly app's own address.
+fn public_url() -> Option<String> {
+    let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    var("MEK_PUBLIC_URL").or_else(|| var("FLY_APP_NAME").map(|app| format!("https://{app}.fly.dev")))
+}
+
+/// The runners on people's own computers (`/runner/claim`, #231): `MEK_RUNNER_SECRET` signs their tokens,
+/// `MEK_RUNNERS` names each and its tenant (`name=tenant,...`). Off unless both are set and well formed.
+fn runners(clock: &mek_core::clock::SharedClock) -> Option<Arc<mek_server::runners::Runners>> {
+    let secret = std::env::var("MEK_RUNNER_SECRET").ok().map(|v| v.trim().to_owned());
+    let registry = std::env::var("MEK_RUNNERS").ok();
+    match (secret, registry) {
+        (Some(secret), Some(registry)) if secret.len() >= 32 => match mek_machines::runner::parse_registry(&registry) {
+            Ok(registry) if !registry.is_empty() => {
+                let names: Vec<&str> = registry.iter().map(|(n, _)| n.as_str()).collect();
+                tracing::info!(runners = ?names, "runner claims on /runner/claim, tokens signed with MEK_RUNNER_SECRET");
+                Some(Arc::new(mek_server::runners::Runners::new(secret.into_bytes(), registry, clock.clone())))
+            }
+            Ok(_) => {
+                tracing::info!("MEK_RUNNERS names no runner: the runner route is off, and answers 404");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = e, "MEK_RUNNERS is malformed: the runner route is off, and answers 404");
+                None
+            }
+        },
+        (Some(_), Some(_)) => {
+            tracing::warn!("MEK_RUNNER_SECRET is shorter than 32 characters: the runner route is off, and answers 404");
+            None
+        }
+        _ => {
+            tracing::info!("MEK_RUNNER_SECRET or MEK_RUNNERS is not set: the runner route is off, and answers 404");
+            None
+        }
+    }
+}
+
 fn api_tokens() -> Option<Arc<mek_server::settings::ApiTokens>> {
     let Some(text) = std::env::var("MEK_API_TOKENS").ok().filter(|v| !v.trim().is_empty()) else {
         tracing::info!("MEK_API_TOKENS is not set: the settings routes are off, and answer 404");

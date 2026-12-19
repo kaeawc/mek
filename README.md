@@ -68,6 +68,8 @@ the token `gh` has; only `rerun` and `cancel` change anything ([crates/mek-cli](
 | `mek session list\|view` | your app sessions on mek's server: where each window was, and the address that opens it, to pick up where you left off; the token is `MEK_TOKEN` |
 | `mek daemon` | watch a worktree and send each tracked change to mek, before the push (`--once`, `--poll`, `--server`, `--repo`, `--send-redacted`, `--erk-state-dir`) |
 | `mek job` | run the job a machine was started for (`MEK_JOB`, `MEK_JOB_TOKEN`): fetch its source, run its command with no shell and no network where the host allows, send the log and the report to mek (`--server`, `--dir`) |
+| `mek tool shell-lint\|shell-test\|python-test\|coverage\|keep-lock\|locked` | on a machine: what a pipeline function runs when one command isn't enough, with only the tools mek's image pins (docs/design.md) |
+| `mek runner run\|token` | a machine you keep yourself, such as your Mac: ask mek for jobs over an outgoing connection and run each with `mek job`, as each slot's own user, only for the repositories named (`--name`, `--repo`, `--slots`, `--root`, `--user-prefix`, `--max-load`; [docs/runners.md](docs/runners.md)); print a runner's token from `MEK_RUNNER_SECRET` |
 | `mek devup up\|down\|ps\|logs\|restart\|env` | the local stack in [docker-compose.yml](docker-compose.yml) |
 | `mek scaffold crate\|command <name>` | generate a new crate or subcommand (`--dry-run`; never overwrites) |
 | `mek inspect --scenario steady\|bursty\|noisy` | the event bus under load, as a streaming report |
@@ -94,6 +96,7 @@ must not be reachable from the internet. Unserved GitHub API paths (`/repos/…`
 | `GET /machine/jobs/{id}` | public | a machine's job spec (`mek_machines::job`), for the job's own token (an HMAC of its id); a 404 for any other token or an unknown job, and until `MEK_MACHINE_SECRET` is set |
 | `POST /machine/jobs/{id}/log` | public | the next piece of the job's log, at most 256 KiB; the job's token, as above |
 | `POST /machine/jobs/{id}/report` | public | the job's end: how it ended, its exit code, a summary and each phase's time; the first report counts. The job's token, as above |
+| `POST /runner/claim` | public | a runner asks for work: `{"free": n, "running": [ids]}`, held up to 25 s (less than the request timeout), answered with a job's id and environment and the jobs to stop; the runner's token (`Bearer name:hmac`), and a 404 for any other, and until `MEK_RUNNER_SECRET` and `MEK_RUNNERS` are set |
 | `GET /api/owners/{owner}/settings` | public | every setting of a tenant, its value and the layer that decided it; a bearer token from `MEK_API_TOKENS` with a role in the tenant, a 404 until it is set |
 | `GET /api/owners/{owner}/settings/log` | public | the tenant's audit log, its repositories' included, newest first (`?limit=`, at most 100); the same token |
 | `GET, PUT, DELETE /api/owners/{owner}/settings/{key}` | public | one setting; `PUT {"value": "..."}` stores it for the tenant, `DELETE` removes it. Changing needs `maintain`, `admin` or an agent's `settings:write` |

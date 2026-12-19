@@ -1,0 +1,346 @@
+//! `mek tool`: what a machine function runs when one command isn't enough (`mek_github`'s `commands`). Each
+//! runs in the job's directory, with no network, and runs only the tools mek's image pins, never a
+//! script of the repository's (but `shell-test`'s and `python-test`'s tests, which are what they test).
+//!
+//! Exit codes, as every check of mek's: 0 passed, 1 failed, 2 couldn't check (a tool is missing, nothing
+//! matched). A tool's own output goes to the log as it comes.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, ExitStatus, Stdio};
+
+use anyhow::{Context as _, bail};
+
+#[derive(clap::Subcommand)]
+pub(crate) enum Command {
+    /// The shell scripts and workflows: shellcheck and shfmt over the scripts `shfmt -f` finds, actionlint
+    /// and zizmor over `.github/workflows`, yamllint where the repository configures it.
+    ShellLint {
+        /// Run only these, in this order (default: each that applies).
+        #[arg(long = "tool")]
+        tools: Vec<String>,
+    },
+    /// Run each script the globs match with `bash`, from the repository's root (default `scripts/*.test.sh`).
+    ShellTest { patterns: Vec<String> },
+    /// `python3 -I -m unittest discover -s <dir>` for each directory.
+    PythonTest {
+        #[arg(required = true)]
+        dirs: Vec<String>,
+    },
+    /// `cargo llvm-cov nextest --no-report` for each `--run` (a JSON list of nextest's arguments), then one
+    /// report that fails under `--floor` percent of lines.
+    Coverage {
+        #[arg(long)]
+        floor: u8,
+        #[arg(long = "run", required = true)]
+        runs: Vec<String>,
+    },
+    /// Run a command, then put `Cargo.lock` back as it was: a fetch that may rewrite a stale lockfile.
+    KeepLock {
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Whether `Cargo.lock` is in step with the manifests: `cargo metadata --locked --offline`, its output
+    /// dropped.
+    Locked,
+}
+
+pub(crate) fn run(command: Command) -> anyhow::Result<()> {
+    let code = match command {
+        Command::ShellLint { tools } => shell_lint(Path::new("."), &tools)?,
+        Command::ShellTest { patterns } => shell_test(Path::new("."), &patterns)?,
+        Command::PythonTest { dirs } => python_test(&dirs)?,
+        Command::Coverage { floor, runs } => coverage(floor, &runs)?,
+        Command::KeepLock { argv } => keep_lock(Path::new("Cargo.lock"), &argv)?,
+        Command::Locked => {
+            let status = process("cargo")
+                .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+                .stdout(Stdio::null())
+                .status()
+                .context("running cargo")?;
+            exit_of(status)
+        }
+    };
+    std::process::exit(code)
+}
+
+/// Every child here: the tools a function runs, which are what this command is for.
+#[expect(clippy::disallowed_methods, reason = "the tools a machine function runs: the children this command is for")]
+fn process(program: &str) -> Process {
+    Process::new(program)
+}
+
+/// What a child's end means here: its own code, or 1 for a signal.
+fn exit_of(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+/// The shell tools, in the order they run, and whether each applies when not named.
+const SHELL_TOOLS: &[&str] = &["shellcheck", "shfmt", "actionlint", "zizmor", "yamllint"];
+
+const YAMLLINT_CONFIGS: &[&str] = &[".yamllint", ".yamllint.yml", ".yamllint.yaml"];
+
+/// The most files one shellcheck or shfmt call gets.
+const CHUNK: usize = 200;
+
+fn shell_lint(root: &Path, named: &[String]) -> anyhow::Result<i32> {
+    if let Some(unknown) = named.iter().find(|t| !SHELL_TOOLS.contains(&t.as_str())) {
+        bail!("mek tool shell-lint: no tool {unknown}");
+    }
+    let workflows = root.join(".github/workflows").is_dir();
+    let yaml_config = YAMLLINT_CONFIGS.iter().any(|c| root.join(c).is_file());
+    let tools: Vec<&str> = if named.is_empty() {
+        SHELL_TOOLS
+            .iter()
+            .copied()
+            .filter(|t| match *t {
+                "actionlint" | "zizmor" => workflows,
+                "yamllint" => yaml_config,
+                _ => true,
+            })
+            .collect()
+    } else {
+        named.iter().map(String::as_str).collect()
+    };
+    let scripts = if tools.iter().any(|t| matches!(*t, "shellcheck" | "shfmt")) { shell_files(root)? } else { Vec::new() };
+    let mut failed = Vec::new();
+    for tool in tools {
+        println!("== {tool}");
+        let ok = match tool {
+            "shellcheck" | "shfmt" if scripts.is_empty() => {
+                println!("no shell scripts");
+                true
+            }
+            "shellcheck" => chunked(root, &["shellcheck"], &scripts)?,
+            "shfmt" => chunked(root, &["shfmt", "-d"], &scripts)?,
+            "actionlint" => status(root, &["actionlint"])?,
+            "zizmor" => status(root, &["zizmor", "--offline", "--no-progress", ".github/workflows"])?,
+            _ => status(root, &["yamllint", "--strict", "."])?,
+        };
+        if !ok {
+            failed.push(tool);
+        }
+    }
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        println!("failed: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+/// The shell scripts as shfmt finds them (by extension and shebang), less what `.editorconfig` ignores.
+fn shell_files(root: &Path) -> anyhow::Result<Vec<String>> {
+    let out = process("shfmt")
+        .args(["--apply-ignore", "-f", "."])
+        .current_dir(root)
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running shfmt -f")?;
+    if !out.status.success() {
+        bail!("shfmt -f failed: {}", out.status);
+    }
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    files.sort();
+    Ok(files)
+}
+
+fn chunked(root: &Path, command: &[&str], files: &[String]) -> anyhow::Result<bool> {
+    let mut ok = true;
+    for chunk in files.chunks(CHUNK) {
+        let mut argv: Vec<&str> = command.to_vec();
+        argv.extend(chunk.iter().map(String::as_str));
+        ok &= status(root, &argv)?;
+    }
+    Ok(ok)
+}
+
+fn status(root: &Path, argv: &[&str]) -> anyhow::Result<bool> {
+    let (program, args) = argv.split_first().context("an empty command")?;
+    let status = process(program).args(args).current_dir(root).status().with_context(|| format!("running {program}"))?;
+    Ok(status.success())
+}
+
+/// Directories no test lives in, and that can be large.
+const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
+
+fn shell_test(root: &Path, patterns: &[String]) -> anyhow::Result<i32> {
+    let default = ["scripts/*.test.sh".to_owned()];
+    let patterns = if patterns.is_empty() { &default[..] } else { patterns };
+    let mut files = Vec::new();
+    walk(root, root, &mut |path| {
+        if patterns.iter().any(|p| glob(p, path)) {
+            files.push(path.to_owned());
+        }
+    })?;
+    files.sort();
+    if files.is_empty() {
+        println!("mek tool shell-test: no file matches {}", patterns.join(" "));
+        return Ok(2);
+    }
+    let mut failed = Vec::new();
+    for file in &files {
+        println!("== {file}");
+        if !status(root, &["bash", file])? {
+            failed.push(file.as_str());
+        }
+    }
+    println!("{} of {} passed", files.len().saturating_sub(failed.len()), files.len());
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        println!("failed: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+/// Every file below `dir`, by its path relative to `root` with `/`.
+fn walk(root: &Path, dir: &Path, found: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        let kind = std::fs::symlink_metadata(&path)?.file_type();
+        if kind.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) {
+                continue;
+            }
+            walk(root, &path, found)?;
+        } else if kind.is_file()
+            && let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str)
+        {
+            found(&rel.replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` matches `pattern`: `*` and `?` within one part, `**` any number of parts.
+fn glob(pattern: &str, path: &str) -> bool {
+    fn parts(p: &[&str], s: &[&str]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((&"**", rest)) => (0..=s.len()).any(|i| parts(rest, &s[i..])),
+            Some((first, rest)) => s.split_first().is_some_and(|(head, tail)| part(first.as_bytes(), head.as_bytes()) && parts(rest, tail)),
+        }
+    }
+    fn part(p: &[u8], s: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', rest)) => (0..=s.len()).any(|i| part(rest, &s[i..])),
+            Some((b'?', rest)) => !s.is_empty() && part(rest, &s[1..]),
+            Some((c, rest)) => s.first() == Some(c) && part(rest, &s[1..]),
+        }
+    }
+    let p: Vec<&str> = pattern.split('/').collect();
+    let s: Vec<&str> = path.split('/').collect();
+    parts(&p, &s)
+}
+
+fn python_test(dirs: &[String]) -> anyhow::Result<i32> {
+    let mut failed = Vec::new();
+    for dir in dirs {
+        println!("== {dir}");
+        if !status(Path::new("."), &["python3", "-I", "-m", "unittest", "discover", "-s", dir])? {
+            failed.push(dir.as_str());
+        }
+    }
+    if failed.is_empty() {
+        Ok(0)
+    } else {
+        println!("failed: {}", failed.join(", "));
+        Ok(1)
+    }
+}
+
+fn coverage(floor: u8, runs: &[String]) -> anyhow::Result<i32> {
+    if floor > 100 {
+        bail!("--floor is a percentage");
+    }
+    for run in runs {
+        let args: Vec<String> = serde_json::from_str(run).with_context(|| format!("--run {run:.200} is not a JSON list of strings"))?;
+        let mut argv =
+            vec!["cargo", "llvm-cov", "nextest", "--locked", "--offline", "--no-report", "--hide-progress-bar", "--no-fail-fast"];
+        argv.extend(args.iter().map(String::as_str));
+        println!("== {}", argv.join(" "));
+        if !status(Path::new("."), &argv)? {
+            return Ok(1);
+        }
+    }
+    let floor = floor.to_string();
+    let argv = ["cargo", "llvm-cov", "report", "--summary-only", "--fail-under-lines", floor.as_str()];
+    println!("== {}", argv.join(" "));
+    Ok(i32::from(!status(Path::new("."), &argv)?))
+}
+
+fn keep_lock(lock: &Path, argv: &[String]) -> anyhow::Result<i32> {
+    let kept = match std::fs::read(lock) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", lock.display()))),
+    };
+    let (program, args) = argv.split_first().context("keep-lock needs a command")?;
+    let status = process(program).args(args).status().with_context(|| format!("running {program}"))?;
+    match kept {
+        Some(bytes) => std::fs::write(lock, bytes).with_context(|| format!("putting {} back", lock.display()))?,
+        None => match std::fs::remove_file(lock) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(anyhow::Error::new(e).context("removing the lockfile the command made"));
+            }
+            _ => {}
+        },
+    }
+    Ok(exit_of(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs_match_within_a_part_and_across_parts() {
+        assert!(glob("scripts/*.test.sh", "scripts/a.test.sh"));
+        assert!(!glob("scripts/*.test.sh", "scripts/ci/a.test.sh"));
+        assert!(glob("scripts/**/test-*.sh", "scripts/test-a.sh"));
+        assert!(glob("scripts/**/test-*.sh", "scripts/ci/deep/test-b.sh"));
+        assert!(!glob("scripts/**/test-*.sh", "scripts/ci/a-test.sh"));
+        assert!(glob("a/?.sh", "a/x.sh"));
+        assert!(!glob("a/?.sh", "a/xy.sh"));
+        assert!(glob("**", "any/thing"));
+    }
+
+    #[test]
+    fn shell_test_runs_each_match_and_says_when_one_fails() {
+        let scratch = mek_testkit::Scratch::new("tool-shell-test");
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("scripts/ci")).expect("dirs");
+        std::fs::create_dir_all(root.join("target/scripts")).expect("dirs");
+        std::fs::write(root.join("scripts/ci/test-ok.sh"), "exit 0\n").expect("write");
+        std::fs::write(root.join("target/scripts/test-skipped.sh"), "exit 1\n").expect("write");
+        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 0);
+        std::fs::write(root.join("scripts/test-bad.sh"), "exit 3\n").expect("write");
+        assert_eq!(shell_test(root, &["scripts/**/test-*.sh".to_owned()]).expect("ran"), 1);
+        assert_eq!(shell_test(root, &["nothing/*.sh".to_owned()]).expect("ran"), 2);
+    }
+
+    #[test]
+    fn keep_lock_puts_the_lockfile_back_and_passes_the_exit_on() {
+        let scratch = mek_testkit::Scratch::new("tool-keep-lock");
+        let lock = scratch.path().join("Cargo.lock");
+        std::fs::write(&lock, "committed").expect("write");
+        let script = format!("echo rewritten > {}; exit 4", lock.display());
+        let code = keep_lock(&lock, &["sh".to_owned(), "-c".to_owned(), script]).expect("ran");
+        assert_eq!(code, 4);
+        assert_eq!(std::fs::read_to_string(&lock).expect("read"), "committed");
+        std::fs::remove_file(&lock).expect("rm");
+        let script = format!("echo made > {}", lock.display());
+        assert_eq!(keep_lock(&lock, &["sh".to_owned(), "-c".to_owned(), script]).expect("ran"), 0);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn shell_lint_refuses_a_tool_it_doesnt_have() {
+        assert!(shell_lint(Path::new("."), &["bash".to_owned()]).is_err());
+    }
+}

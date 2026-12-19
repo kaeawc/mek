@@ -19,6 +19,7 @@ bacon                  3.27.0
 sccache                0.21.0
 actionlint             1.7.12    -
 shellcheck             0.11.0    -
+shfmt                  3.14.1    -
 zizmor                 1.33.1
 typos                  1.53.0    typos-cli
 cargo-shear            1.14.1

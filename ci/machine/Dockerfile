@@ -36,6 +36,42 @@ RUN mkdir -p /opt/cargo/bin && cd /tmp \
     && grep " cargo-nextest-${NEXTEST}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | sed 's/ .*//' | xargs -I{} sh -c 'echo "{}  nextest.tar.gz" | sha256sum -c -' \
     && tar xzf nextest.tar.gz -C /opt/cargo/bin && rm nextest.tar.gz tools.sha256
 
+# The tools mek's machine functions run (crates/mek-github/src/commands.rs), each in its own layer after the
+# toolchains so a new one doesn't rebuild them. Versions as ci/tools.txt pins them, checked against ci/tools.sha256
+# (a file with no line there fails the build).
+ARG SHELLCHECK=0.11.0
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="shellcheck-v${SHELLCHECK}.linux.x86_64.tar.xz" \
+    && curl -fsSL -o "$f" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/$f" \
+    && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xJf "$f" -C /usr/local/bin --strip-components=1 "shellcheck-v${SHELLCHECK}/shellcheck" && rm "$f"
+ARG SHFMT=3.14.1
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="shfmt_v${SHFMT}_linux_amd64" \
+    && curl -fsSL -o "$f" "https://github.com/mvdan/sh/releases/download/v${SHFMT}/$f" \
+    && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && install -m 0755 "$f" /usr/local/bin/shfmt && rm "$f"
+ARG ACTIONLINT=1.7.12
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="actionlint_${ACTIONLINT}_linux_amd64.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT}/$f" \
+    && sum="$(grep " $f\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /usr/local/bin actionlint && rm "$f"
+ARG ZIZMOR=1.33.1
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR}/$f" \
+    && sum="$(grep "^[0-9a-f]*  zizmor-${ZIZMOR}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /usr/local/bin zizmor && rm "$f"
+ARG LLVM_COV=0.9.2
+RUN --mount=type=bind,source=ci/tools.sha256,target=/tmp/tools.sha256 cd /tmp \
+    && f="cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
+    && curl -fsSL -o "$f" "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV}/$f" \
+    && sum="$(grep "^[0-9a-f]*  cargo-llvm-cov-${LLVM_COV}-x86_64-unknown-linux-gnu.tar.gz\$" tools.sha256 | cut -d' ' -f1)" && [ -n "$sum" ] && echo "$sum  $f" | sha256sum -c - \
+    && tar xzf "$f" -C /opt/cargo/bin cargo-llvm-cov && rm "$f"
+# yamllint from Ubuntu, as packages.txt's are, but in a layer of its own so adding it kept the toolchains' layer.
+RUN apt-get update && apt-get install -y --no-install-recommends yamllint && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /mek /usr/local/bin/mek
 RUN mkdir /work
 WORKDIR /work

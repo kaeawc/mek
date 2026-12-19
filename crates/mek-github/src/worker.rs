@@ -59,6 +59,7 @@ pub fn start<S: Sleeper>(settings: Settings, http: Arc<dyn Http>, clock: SharedC
         provenance: None,
         mirror: None,
         machines: None,
+        places: std::collections::BTreeMap::new(),
     };
     (receiver, worker)
 }
@@ -102,6 +103,8 @@ pub struct Worker<S> {
     mirror: Option<Arc<mek_git::Store>>,
     /// Where a pipeline's machine functions run, when mek has machines.
     machines: Option<Arc<dyn crate::Machines>>,
+    /// Where a machine function with `on` runs, by that name (`mac`).
+    places: std::collections::BTreeMap<&'static str, Arc<dyn crate::Machines>>,
 }
 
 /// What a look at a pull request came to.
@@ -182,6 +185,14 @@ impl<S: Sleeper> Worker<S> {
     #[must_use]
     pub fn with_machines(mut self, machines: Arc<dyn crate::Machines>) -> Self {
         self.machines = Some(machines);
+        self
+    }
+
+    /// Lets a pipeline's machine functions run on `machines` when they say `on: place`, such as `"mac"`
+    /// (`crate::pipeline::PLACES`). A place not given answers its calls "no machines".
+    #[must_use]
+    pub fn with_machines_on(mut self, place: &'static str, machines: Arc<dyn crate::Machines>) -> Self {
+        self.places.insert(place, machines);
         self
     }
 
@@ -680,6 +691,7 @@ impl<S: Sleeper> Worker<S> {
             provenance: self.provenance.as_deref(),
             mirror,
             machines: self.machines.clone(),
+            places: self.places.clone(),
         };
         stages.planned(&*self.clock);
         let ran = context.run(&files.source).await;
@@ -1200,6 +1212,17 @@ mod tests {
         specs: std::sync::Mutex<Vec<(String, mek_machines::job::Spec)>>,
     }
 
+    /// Machines that only count their jobs and the size each asked for.
+    #[derive(Default)]
+    struct Counted(std::sync::Mutex<Vec<&'static str>>);
+
+    impl crate::Machines for Counted {
+        fn run(&self, _tenant: String, _job: String, size: mek_machines::Size, _spec: mek_machines::job::Spec) -> crate::Running {
+            mek_core::clock::lock(&self.0).push(size.name);
+            Box::pin(async { Err("counted".to_owned()) })
+        }
+    }
+
     impl crate::Machines for Machined {
         fn run(&self, tenant: String, _job: String, _size: mek_machines::Size, spec: mek_machines::job::Spec) -> crate::Running {
             mek_core::clock::lock(&self.specs).push((tenant, spec));
@@ -1244,6 +1267,36 @@ mod tests {
             assert_eq!(url, &format!("https://api.github.com/repos/octo/repo/tarball/{}", sha(9)));
             assert_eq!(commit, &sha(9));
         }
+    }
+
+    /// `test({ on: "mac" })` runs on the tenant's runners, at no cost; no `on`, or `fly`, on mek's machines.
+    #[tokio::test]
+    async fn test_on_mac_runs_on_the_runners_and_fly_stays_the_default() {
+        let cases: [(&str, &[&str], &[&str]); 3] =
+            [("{}", &["performance-8x"], &[]), ("{ on: \"fly\" }", &["performance-8x"], &[]), ("{ on: \"mac\" }", &[], &["own"])];
+        for (options, on_fly, on_mac) in cases {
+            let mut app = pipeline_app(&format!("await test({options});"), &lockfile("three"));
+            let (fly, mac) = (Arc::new(Counted::default()), Arc::new(Counted::default()));
+            app.worker.machines = Some(fly.clone());
+            app.worker = app.worker.with_machines_on("mac", mac.clone());
+            app.deliver("opened");
+            app.work().await;
+            assert_eq!(&*mek_core::clock::lock(&fly.0), on_fly, "{options}");
+            assert_eq!(&*mek_core::clock::lock(&mac.0), on_mac, "{options}");
+        }
+    }
+
+    /// An `on` mek doesn't know is refused at the call; one it knows but has no machines for is red.
+    #[tokio::test]
+    async fn test_on_an_unknown_or_missing_place_says_so() {
+        let app = pipeline_app("await test({ on: \"vax\" });", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert!(app.summary("mek").contains("`on` is one of fly, mac"), "{}", app.summary("mek"));
+        let app = pipeline_app("await test({ on: \"mac\" });", &lockfile("three"));
+        app.deliver("opened");
+        app.work().await;
+        assert_eq!(app.named().last().map(String::as_str), Some("mek failure"));
     }
 
     /// A workspace outside the repository is refused at the call.

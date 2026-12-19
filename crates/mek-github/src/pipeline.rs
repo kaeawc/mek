@@ -9,6 +9,7 @@
 //! work, with GitHub's token, is done by the worker that runs the program.
 
 use crate::api::{Error, File, InstallationApi, Sha, TreeEntry};
+use crate::commands;
 use crate::lock::{Conclusion, JUDGE, Judge, LockOptions, Verdict, findings};
 use crate::machines::Machines;
 use crate::time;
@@ -46,14 +47,22 @@ const FUNCTIONS: &[(&str, &[&str])] = &[
     ("plan", &["check", "full", "nothing", "reach", "strict"]),
     ("provenance", &["when"]),
     ("repoRules", &["when"]),
-    ("test", &["when", "workspace"]),
 ];
 
-/// The functions that need a machine: they run only where `mek serve` has [`Machines`].
-const MACHINE_FUNCTIONS: &[&str] = &["test"];
+/// The options every machine function ([`commands::MACHINE`]) takes besides its own.
+const MACHINE_OPTIONS: &[&str] = &["on", "when"];
 
-/// The longest a machine function's command runs.
-const MACHINE_LIMIT_SECS: u64 = 30 * 60;
+/// The options `function` takes: a function that needs no machine's, or a machine function's with
+/// [`MACHINE_OPTIONS`]. A function mek doesn't have takes none.
+fn options_for(function: &str) -> Vec<&'static str> {
+    if let Some((_, options)) = FUNCTIONS.iter().find(|(name, _)| *name == function) {
+        return options.to_vec();
+    }
+    match commands::MACHINE.iter().find(|(name, _)| *name == function) {
+        Some((_, options)) => options.iter().chain(MACHINE_OPTIONS).copied().collect(),
+        None => Vec::new(),
+    }
+}
 
 /// The most of a machine's log an answer keeps: its end, where the failure is.
 const LOG_TAIL: usize = 48 << 10;
@@ -177,10 +186,6 @@ enum Request {
 
 fn refuse(message: String) -> HostValue {
     HostError::located("TypeError", message)
-}
-
-fn argv(words: &[&str]) -> Vec<String> {
-    words.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// What the program gets when mek, not the program, failed: the run isn't judged, and is run again.
@@ -478,10 +483,27 @@ fn validate_call(function: &str, arguments: &Value) -> Result<(), String> {
     match function {
         "plan" => plan_config(arguments).map(|_| ()),
         "lockRules" => lock_options(function, arguments).map(|_| ()),
-        "test" => workspace(arguments).map(|_| ()),
+        f if commands::is_machine(f) => {
+            workspace(arguments).and_then(|_| place(arguments)).and_then(|_| commands::command(f, options_of(arguments))).map(|_| ())
+        }
         _ => Ok(()),
     }
 }
+
+/// Where a machine function runs, its `on`: [`PLACES`]' names; `None` for Fly, mek's own machines.
+fn place(arguments: &Value) -> Result<Option<&'static str>, String> {
+    let Some(given) = options_of(arguments).and_then(|fields| fields.get("on")) else { return Ok(None) };
+    let Some(on) = given.as_str() else { return Err("`on` is where the job runs, as a string".to_owned()) };
+    match PLACES.iter().find(|p| **p == on) {
+        Some(&"fly") => Ok(None),
+        Some(p) => Ok(Some(*p)),
+        None => Err(format!("`on` is one of {}, not {on:?}", PLACES.join(", "))),
+    }
+}
+
+/// Where a machine function may run: `fly`, mek's machines (the default), or `mac`, the tenant's own Mac
+/// through a runner (docs/runners.md).
+pub const PLACES: &[&str] = &["fly", "mac"];
 
 /// A machine function's `workspace`: a directory below the repository's root, or the root.
 fn workspace(arguments: &Value) -> Result<String, String> {
@@ -614,6 +636,8 @@ pub(crate) struct Context<'a> {
     pub(crate) mirror: Option<crate::mirrored::Mirror>,
     /// Where machine functions run; `None` answers them "no machine".
     pub(crate) machines: Option<Arc<dyn Machines>>,
+    /// Where a machine function with an `on` other than `fly` runs, by that name.
+    pub(crate) places: BTreeMap<&'static str, Arc<dyn Machines>>,
 }
 
 /// What the worker learned while the program ran.
@@ -637,9 +661,10 @@ impl Context<'_> {
     /// Runs the program, does what it calls for, and ends the run. An error leaves the run open, for the next try.
     pub(crate) async fn run(&self, source: &str) -> Result<(Run, Timing), Error> {
         let (requests, mut calls) = mpsc::unbounded_channel();
-        let runtime = Runtime::make()
-            .limits(limits())
-            .globals(move |_| FUNCTIONS.iter().map(|(name, _)| (*name, HostValue::from(function(name, &requests)))).collect::<Vec<_>>());
+        let runtime = Runtime::make().limits(limits()).globals(move |_| {
+            let names = FUNCTIONS.iter().chain(commands::MACHINE).map(|(name, _)| *name);
+            names.map(|name| (name, HostValue::from(function(name, &requests)))).collect::<Vec<_>>()
+        });
         let options = ProgramOptions::new().run_id(self.held.run().to_string()).bindings([("change", self.change.clone())]);
         let program = runtime.program(source, &options);
         let mut ran = Ran::default();
@@ -678,9 +703,25 @@ impl Context<'_> {
 
     /// Starts `job` on a machine, unless this mek has none: then waiting on it answers so.
     fn dispatch(&self, job: &Job) -> tokio::task::JoinHandle<Result<Done, String>> {
-        let Some(machines) = self.machines.clone() else {
-            return tokio::spawn(async { Err("this mek has no machines".to_owned()) });
+        let place = place(&job.arguments).unwrap_or_default();
+        let machines = match place {
+            None => self.machines.clone(),
+            Some(p) => self.places.get(p).cloned(),
         };
+        // Refused at the call already when it doesn't build.
+        let command = match commands::command(&job.function, options_of(&job.arguments)) {
+            Ok(command) => command,
+            Err(why) => return tokio::spawn(async move { Err(why) }),
+        };
+        let Some(machines) = machines else {
+            let why = match place {
+                None => "this mek has no machines".to_owned(),
+                Some(p) => format!("this mek has no `{p}` machines"),
+            };
+            return tokio::spawn(async move { Err(why) });
+        };
+        // A runner is the tenant's own: it costs mek nothing.
+        let size = if place.is_some() { Size::OWN } else { Size::PERFORMANCE_8X };
         let tenant = self.repository.split('/').next().unwrap_or_default().to_owned();
         let spec = Spec {
             id: String::new(),
@@ -691,14 +732,15 @@ impl Context<'_> {
                 commit: self.merge.as_str().to_owned(),
             },
             workspace: workspace(&job.arguments).unwrap_or_default(),
-            // The toolchain `rust-toolchain.toml` pins, then the crates `Cargo.lock` names: the network phase.
-            prepare: vec![argv(&["rustup", "show"]), argv(&["cargo", "fetch", "--locked"])],
+            // The network phase (the toolchain `rust-toolchain.toml` pins, the crates `Cargo.lock` names), then
+            // the command with none: `commands` builds both from the call's options.
+            prepare: command.prepare,
             fetch: mek_machines::fetch::Fetch::default(),
-            argv: argv(&["cargo", "nextest", "run", "--workspace", "--locked", "--offline", "--no-fail-fast"]),
-            env: BTreeMap::from([("CARGO_TERM_COLOR".to_owned(), "never".to_owned())]),
-            time_limit_secs: MACHINE_LIMIT_SECS,
+            argv: command.argv,
+            env: command.env,
+            time_limit_secs: command.limit_secs,
         };
-        tokio::spawn(machines.run(tenant, job.id.to_string(), Size::PERFORMANCE_8X, spec))
+        tokio::spawn(machines.run(tenant, job.id.to_string(), size, spec))
     }
 
     async fn answer(&self, call: Request, ran: &mut Ran) {
@@ -713,11 +755,11 @@ impl Context<'_> {
     }
 
     async fn start(&self, function: &str, given: Option<Value>, ran: &mut Ran) -> Result<JobId, String> {
-        let options = FUNCTIONS.iter().find(|(name, _)| *name == function).map_or(&[][..], |(_, options)| *options);
-        let checked = arguments(function, options, given).and_then(|a| validate_call(function, &a).map(|()| a));
+        let options = options_for(function);
+        let checked = arguments(function, &options, given).and_then(|a| validate_call(function, &a).map(|()| a));
         let call = match checked {
             Ok(args) => match self.inputs(function, &args).await {
-                Ok(inputs) => Call::new(function, args, MACHINE_FUNCTIONS.contains(&function), inputs).map_err(|e| e.to_string()),
+                Ok(inputs) => Call::new(function, args, commands::is_machine(function), inputs).map_err(|e| e.to_string()),
                 Err(error) => {
                     // Naming the inputs failed on GitHub's side: mek's failure, so the run stays open to be retried.
                     ran.failure.get_or_insert(error);
@@ -770,7 +812,7 @@ impl Context<'_> {
                 "plan" => self.plan(&job).await,
                 "repoRules" => self.repo_rules().await,
                 "provenance" => self.provenance().await,
-                "test" => match ran.machines.remove(&job.id) {
+                f if commands::is_machine(f) => match ran.machines.remove(&job.id) {
                     Some(running) => {
                         let done = running.await.unwrap_or_else(|e| Err(format!("the machine's task ended: {e}")));
                         machine_answer(&job.function, done).map_err(Error::Runs)
